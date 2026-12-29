@@ -6,7 +6,7 @@ use std::cell::{RefCell, UnsafeCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
 
@@ -929,6 +929,9 @@ pub struct MacMemoryBus {
     /// guest memory unchanged, while still allowing temporary stack writes
     /// that are restored before the cycle closes.
     write_probe_original: Option<WriteProbeJournal>,
+    /// Guest stores journaled since the probe began; see
+    /// [`WRITE_PROBE_MAX_STORES`].
+    write_probe_stores: u32,
     /// Accesses to a few bytes of guest RAM, recorded while the runner
     /// verifies which instructions touch an idle loop's counter. While
     /// armed, fast-memory windows are withdrawn so every guest access
@@ -941,8 +944,10 @@ pub struct MacMemoryBus {
     pub(crate) copy_map_cache: super::presentation::CopyMapCache,
     /// Inline JIT store filter (`m68k::AddressBus::tracked_store_filter`):
     /// byte 0 global, then one byte per 4 KiB page of RAM and one spare.
-    /// Page bytes: 0 proven plain RAM, 1 unknown, 2 proven observed. Allocated
-    /// on the first tracked batch, never moved afterwards.
+    /// Page bytes: 0 proven plain RAM, 1 unknown, 2 proven observed, 3 tracked
+    /// code page (bit 0 set on unknown and code pages so scalar bus writes
+    /// handle both in one test). Allocated on the first tracked batch or code
+    /// epoch query, never moved afterwards.
     store_filter: Option<Box<[u8]>>,
     /// `STORE_FILTER_EVENTS` value last applied to `store_filter`.
     store_filter_seen: u64,
@@ -974,6 +979,15 @@ pub struct MacMemoryBus {
     /// The runner replaces it when launching a different process and
     /// serializes access between CPU adapters.
     foreign_address_space: Option<SharedGuestAddressSpace>,
+    /// The 68K PC and stack pointer of the next batch, around which PowerPC
+    /// process memory is offered to the batch as direct read-only regions.
+    powerpc_region_anchors: [u32; 2],
+    /// Those regions for one direct-read layout, as (pointer, base, length).
+    powerpc_regions: Option<([u64; 2], Vec<(*const u8, u32, u32)>)>,
+    /// Out-of-line code-page coherency state for `m68k::AddressBus::code_page_epoch`.
+    /// Allocated alongside `store_filter` on owned RAM; kept out of line so hot
+    /// `MacMemoryBus` fields do not shift cache lines.
+    code_epoch: Option<Box<CodePageEpochState>>,
 }
 
 /// Immutable snapshot of system-owned protected-code ranges. Trap Manager
@@ -1049,7 +1063,15 @@ fn protected_ranges_overlap(ranges: &[(u32, u32)], address: u64, end: u64) -> bo
 /// core. Past the cap the probe is voided on the spot so normal fast paths
 /// resume immediately, and the runner backs off from that site for the rest
 /// of the tick.
-pub(crate) const WRITE_PROBE_MAX_ENTRIES: usize = 4096;
+pub(crate) const WRITE_PROBE_MAX_ENTRIES: usize = 512;
+
+/// Stores a write probe journals before it is voided, counting repeats to
+/// the same word. A wait pass stores little: in the measured titles a cap of
+/// 2,048 lost proofs and 4,096 lost none, so this keeps twice that. Past it
+/// the journal is
+/// costing a hash update per store, with fastmem off, on work that will
+/// not prove, so it is dropped exactly as for [`WRITE_PROBE_MAX_ENTRIES`].
+pub(crate) const WRITE_PROBE_MAX_STORES: u32 = 8192;
 
 /// Stable shared ownership of flat RAM or runtime-generated system code.
 ///
@@ -1264,7 +1286,151 @@ type WriteProbeJournal = HashMap<u32, (u32, u8), BuildHasherDefault<AddressHashe
 /// An armed write journal temporarily detached from the bus by
 /// [`MacMemoryBus::suspend_write_probe`]; hand it back with
 /// [`MacMemoryBus::resume_write_probe`].
-pub(crate) struct SuspendedWriteProbe(WriteProbeJournal, u64);
+pub(crate) struct SuspendedWriteProbe {
+    journal: WriteProbeJournal,
+    generation: u64,
+    stores: u32,
+}
+
+/// Process-wide non-zero epoch generator for `CodePageEpochState` so distinct
+/// `MacMemoryBus` instances on the same thread never share validation stamps.
+static NEXT_CODE_PAGE_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn next_code_page_epoch() -> u64 {
+    loop {
+        let epoch = NEXT_CODE_PAGE_EPOCH.fetch_add(1, Ordering::Relaxed);
+        if epoch != 0 && epoch != u64::MAX {
+            return epoch;
+        }
+    }
+}
+
+/// Number of writes to a tracked 4 KiB code page before that page opts out of
+/// code-page epoch tracking. High enough that startup jump-table patching stays
+/// tracked, low enough that a hot mixed code+data page stops bumping the global
+/// epoch and regains direct inline JIT stores.
+const MIXED_CODE_PAGE_BUMP_THRESHOLD: u8 = 32;
+
+struct CodePageEpochState {
+    epoch: u64,
+    code_pages: Box<[u64]>,
+    code_page_bumps: Box<[u8]>,
+    min_page: usize,
+    max_page: usize,
+    has_code_pages: bool,
+}
+
+impl CodePageEpochState {
+    fn new(pages: usize) -> Self {
+        let words = pages.div_ceil(64);
+        Self {
+            epoch: next_code_page_epoch(),
+            code_pages: vec![0u64; words].into_boxed_slice(),
+            code_page_bumps: vec![0u8; pages].into_boxed_slice(),
+            min_page: usize::MAX,
+            max_page: 0,
+            has_code_pages: false,
+        }
+    }
+
+    #[inline]
+    fn is_code_page(&self, page: usize) -> bool {
+        if !self.has_code_pages {
+            return false;
+        }
+        let word = page >> 6;
+        word < self.code_pages.len() && (self.code_pages[word] & (1u64 << (page & 63))) != 0
+    }
+
+    #[inline]
+    fn mark_code_page(&mut self, page: usize) -> bool {
+        let Some(&bumps) = self.code_page_bumps.get(page) else {
+            return false;
+        };
+        if bumps >= MIXED_CODE_PAGE_BUMP_THRESHOLD {
+            return false;
+        }
+        let word = page >> 6;
+        self.code_pages[word] |= 1u64 << (page & 63);
+        if page < self.min_page {
+            self.min_page = page;
+        }
+        if page > self.max_page {
+            self.max_page = page;
+        }
+        self.has_code_pages = true;
+        true
+    }
+
+    fn record_bumped_page(&mut self, page: usize) {
+        if let Some(bumps) = self.code_page_bumps.get_mut(page) {
+            if *bumps < MIXED_CODE_PAGE_BUMP_THRESHOLD {
+                *bumps += 1;
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn bump(&mut self, cause_page: Option<usize>, filter: Option<&mut [u8]>) {
+        if let Some(page) = cause_page {
+            self.record_bumped_page(page);
+        }
+        self.epoch = next_code_page_epoch();
+        if self.has_code_pages {
+            if let Some(filter) = filter {
+                let last = filter.len().saturating_sub(1);
+                for (word_idx, word) in self.code_pages.iter_mut().enumerate() {
+                    let mut bits = *word;
+                    if bits == 0 {
+                        continue;
+                    }
+                    *word = 0;
+                    let base_page = word_idx << 6;
+                    while bits != 0 {
+                        let bit = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        let idx = 1 + base_page + bit;
+                        if idx < last {
+                            filter[idx] = 1;
+                        }
+                    }
+                }
+            } else {
+                self.code_pages.fill(0);
+            }
+            self.min_page = usize::MAX;
+            self.max_page = 0;
+            self.has_code_pages = false;
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn note_pages_written_slow(
+        &mut self,
+        first_page: usize,
+        last_page: usize,
+        filter: Option<&mut [u8]>,
+    ) {
+        let end = last_page.min(self.max_page);
+        let mut hit = false;
+        for page in first_page.max(self.min_page)..=end {
+            let word = page >> 6;
+            if word >= self.code_pages.len() {
+                break;
+            }
+            if (self.code_pages[word] & (1u64 << (page & 63))) != 0 {
+                self.record_bumped_page(page);
+                hit = true;
+            }
+        }
+        if hit {
+            self.bump(None, filter);
+        }
+    }
+}
 
 /// RAM storage - either a stable owned allocation or borrowed slice.
 enum RamStorage {
@@ -1822,7 +1988,9 @@ impl MacMemoryBus {
         let src_end = (src as u64).saturating_add(count as u64);
         let dst_end = (dst as u64).saturating_add(count as u64);
         if flat_route
-            && (fast || self.only_write_probe_blocks_fast_path())
+            && (fast
+                || (!self.presentation_active()
+                    && self.only_write_probe_blocks_fast_path_for(dst, count_usize)))
             && translated_src.is_some()
             && translated_dst.is_some()
             && !self.readonly_code_overlaps(dst, count)
@@ -1878,6 +2046,7 @@ impl MacMemoryBus {
             store_attention_span: None,
             legacy_sound_watch: None,
             write_probe_original: None,
+            write_probe_stores: 0,
             access_watch: None,
             presentation: Default::default(),
             quickdraw_gpu_renderer: Default::default(),
@@ -1893,8 +2062,15 @@ impl MacMemoryBus {
             write_probe_overflowed: false,
             write_probe_uncapped: false,
             foreign_address_space: None,
+            powerpc_region_anchors: [0; 2],
+            powerpc_regions: None,
+            code_epoch: None,
         };
         bus.write_word(super::globals::addr::ROM85, 0x7FFF);
+        bus.write_bytes(
+            super::globals::addr::DESK_PATTERN,
+            &crate::window_manager::STANDARD_DESKTOP_PATTERN,
+        );
         bus.write_byte(
             super::globals::addr::KBD_TYPE,
             crate::machine_profile::KEYBOARD_PHYSICAL_TYPE,
@@ -1913,6 +2089,7 @@ impl MacMemoryBus {
         // ScrnBase ($0824) - pointer to screen buffer
         bus.write_long(0x0824, screen_base);
         bus.write_word(super::globals::addr::SCREEN_ROW, screen_row_bytes);
+        bus.write_word(super::globals::addr::CHUNKY_DEPTH, profile.screen_depth);
 
         // Direct Sound Driver clients clear SoundBase themselves; NIL would
         // send those writes into low memory and corrupt Ticks. Reserve the
@@ -1938,6 +2115,7 @@ impl MacMemoryBus {
         debug_assert!(matches!(depth, 1 | 2 | 4 | 8));
         let row_bytes = profile.screen_row_bytes_at_depth(depth);
         self.write_word(super::globals::addr::SCREEN_ROW, row_bytes as u16);
+        self.write_word(super::globals::addr::CHUNKY_DEPTH, depth);
         self.write_word(super::globals::addr::SCREEN_BITS + 4, row_bytes as u16);
         self.write_word(super::globals::addr::SCREEN_BITS + 10, profile.screen_height);
         self.write_word(super::globals::addr::SCREEN_BITS + 12, profile.screen_width);
@@ -1971,6 +2149,7 @@ impl MacMemoryBus {
             store_attention_span: None,
             legacy_sound_watch: None,
             write_probe_original: None,
+            write_probe_stores: 0,
             access_watch: None,
             presentation: Default::default(),
             quickdraw_gpu_renderer: Default::default(),
@@ -1986,6 +2165,9 @@ impl MacMemoryBus {
             write_probe_overflowed: false,
             write_probe_uncapped: false,
             foreign_address_space: None,
+            powerpc_region_anchors: [0; 2],
+            powerpc_regions: None,
+            code_epoch: None,
         }
     }
 
@@ -2002,12 +2184,14 @@ impl MacMemoryBus {
     /// Retain one native process's sparse mappings for serialized cross-ISA access.
     pub(crate) fn attach_guest_address_space(&mut self, memory: SharedGuestAddressSpace) {
         debug_assert!(self.foreign_address_space.is_none());
+        self.invalidate_code_page_epoch();
         memory.set_presentation(self.presentation.clone());
         memory.set_quickdraw_gpu_renderer(self.quickdraw_gpu_renderer.clone());
         self.foreign_address_space = Some(memory);
     }
 
     pub(crate) fn detach_guest_address_space(&mut self) {
+        self.invalidate_code_page_epoch();
         self.foreign_address_space = None;
     }
 
@@ -2034,6 +2218,18 @@ impl MacMemoryBus {
             return flat_memory_route(translated, len, self.ram_size);
         }
         self.route_through_foreign_space(translated, len)
+    }
+
+    /// A scalar write into a writable ordinary sparse mapping of the attached
+    /// address space, in one lookup. False when there is no attached space or
+    /// the routed path must decide; see [`SharedGuestAddressSpace::write_sparse`].
+    #[inline]
+    fn write_sparse_scalar(&self, address: u32, translated: u32, bytes: &[u8]) -> bool {
+        self.foreign_address_space.as_ref().is_some_and(|memory| {
+            self.range_translates_contiguously(address, bytes.len())
+                .is_some()
+                && memory.write_sparse(translated, bytes)
+        })
     }
 
     #[inline(never)]
@@ -2098,10 +2294,27 @@ impl MacMemoryBus {
         }
         // A complete flat route needs one protection-range check. Keep bulk
         // drawing on the bulk path rather than checking every pixel byte.
-        if self.route(address, len) == GuestMemoryRoute::Flat {
+        let route = self.route(address, len);
+        if route == GuestMemoryRoute::Flat {
             return u32::try_from(len).ok().is_some_and(|len| {
                 !self.readonly_code_overlaps(self.translate_guest_address(address), len)
             });
+        }
+        // Likewise a complete sparse route inside one writable sparse span:
+        // every byte would pass the per-byte check below. In 24-bit mode the
+        // endpoints alone prove the range contiguous only when it is no
+        // longer than the synthetic alias window.
+        let contiguous = self.addressing_32_bit || len <= SYNTHETIC_RESERVE_BYTES as usize;
+        if route == GuestMemoryRoute::Sparse
+            && contiguous
+            && self
+                .range_translates_contiguously(address, len)
+                .zip(self.foreign_address_space.as_ref())
+                .is_some_and(|(translated, memory)| {
+                    memory.sparse_range_is_writable(translated, len)
+                })
+        {
+            return true;
         }
         (0..len).all(|offset| {
             let guest_address = address.wrapping_add(offset as u32);
@@ -2312,6 +2525,7 @@ impl MacMemoryBus {
         self.write_probe_generations_issued += 1;
         self.write_probe_generation = self.write_probe_generations_issued;
         self.write_probe_original = Some(journal);
+        self.write_probe_stores = 0;
         self.write_probe_invalid = false;
         self.write_probe_overflowed = false;
         self.write_probe_uncapped = false;
@@ -2352,14 +2566,19 @@ impl MacMemoryBus {
         let generation = self.write_probe_generation;
         self.write_probe_original
             .take()
-            .map(|journal| SuspendedWriteProbe(journal, generation))
+            .map(|journal| SuspendedWriteProbe {
+                journal,
+                generation,
+                stores: self.write_probe_stores,
+            })
     }
 
     pub(crate) fn resume_write_probe(&mut self, suspended: SuspendedWriteProbe) {
         super::note_store_filter_event();
-        self.write_probe_original = Some(suspended.0);
+        self.write_probe_original = Some(suspended.journal);
         // The same journal again, whatever was armed in between.
-        self.write_probe_generation = suspended.1;
+        self.write_probe_generation = suspended.generation;
+        self.write_probe_stores = suspended.stores;
     }
 
     /// Every word the armed write probe has journaled, with the value it
@@ -2381,10 +2600,63 @@ impl MacMemoryBus {
         self.ram.read_long_in_bounds(word as usize)
     }
 
+    /// Read a big-endian 16-bit word from guest RAM or a foreign address space
+    /// without invoking read observers or access watches.
+    pub(crate) fn peek_word(&self, address: u32) -> Option<u16> {
+        if self.addressing_32_bit
+            && self.foreign_address_space.is_none()
+            && address < self.ram_size
+            && self.ram_size - address >= 2
+        {
+            return Some(self.ram.read_word_in_bounds(address as usize));
+        }
+        let foreign_address = self.translate_guest_address(address);
+        if let Some(value) = self
+            .foreign_address_space
+            .as_ref()
+            .filter(|_| self.range_translates_contiguously(address, 2).is_some())
+            .and_then(|memory| memory.read_sparse_u16(foreign_address))
+        {
+            return Some(value);
+        }
+        match self.route(address, 2) {
+            GuestMemoryRoute::Flat => Some(self.ram.read_word_in_bounds(foreign_address as usize)),
+            GuestMemoryRoute::Shared
+            | GuestMemoryRoute::SharedReadOnly
+            | GuestMemoryRoute::Sparse => self
+                .foreign_address_space
+                .as_ref()
+                .and_then(|memory| memory.read_routed_u16(foreign_address, Some(self.ram_size))),
+            GuestMemoryRoute::Unmapped | GuestMemoryRoute::Mixed => None,
+        }
+    }
+
+    /// Read a big-endian 32-bit longword from guest RAM or a foreign address
+    /// space without invoking read observers or access watches.
+    pub(crate) fn peek_long(&self, address: u32) -> Option<u32> {
+        let hi = self.peek_word(address)?;
+        let lo = self.peek_word(address.wrapping_add(2))?;
+        Some((u32::from(hi) << 16) | u32::from(lo))
+    }
+
     /// Whether guest addresses in RAM are RAM offsets, so a journaled word
     /// can be rewritten through the ordinary guest store path.
     pub(crate) fn guest_ram_is_identity_mapped(&self) -> bool {
         self.addressing_32_bit && self.foreign_address_space.is_none()
+    }
+
+    #[inline]
+    pub(crate) fn observes_individual_reads(&self) -> bool {
+        self.access_watch.is_some() || mem_read_trace_active()
+    }
+
+    /// Borrow the full flat RAM buffer when guest addresses `0..ram_size` are
+    /// identity-mapped with no foreign address space, access watch, or read
+    /// tracer.
+    #[inline]
+    pub(crate) fn flat_identity_ram_for_unwatched_read(&self) -> Option<&[u8]> {
+        (self.guest_ram_is_identity_mapped() && !self.observes_individual_reads())
+        .then(|| self.ram_slice(0, self.ram_size))
     }
 
     /// Report -- and clear -- whether the most recent probe's journal
@@ -2417,6 +2689,32 @@ impl MacMemoryBus {
         self.write_probe_overflowed = false;
         self.write_probe_uncapped = false;
         changes
+    }
+
+    /// Whether a write probe journal is currently armed on this bus.
+    pub(crate) fn write_probe_active(&self) -> bool {
+        self.write_probe_original.is_some()
+    }
+
+    /// Whether the armed write probe has been voided by an out-of-RAM write or
+    /// journal overflow (or is no longer armed).
+    pub(crate) fn write_probe_is_voided(&self) -> bool {
+        self.write_probe_original.is_none()
+            || self.write_probe_invalid
+            || self.write_probe_overflowed
+    }
+
+    /// Check whether every word journaled by the armed write probe currently
+    /// holds its original pre-probe value, without closing the probe.
+    pub(crate) fn write_probe_is_unchanged(&self) -> bool {
+        let Some(original) = self.write_probe_original.as_ref() else {
+            return false;
+        };
+        !self.write_probe_invalid
+            && !self.write_probe_overflowed
+            && original
+                .iter()
+                .all(|(&word, &(value, _))| self.ram.read_long_in_bounds(word as usize) == value)
     }
 
     pub(crate) fn finish_write_probe_unchanged(&mut self) -> bool {
@@ -2476,13 +2774,18 @@ impl MacMemoryBus {
     }
 
     /// True when an armed write probe is the only thing keeping a
-    /// multi-byte write off its fast path: no framebuffer-write tracer and
-    /// (in debug builds) no watchpoint, both of which need to observe each
-    /// byte through `write_byte`. The probe only needs the words journaled
-    /// before the write, which the caller does.
+    /// multi-byte write to `[translated_address, translated_address + len)`
+    /// off its fast path: presentation is quiescent for the range, no
+    /// framebuffer-write tracer is active, and (in debug builds) no
+    /// watchpoint is armed. The probe only needs the words journaled before
+    /// the write, which the caller does.
     #[inline]
-    fn only_write_probe_blocks_fast_path(&self) -> bool {
-        if self.presentation_active() {
+    fn only_write_probe_blocks_fast_path_for(&self, translated_address: u32, len: usize) -> bool {
+        if self
+            .presentation
+            .as_ref()
+            .is_some_and(|p| !p.store_is_quiescent(translated_address, len))
+        {
             return false;
         }
         #[cfg(debug_assertions)]
@@ -2529,6 +2832,17 @@ impl MacMemoryBus {
         if self.access_watch.is_some() {
             note_watched_write(address, len);
         }
+        self.write_probe_stores = self.write_probe_stores.saturating_add(1);
+        if !self.write_probe_uncapped && self.write_probe_stores > WRITE_PROBE_MAX_STORES {
+            // Many stores, even to a few words, is work rather than a wait:
+            // void the probe as for too many distinct words, and refresh the
+            // JIT store filter immediately so direct stores resume within the
+            // active batch.
+            self.park_write_probe_journal();
+            self.write_probe_overflowed = true;
+            self.refresh_store_filter();
+            return;
+        }
         let end = u64::from(address) + u64::from(len);
         if end > u64::from(self.ram_size) {
             self.write_probe_invalid = true;
@@ -2536,6 +2850,16 @@ impl MacMemoryBus {
         }
         let last = ((end - 1) as u32) & !3;
         let mut word = address & !3;
+        if !self.write_probe_uncapped
+            && (((last - word) >> 2) as usize + 1) > WRITE_PROBE_MAX_ENTRIES
+        {
+            // This single write covers more distinct words than a wait probe
+            // permits: void it in O(1) without filling the journal first.
+            self.park_write_probe_journal();
+            self.write_probe_overflowed = true;
+            self.refresh_store_filter();
+            return;
+        }
         loop {
             if u64::from(word) + 4 > u64::from(self.ram_size) {
                 self.write_probe_invalid = true;
@@ -2552,10 +2876,11 @@ impl MacMemoryBus {
             journal.entry(word).or_insert((original, 0)).1 |= mask;
             if !self.write_probe_uncapped && journal.len() > WRITE_PROBE_MAX_ENTRIES {
                 // Too much written for a wait cycle: void the probe now so
-                // the fast paths (and fastmem) come back for the work in
-                // progress.
+                // the fast paths (and fastmem / JIT store filter) come back
+                // for the work in progress.
                 self.park_write_probe_journal();
                 self.write_probe_overflowed = true;
+                self.refresh_store_filter();
                 return;
             }
             if word == last {
@@ -2596,6 +2921,12 @@ impl MacMemoryBus {
 
     pub fn alloc(&mut self, size: u32) -> u32 {
         self.heap_allocator.allocate(size, 4, self.synthetic_floor)
+    }
+
+    /// Allocate a master pointer in a block of master pointers.
+    pub(crate) fn alloc_master_pointer(&mut self) -> u32 {
+        self.heap_allocator
+            .allocate_master_pointer(self.synthetic_floor)
     }
 
     pub(crate) fn system_trap_gateway(&self, word: u16) -> Option<u32> {
@@ -2730,12 +3061,45 @@ impl MacMemoryBus {
         protected_ranges_overlap(&self.readonly_code_ranges, address as u64, end)
     }
 
-    /// Note a bulk store into armed legacy sound buffers: one `Option` test
-    /// per operation. `address` is an already translated RAM address.
+    /// Note a bulk store into armed legacy sound buffers or tracked code pages:
+    /// `address` is an already translated RAM address.
     #[inline(always)]
-    fn note_bulk_store(&self, address: u32, len: u32) {
+    fn note_bulk_store(&mut self, address: u32, len: u32) {
         if self.legacy_sound_watch.is_some() {
             self.note_bulk_store_slow(address, len);
+        }
+        self.note_code_pages_written(address, len as usize);
+    }
+
+    #[inline(always)]
+    fn note_code_pages_written(&mut self, address: u32, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let Some(state) = self.code_epoch.as_deref() else {
+            return;
+        };
+        if !state.has_code_pages {
+            return;
+        }
+        let first_page = (address >> STORE_FILTER_PAGE_SHIFT) as usize;
+        let last_page =
+            ((u64::from(address) + (len as u64 - 1)) >> STORE_FILTER_PAGE_SHIFT) as usize;
+        if last_page < state.min_page || first_page > state.max_page {
+            return;
+        }
+        let filter = self.store_filter.as_deref_mut();
+        if let Some(state) = self.code_epoch.as_deref_mut() {
+            state.note_pages_written_slow(first_page, last_page, filter);
+        }
+    }
+
+    fn invalidate_code_page_epoch(&mut self) {
+        let filter = self.store_filter.as_deref_mut();
+        if let Some(state) = self.code_epoch.as_deref_mut() {
+            if state.has_code_pages {
+                state.bump(None, filter);
+            }
         }
     }
 
@@ -2819,7 +3183,11 @@ impl MacMemoryBus {
                     1 << STORE_FILTER_PAGE_SHIFT,
                 )
             });
-            if main_or_alternate && (page as usize) + 1 < last {
+            let is_code = self
+                .code_epoch
+                .as_deref()
+                .is_some_and(|s| s.is_code_page(page as usize));
+            if main_or_alternate && (page as usize) + 1 < last && !is_code {
                 filter[1 + page as usize] = value;
             }
         }
@@ -2827,6 +3195,7 @@ impl MacMemoryBus {
 
     pub(crate) fn write_readonly_code_word(&mut self, address: u32, value: u16) {
         if (address as u64) + 2 <= self.ram_size as u64 {
+            self.note_code_pages_written(address, 2);
             self.ram.write_word_in_bounds(address as usize, value);
         }
     }
@@ -2928,6 +3297,12 @@ impl MacMemoryBus {
     }
 
     /// Upper bound used by the classic heap allocator. The framebuffer and
+    /// Whether no classic heap allocation can be placed anywhere in
+    /// `[start_addr, end_addr)`.
+    pub(crate) fn classic_heap_range_reserved(&self, start_addr: u32, end_addr: u32) -> bool {
+        self.heap_allocator.range_is_reserved(start_addr, end_addr)
+    }
+
     /// Systemless-owned synthetic allocations occupy the range above this
     /// address; process Memory Manager operations use it as their allocation
     /// ceiling while this bus remains the guest-byte backend.
@@ -3020,34 +3395,47 @@ impl MacMemoryBus {
     /// Copy a plain presentation row while retaining the single revision and
     /// guest-value update that ordinary presentation writes would perform.
     /// Diagnostics and protected ranges deliberately use the routed fallback.
-    pub(crate) fn write_plain_presented_bytes(&mut self, address: u32, data: &[u8]) -> bool {
+    /// Prove once that `[address, address + len)` is a contiguous flat host RAM
+    /// span with a presentation attached and no active read/write observers,
+    /// returning its translated base address for [`Self::write_plain_presented_bytes_checked`].
+    pub(crate) fn can_write_plain_presented_span(&self, address: u32, len: usize) -> Option<u32> {
         if self.presentation.is_none() {
-            return false;
+            return None;
         }
-        let Some(translated) = self.range_translates_contiguously(address, data.len()) else {
-            return false;
-        };
-        if self.route(address, data.len()) != GuestMemoryRoute::Flat
-            || self.readonly_code_overlaps(translated, data.len() as u32)
+        let translated = self.range_translates_contiguously(address, len)?;
+        if self.route(address, len) != GuestMemoryRoute::Flat
+            || self.readonly_code_overlaps(translated, len as u32)
             || mem_read_trace_active()
             || mem_write_trace_active()
             || fb_write_trace_range().is_some()
             || self.write_probe_original.is_some()
             || watchpoint_armed()
-            || (u64::from(translated) + data.len() as u64) > u64::from(self.ram_size)
+            || (u64::from(translated) + len as u64) > u64::from(self.ram_size)
         {
-            return false;
+            return None;
         }
-        let changed = !self
-            .untraced_ram_slice(address, data.len())
-            .is_some_and(|previous| previous == data);
+        Some(translated)
+    }
+
+    pub(crate) fn write_plain_presented_bytes_checked(&mut self, translated: u32, data: &[u8]) {
+        let changed = self.ram_slice(translated, data.len() as u32) != data;
         self.note_bulk_store(translated, data.len() as u32);
-        self.ram.write_bytes_in_bounds(translated as usize, data);
         if changed {
+            self.ram.write_bytes_in_bounds(translated as usize, data);
             if let Some(mut p) = self.presentation.as_mut() {
                 p.sync_plain_screen_row(translated, data);
             }
         }
+    }
+
+    pub(crate) fn write_plain_presented_bytes(&mut self, address: u32, data: &[u8]) -> bool {
+        let Some(translated) = self.can_write_plain_presented_span(address, data.len()) else {
+            return false;
+        };
+        // The gates above already prove a readable local RAM span and no
+        // read observer. Reuse that proof instead of routing the same row
+        // again; the store and presentation update below are unchanged.
+        self.write_plain_presented_bytes_checked(translated, data);
         true
     }
 
@@ -3115,7 +3503,9 @@ impl MacMemoryBus {
         let Some(mut p) = self.presentation.as_mut() else {
             return false;
         };
-        if p.write_offscreen_span(address, data.len()) {
+        if p.write_offscreen_span(address, data.len())
+            || p.write_offscreen_glyph_span(address, data)
+        {
             drop(p);
             self.ram.write_bytes_in_bounds(address as usize, data);
         } else if p.can_sync_plain_screen_row(address, data.len()) {
@@ -3128,6 +3518,98 @@ impl MacMemoryBus {
             self.ram.write_bytes_in_bounds(address as usize, data);
         } else {
             return false;
+        }
+        self.refresh_store_filter();
+        true
+    }
+
+    /// How an 8bpp bitmap glyph writes a covered pixel byte: either a constant
+    /// palette index (`srcCopy`/`srcOr`/`notSrcCopy`/`srcBic`), an indexed
+    /// invert (`srcXor`), or unchanged (`notSrcOr`/`notSrcXor`/`notSrcBic`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn try_outline_glyph_span_and_write_8bpp(
+        &mut self,
+        address: u32,
+        (x0, y): (i16, i16),
+        foreground: u8,
+        stored: &[u8],
+        written_threshold: u8,
+        constant_write: Option<u8>,
+        invert_write: bool,
+    ) -> bool {
+        let count = stored.len();
+        if count == 0
+            || written_threshold == 0
+            || self.foreign_address_space.is_some()
+            || self.legacy_sound_watch.is_some()
+            || !self.presented_bytes_gates_open()
+            || self.observes_individual_reads()
+        {
+            return false;
+        }
+        let Some(translated) = self.range_translates_contiguously(address, count) else {
+            return false;
+        };
+        if translated != address {
+            return false;
+        }
+        let end = u64::from(translated) + count as u64;
+        if end > u64::from(self.ram_size)
+            || self.readonly_code_overlaps(translated, count as u32)
+        {
+            return false;
+        }
+        let mut p = match self.presentation.as_mut() {
+            Some(p) if p.can_paint_and_write_offscreen_glyph_span(translated, count) => p,
+            _ => return false,
+        };
+        let mut bg_stack = [0u8; 64];
+        let mut bg_heap;
+        let backgrounds: &mut [u8] = if count <= bg_stack.len() {
+            &mut bg_stack[..count]
+        } else {
+            bg_heap = vec![0u8; count];
+            &mut bg_heap
+        };
+        let Some(ram_slice) = self.ram.slice_at_mut(translated as usize, count) else {
+            return false;
+        };
+        backgrounds.copy_from_slice(ram_slice);
+        let mut written_count = 0usize;
+        if let Some(pixel) = constant_write {
+            for i in 0..count {
+                if stored[i] >= written_threshold {
+                    ram_slice[i] = pixel;
+                    written_count += 1;
+                }
+            }
+        } else if invert_write {
+            for i in 0..count {
+                if stored[i] >= written_threshold {
+                    ram_slice[i] = !backgrounds[i];
+                    written_count += 1;
+                }
+            }
+        } else {
+            for &s in stored {
+                if s >= written_threshold {
+                    written_count += 1;
+                }
+            }
+        }
+        p.glyph_span_and_write_offscreen_8bpp(
+            translated,
+            (x0, y),
+            foreground,
+            backgrounds,
+            stored,
+            ram_slice,
+            written_threshold,
+            written_count,
+        );
+        drop(p);
+        if written_count > 0 && (constant_write.is_some() || invert_write) {
+            self.note_code_pages_written(translated, count);
         }
         self.refresh_store_filter();
         true
@@ -3171,9 +3653,28 @@ impl MacMemoryBus {
     ) -> R {
         let ram = &mut self.ram;
         let watch = self.legacy_sound_watch.as_deref();
+        let code_epoch = &mut self.code_epoch;
+        let store_filter = &mut self.store_filter;
         let mut store = |address: u32, data: &[u8]| {
             if let Some(watch) = watch {
                 watch.note(address, data.len() as u32);
+            }
+            if !data.is_empty() {
+                if let Some(state) = code_epoch.as_deref_mut() {
+                    if state.has_code_pages {
+                        let first_page = (address >> STORE_FILTER_PAGE_SHIFT) as usize;
+                        let last_page = ((u64::from(address) + (data.len() as u64 - 1))
+                            >> STORE_FILTER_PAGE_SHIFT)
+                            as usize;
+                        if last_page >= state.min_page && first_page <= state.max_page {
+                            state.note_pages_written_slow(
+                                first_page,
+                                last_page,
+                                store_filter.as_deref_mut(),
+                            );
+                        }
+                    }
+                }
             }
             ram.write_bytes_in_bounds(address as usize, data)
         };
@@ -3242,7 +3743,9 @@ impl MacMemoryBus {
                 .copy_bytes_in_bounds(src as usize, dst as usize, len as usize);
             return true;
         }
-        if self.only_write_probe_blocks_fast_path() && !self.readonly_code_overlaps(dst, len) {
+        if self.only_write_probe_blocks_fast_path_for(dst, len as usize)
+            && !self.readonly_code_overlaps(dst, len)
+        {
             self.record_write_probe_range(dst, len);
             self.ram
                 .copy_bytes_in_bounds(src as usize, dst as usize, len as usize);
@@ -3324,7 +3827,9 @@ impl MacMemoryBus {
                 .copy_mapped_bytes_in_bounds(src as usize, dst as usize, len as usize, map);
             return true;
         }
-        if self.only_write_probe_blocks_fast_path() && !self.readonly_code_overlaps(dst, len) {
+        if self.only_write_probe_blocks_fast_path_for(dst, len as usize)
+            && !self.readonly_code_overlaps(dst, len)
+        {
             self.record_write_probe_range(dst, len);
             self.ram
                 .copy_mapped_bytes_in_bounds(src as usize, dst as usize, len as usize, map);
@@ -3339,6 +3844,17 @@ impl MacMemoryBus {
 
     /// Load data into memory at the given address
     pub fn load(&mut self, address: u32, data: &[u8]) {
+        if !data.is_empty() {
+            let contiguous = u32::try_from(data.len() - 1)
+                .ok()
+                .and_then(|delta| address.checked_add(delta))
+                .is_some();
+            if contiguous {
+                self.note_code_pages_written(address, data.len());
+            } else {
+                self.invalidate_code_page_epoch();
+            }
+        }
         for (i, &byte) in data.iter().enumerate() {
             let addr = address.wrapping_add(i as u32);
             if addr < self.ram_size {
@@ -3378,6 +3894,8 @@ impl MacMemoryBus {
                     std::mem::take(bytes).into_boxed_slice(),
                 )));
                 self.ram = RamStorage::Shared(shared.clone());
+                self.invalidate_code_page_epoch();
+                self.code_epoch = None;
                 shared
             }
             RamStorage::Shared(ram) => ram.clone(),
@@ -3412,7 +3930,10 @@ impl MacMemoryBus {
 
     /// Select the guest MMU address width. The default is 32-bit addressing.
     pub fn set_addressing_32_bit(&mut self, enabled: bool) {
-        self.addressing_32_bit = enabled;
+        if enabled != self.addressing_32_bit {
+            self.invalidate_code_page_epoch();
+            self.addressing_32_bit = enabled;
+        }
     }
 
     /// Whether guest memory accesses currently use all 32 address bits.
@@ -3420,9 +3941,30 @@ impl MacMemoryBus {
         self.addressing_32_bit
     }
 
+    /// Whether `[address, address + len)` lies wholly inside the top-of-RAM
+    /// display reservation (framebuffer and its sound buffer) when that
+    /// reservation sits above the 24-bit address space.
+    ///
+    /// Such video memory is 32-bit addressed: the screen PixMap's baseAddr
+    /// needs all 32 bits, and Color QuickDraw switches the MMU to 32-bit mode
+    /// itself while it transfers pixels to a PixMap that requires it
+    /// (32-Bit QuickDraw: pmVersion baseAddr32, PixMap32Bit). Toolbox drawing
+    /// therefore
+    /// reaches the screen even when the application has left the MMU in
+    /// 24-bit mode. A 24-bit address can never name these bytes (its top byte
+    /// is ignored and the low 24 bits stay below 16 MB), so keeping them
+    /// unmasked cannot redirect any access a 24-bit client makes on purpose.
+    #[inline]
+    fn in_32_bit_display_window(&self, address: u32, len: u32) -> bool {
+        let display_start = self.synthetic_floor.saturating_add(SYNTHETIC_RESERVE_BYTES);
+        display_start >= 0x0100_0000
+            && address >= display_start
+            && u64::from(address) + u64::from(len.max(1)) <= u64::from(self.ram_size)
+    }
+
     #[inline]
     pub fn translate_guest_address(&self, address: u32) -> u32 {
-        if self.addressing_32_bit {
+        if self.addressing_32_bit || self.in_32_bit_display_window(address, 1) {
             address
         } else {
             let address24 = address & 0x00FF_FFFF;
@@ -3555,6 +4097,11 @@ impl MacMemoryBus {
 
     #[inline]
     pub(crate) fn range_translates_contiguously(&self, address: u32, len: usize) -> Option<u32> {
+        if !self.addressing_32_bit
+            && u32::try_from(len).is_ok_and(|len| self.in_32_bit_display_window(address, len))
+        {
+            return Some(address);
+        }
         let translated = self.translate_guest_address(address);
         let address24 = address & 0x00FF_FFFF;
         let address_space_end = if self.addressing_32_bit {
@@ -3629,10 +4176,13 @@ impl MacMemoryBus {
     // Preserve the original probe and per-byte observation order.
     #[inline(never)]
     fn write_word_observed(&mut self, address: u32, foreign_address: u32, value: u16) {
-        if self.only_write_probe_blocks_fast_path() {
+        if !self.foreign_ordinary_sparse_overlaps(foreign_address, 2)
+            && self.only_write_probe_blocks_fast_path_for(foreign_address, 2)
+        {
             self.record_write_probe_range(foreign_address, 2);
             self.ram
                 .write_word_in_bounds(foreign_address as usize, value);
+            self.note_scalar_store_pages(foreign_address, 2);
             return;
         }
         self.write_byte(address, (value >> 8) as u8);
@@ -3673,25 +4223,35 @@ impl MacMemoryBus {
     // Preserve the original probe and per-byte observation order.
     #[inline(never)]
     fn write_long_observed(&mut self, address: u32, foreign_address: u32, value: u32) {
-        if self.only_write_probe_blocks_fast_path() {
+        if !self.foreign_ordinary_sparse_overlaps(foreign_address, 4)
+            && self.only_write_probe_blocks_fast_path_for(foreign_address, 4)
+        {
             self.record_write_probe_range(foreign_address, 4);
             self.ram
                 .write_long_in_bounds(foreign_address as usize, value);
+            self.note_scalar_store_pages(foreign_address, 4);
             return;
         }
         self.write_word(address, (value >> 16) as u16);
         self.write_word(address.wrapping_add(2), value as u16);
     }
 
-    /// The JIT store filter for a tracked batch, brought up to date. Called by
-    /// `run_batch` right after `tracked_mem` returned a window.
-    pub(crate) fn store_filter_for_batch(&mut self) -> *const u8 {
+    fn ensure_store_filter_and_code_epoch(&mut self) {
+        let pages = (self.ram_size as usize).div_ceil(1 << STORE_FILTER_PAGE_SHIFT);
         if self.store_filter.is_none() {
-            let pages = (self.ram_size as usize).div_ceil(1 << STORE_FILTER_PAGE_SHIFT);
             self.store_filter = Some(vec![1u8; 1 + pages + 1].into_boxed_slice());
             // Force the first refresh to compute the global byte.
             self.store_filter_seen = 0;
         }
+        if self.code_epoch.is_none() && matches!(self.ram, RamStorage::Owned(_)) {
+            self.code_epoch = Some(Box::new(CodePageEpochState::new(pages)));
+        }
+    }
+
+    /// The JIT store filter for a tracked batch, brought up to date. Called by
+    /// `run_batch` right after `tracked_mem` returned a window.
+    pub(crate) fn store_filter_for_batch(&mut self) -> *const u8 {
+        self.ensure_store_filter_and_code_epoch();
         self.refresh_store_filter();
         self.store_filter
             .as_deref()
@@ -3758,13 +4318,64 @@ impl MacMemoryBus {
         }
     }
 
+    /// Piggyback code-page invalidation on the existing scalar store-filter
+    /// check: bit 0 is set on both unknown (1) and tracked code (3) pages,
+    /// leaving plain (0) and observed (2) pages at zero extra cost.
+    #[inline]
+    fn note_scalar_store_page(&mut self, address: u32) {
+        let page = address >> STORE_FILTER_PAGE_SHIFT;
+        let active = self
+            .store_filter
+            .as_deref()
+            .is_some_and(|f| (page as usize) + 2 < f.len() && (f[1 + page as usize] & 1) != 0);
+        if active {
+            self.handle_store_filter_page(page);
+        }
+    }
+
+    #[inline]
+    fn note_scalar_store_pages(&mut self, address: u32, len: u32) {
+        self.note_scalar_store_page(address);
+        let last = address + (len - 1);
+        if (last >> STORE_FILTER_PAGE_SHIFT) != (address >> STORE_FILTER_PAGE_SHIFT) {
+            self.note_scalar_store_page(last);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn handle_store_filter_page(&mut self, page: u32) {
+        let is_code = self
+            .code_epoch
+            .as_deref()
+            .is_some_and(|s| s.is_code_page(page as usize));
+        if is_code {
+            let filter = self.store_filter.as_deref_mut();
+            if let Some(state) = self.code_epoch.as_deref_mut() {
+                state.bump(Some(page as usize), filter);
+            }
+        }
+        let unknown = self
+            .store_filter
+            .as_deref()
+            .is_some_and(|f| (page as usize) + 2 < f.len() && f[1 + page as usize] == 1);
+        if unknown {
+            self.classify_store_page(page);
+        }
+    }
+
     #[inline(never)]
     fn classify_store_page(&mut self, page: u32) {
         // Proofs are only valid against current presentation/protection.
         self.refresh_store_filter();
+        let is_code = self
+            .code_epoch
+            .as_deref()
+            .is_some_and(|s| s.is_code_page(page as usize));
         let size = 1u32 << STORE_FILTER_PAGE_SHIFT;
         let start = page << STORE_FILTER_PAGE_SHIFT;
-        let plain = u64::from(start) + u64::from(size) <= u64::from(self.ram_size)
+        let plain = !is_code
+            && u64::from(start) + u64::from(size) <= u64::from(self.ram_size)
             && self.foreign_address_space.is_none()
             && self.route(start, size as usize) == GuestMemoryRoute::Flat
             && !self.readonly_code_overlaps(start, size)
@@ -3782,8 +4393,50 @@ impl MacMemoryBus {
             .as_deref_mut()
             .and_then(|f| f.get_mut(1 + page as usize))
         {
-            *byte = if plain { 0 } else { 2 };
+            *byte = if is_code {
+                3
+            } else if plain {
+                0
+            } else {
+                2
+            };
         }
+    }
+
+    #[inline]
+    pub(crate) fn code_page_epoch(&mut self) -> Option<u64> {
+        if !self.addressing_32_bit
+            || self.foreign_address_space.is_some()
+            || !matches!(self.ram, RamStorage::Owned(_))
+        {
+            return None;
+        }
+        self.ensure_store_filter_and_code_epoch();
+        self.code_epoch.as_deref().map(|s| s.epoch)
+    }
+
+    #[inline]
+    pub(crate) fn mark_code_page(&mut self, page: u32) -> bool {
+        if !self.addressing_32_bit
+            || self.foreign_address_space.is_some()
+            || !matches!(self.ram, RamStorage::Owned(_))
+        {
+            return false;
+        }
+        self.ensure_store_filter_and_code_epoch();
+        let Some(state) = self.code_epoch.as_deref_mut() else {
+            return false;
+        };
+        if !state.mark_code_page(page as usize) {
+            return false;
+        }
+        if let Some(filter) = self.store_filter.as_deref_mut() {
+            let idx = 1 + page as usize;
+            if idx + 1 < filter.len() {
+                filter[idx] = 3;
+            }
+        }
+        true
     }
 
     #[cfg(test)]
@@ -3813,12 +4466,74 @@ impl MacMemoryBus {
             // the legacy sound buffers' store-order watch.
             return None;
         }
+        self.invalidate_code_page_epoch();
         let ptr = match &mut self.ram {
             RamStorage::Owned(v) => v.as_mut_ptr(),
             RamStorage::Shared(_) => return None,
             RamStorage::External(ptr, _) => *ptr,
         };
         Some((ptr, self.ram_size))
+    }
+
+    /// Record where the next 68K batch starts executing and its stack, so the
+    /// PowerPC process memory around them can be offered to it directly.
+    pub(crate) fn set_powerpc_region_anchors(&mut self, pc: u32, sp: u32) {
+        self.powerpc_region_anchors = [pc, sp];
+    }
+
+    /// Direct read-only regions of PowerPC process memory around the 68K PC
+    /// and stack pointer, for the m68k batch loop (`fast_mem_regions`). Only
+    /// a PowerPC process's bus has them: a classic process exposes its RAM as
+    /// the primary window instead. Reads there have no side effects; stores
+    /// still go through the bus, which keeps their bookkeeping, and compiled
+    /// traces compare their code bytes on entry, so a store into code is
+    /// seen. None while any diagnostic observes accesses.
+    pub(crate) fn powerpc_direct_regions(&mut self) -> &[(*const u8, u32, u32)] {
+        const MAX_PAGES_EACH_WAY: u32 = 1024;
+        let Some(memory) = self.foreign_address_space.as_ref() else {
+            return &[];
+        };
+        if !self.addressing_32_bit
+            || fb_write_trace_range().is_some()
+            || read_hooks_active()
+            || mem_write_trace_active()
+            || watchpoint_armed()
+        {
+            return &[];
+        }
+        let Some(epoch) = memory.direct_read_epoch() else {
+            return &[];
+        };
+        let covered = |regions: &[(*const u8, u32, u32)], address: u32| {
+            regions
+                .iter()
+                .any(|&(_, base, len)| address.wrapping_sub(base) < len)
+        };
+        let current = self
+            .powerpc_regions
+            .as_ref()
+            .is_some_and(|(cached, regions)| {
+                *cached == epoch
+                    && self
+                        .powerpc_region_anchors
+                        .iter()
+                        .all(|&anchor| covered(regions, anchor))
+            });
+        if !current {
+            let mut regions: Vec<(*const u8, u32, u32)> = Vec::new();
+            for anchor in self.powerpc_region_anchors {
+                if covered(&regions, anchor) {
+                    continue;
+                }
+                if let Some(span) = memory.direct_read_span(anchor, MAX_PAGES_EACH_WAY) {
+                    regions.push(span);
+                }
+            }
+            self.powerpc_regions = Some((epoch, regions));
+        }
+        self.powerpc_regions
+            .as_ref()
+            .map_or(&[][..], |(_, regions)| regions.as_slice())
     }
 
     /// Stable plain RAM can be read directly while stores retain all existing
@@ -3837,7 +4552,8 @@ impl MacMemoryBus {
             return None;
         }
         let ptr = match &mut self.ram {
-            RamStorage::Owned(v) => v.as_ptr(),
+            // A cleared store-filter page permits writes through this window.
+            RamStorage::Owned(v) => v.as_mut_ptr().cast_const(),
             RamStorage::Shared(_) => return None,
             RamStorage::External(ptr, _) => *ptr as *const u8,
         };
@@ -3873,6 +4589,20 @@ impl MemoryBus for MacMemoryBus {
         }
         let guest_address = address;
         let address = self.translate_guest_address(address);
+        // An ordinary sparse mapping, the common case for a PowerPC process's
+        // memory, needs one lookup instead of a route and a routed read.
+        if let Some(value) = self
+            .foreign_address_space
+            .as_ref()
+            .filter(|_| {
+                self.range_translates_contiguously(guest_address, 1)
+                    .is_some()
+            })
+            .and_then(|memory| memory.read_sparse_u8(address))
+        {
+            read_hooks(guest_address, 1, u32::from(value));
+            return value;
+        }
         let v = match self.route(guest_address, 1) {
             GuestMemoryRoute::Flat => self.ram.get_in_bounds(address as usize),
             GuestMemoryRoute::Shared
@@ -3915,6 +4645,15 @@ impl MemoryBus for MacMemoryBus {
             return value;
         }
         let foreign_address = self.translate_guest_address(address);
+        if let Some(value) = self
+            .foreign_address_space
+            .as_ref()
+            .filter(|_| self.range_translates_contiguously(address, 2).is_some())
+            .and_then(|memory| memory.read_sparse_u16(foreign_address))
+        {
+            read_hooks(address, 2, u32::from(value));
+            return value;
+        }
         let v = match self.route(address, 2) {
             GuestMemoryRoute::Flat => self.ram.read_word_in_bounds(foreign_address as usize),
             GuestMemoryRoute::Shared
@@ -3954,6 +4693,15 @@ impl MemoryBus for MacMemoryBus {
             return value;
         }
         let foreign_address = self.translate_guest_address(address);
+        if let Some(value) = self
+            .foreign_address_space
+            .as_ref()
+            .filter(|_| self.range_translates_contiguously(address, 4).is_some())
+            .and_then(|memory| memory.read_sparse_u32(foreign_address))
+        {
+            read_hooks(address, 4, value);
+            return value;
+        }
         let v = match self.route(address, 4) {
             GuestMemoryRoute::Flat => self.ram.read_long_in_bounds(foreign_address as usize),
             GuestMemoryRoute::Shared
@@ -3979,6 +4727,10 @@ impl MemoryBus for MacMemoryBus {
     fn write_byte(&mut self, address: u32, value: u8) {
         let guest_address = address;
         let address = self.translate_guest_address(address);
+        if self.write_sparse_scalar(guest_address, address, &[value]) {
+            maybe_log_mem_write(address, 1, value as u32);
+            return;
+        }
         match self.route(guest_address, 1) {
             GuestMemoryRoute::Shared
             | GuestMemoryRoute::SharedReadOnly
@@ -4050,7 +4802,7 @@ impl MemoryBus for MacMemoryBus {
         if address < self.ram_size {
             self.ram.set_in_bounds(address as usize, value);
             self.refresh_store_filter();
-            self.learn_store_page(address);
+            self.note_scalar_store_page(address);
         } else {
                 tracing::warn!(
                 "Write to unmapped address ${:08X} = ${:02X}",
@@ -4070,6 +4822,10 @@ impl MemoryBus for MacMemoryBus {
     #[inline]
     fn write_word(&mut self, address: u32, value: u16) {
         let foreign_address = self.translate_guest_address(address);
+        if self.write_sparse_scalar(address, foreign_address, &value.to_be_bytes()) {
+            maybe_log_mem_write(address, 2, value as u32);
+            return;
+        }
         let route = self.route(address, 2);
         if route != GuestMemoryRoute::Flat {
             self.write_word_routed(address, foreign_address, value, route);
@@ -4098,7 +4854,7 @@ impl MemoryBus for MacMemoryBus {
         if fast {
             self.ram
                 .write_word_in_bounds(foreign_address as usize, value);
-            self.learn_store_page(foreign_address);
+            self.note_scalar_store_pages(foreign_address, 2);
             return;
         }
         self.write_word_observed(address, foreign_address, value);
@@ -4110,6 +4866,10 @@ impl MemoryBus for MacMemoryBus {
     #[inline]
     fn write_long(&mut self, address: u32, value: u32) {
         let foreign_address = self.translate_guest_address(address);
+        if self.write_sparse_scalar(address, foreign_address, &value.to_be_bytes()) {
+            maybe_log_mem_write(address, 4, value);
+            return;
+        }
         let route = self.route(address, 4);
         if route != GuestMemoryRoute::Flat {
             self.write_long_routed(address, foreign_address, value, route);
@@ -4137,7 +4897,7 @@ impl MemoryBus for MacMemoryBus {
         if fast {
             self.ram
                 .write_long_in_bounds(foreign_address as usize, value);
-            self.learn_store_page(foreign_address);
+            self.note_scalar_store_pages(foreign_address, 4);
             return;
         }
         self.write_long_observed(address, foreign_address, value);
@@ -4175,13 +4935,38 @@ impl MemoryBus for MacMemoryBus {
     /// copying twice per row.
     #[inline]
     fn read_bytes_into(&self, address: u32, dst: &mut [u8]) {
-        if self.route(address, dst.len()) != GuestMemoryRoute::Flat {
+        let len = dst.len();
+        if len == 0 {
+            return;
+        }
+        let route = self.route(address, len);
+        if route != GuestMemoryRoute::Flat {
+            if matches!(
+                route,
+                GuestMemoryRoute::Shared
+                    | GuestMemoryRoute::SharedReadOnly
+                    | GuestMemoryRoute::Sparse
+            ) {
+                if let (Some(foreign_address), Some(memory)) = (
+                    self.range_translates_contiguously(address, len),
+                    self.foreign_address_space.as_ref(),
+                ) {
+                    if memory
+                        .read_routed_bytes_into(foreign_address, dst, Some(self.ram_size))
+                        .is_some()
+                    {
+                        if self.access_watch.is_some() {
+                            note_watched_read(address, len as u32);
+                        }
+                        return;
+                    }
+                }
+            }
             for (offset, byte) in dst.iter_mut().enumerate() {
                 *byte = self.read_byte(address.wrapping_add(offset as u32));
             }
             return;
         }
-        let len = dst.len();
         let translated = self.range_translates_contiguously(address, len);
         let translated_address = translated.unwrap_or(address);
         let end = (translated_address as u64).saturating_add(len as u64);
@@ -4205,6 +4990,8 @@ impl MemoryBus for MacMemoryBus {
     /// trigger; same for the FB-write tracer.
     #[inline]
     fn write_bytes(&mut self, address: u32, data: &[u8]) {
+        #[cfg(test)]
+        crate::memory::write_log::record(address, data.len());
         if self.route(address, data.len()) != GuestMemoryRoute::Flat {
             for (offset, byte) in data.iter().copied().enumerate() {
                 self.write_byte(address.wrapping_add(offset as u32), byte);
@@ -4235,7 +5022,7 @@ impl MemoryBus for MacMemoryBus {
                 self.ram.write_bytes_in_bounds(translated_address as usize, data);
                 return;
             }
-            if self.only_write_probe_blocks_fast_path() {
+            if self.only_write_probe_blocks_fast_path_for(translated_address, data.len()) {
                 self.record_write_probe_range(translated_address, data.len() as u32);
                 self.ram.write_bytes_in_bounds(translated_address as usize, data);
                 return;
@@ -4282,7 +5069,7 @@ impl MemoryBus for MacMemoryBus {
                     .fill_zeros_in_bounds(translated_address as usize, len as usize);
                 return;
             }
-            if self.only_write_probe_blocks_fast_path() {
+            if self.only_write_probe_blocks_fast_path_for(translated_address, len as usize) {
                 self.record_write_probe_range(translated_address, len);
                 self.ram
                     .fill_zeros_in_bounds(translated_address as usize, len as usize);
@@ -4336,6 +5123,7 @@ impl MemoryBus for MacMemoryBus {
                             self.note_bulk_store(start + i * stride, 1);
                         }
                     }
+                    self.note_code_pages_written(start, span as usize);
                     if let Some(slice) = self.ram.slice_at_mut(start as usize, span as usize) {
                         let stride = stride as usize;
                         for i in 0..count as usize {
@@ -4384,7 +5172,7 @@ impl MemoryBus for MacMemoryBus {
                     .fill_bytes_in_bounds(translated_address as usize, len as usize, value);
                 return;
             }
-            if self.only_write_probe_blocks_fast_path() {
+            if self.only_write_probe_blocks_fast_path_for(translated_address, len as usize) {
                 self.record_write_probe_range(translated_address, len);
                 self.ram
                     .fill_bytes_in_bounds(translated_address as usize, len as usize, value);
@@ -4436,6 +5224,57 @@ impl crate::trap::gateways::TrapCodeMemory for MacMemoryBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routed_writes_respect_sparse_protection_and_region_ends() {
+        // Writes routed to sparse native memory: a writable region accepts
+        // them, a read-only one and a hole reject them whole.
+        let mut bus = MacMemoryBus::new(0x0010_0000);
+        let mut memory = GuestAddressSpace::new();
+        memory.add_region(0x0200_0000, vec![0; 0x10]);
+        memory.add_readonly_region(0x0200_0010, vec![0; 0x10]);
+        memory.add_region(0x0200_0040, vec![0; 0x10]);
+        bus.attach_guest_address_space(memory.shared_view());
+        let cases = [
+            (0x0200_0000, 4, true),
+            (0x0200_000c, 4, true),
+            // Ends in the read-only region.
+            (0x0200_000e, 4, false),
+            (0x0200_0010, 2, false),
+            // Ends in the hole after the read-only region.
+            (0x0200_001e, 4, false),
+            (0x0200_003e, 4, false),
+            (0x0200_0040, 4, true),
+        ];
+        for (address, len, writable) in cases {
+            assert_eq!(bus.is_guest_address_writable(address, len), writable, "{address:#x}+{len}");
+            let before = bus.read_bytes(address, len);
+            if len == 4 {
+                bus.write_long(address, 0x1122_3344);
+            } else {
+                bus.write_word(address, 0x5566);
+            }
+            let after = bus.read_bytes(address, len);
+            assert_eq!(after != before, writable, "{address:#x}+{len}");
+        }
+    }
+
+    #[test]
+    fn routed_writes_respect_a_read_only_sparse_overlay() {
+        // A newer read-only mapping over part of a writable one: the bytes
+        // it covers reject writes, the rest of the older region accepts them.
+        let mut bus = MacMemoryBus::new(0x0010_0000);
+        let mut memory = GuestAddressSpace::new();
+        memory.add_region(0x0300_0000, vec![0; 0x20]);
+        memory.add_readonly_region(0x0300_0008, vec![0; 4]);
+        bus.attach_guest_address_space(memory.shared_view());
+        for (address, writable) in [(0x0300_0000, true), (0x0300_0008, false), (0x0300_0006, false), (0x0300_0010, true)] {
+            assert_eq!(bus.is_guest_address_writable(address, 4), writable, "{address:#x}");
+            let before = bus.read_bytes(address, 4);
+            bus.write_long(address, 0x1122_3344);
+            assert_eq!(bus.read_bytes(address, 4) != before, writable, "{address:#x}");
+        }
+    }
 
     #[test]
     fn fresh_keyboard_type_is_a_physical_type_byte() {
@@ -4653,6 +5492,40 @@ mod tests {
     }
 
     #[test]
+    fn twenty_four_bit_mode_keeps_the_32_bit_display_window_reachable() {
+        // Valkyrie leaves the MMU in 24-bit mode and then calls DrawPicture
+        // for its cockpit panel. QuickDraw must still reach the 32-bit screen
+        // instead of writing the panel into low RAM at the masked address.
+        let mut bus = MacMemoryBus::new(0x0200_0000);
+        let display = bus.synthetic_floor + SYNTHETIC_RESERVE_BYTES;
+        assert!(display >= 0x0100_0000);
+        let low_alias = (display + 0x100) & 0x00FF_FFFF;
+        let low_before = bus.read_bytes(low_alias, 8);
+
+        bus.set_addressing_32_bit(false);
+        bus.write_byte(display + 0x100, 0x5A);
+        bus.write_word(display + 0x102, 0x1234);
+        bus.write_bytes(display + 0x104, &[1, 2, 3, 4]);
+        assert_eq!(bus.read_byte(display + 0x100), 0x5A);
+        assert_eq!(
+            bus.range_translates_contiguously(display + 0x100, 8),
+            Some(display + 0x100)
+        );
+
+        bus.set_addressing_32_bit(true);
+        assert_eq!(
+            bus.read_bytes(display + 0x100, 8),
+            [0x5A, 0, 0x12, 0x34, 1, 2, 3, 4]
+        );
+        assert_eq!(bus.read_bytes(low_alias, 8), low_before);
+
+        // Ordinary 24-bit pointers still ignore their top byte.
+        bus.set_addressing_32_bit(false);
+        bus.write_byte(0x4001_0000, 0x77);
+        assert_eq!(bus.read_byte(0x0001_0000), 0x77);
+    }
+
+    #[test]
     fn system_trap_gateway_remains_callable_after_switch_to_24_bit_mode() {
         let mut bus = MacMemoryBus::new(0x0200_0000);
         let gateway = bus.get_or_create_system_trap_gateway(0xA8AA);
@@ -4662,7 +5535,7 @@ mod tests {
         assert_eq!(bus.read_word(gateway), 0xACAA);
         assert_eq!(bus.read_word(gateway & 0x00FF_FFFF), 0xACAA);
         assert_eq!(bus.read_bytes(gateway, 2), [0xAC, 0xAA]);
-        let alias_end = bus.synthetic_floor + SYNTHETIC_RESERVE_BYTES;
+        let alias_end = (bus.synthetic_floor + SYNTHETIC_RESERVE_BYTES) & 0x00FF_FFFF;
         assert!(bus
             .range_translates_contiguously(alias_end - 2, 4)
             .is_none());
@@ -4733,6 +5606,16 @@ mod tests {
     fn new_bus_publishes_default_screen_row_bytes() {
         let bus = MacMemoryBus::new(1024);
         assert_eq!(bus.read_word(crate::memory::globals::addr::SCREEN_ROW), 816);
+    }
+
+    #[test]
+    fn screen_configuration_publishes_chunky_depth() {
+        // SysEqu.a: ChunkyDepth ($0D60) is the main screen's pixel depth.
+        let mut bus = MacMemoryBus::new(4 * 1024 * 1024);
+        assert_eq!(bus.read_word(crate::memory::globals::addr::CHUNKY_DEPTH), 8);
+        let profile = crate::machine_profile::reference_machine_profile();
+        bus.configure_screen(profile, 4);
+        assert_eq!(bus.read_word(crate::memory::globals::addr::CHUNKY_DEPTH), 4);
     }
 
     #[test]
@@ -5043,6 +5926,57 @@ mod tests {
     }
 
     #[test]
+    fn write_probe_voids_after_too_many_stores_to_one_word() {
+        // Repeated stores to one word never reach the distinct-word cap,
+        // but that many stores in one pass is work, not a wait.
+        let mut bus = MacMemoryBus::new(64 * 1024);
+
+        bus.begin_write_probe();
+        for i in 1..WRITE_PROBE_MAX_STORES {
+            bus.write_byte(0x1000, i as u8);
+        }
+        bus.write_byte(0x1000, 0); // store number WRITE_PROBE_MAX_STORES
+        assert!(
+            !bus.take_write_probe_overflow(),
+            "the cap itself is allowed"
+        );
+        assert!(bus.finish_write_probe_unchanged(), "the word was restored");
+
+        bus.begin_write_probe();
+        for _ in 0..=WRITE_PROBE_MAX_STORES {
+            bus.write_byte(0x1000, 0);
+        }
+        assert!(
+            bus.take_write_probe_overflow(),
+            "one store past the cap voids it"
+        );
+        assert!(
+            bus.fast_mem_window().is_some(),
+            "fast paths come back at once"
+        );
+    }
+
+    #[test]
+    fn resumed_write_probe_preserves_guest_store_count() {
+        let mut bus = MacMemoryBus::new(64 * 1024);
+        bus.begin_write_probe();
+        for _ in 1..WRITE_PROBE_MAX_STORES {
+            bus.write_byte(0x1000, 0);
+        }
+        let guest = bus.suspend_write_probe().unwrap();
+        bus.begin_uncapped_write_probe();
+        for _ in 0..=WRITE_PROBE_MAX_STORES {
+            bus.write_byte(0x1004, 0);
+        }
+        assert!(bus.finish_write_probe_unchanged());
+        bus.resume_write_probe(guest);
+        bus.write_byte(0x1000, 0);
+        assert!(!bus.take_write_probe_overflow());
+        bus.write_byte(0x1000, 0);
+        assert!(bus.take_write_probe_overflow());
+    }
+
+    #[test]
     fn write_probe_overflow_voids_the_journal_and_restores_fast_paths() {
         let mut bus = MacMemoryBus::new(64 * 1024);
 
@@ -5067,9 +6001,11 @@ mod tests {
             "the overflow verdict is consumed once"
         );
 
-        // Rewriting one address many times is one journal entry, not many.
+        // Rewriting one address many times is one journal entry, not many
+        // (the store count has its own, larger cap; see
+        // `write_probe_voids_after_too_many_stores_to_one_word`).
         bus.begin_write_probe();
-        for _ in 0..(4 * WRITE_PROBE_MAX_ENTRIES) {
+        for _ in 0..(WRITE_PROBE_MAX_STORES - 1) as usize {
             bus.write_long(0x2000, 0x1234_5678);
         }
         assert!(bus.fast_mem_window().is_none());
@@ -5089,6 +6025,19 @@ mod tests {
         assert!(bus.copy_ram_bytes(0x200, 0x204, 4));
 
         assert!(!bus.finish_write_probe_unchanged());
+    }
+
+    #[test]
+    fn write_probe_oversized_range_voids_without_filling_journal() {
+        let mut bus = MacMemoryBus::new(64 * 1024);
+        bus.begin_write_probe();
+        bus.fill_zeros(0x1000, (WRITE_PROBE_MAX_ENTRIES as u32 + 1) * 4);
+        assert!(bus.take_write_probe_overflow());
+        assert_eq!(
+            bus.write_probe_spare.capacity(),
+            0,
+            "an oversized range should void the probe before inserting into the journal"
+        );
     }
 
     #[test]
@@ -5737,6 +6686,23 @@ mod tests {
         // No assertion needed — just verifying no panic.
     }
 
+    #[test]
+    fn read_bytes_into_foreign_sparse_matches_read_byte() {
+        let mut foreign = GuestAddressSpace::new();
+        let data: Vec<u8> = (0..64u8).map(|i| i.wrapping_mul(7).wrapping_add(3)).collect();
+        foreign.add_region(0x2000_0000, data.clone());
+        let mut bus = MacMemoryBus::new(64 * 1024);
+        bus.foreign_address_space = Some(foreign.shared_view());
+        bus.addressing_32_bit = true;
+
+        let mut bulk = [0u8; 32];
+        bus.read_bytes_into(0x2000_0010, &mut bulk);
+        assert_eq!(&bulk[..], &data[16..48]);
+        for (i, &byte) in bulk.iter().enumerate() {
+            assert_eq!(byte, bus.read_byte(0x2000_0010 + i as u32));
+        }
+    }
+
     /// Pin the contract for `fill_zeros`: writes `len` zero bytes
     /// starting at `address`. Verifies both the on-RAM fast path
     /// (uses `slice.fill(0)`) and the straddle / out-of-range
@@ -6130,5 +7096,211 @@ mod tests {
         assert_eq!(donor.read_bytes(ALIAS, 4), [0xaa; 4]);
         receiver.detach_guest_address_space();
         assert_eq!(receiver.read_bytes(ALIAS, 4), [9, 9, 9, 9]);
+    }
+
+    #[test]
+    fn code_page_epoch_tracks_every_write_path_and_preserves_clean_data_writes() {
+        const CODE_PAGE: u32 = 4;
+        const CODE_ADDR: u32 = CODE_PAGE << STORE_FILTER_PAGE_SHIFT;
+        const DATA_PAGE: u32 = 6;
+        const DATA_ADDR: u32 = DATA_PAGE << STORE_FILTER_PAGE_SHIFT;
+
+        let mut bus = MacMemoryBus::new(128 * 1024);
+        let mut other = MacMemoryBus::new(128 * 1024);
+
+        // Lazy initialization works before `store_filter_for_batch`, and distinct
+        // buses on the same thread receive distinct valid epochs.
+        let epoch0 = bus.code_page_epoch().expect("owned 32-bit bus has epoch");
+        let other_epoch = other.code_page_epoch().expect("second bus has epoch");
+        assert_ne!(epoch0, 0);
+        assert_ne!(epoch0, u64::MAX);
+        assert_ne!(epoch0, other_epoch);
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        assert_eq!(bus.store_filter_byte(1 + CODE_PAGE as usize), Some(3));
+
+        // Writes to unmarked data pages must not bump the epoch.
+        bus.write_byte(DATA_ADDR, 0x11);
+        bus.write_word(DATA_ADDR + 2, 0x2233);
+        bus.write_long(DATA_ADDR + 4, 0x4455_6677);
+        bus.write_bytes(DATA_ADDR + 16, &[1, 2, 3, 4]);
+        bus.fill_zeros(DATA_ADDR + 32, 16);
+        bus.fill_bytes(DATA_ADDR + 48, 16, 0xAA);
+        assert!(bus.copy_ram_bytes(DATA_ADDR, DATA_ADDR + 64, 16));
+        assert_eq!(bus.code_page_epoch(), Some(epoch0));
+        assert_eq!(bus.store_filter_byte(1 + DATA_PAGE as usize), Some(0));
+
+        // Every RAM mutation path touching a marked code page must bump the epoch.
+        let mut prev = epoch0;
+        let check_bump = |bus: &mut MacMemoryBus, prev: &mut u64, label: &str| {
+            let next = bus.code_page_epoch().expect("epoch stays active");
+            assert_ne!(next, *prev, "{label} must bump code_page_epoch");
+            *prev = next;
+        };
+
+        // 1. write_byte
+        bus.write_byte(CODE_ADDR + 4, 0x99);
+        check_bump(&mut bus, &mut prev, "write_byte");
+
+        // 2. write_word (in-page)
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.write_word(CODE_ADDR + 8, 0x4E71);
+        check_bump(&mut bus, &mut prev, "write_word");
+
+        // 3. write_word straddling into the marked code page from page CODE_PAGE - 1
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.write_word(CODE_ADDR - 1, 0x1234);
+        check_bump(&mut bus, &mut prev, "cross-page write_word");
+
+        // 4. write_long (in-page and straddling)
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.write_long(CODE_ADDR + 12, 0x4E71_4E71);
+        check_bump(&mut bus, &mut prev, "write_long");
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.write_long(CODE_ADDR - 2, 0xDEAD_BEEF);
+        check_bump(&mut bus, &mut prev, "cross-page write_long");
+
+        // 5. write_word_observed / write_long_observed under a write probe
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.begin_write_probe();
+        bus.write_word(CODE_ADDR + 16, 0x5566);
+        check_bump(&mut bus, &mut prev, "write_word under write probe");
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.write_long(CODE_ADDR + 20, 0x7788_99AA);
+        check_bump(&mut bus, &mut prev, "write_long under write probe");
+        bus.cancel_write_probe();
+
+        // 6. Bulk write paths
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.write_bytes(CODE_ADDR + 24, &[0x4E, 0x71, 0x4E, 0x75]);
+        check_bump(&mut bus, &mut prev, "write_bytes");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.fill_zeros(CODE_ADDR + 32, 8);
+        check_bump(&mut bus, &mut prev, "fill_zeros");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.fill_bytes(CODE_ADDR + 40, 8, 0x55);
+        check_bump(&mut bus, &mut prev, "fill_bytes");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.fill_bytes_strided(CODE_ADDR + 48, 4, 4, 0x77);
+        check_bump(&mut bus, &mut prev, "fill_bytes_strided");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        assert!(bus.copy_ram_bytes(DATA_ADDR, CODE_ADDR + 64, 8));
+        check_bump(&mut bus, &mut prev, "copy_ram_bytes");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        let identity: [u8; 256] = core::array::from_fn(|i| i as u8);
+        assert!(bus.copy_mapped_ram_bytes(DATA_ADDR, CODE_ADDR + 80, 8, &identity));
+        check_bump(&mut bus, &mut prev, "copy_mapped_ram_bytes");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.block_move(DATA_ADDR, CODE_ADDR + 96, 8);
+        check_bump(&mut bus, &mut prev, "block_move");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.load(CODE_ADDR + 112, &[0x4E, 0x71]);
+        check_bump(&mut bus, &mut prev, "load");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.write_readonly_code_word(CODE_ADDR + 120, 0x4E75);
+        check_bump(&mut bus, &mut prev, "write_readonly_code_word");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.with_presentation_and_ram(|_, store| {
+            store(CODE_ADDR + 128, &[0x4E, 0x71]);
+        });
+        check_bump(&mut bus, &mut prev, "with_presentation_and_ram");
+    }
+
+    #[test]
+    fn code_page_epoch_survives_filter_refresh_and_invalidates_on_mode_or_window_changes() {
+        use crate::memory::GuestAddressSpace;
+
+        const CODE_PAGE: u32 = 5;
+        const CODE_ADDR: u32 = CODE_PAGE << STORE_FILTER_PAGE_SHIFT;
+
+        let mut bus = MacMemoryBus::new(128 * 1024);
+        let mut prev = bus.code_page_epoch().unwrap();
+
+        // Store-filter refresh resets page bytes to 1 (bit 0 still set), so a
+        // subsequent scalar write still bumps the epoch.
+        assert!(bus.mark_code_page(CODE_PAGE));
+        super::super::note_store_filter_event();
+        bus.refresh_store_filter();
+        bus.write_byte(CODE_ADDR, 0xAA);
+        let next = bus.code_page_epoch().unwrap();
+        assert_ne!(next, prev);
+        prev = next;
+
+        // Direct writable fast_mem_window invalidates marked code pages.
+        assert!(bus.mark_code_page(CODE_PAGE));
+        assert!(bus.fast_mem_window().is_some());
+        let next = bus.code_page_epoch().unwrap();
+        assert_ne!(next, prev);
+        prev = next;
+
+        // Switching to 24-bit mode disables epoch and bumps before returning to 32-bit.
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.set_addressing_32_bit(false);
+        assert_eq!(bus.code_page_epoch(), None);
+        assert!(!bus.mark_code_page(CODE_PAGE));
+        bus.set_addressing_32_bit(true);
+        let next = bus.code_page_epoch().unwrap();
+        assert_ne!(next, prev);
+        prev = next;
+
+        // Attaching/detaching a foreign address space disables and bumps the epoch.
+        assert!(bus.mark_code_page(CODE_PAGE));
+        let foreign = GuestAddressSpace::new();
+        bus.attach_guest_address_space(foreign.shared_view());
+        assert_eq!(bus.code_page_epoch(), None);
+        assert!(!bus.mark_code_page(CODE_PAGE));
+        bus.detach_guest_address_space();
+        let next = bus.code_page_epoch().unwrap();
+        assert_ne!(next, prev);
+
+        // Sharing RAM permanently disables owned code-page epoch tracking.
+        assert!(bus.mark_code_page(CODE_PAGE));
+        assert!(bus.shared_ram_region(0x1000, 16).is_some());
+        assert_eq!(bus.code_page_epoch(), None);
+        assert!(!bus.mark_code_page(CODE_PAGE));
+
+        // Externally wrapped RAM never claims epoch tracking.
+        let mut backing = vec![0u8; 64 * 1024];
+        let mut external =
+            unsafe { MacMemoryBus::wrap_external(backing.as_mut_ptr(), backing.len(), LowMemGlobals::new()) };
+        assert_eq!(external.code_page_epoch(), None);
+        assert!(!external.mark_code_page(1));
+    }
+
+    #[test]
+    fn hot_mixed_code_page_opts_out_after_threshold_and_regains_plain_stores() {
+        const MIXED_PAGE: u32 = 7;
+        const MIXED_ADDR: u32 = MIXED_PAGE << STORE_FILTER_PAGE_SHIFT;
+        const CLEAN_PAGE: u32 = 8;
+
+        let mut bus = MacMemoryBus::new(128 * 1024);
+        assert!(bus.code_page_epoch().is_some());
+
+        for _ in 0..MIXED_CODE_PAGE_BUMP_THRESHOLD {
+            assert!(bus.mark_code_page(MIXED_PAGE));
+            assert!(bus.mark_code_page(CLEAN_PAGE));
+            let before = bus.code_page_epoch().unwrap();
+            bus.write_long(MIXED_ADDR, 0x1234_5678);
+            assert_ne!(bus.code_page_epoch().unwrap(), before);
+        }
+
+        // Mixed page now opts out while clean code pages remain eligible.
+        assert!(!bus.mark_code_page(MIXED_PAGE));
+        assert!(bus.mark_code_page(CLEAN_PAGE));
+        // After opting out, writes to the mixed page classify it as plain RAM (0)
+        // and no longer bump the epoch for clean code pages.
+        let stable = bus.code_page_epoch().unwrap();
+        bus.write_long(MIXED_ADDR, 0x8765_4321);
+        assert_eq!(bus.code_page_epoch(), Some(stable));
+        assert_eq!(bus.store_filter_byte(1 + MIXED_PAGE as usize), Some(0));
     }
 }

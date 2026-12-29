@@ -65,6 +65,9 @@ pub(crate) fn ppc_set_pen_normal(memory: &mut PpcSectionMem, current_gworld: u32
         .is_some_and(|v| v & 0xc000 == 0xc000)
     {
         let _ = memory.write_u32_be(current_gworld + 58, 0);
+    } else {
+        // A basic GrafPort holds pnPat itself at +58.
+        let _ = memory.write_bytes(current_gworld + 58, &[0xff; 8]);
     }
 }
 
@@ -73,7 +76,6 @@ pub(crate) fn ppc_set_pen_normal(memory: &mut PpcSectionMem, current_gworld: u32
 const PPC_PEN_STATE_HEADER_SIZE: u32 = 10;
 const PPC_PEN_STATE_SIZE: u32 = PPC_PEN_STATE_HEADER_SIZE + 8;
 const PPC_PORT_PN_PAT_OFFSET: u32 = PPC_CGRAF_PORT_PN_MODE_OFFSET + 2;
-const PPC_PIXPAT_PAT1_DATA_OFFSET: u32 = 20;
 
 fn ppc_port_is_color(memory: &mut PpcSectionMem, port: u32) -> bool {
     memory
@@ -97,7 +99,7 @@ fn ppc_color_port_pen_pattern(
         .filter(|record| *record != 0)
         .and_then(|record| {
             memory.read_bytes_into(
-                record.wrapping_add(PPC_PIXPAT_PAT1_DATA_OFFSET),
+                record.wrapping_add(crate::quickdraw::PIXPAT_PAT1_DATA_OFFSET),
                 &mut pattern,
             )
         });
@@ -108,12 +110,88 @@ fn ppc_color_port_pen_pattern(
     }
 }
 
-pub(crate) fn ppc_get_pen_state(
+/// The bit pattern Paint operations use in `port`: a basic GrafPort's
+/// pnPat, or the pattern of a colour port's pnPixPat, which PenPat installs
+/// there (black when the port has none). Imaging With QuickDraw (1994),
+/// p. 3-47.
+pub(crate) fn ppc_port_pen_pattern(memory: &mut PpcSectionMem, port: u32) -> [u8; 8] {
+    if port == 0 {
+        return [0xff; 8];
+    }
+    if ppc_port_is_color(memory, port) {
+        return ppc_color_port_pen_pattern(memory, port, [0xff; 8]);
+    }
+    let mut pattern = [0u8; 8];
+    match memory.read_bytes_into(port.wrapping_add(PPC_PORT_PN_PAT_OFFSET), &mut pattern) {
+        Some(_) => pattern,
+        None => [0xff; 8],
+    }
+}
+
+/// Install `pattern` as `port`'s pen pattern, as PenPat does: a basic
+/// GrafPort holds it in pnPat, and a colour port gets a PixPat handle for it
+/// in pnPixPat (Imaging With QuickDraw (1994), pp. 3-47 and 4-23). The
+/// PixPat is Systemless's own, one per port (`owned`), and later patterns in
+/// that port reuse it. A caller's handle that PenPixPat installed is
+/// replaced, not written to. Without memory for a PixPat the port is left
+/// with none, which paints black.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ppc_install_port_pen_pattern(
     memory: &mut PpcSectionMem,
-    current_gworld: u32,
-    state_ptr: u32,
-    bit_pattern: [u8; 8],
+    process_memory_manager: &mut ProcessNativeMemoryManager,
+    heap_cursor: &mut u32,
+    last_mem_error: &mut i16,
+    owned: &mut HashMap<u32, u32>,
+    port: u32,
+    pattern: [u8; 8],
 ) {
+    if port == 0 {
+        return;
+    }
+    let field = port.wrapping_add(PPC_PORT_PN_PAT_OFFSET);
+    if !ppc_port_is_color(memory, port) {
+        let _ = memory.write_bytes(field, &pattern);
+        return;
+    }
+    let reusable = owned
+        .get(&port)
+        .copied()
+        .filter(|&handle| memory.read_u32_be(handle).is_some_and(|record| record != 0));
+    let handle = if let Some(handle) = reusable {
+        handle
+    } else {
+        let handle = process_memory_manager.new_native_handle(
+            memory,
+            crate::quickdraw::PIXPAT_RECORD_SIZE,
+            true,
+        );
+        ppc_apply_process_native_allocator(
+            process_memory_manager,
+            memory,
+            heap_cursor,
+            last_mem_error,
+        );
+        if handle != 0 {
+            owned.insert(port, handle);
+        }
+        handle
+    };
+    let record = match handle {
+        0 => 0,
+        handle => memory.read_u32_be(handle).unwrap_or(0),
+    };
+    if record == 0 {
+        return;
+    }
+    let _ = memory.write_u16_be(record, 0);
+    let _ = memory.write_bytes(
+        record.wrapping_add(crate::quickdraw::PIXPAT_PAT1_DATA_OFFSET),
+        &pattern,
+    );
+    let _ = memory.write_u32_be(field, handle);
+}
+
+pub(crate) fn ppc_get_pen_state(memory: &mut PpcSectionMem, current_gworld: u32, state_ptr: u32) {
     let pen = current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_LOC_OFFSET);
     let size = if ppc_port_is_color(memory, current_gworld) {
         PPC_PEN_STATE_HEADER_SIZE
@@ -124,11 +202,7 @@ pub(crate) fn ppc_get_pen_state(
         return;
     };
     if size == PPC_PEN_STATE_HEADER_SIZE {
-        bytes.extend_from_slice(&ppc_color_port_pen_pattern(
-            memory,
-            current_gworld,
-            bit_pattern,
-        ));
+        bytes.extend_from_slice(&ppc_port_pen_pattern(memory, current_gworld));
     }
     if ppc_memory_can_write_bytes(memory, state_ptr, PPC_PEN_STATE_SIZE) {
         let _ = memory.write_bytes(state_ptr, &bytes);
@@ -155,9 +229,9 @@ pub(crate) fn ppc_set_pen_state(
     // Imaging With QuickDraw (1994), pp. 3-37 and 3-43--3-44: PenState is
     // pnLoc, pnSize, pnMode and an 8-byte pnPat, 18 bytes in all. Only a basic
     // GrafPort stores it contiguously. A colour port has the pnPixPat and
-    // fillPixPat handles where pnPat would be, so its pattern goes through the
-    // same path as PenPat: the fill pattern is untouched, and the selected
-    // PixPat is retired without disposing a caller-owned handle.
+    // fillPixPat handles where pnPat would be, so the caller installs its
+    // pattern as PenPat does (`ppc_install_port_pen_pattern`), leaving the
+    // fill pattern untouched.
     let color_port = ppc_port_is_color(memory, current_gworld);
     let size = if color_port {
         PPC_PEN_STATE_HEADER_SIZE
@@ -168,9 +242,6 @@ pub(crate) fn ppc_set_pen_state(
         return None;
     }
     memory.write_bytes(pen, &bytes[..size as usize])?;
-    if color_port {
-        memory.write_u32_be(current_gworld.wrapping_add(PPC_PORT_PN_PAT_OFFSET), 0)?;
-    }
     let mut pattern = [0u8; 8];
     pattern.copy_from_slice(&bytes[PPC_PEN_STATE_HEADER_SIZE as usize..]);
     Some(PpcRestoredPen {
@@ -212,6 +283,39 @@ pub(crate) fn ppc_line_to(
     color: PpcRgbColor,
     explicit_index: Option<u8>,
 ) -> bool {
+    ppc_line_to_with_mode(
+        memory,
+        gworlds,
+        current_gworld,
+        from,
+        to,
+        color,
+        explicit_index,
+        color,
+        PPC_QD_PEN_MODE_PAT_COPY as u16,
+    )
+}
+
+/// Draws a line with a pattern transfer mode (patCopy..notPatBic, 8..15)
+/// and the solid pen pattern. Imaging With QuickDraw (1994), pp. 3-5 and
+/// 3-21: LineTo draws with the port's pnMode. Where the pattern is set,
+/// patOr paints the foreground, patXor inverts the destination and patBic
+/// paints the background; the notPat modes act where it is clear. So a
+/// patXor caret drawn twice restores the destination, as on the 68K path
+/// (`apply_boolean_row_8`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ppc_line_to_with_mode(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    current_gworld: u32,
+    from: (i16, i16),
+    to: (i16, i16),
+    color: PpcRgbColor,
+    explicit_index: Option<u8>,
+    back_color: PpcRgbColor,
+    pen_mode: u16,
+) -> bool {
+    let boolean_mode = pen_mode & 7;
     let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
         return false;
     };
@@ -249,6 +353,49 @@ pub(crate) fn ppc_line_to(
             .read_u16_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_SIZE_OFFSET + 2))
             .unwrap_or(1),
     );
+    if boolean_mode != 0 {
+        if boolean_mode > 4 {
+            // notPatOr, notPatXor and notPatBic leave the destination alone
+            // under a solid pen.
+            return false;
+        }
+        let back_pixel = ppc_quickdraw_surface_color_pixel(memory, surface, back_color);
+        // The pen covers some pixels more than once; collect them so each
+        // destination pixel is combined with the pen exactly once.
+        let mut pixels = std::collections::BTreeSet::new();
+        ppc_visit_line_centers((x0, y0), (x1, y1), |x: i32, y: i32| {
+            for py in y..y.saturating_add(pen_height) {
+                for px in x..x.saturating_add(pen_width) {
+                    pixels.insert((py, px));
+                }
+            }
+        });
+        let mut wrote = false;
+        for (py, px) in pixels {
+            if !ppc_local_point_in_port_regions(
+                surface,
+                (px, py),
+                vis_storage.as_deref(),
+                clip_storage.as_deref(),
+            ) {
+                continue;
+            }
+            let Some(destination) = ppc_quickdraw_read_pixel(memory, front_buffer, (px, py))
+            else {
+                continue;
+            };
+            let pixel = match boolean_mode {
+                1 => color_pixel,
+                2 => !destination & ppc_pen_pixel_value_mask(front_buffer.depth),
+                _ => match back_pixel {
+                    Some(pixel) => pixel,
+                    None => continue,
+                },
+            };
+            wrote |= ppc_quickdraw_write_raw_pixel(memory, front_buffer, (px, py), pixel);
+        }
+        return wrote;
+    }
     if let Some(wrote) = ppc_gpu_line(
         memory,
         surface,
@@ -280,6 +427,221 @@ pub(crate) fn ppc_line_to(
     ppc_visit_line_centers((x0, y0), (x1, y1), paint_pen);
 
     wrote
+}
+
+/// A pen whose pattern is not solid: a basic port's pnPat, or a colour port's
+/// pnPixPat, with the pen mode that combines it with the destination.
+pub(crate) struct PpcPatternPen {
+    sampler: PpcPixPatSampler,
+    /// Added to a pixel-image coordinate to reach the pattern's coordinate.
+    anchor: (i32, i32),
+    pub(super) mode: u16,
+}
+
+impl PpcPatternPen {
+    /// The port's pen, or `None` when a solid pattern in the foreground colour
+    /// draws the same as no pattern.
+    pub(crate) fn for_port(
+        memory: &mut PpcSectionMem,
+        gworlds: &[PpcGWorldRecord],
+        port: u32,
+        (fore_color, fore_index): (PpcRgbColor, Option<u8>),
+        back_color: PpcRgbColor,
+    ) -> Option<Self> {
+        let pixpat = if ppc_port_is_color(memory, port) {
+            memory
+                .read_u32_be(port.wrapping_add(PPC_PORT_PN_PAT_OFFSET))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let bit_pattern = ppc_port_pen_pattern(memory, port);
+        if pixpat == 0 && bit_pattern == [0xff; 8] {
+            return None;
+        }
+        let surface = ppc_live_quickdraw_surface(memory, gworlds, port)?;
+        let fore_pixel = ppc_quickdraw_surface_fore_pixel(memory, surface, fore_color, fore_index)?;
+        let back_pixel =
+            ppc_quickdraw_surface_color_pixel(memory, surface, back_color).unwrap_or(0);
+        // PaintRect samples a pnPixPat in port coordinates and a basic port's
+        // pnPat in pixel-image coordinates.
+        let (sampler, anchor) = if pixpat != 0 {
+            (
+                ppc_decode_pixpat_sampler(memory, surface, pixpat, fore_pixel, back_pixel),
+                (i32::from(surface.left), i32::from(surface.top)),
+            )
+        } else {
+            let kind = PpcPixPatKind::Mono {
+                pat1: bit_pattern,
+                fore_pixel,
+                back_pixel,
+            };
+            let sampler = PpcPixPatSampler {
+                width: 8,
+                height: 8,
+                kind,
+            };
+            (sampler, (0, 0))
+        };
+        if matches!(&sampler.kind, PpcPixPatKind::Mono { pat1, .. } if *pat1 == [0xff; 8]) {
+            return None;
+        }
+        let mode = memory
+            .read_u16_be(port.wrapping_add(PPC_CGRAF_PORT_PN_MODE_OFFSET))
+            .filter(|&mode| mode < 16)
+            .unwrap_or(PPC_QD_PEN_MODE_PAT_COPY as u16);
+        Some(Self {
+            sampler,
+            anchor,
+            mode: mode & 7,
+        })
+    }
+
+    /// Combines the pen with the pixel at (h, v) in pixel-image coordinates.
+    fn draw(
+        &self,
+        memory: &mut PpcSectionMem,
+        front_buffer: PpcFrontBuffer,
+        (px, py): (i32, i32),
+    ) -> bool {
+        let (Ok(x), Ok(y)) = (
+            i16::try_from(px + self.anchor.0),
+            i16::try_from(py + self.anchor.1),
+        ) else {
+            return false;
+        };
+        let pixel = if self.mode == 0 {
+            self.sampler.sample(x, y)
+        } else {
+            let Some(destination) = ppc_quickdraw_read_pixel(memory, front_buffer, (px, py)) else {
+                return false;
+            };
+            self.sampler
+                .combine(x, y, destination, front_buffer.depth, self.mode)
+        };
+        ppc_quickdraw_write_raw_pixel(memory, front_buffer, (px, py), pixel)
+    }
+}
+
+/// Line and LineTo with the port's pen pattern: a basic port's pnPat, or a
+/// colour port's pnPixPat, anchored as PaintRect anchors each. A bit pattern
+/// selects, pixel by pixel, where the pen mode acts: patCopy paints the
+/// foreground where it is set and the background where it is clear, patOr
+/// and patBic paint the foreground and the background where it is set,
+/// patXor inverts there, and the notPat modes use the inverted pattern. A
+/// colour pixel pattern combines with the destination as it does in
+/// PaintRect. A solid pattern in the foreground colour draws through
+/// `ppc_line_to_with_mode`, unchanged.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ppc_line_to_with_pen_pattern(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    current_gworld: u32,
+    from: (i16, i16),
+    to: (i16, i16),
+    color: PpcRgbColor,
+    explicit_index: Option<u8>,
+    back_color: PpcRgbColor,
+    pen_mode: u16,
+) -> bool {
+    let solid = |memory: &mut PpcSectionMem| {
+        ppc_line_to_with_mode(
+            memory,
+            gworlds,
+            current_gworld,
+            from,
+            to,
+            color,
+            explicit_index,
+            back_color,
+            pen_mode,
+        )
+    };
+    let Some(pen) = PpcPatternPen::for_port(
+        memory,
+        gworlds,
+        current_gworld,
+        (color, explicit_index),
+        back_color,
+    ) else {
+        return solid(memory);
+    };
+    let pen = PpcPatternPen {
+        mode: pen_mode & 7,
+        ..pen
+    };
+    let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
+        return false;
+    };
+    if memory
+        .read_u16_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_VIS_OFFSET))
+        .is_some_and(|visibility| (visibility as i16) < 0)
+    {
+        return false;
+    }
+    let front_buffer = surface.front_buffer;
+    if !matches!(front_buffer.depth, 1 | 2 | 4 | 8 | 16) {
+        return false;
+    }
+    let clip_storage = memory
+        .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET))
+        .and_then(|clip_rgn| ppc_region_storage(memory, clip_rgn));
+    let vis_storage = memory
+        .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET))
+        .and_then(|vis_rgn| ppc_region_storage(memory, vis_rgn));
+    let (x0, y0) = surface.local_point((i32::from(from.0), i32::from(from.1)));
+    let (x1, y1) = surface.local_point((i32::from(to.0), i32::from(to.1)));
+    let pen_side = |memory: &mut PpcSectionMem, offset: u32| {
+        i32::from(
+            memory
+                .read_u16_be(current_gworld.wrapping_add(offset))
+                .unwrap_or(1) as i16,
+        )
+    };
+    let pen_height = pen_side(memory, PPC_CGRAF_PORT_PN_SIZE_OFFSET);
+    let pen_width = pen_side(memory, PPC_CGRAF_PORT_PN_SIZE_OFFSET + 2);
+    if pen_height <= 0 || pen_width <= 0 {
+        return false;
+    }
+    // The pen covers some pixels more than once. Its columns in one row are
+    // contiguous, so one span for each visible row combines each destination
+    // pixel with the pen exactly once.
+    let columns = i32::try_from(front_buffer.width).unwrap_or(i32::MAX);
+    let mut spans: Vec<Option<(i32, i32)>> = vec![None; front_buffer.height as usize];
+    ppc_visit_line_centers((x0, y0), (x1, y1), |x: i32, y: i32| {
+        let rows = y.max(0) as usize..(y.saturating_add(pen_height).max(0) as usize);
+        let rows = rows.start..rows.end.min(spans.len());
+        for span in spans.get_mut(rows).into_iter().flatten() {
+            let (left, right) = (x, x.saturating_add(pen_width));
+            *span = Some(match *span {
+                Some((first, last)) => (first.min(left), last.max(right)),
+                None => (left, right),
+            });
+        }
+    });
+    let pixels = (0..).zip(spans).flat_map(|(py, span)| {
+        let (left, right) = span.unwrap_or((0, 0));
+        (left.max(0)..right.min(columns)).map(move |px| (py, px))
+    });
+    let mut wrote = false;
+    for (py, px) in pixels {
+        if ppc_local_point_in_port_regions(
+            surface,
+            (px, py),
+            vis_storage.as_deref(),
+            clip_storage.as_deref(),
+        ) {
+            wrote |= pen.draw(memory, front_buffer, (px, py));
+        }
+    }
+    wrote
+}
+
+fn ppc_pen_pixel_value_mask(depth: u32) -> u16 {
+    match depth {
+        1 | 2 | 4 | 8 => (1u16 << depth) - 1,
+        _ => u16::MAX,
+    }
 }
 
 fn ppc_visit_line_centers(from: (i32, i32), to: (i32, i32), mut paint_pen: impl FnMut(i32, i32)) {
@@ -451,6 +813,7 @@ pub(crate) fn ppc_draw_oval(
     color: PpcRgbColor,
     explicit_index: Option<u8>,
     frame_only: bool,
+    pen: Option<&PpcPatternPen>,
 ) -> bool {
     let Some(rect) = ppc_read_rect(memory, rect_ptr) else {
         return false;
@@ -463,6 +826,7 @@ pub(crate) fn ppc_draw_oval(
         color,
         explicit_index,
         frame_only,
+        pen,
     )
 }
 
@@ -475,6 +839,7 @@ pub(crate) fn ppc_draw_oval_bounds(
     color: PpcRgbColor,
     explicit_index: Option<u8>,
     frame_only: bool,
+    pen: Option<&PpcPatternPen>,
 ) -> bool {
     let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
         return false;
@@ -510,7 +875,7 @@ pub(crate) fn ppc_draw_oval_bounds(
     let inner_height = height - 2 * pen_height;
     let inner_spans =
         TrapDispatcher::compute_oval_spans(inner_width.max(0) as i16, inner_height.max(0) as i16);
-    if memory.quickdraw_gpu_renderer().prefers_precomputed_raster() {
+    if pen.is_none() && memory.quickdraw_gpu_renderer().prefers_precomputed_raster() {
         let result = (|| {
             use crate::quickdraw::raster::paint::{ClipRows, Ink, TransferMode};
             use crate::quickdraw::raster::region_rows::{difference_rows, intersect_rows};
@@ -607,7 +972,12 @@ pub(crate) fn ppc_draw_oval_bounds(
                     clip_storage.as_deref(),
                 )
             {
-                wrote |= ppc_quickdraw_write_raw_pixel(memory, front_buffer, (x, y), color_pixel);
+                wrote |= match pen {
+                    Some(pen) => pen.draw(memory, front_buffer, (x, y)),
+                    None => {
+                        ppc_quickdraw_write_raw_pixel(memory, front_buffer, (x, y), color_pixel)
+                    }
+                };
             }
         }
     }
@@ -633,6 +1003,7 @@ pub(crate) fn ppc_paint_arc(
         color,
         explicit_index,
         false,
+        None,
     )
 }
 
@@ -648,6 +1019,7 @@ pub(crate) fn ppc_draw_arc(
     color: PpcRgbColor,
     explicit_index: Option<u8>,
     frame: bool,
+    pattern_pen: Option<&PpcPatternPen>,
 ) -> bool {
     // Inside Macintosh: Imaging With QuickDraw, pp. 3-73–3-74: PaintArc
     // paints the wedge inside the oval, with zero at 12 o'clock and positive
@@ -729,13 +1101,32 @@ pub(crate) fn ppc_draw_arc(
         right.min(front_buffer.width as i32),
         bottom.min(front_buffer.height as i32),
     );
-    if memory.quickdraw_gpu_renderer().prefers_precomputed_raster()
+    let vis_storage = memory
+        .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET))
+        .and_then(|vis_rgn| ppc_region_storage(memory, vis_rgn));
+    let clip_storage = memory
+        .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET))
+        .and_then(|clip_rgn| ppc_region_storage(memory, clip_rgn));
+    let port_row = |y: i32| {
+        (y + i32::from(surface.top)).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+    };
+    let (band_top, band_bottom) = (port_row(y0), port_row(y1));
+    let mut vis_rows =
+        regions::PpcRegionRowCache::for_band(vis_storage.as_deref(), band_top, band_bottom);
+    let mut clip_rows =
+        regions::PpcRegionRowCache::for_band(clip_storage.as_deref(), band_top, band_bottom);
+    let mut drawn = |x: i32, y: i32| {
+        covered(x, y)
+            && ppc_cached_point_in_port_regions(surface, (x, y), &mut vis_rows, &mut clip_rows)
+    };
+    if pattern_pen.is_none()
+        && memory.quickdraw_gpu_renderer().prefers_precomputed_raster()
         && i64::from((x1 - x0).max(0)) * i64::from((y1 - y0).max(0)) <= 4_194_304
     {
         let mut points = Vec::new();
         for y in y0..y1 {
             for x in x0..x1 {
-                if covered(x, y) {
+                if drawn(x, y) {
                     points.push((x, y));
                 }
             }
@@ -760,8 +1151,13 @@ pub(crate) fn ppc_draw_arc(
     let mut wrote = false;
     for y in y0..y1 {
         for x in x0..x1 {
-            if covered(x, y) {
-                wrote |= ppc_quickdraw_write_raw_pixel(memory, front_buffer, (x, y), color_pixel);
+            if drawn(x, y) {
+                wrote |= match pattern_pen {
+                    Some(pen) => pen.draw(memory, front_buffer, (x, y)),
+                    None => {
+                        ppc_quickdraw_write_raw_pixel(memory, front_buffer, (x, y), color_pixel)
+                    }
+                };
             }
         }
     }
@@ -851,9 +1247,14 @@ pub(crate) fn ppc_paint_region(
     let Some((top, _, bottom, _)) = ppc_region_storage_bbox(&storage) else {
         return true;
     };
-    let Some(rows) = ppc_region_rows_for_band(&storage, top, bottom) else {
+    let Some(mut rows) = ppc_region_rows_for_band(&storage, top, bottom) else {
         return false;
     };
+    // Drawing is confined to the port's visRgn and clipRgn, so windows in
+    // front stay intact.
+    if ppc_clip_rows_to_port(memory, current_gworld, top, &mut rows).is_none() {
+        return false;
+    }
     let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
         return false;
     };
@@ -902,6 +1303,10 @@ enum PpcPixPatKind {
         fore_pixel: u16,
         back_pixel: u16,
     },
+    /// A pixel image of one colour.
+    Solid {
+        pixel: u16,
+    },
 }
 
 struct PpcPixPatSampler {
@@ -911,6 +1316,56 @@ struct PpcPixPatSampler {
 }
 
 impl PpcPixPatSampler {
+    /// The bit pattern with its foreground and background pixels that patCopy
+    /// can draw this pattern as.
+    fn as_bit_pattern(&self) -> Option<([u8; 8], u16, u16)> {
+        match self.kind {
+            PpcPixPatKind::Mono {
+                pat1,
+                fore_pixel,
+                back_pixel,
+            } => Some((pat1, fore_pixel, back_pixel)),
+            PpcPixPatKind::Solid { pixel } => Some(([0xFF; 8], pixel, pixel)),
+            _ => None,
+        }
+    }
+
+    /// The pixel a Boolean transfer `mode` leaves over `destination`. A bit
+    /// pattern applies the foreground colour (patOr), the background colour
+    /// (patBic) or an inversion (patXor) where its bits are set and leaves
+    /// other pixels alone; a pixel image combines pixel values (Imaging With
+    /// QuickDraw (1994), pp. 3-9--3-10 and 4-33).
+    fn combine(&self, x: i16, y: i16, destination: u16, depth: u32, mode: u16) -> u16 {
+        let PpcPixPatKind::Mono {
+            pat1,
+            fore_pixel,
+            back_pixel,
+        } = &self.kind
+        else {
+            return ppc_deep_mask_boolean_pixel(
+                u32::from(self.sample(x, y)),
+                u32::from(destination),
+                depth,
+                mode & 7,
+            ) as u16;
+        };
+        let bits = pat1[y.rem_euclid(8) as usize];
+        let set = (bits << x.rem_euclid(8)) & 0x80 != 0;
+        let set = set != (mode & 4 != 0);
+        match (mode & 3, set) {
+            (0 | 1, true) => *fore_pixel,
+            (0, false) | (3, true) => *back_pixel,
+            (2, true) => {
+                destination
+                    ^ match depth {
+                        1 | 2 | 4 | 8 => (1 << depth) - 1,
+                        _ => 0x7fff,
+                    }
+            }
+            _ => destination,
+        }
+    }
+
     fn sample(&self, x: i16, y: i16) -> u16 {
         match &self.kind {
             PpcPixPatKind::ColorDirect { pixels } => {
@@ -975,8 +1430,26 @@ impl PpcPixPatSampler {
                     *back_pixel
                 }
             }
+            PpcPixPatKind::Solid { pixel } => *pixel,
         }
     }
+}
+
+fn ppc_generated_pixpat_rgb(memory: &mut PpcSectionMem, pp_ptr: u32) -> Option<PpcRgbColor> {
+    let map = memory
+        .read_u32_be(pp_ptr + 2)
+        .and_then(|handle| memory.read_u32_be(handle))
+        .filter(|ptr| *ptr != 0)?;
+    let table = memory
+        .read_u32_be(map + 42)
+        .and_then(|handle| memory.read_u32_be(handle))
+        .filter(|ptr| *ptr != 0)?;
+    let last = table + 8 + u32::from(memory.read_u16_be(table + 6)?) * 8;
+    Some(PpcRgbColor {
+        red: memory.read_u16_be(last + 2)?,
+        green: memory.read_u16_be(last + 4)?,
+        blue: memory.read_u16_be(last + 6)?,
+    })
 }
 
 fn ppc_decode_pixpat_sampler(
@@ -1025,143 +1498,65 @@ fn ppc_decode_pixpat_sampler(
         };
     }
 
-    let pat_map_raw = memory.read_u32_be(pp_ptr + 2).unwrap_or(0);
-    let pat_data_raw = memory.read_u32_be(pp_ptr + 6).unwrap_or(0);
-
-    let compiled_candidate = if (28..=0x10000).contains(&pat_map_raw)
-        && (pat_map_raw + 50..=0x200000).contains(&pat_data_raw)
-    {
-        let pat_map_ptr = pp_ptr + pat_map_raw;
-        let pat_data_ptr = pp_ptr + pat_data_raw;
-        let mut read_map = |base_offset: u32| {
-            let row_bytes =
-                u32::from(memory.read_u16_be(pat_map_ptr + base_offset).unwrap_or(0) & 0x3FFF);
-            let top = memory
-                .read_u16_be(pat_map_ptr + base_offset + 2)
-                .unwrap_or(0) as i16;
-            let left = memory
-                .read_u16_be(pat_map_ptr + base_offset + 4)
-                .unwrap_or(0) as i16;
-            let bottom = memory
-                .read_u16_be(pat_map_ptr + base_offset + 6)
-                .unwrap_or(0) as i16;
-            let right = memory
-                .read_u16_be(pat_map_ptr + base_offset + 8)
-                .unwrap_or(0) as i16;
-            let pixel_size = memory
-                .read_u16_be(pat_map_ptr + base_offset + 28)
-                .unwrap_or(0);
-            let table_offset = memory
-                .read_u32_be(pat_map_ptr + base_offset + 38)
-                .unwrap_or(0);
-            (
-                row_bytes,
-                top,
-                left,
-                bottom,
-                right,
-                pixel_size,
-                table_offset,
-            )
-        };
-        let map_valid = |candidate: &(u32, i16, i16, i16, i16, u16, u32)| {
-            let (row_bytes, top, left, bottom, right, pixel_size, table_offset) = *candidate;
-            row_bytes != 0
-                && i32::from(bottom) > i32::from(top)
-                && i32::from(right) > i32::from(left)
-                && matches!(pixel_size, 1 | 2 | 4 | 8 | 16 | 32)
-                && (pixel_size >= 16 || table_offset != 0)
-                && table_offset <= 0x200000
-        };
-        let raw_map = read_map(0);
-        let live_map = read_map(4);
-        let chosen = if map_valid(&raw_map) {
-            Some(raw_map)
-        } else if map_valid(&live_map) {
-            Some(live_map)
-        } else {
-            None
-        };
-        chosen.map(
-            |(row_bytes, top, left, bottom, right, pixel_size, table_offset)| {
-                (
-                    row_bytes,
-                    i32::from(right) - i32::from(left),
-                    i32::from(bottom) - i32::from(top),
-                    pixel_size,
-                    pat_data_ptr,
-                    pp_ptr + table_offset,
-                )
-            },
-        )
-    } else {
-        None
-    };
-
-    let parsed = compiled_candidate.or_else(|| {
-        let pat_map_ptr = memory.read_u32_be(pat_map_raw)?;
-        if pat_map_ptr == 0 {
-            return None;
+    // A MakeRGBPat pattern holds its colour in the last colorSpec and resolves
+    // it for the destination at drawing time. As on the 68K path, it draws as
+    // the closest solid colour rather than a ROM dither.
+    if pat_type == 2 {
+        if let Some(pixel) = ppc_generated_pixpat_rgb(memory, pp_ptr)
+            .and_then(|color| ppc_quickdraw_surface_color_pixel(memory, surface, color))
+        {
+            return PpcPixPatSampler {
+                width: 8,
+                height: 8,
+                kind: PpcPixPatKind::Solid { pixel },
+            };
         }
-        let row_bytes = u32::from(memory.read_u16_be(pat_map_ptr + 4)? & 0x3FFF);
-        let top = memory.read_u16_be(pat_map_ptr + 6)? as i16;
-        let left = memory.read_u16_be(pat_map_ptr + 8)? as i16;
-        let bottom = memory.read_u16_be(pat_map_ptr + 10)? as i16;
-        let right = memory.read_u16_be(pat_map_ptr + 12)? as i16;
-        let pixel_size = memory.read_u16_be(pat_map_ptr + 32)?;
-        let pm_table = memory.read_u32_be(pat_map_ptr + 42)?;
-        let pat_data_ptr = memory.read_u32_be(pat_data_raw)?;
-        let table_ptr = if pm_table != 0 {
-            memory.read_u32_be(pm_table).unwrap_or(0)
-        } else {
-            0
-        };
-        if row_bytes != 0
+    }
+
+    // A compiled 'ppat' resource (offsets) is tried first, then a live record
+    // (handles), as `crate::quickdraw::pixpat` reads them.
+    let parsed = crate::quickdraw::pixpat::compiled_image(memory, pp_ptr, |map| {
+        let (row_bytes, top, left, bottom, right, pixel_size, table_offset) = *map;
+        row_bytes != 0
             && i32::from(bottom) > i32::from(top)
             && i32::from(right) > i32::from(left)
             && matches!(pixel_size, 1 | 2 | 4 | 8 | 16 | 32)
-            && pat_data_ptr != 0
-        {
-            Some((
-                row_bytes,
-                i32::from(right) - i32::from(left),
-                i32::from(bottom) - i32::from(top),
-                pixel_size,
-                pat_data_ptr,
-                table_ptr,
-            ))
-        } else {
-            None
-        }
+            && (pixel_size >= 16 || table_offset != 0)
+            && table_offset <= 0x200000
+    })
+    .or_else(|| {
+        crate::quickdraw::pixpat::live_image(memory, pp_ptr).filter(|image| {
+            image.row_bytes != 0
+                && image.width > 0
+                && image.height > 0
+                && matches!(image.pixel_size, 1 | 2 | 4 | 8 | 16 | 32)
+                && image.data_ptr != 0
+        })
+    })
+    .map(|image| {
+        (
+            image.row_bytes,
+            image.width,
+            image.height,
+            image.pixel_size,
+            image.data_ptr,
+            image.table_ptr,
+        )
     });
 
     if let Some((row_bytes, width, height, pixel_size, data_ptr, table_ptr)) = parsed {
         let data_len = (height as usize).saturating_mul(row_bytes as usize);
         let mut data = vec![0u8; data_len];
         if memory.read_bytes_into(data_ptr, &mut data).is_some() {
-            let mut src_clut = TrapDispatcher::standard_mac_8bpp_clut();
-            if table_ptr != 0 {
-                let count =
-                    usize::from(memory.read_u16_be(table_ptr + 6).unwrap_or(0)).saturating_add(1);
-                let uses_implicit = (memory.read_u16_be(table_ptr + 4).unwrap_or(0) & 0x8000) != 0;
-                for ordinal in 0..count.min(256) {
-                    let entry = table_ptr + 8 + ordinal as u32 * 8;
-                    let value = if uses_implicit {
-                        ordinal
-                    } else {
-                        usize::from(memory.read_u16_be(entry).unwrap_or(0))
-                    };
-                    if value < 256 {
-                        if let (Some(r), Some(g), Some(b)) = (
-                            memory.read_u16_be(entry + 2),
-                            memory.read_u16_be(entry + 4),
-                            memory.read_u16_be(entry + 6),
-                        ) {
-                            src_clut[value] = [r, g, b];
-                        }
-                    }
-                }
-            }
+            let src_clut = if table_ptr != 0 {
+                crate::quickdraw::pixpat::read_color_table(
+                    memory,
+                    table_ptr,
+                    TrapDispatcher::standard_mac_8bpp_clut(),
+                )
+            } else {
+                TrapDispatcher::standard_mac_8bpp_clut()
+            };
 
             let dst_fallback =
                 TrapDispatcher::standard_mac_indexed_clut(surface.front_buffer.depth as u16)
@@ -1274,7 +1669,6 @@ fn ppc_fill_rows_with_pixpat(
     gworlds: &[PpcGWorldRecord],
     current_gworld: u32,
     top: i16,
-    bottom: i16,
     mut rows: Vec<Vec<i16>>,
     sampler: &PpcPixPatSampler,
     mode: u16,
@@ -1282,6 +1676,18 @@ fn ppc_fill_rows_with_pixpat(
     let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
         return false;
     };
+    // Keep only the rows the pixel image has: a rectangle may cover the whole
+    // coordinate range.
+    let bounds = ppc_surface_port_bounds(surface);
+    let rows_bottom = i32::from(top) + rows.len() as i32;
+    let bottom = rows_bottom.min(i32::from(bounds.bottom)) as i16;
+    let first = top.max(bounds.top);
+    if bottom <= first {
+        return false;
+    }
+    rows.truncate((i32::from(bottom) - i32::from(top)) as usize);
+    rows.drain(..(i32::from(first) - i32::from(top)) as usize);
+    let top = first;
     let clip_storage = memory
         .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET))
         .and_then(|clip_rgn| ppc_region_storage(memory, clip_rgn));
@@ -1301,41 +1707,27 @@ fn ppc_fill_rows_with_pixpat(
         }
     }
 
-    let surf_top = surface.top;
-    let surf_left = surface.left;
-    let surf_bottom = surface
-        .top
-        .saturating_add(surface.front_buffer.height as i16);
-    let surf_right = surface
-        .left
-        .saturating_add(surface.front_buffer.width as i16);
+    let (surf_top, surf_left, surf_right) = (bounds.top, bounds.left, bounds.right);
     let front_buffer = surface.front_buffer;
 
     if mode & 7 == 0 {
-        if let PpcPixPatKind::Mono {
-            pat1,
-            fore_pixel,
-            back_pixel,
-        } = &sampler.kind
-        {
+        if let Some((pat1, fore_pixel, back_pixel)) = sampler.as_bit_pattern() {
             if let Some(wrote) = ppc_gpu_region_rows(
                 memory,
                 surface,
                 top,
                 &rows,
-                *pat1,
-                [[0, u32::from(*back_pixel)], [0, u32::from(*fore_pixel)]],
+                pat1,
+                [[0, u32::from(back_pixel)], [0, u32::from(fore_pixel)]],
             ) {
                 return wrote;
             }
         }
     }
     let mut wrote = false;
+    let mut copy_row = Vec::new();
     for (row_idx, endpoints) in rows.iter().enumerate() {
-        let y = top.saturating_add(row_idx as i16);
-        if y < surf_top || y >= surf_bottom {
-            continue;
-        }
+        let y = (i32::from(top) + row_idx as i32) as i16;
         let buf_y = i32::from(y) - i32::from(surf_top);
         for interval in endpoints.chunks_exact(2) {
             let seg_left = interval[0].max(surf_left);
@@ -1343,23 +1735,62 @@ fn ppc_fill_rows_with_pixpat(
             if seg_right <= seg_left {
                 continue;
             }
+            // The sampler is already detached from guest memory. In copy mode,
+            // publish one contiguous interval instead of notifying memory and
+            // presentation once per pixel. Keep the scalar path for packed
+            // pixels, Boolean modes, invalid strides and partially mapped rows.
+            if mode & 7 == 0 && matches!(front_buffer.depth, 8 | 16) {
+                let lanes = front_buffer.depth / 8;
+                let pixel_addr = |x: i16| {
+                    let point = (i32::from(x) - i32::from(surf_left), buf_y);
+                    if lanes == 1 {
+                        ppc_front_buffer_8bpp_pixel_addr(front_buffer, point)
+                    } else {
+                        ppc_q3_front_buffer_pixel_addr(front_buffer, point)
+                    }
+                };
+                let count = (i32::from(seg_right) - i32::from(seg_left)) as u32;
+                if let Some(start) = pixel_addr(seg_left) {
+                    if start
+                        .checked_add((count - 1) * lanes)
+                        .is_some_and(|last| pixel_addr(seg_right - 1) == Some(last))
+                    {
+                        let byte_count = (count * lanes) as usize;
+                        copy_row.clear();
+                        copy_row.reserve(byte_count);
+                        let tile_end = i32::from(seg_left) + (count as i32).min(sampler.width);
+                        for x in i32::from(seg_left)..tile_end {
+                            let pixel = sampler.sample(x as i16, y);
+                            if lanes == 1 {
+                                copy_row.push(pixel as u8);
+                            } else {
+                                copy_row.extend_from_slice(&pixel.to_be_bytes());
+                            }
+                        }
+                        // The first tile starts at the clipped interval's phase.
+                        // Repeat its encoded bytes without sampling later tiles.
+                        while copy_row.len() < byte_count {
+                            let repeat = copy_row.len().min(byte_count - copy_row.len());
+                            copy_row.extend_from_within(..repeat);
+                        }
+                        if memory.write_bytes(start, &copy_row).is_some() {
+                            wrote = true;
+                            continue;
+                        }
+                    }
+                }
+            }
             for x in seg_left..seg_right {
                 let buf_x = i32::from(x) - i32::from(surf_left);
-                let source = sampler.sample(x, y);
                 let pixel = if mode & 7 == 0 {
-                    source
+                    sampler.sample(x, y)
                 } else {
                     let Some(destination) =
                         ppc_quickdraw_read_pixel(memory, front_buffer, (buf_x, buf_y))
                     else {
                         continue;
                     };
-                    ppc_deep_mask_boolean_pixel(
-                        u32::from(source),
-                        u32::from(destination),
-                        front_buffer.depth,
-                        mode & 7,
-                    ) as u16
+                    sampler.combine(x, y, destination, front_buffer.depth, mode)
                 };
                 wrote |= ppc_quickdraw_write_raw_pixel(memory, front_buffer, (buf_x, buf_y), pixel);
             }
@@ -1412,11 +1843,78 @@ pub(crate) fn ppc_fill_color_region(
         gworlds,
         current_gworld,
         top,
-        bottom,
         rows,
         &sampler,
         8,
     )
+}
+
+/// EraseRect uses the background pattern in patCopy mode, independently of
+/// pen ink/mode. IM: Imaging With QuickDraw, pp. 3-9 and 4-60. Reuse the
+/// PixPat sampler and clipped rows so color tiles and mono patterns share
+/// the same port-coordinate phase, including low-depth destinations.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ppc_erase_rect(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    port: u32,
+    rect: (i16, i16, i16, i16),
+    pixpat: u32,
+    pattern: [u8; 8],
+    fore: (PpcRgbColor, Option<u8>),
+    back: (PpcRgbColor, Option<u8>),
+) -> bool {
+    let (top, left, bottom, right) = rect;
+    if bottom <= top || right <= left {
+        return true;
+    }
+    let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, port) else {
+        return false;
+    };
+    let Some(fore_pixel) = ppc_quickdraw_surface_fore_pixel(memory, surface, fore.0, fore.1) else {
+        return false;
+    };
+    let Some(back_pixel) = ppc_quickdraw_surface_fore_pixel(memory, surface, back.0, back.1) else {
+        return false;
+    };
+    if pixpat == 0 {
+        let bounds = ppc_surface_port_bounds(surface);
+        let area = crate::trap::types::Rect {
+            top: top.max(bounds.top),
+            left: left.max(bounds.left),
+            bottom: bottom.min(bounds.bottom),
+            right: right.min(bounds.right),
+        };
+        if area.top >= area.bottom || area.left >= area.right {
+            return false;
+        }
+        let ink = crate::quickdraw::raster::paint::Ink {
+            fg: u32::from(fore_pixel),
+            bg: u32::from(back_pixel),
+            pattern,
+            mode: crate::quickdraw::raster::paint::TransferMode::PatCopy,
+            pat_origin: (0, 0),
+        };
+        let writes = PpcRunWrites::PerPixelOnFailure;
+        if let Some(wrote) = ppc_draw_mono_rect(memory, surface, port, area, true, &ink, writes) {
+            return wrote;
+        }
+    }
+    let sampler = if pixpat != 0 {
+        ppc_decode_pixpat_sampler(memory, surface, pixpat, fore_pixel, back_pixel)
+    } else {
+        PpcPixPatSampler {
+            width: 8,
+            height: 8,
+            kind: PpcPixPatKind::Mono {
+                pat1: pattern,
+                fore_pixel,
+                back_pixel,
+            },
+        }
+    };
+    let rows = vec![vec![left, right]; (i32::from(bottom) - i32::from(top)) as usize];
+    ppc_fill_rows_with_pixpat(memory, gworlds, port, top, rows, &sampler, 8)
 }
 
 pub(crate) fn ppc_fill_color_rect(
@@ -1459,7 +1957,6 @@ pub(crate) fn ppc_fill_color_rect(
         gworlds,
         current_gworld,
         top,
-        bottom,
         rows,
         &sampler,
         8,
@@ -1517,7 +2014,6 @@ pub(crate) fn ppc_fill_region_with_mono_pattern(
         gworlds,
         current_gworld,
         top,
-        bottom,
         rows,
         &sampler,
         8,
@@ -1531,6 +2027,7 @@ pub(crate) fn ppc_frame_region(
     region_handle: u32,
     color: PpcRgbColor,
     explicit_index: Option<u8>,
+    pen: Option<&PpcPatternPen>,
 ) -> bool {
     // Inside Macintosh: Imaging With QuickDraw, pp. 3-100–3-101: FrameRgn
     // draws the outline just inside the region boundary using the pen size.
@@ -1543,6 +2040,11 @@ pub(crate) fn ppc_frame_region(
     let Some(rows) = ppc_region_rows_for_band(&storage, top, bottom) else {
         return false;
     };
+    // The outline follows the whole region; only its visible part is drawn.
+    let mut visible_rows = rows.clone();
+    if ppc_clip_rows_to_port(memory, current_gworld, top, &mut visible_rows).is_none() {
+        return false;
+    }
     let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
         return false;
     };
@@ -1574,7 +2076,8 @@ pub(crate) fn ppc_frame_region(
             .any(|interval| x >= interval[0] && x < interval[1])
     };
 
-    if memory.quickdraw_gpu_renderer().prefers_precomputed_raster()
+    if pen.is_none()
+        && memory.quickdraw_gpu_renderer().prefers_precomputed_raster()
         && front_buffer.width <= 32767
         && front_buffer.height <= 32767
     {
@@ -1589,7 +2092,7 @@ pub(crate) fn ppc_frame_region(
             .saturating_mul(2 * pen_height as u64 + 1);
         if work <= 64_000_000 {
             let mut frame_rows = vec![Vec::new(); rows.len()];
-            for (row_idx, endpoints) in rows.iter().enumerate() {
+            for (row_idx, endpoints) in visible_rows.iter().enumerate() {
                 let v = i32::from(top) + row_idx as i32;
                 if v < i32::from(surface.top)
                     || v >= i32::from(surface.top) + front_buffer.height as i32
@@ -1635,7 +2138,7 @@ pub(crate) fn ppc_frame_region(
         }
     }
     let mut wrote = false;
-    for (row_idx, endpoints) in rows.iter().enumerate() {
+    for (row_idx, endpoints) in visible_rows.iter().enumerate() {
         let v = i32::from(top) + row_idx as i32;
         let y = v - i32::from(surface.top);
         for interval in endpoints.chunks_exact(2) {
@@ -1647,8 +2150,12 @@ pub(crate) fn ppc_frame_region(
                             && row_contains(source_row, h.saturating_add(pen_width as i16))
                     });
                 if !inside_inset {
-                    wrote |=
-                        ppc_quickdraw_write_raw_pixel(memory, front_buffer, (x, y), color_pixel);
+                    wrote |= match pen {
+                        Some(pen) => pen.draw(memory, front_buffer, (x, y)),
+                        None => {
+                            ppc_quickdraw_write_raw_pixel(memory, front_buffer, (x, y), color_pixel)
+                        }
+                    };
                 }
             }
         }
@@ -1683,7 +2190,9 @@ pub(crate) fn ppc_round_rect_rows(
 }
 
 /// A negative pnVis hides every shape verb, as in the 68K shape path.
-fn ppc_port_pen_hidden(memory: &mut PpcSectionMem, port: u32) -> bool {
+/// Imaging With QuickDraw (1994), p. 3-41: "Whenever pnVis is negative,
+/// the pen doesn't draw on the screen."
+pub(crate) fn ppc_port_pen_hidden(memory: &mut PpcSectionMem, port: u32) -> bool {
     memory
         .read_u16_be(port.wrapping_add(PPC_CGRAF_PORT_PN_VIS_OFFSET))
         .is_some_and(|visibility| (visibility as i16) < 0)
@@ -1696,7 +2205,9 @@ fn ppc_clip_rows_to_port(
     top: i16,
     rows: &mut [Vec<i16>],
 ) -> Option<()> {
-    let bottom = top.checked_add(i16::try_from(rows.len()).ok()?)?;
+    // A region can span more rows than an i16 counts.
+    let bottom = i32::from(top).checked_add(i32::try_from(rows.len()).ok()?)?;
+    let bottom = i16::try_from(bottom).ok()?;
     for offset in [PPC_CGRAF_PORT_VIS_RGN_OFFSET, PPC_CGRAF_PORT_CLIP_RGN_OFFSET] {
         let Some(storage) = memory
             .read_u32_be(current_gworld.wrapping_add(offset))
@@ -1772,12 +2283,6 @@ pub(crate) fn ppc_fill_color_rows(
     if ppc_port_pen_hidden(memory, current_gworld) {
         return false;
     }
-    let Some(bottom) = i16::try_from(rows.len())
-        .ok()
-        .and_then(|height| top.checked_add(height))
-    else {
-        return false;
-    };
     let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
         return false;
     };
@@ -1791,7 +2296,6 @@ pub(crate) fn ppc_fill_color_rows(
         gworlds,
         current_gworld,
         top,
-        bottom,
         rows,
         &sampler,
         8,
@@ -1814,12 +2318,6 @@ pub(crate) fn ppc_fill_mono_rows(
     if ppc_port_pen_hidden(memory, current_gworld) {
         return false;
     }
-    let Some(bottom) = i16::try_from(rows.len())
-        .ok()
-        .and_then(|height| top.checked_add(height))
-    else {
-        return false;
-    };
     let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
         return false;
     };
@@ -1839,7 +2337,6 @@ pub(crate) fn ppc_fill_mono_rows(
         gworlds,
         current_gworld,
         top,
-        bottom,
         rows,
         &sampler,
         8,
@@ -2094,12 +2591,44 @@ pub(crate) fn ppc_port_char_extra_packed(memory: &mut PpcSectionMem, port: u32) 
         .unwrap_or(0) as i16
 }
 
-pub(crate) fn ppc_char_extra_width(packed: i16, text_size: i16, bytes: &[u8]) -> i32 {
-    let nonspaces = bytes.iter().filter(|&&byte| byte != b' ').count() as i32;
-    ppc_char_extra_pixels(packed, text_size, nonspaces)
+/// Extra advance a port adds to text: CharExtra's amount after each nonspace
+/// character and SpaceExtra's after each space. Inside Macintosh: Text
+/// (1993), p. 3-23; Volume I (1985), p. I-171.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PpcTextExtra {
+    /// chExtra: signed 4.12 pixels per txSize.
+    pub(crate) char_extra: i16,
+    /// spExtra: Fixed pixels.
+    pub(crate) space_extra: i32,
 }
 
-pub(crate) fn ppc_char_extra_pixels(packed: i16, text_size: i16, nonspaces: i32) -> i32 {
+impl PpcTextExtra {
+    pub(crate) fn of_port(memory: &mut PpcSectionMem, port: u32) -> Self {
+        if port == 0 {
+            return Self::default();
+        }
+        Self {
+            char_extra: ppc_port_char_extra_packed(memory, port),
+            space_extra: memory
+                .read_u32_be(port + PPC_CGRAF_PORT_SP_EXTRA_OFFSET)
+                .unwrap_or(0) as i32,
+        }
+    }
+
+    /// The whole pixels added to `bytes`.
+    pub(crate) fn width(self, text_size: i16, bytes: &[u8]) -> i32 {
+        let spaces = bytes.iter().filter(|&&byte| byte == b' ').count() as i32;
+        self.pixels(text_size, spaces, bytes.len() as i32 - spaces)
+    }
+
+    pub(crate) fn pixels(self, text_size: i16, spaces: i32, nonspaces: i32) -> i32 {
+        let space_pixels = (i64::from(self.space_extra) * i64::from(spaces) + 0x8000) >> 16;
+        ppc_char_extra_pixels(self.char_extra, text_size, nonspaces)
+            .saturating_add(space_pixels.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+    }
+}
+
+fn ppc_char_extra_pixels(packed: i16, text_size: i16, nonspaces: i32) -> i32 {
     let effective_size = if text_size == PPC_QD_TEXT_SIZE_SYSTEM {
         12
     } else {
@@ -2122,6 +2651,490 @@ pub(crate) fn ppc_current_text_style(memory: &mut PpcSectionMem, current_gworld:
     memory
         .read_u8(current_gworld + PPC_CGRAF_PORT_TX_FACE_OFFSET)
         .unwrap_or(0)
+}
+
+pub(super) fn get_glyph(
+    font: i16,
+    size: i16,
+    ch: char,
+) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
+    // PPC text passes MacRoman bytes widened to char without Unicode decoding.
+    const INFINITY: char = 0xB0u8 as char;
+    const CAPITAL_SLASHED_O: char = 0xAFu8 as char;
+    const CAPITAL_AE: char = 0xAEu8 as char;
+    const NOT_EQUAL: char = 0xADu8 as char;
+    const ACUTE: char = 0xABu8 as char;
+    const DIAERESIS: char = 0xACu8 as char;
+    const TRADEMARK: char = 0xAAu8 as char;
+    const PILCROW: char = 0xA6u8 as char;
+    const MICRO_SIGN: char = 0xB5u8 as char;
+    const PARTIAL_DIFFERENTIAL: char = 0xB6u8 as char;
+    const SUMMATION: char = 0xB7u8 as char;
+    const PRODUCT: char = 0xB8u8 as char;
+    const LESS_EQUAL: char = 0xB2u8 as char;
+    const GREATER_EQUAL: char = 0xB3u8 as char;
+    const PLUS_MINUS: char = 0xB1u8 as char;
+    const SECTION_SIGN: char = 0xA4u8 as char;
+    // Match the Chicago 12 glyphs in Mac OS 8.1 edit fields.
+    // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT)
+        && font == PPC_QD_TEXT_FONT_DEFAULT
+        && matches!(size, 0 | 12)
+        && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
+    {
+        use crate::quickdraw::fonts::Glyph;
+        use std::sync::LazyLock;
+
+        if matches!(ch, MICRO_SIGN | PARTIAL_DIFFERENTIAL) {
+            const PARTIAL: Glyph = Glyph {
+                width: 6, height: 9, origin_x: 1, origin_y: -9, advance: 8, data_offset: 0,
+            };
+            // The micro sign descends two pixels below the baseline.
+            const MICRO: Glyph = Glyph { origin_y: -7, ..PARTIAL };
+            fn ink(rows: [u8; 9]) -> [u8; 54] {
+                std::array::from_fn(|i| if rows[i / 6] & (32 >> (i % 6)) != 0 { 255 } else { 0 })
+            }
+            static MICRO_INK: LazyLock<[u8; 54]> = LazyLock::new(|| ink([
+                0b110011, 0b110011, 0b110011, 0b110011, 0b110011,
+                0b110111, 0b111011, 0b110000, 0b110000,
+            ]));
+            static PARTIAL_INK: LazyLock<[u8; 54]> = LazyLock::new(|| ink([
+                0b011100, 0b000110, 0b000011, 0b011111, 0b110011,
+                0b110011, 0b110011, 0b110011, 0b011110,
+            ]));
+            return if ch == MICRO_SIGN {
+                Some((&MICRO, &*MICRO_INK))
+            } else {
+                Some((&PARTIAL, &*PARTIAL_INK))
+            };
+        }
+
+        if matches!(ch, SUMMATION | PRODUCT) {
+            // Chicago 12 leaves a leading column on the sum, but adjacent products touch.
+            const SUM: Glyph = Glyph {
+                width: 6, height: 9, origin_x: 1, origin_y: -9, advance: 7, data_offset: 0,
+            };
+            const PROD: Glyph = Glyph {
+                width: 8, height: 9, origin_x: 0, origin_y: -9, advance: 8, data_offset: 0,
+            };
+            static SUM_INK: LazyLock<[u8; 54]> = LazyLock::new(|| {
+                const ROWS: [u8; 9] = [
+                    0b111111, 0b111000, 0b011100, 0b001110, 0b000110,
+                    0b001100, 0b011000, 0b111111, 0b111111,
+                ];
+                std::array::from_fn(|i| if ROWS[i / 6] & (32 >> (i % 6)) != 0 { 255 } else { 0 })
+            });
+            static PROD_INK: LazyLock<[u8; 72]> = LazyLock::new(|| {
+                std::array::from_fn(|i| {
+                    if i < 8 || matches!(i % 8, 1 | 2 | 5 | 6) { 255 } else { 0 }
+                })
+            });
+            return if ch == SUMMATION {
+                Some((&SUM, &*SUM_INK))
+            } else {
+                Some((&PROD, &*PROD_INK))
+            };
+        }
+
+        if matches!(ch, LESS_EQUAL | GREATER_EQUAL) {
+            const SYMBOL: Glyph = Glyph {
+                width: 5, height: 9, origin_x: 1, origin_y: -8, advance: 6, data_offset: 0,
+            };
+            // Chicago 12 mirrors the chevron above a two-row bar.
+            const ROWS: [u8; 9] = [
+                0b00110, 0b01100, 0b11000, 0b11000, 0b01100, 0b00110, 0, 0b11111, 0b11111,
+            ];
+            static LESS: LazyLock<[u8; 45]> = LazyLock::new(|| {
+                std::array::from_fn(|i| if ROWS[i / 5] & (16 >> (i % 5)) != 0 { 255 } else { 0 })
+            });
+            static GREATER: LazyLock<[u8; 45]> = LazyLock::new(|| {
+                std::array::from_fn(|i| if ROWS[i / 5] & (1 << (i % 5)) != 0 { 255 } else { 0 })
+            });
+            return Some((&SYMBOL, if ch == LESS_EQUAL { &*LESS } else { &*GREATER }));
+        }
+
+        if ch == INFINITY {
+            const SYMBOL: Glyph = Glyph {
+                width: 7, height: 4, origin_x: 1, origin_y: -6, advance: 9, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 28]> = LazyLock::new(|| {
+                let rows = [0b0110110, 0b1011001, 0b1001101, 0b0110110];
+                std::array::from_fn(|i| if rows[i / 7] & (64 >> (i % 7)) != 0 { 255 } else { 0 })
+            });
+            return Some((&SYMBOL, &*INK));
+        }
+
+        if ch == CAPITAL_SLASHED_O {
+            // The upper tip of the slash extends into the next cell.
+            const LETTER: Glyph = Glyph {
+                width: 8, height: 9, origin_x: 1, origin_y: -9, advance: 8, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 72]> = LazyLock::new(|| {
+                let rows = [
+                    0b00111001, 0b01101110, 0b11000110,
+                    0b11001110, 0b11010110, 0b11010110,
+                    0b11100110, 0b01101100, 0b10111000,
+                ];
+                std::array::from_fn(|i| if rows[i / 8] & (128 >> (i % 8)) != 0 { 255 } else { 0 })
+            });
+            return Some((&LETTER, &*INK));
+        }
+
+        if ch == CAPITAL_AE {
+            const LETTER: Glyph = Glyph {
+                width: 10, height: 9, origin_x: 0, origin_y: -9, advance: 10, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 90]> = LazyLock::new(|| {
+                let rows = [
+                    0b0000111111, 0b0001111000, 0b0001111000,
+                    0b0011011000, 0b0011011110, 0b0110011000,
+                    0b0111111000, 0b1100011000, 0b1100011111,
+                ];
+                std::array::from_fn(|i| if rows[i / 10] & (512 >> (i % 10)) != 0 { 255 } else { 0 })
+            });
+            return Some((&LETTER, &*INK));
+        }
+
+        if ch == NOT_EQUAL {
+            const SIGN: Glyph = Glyph {
+                width: 5, height: 7, origin_x: 1, origin_y: -7, advance: 7, data_offset: 0,
+            };
+            const BAR: [u8; 5] = [255; 5];
+            const INK: [[u8; 5]; 7] = [
+                [0, 0, 0, 255, 0],
+                BAR, BAR,
+                [0, 0, 255, 0, 0],
+                BAR, BAR,
+                [0, 255, 0, 0, 0],
+            ];
+            return Some((&SIGN, INK.as_flattened()));
+        }
+
+        if ch == ACUTE {
+            const MARK: Glyph = Glyph {
+                width: 3, height: 2, origin_x: 2, origin_y: -10, advance: 6, data_offset: 0,
+            };
+            return Some((&MARK, &[0, 255, 255, 255, 255, 0]));
+        }
+        if ch == DIAERESIS {
+            const MARK: Glyph = Glyph {
+                width: 4, height: 2, origin_x: 1, origin_y: -11, advance: 6, data_offset: 0,
+            };
+            return Some((&MARK, &[255, 0, 0, 255, 255, 0, 0, 255]));
+        }
+
+        if ch == TRADEMARK {
+            const MARK: Glyph = Glyph {
+                width: 8, height: 4, origin_x: 0, origin_y: -9, advance: 8, data_offset: 0,
+            };
+            const INK: [[u8; 8]; 4] = [
+                [255, 255, 255, 255, 0, 0, 0, 255],
+                [0, 255, 0, 255, 255, 0, 255, 255],
+                [0, 255, 0, 255, 0, 255, 0, 255],
+                [0, 255, 0, 255, 0, 255, 0, 255],
+            ];
+            return Some((&MARK, INK.as_flattened()));
+        }
+
+        if ch == PILCROW {
+            const PARAGRAPH: Glyph = Glyph {
+                width: 6, height: 9, origin_x: 0, origin_y: -9, advance: 7, data_offset: 0,
+            };
+            const BOWL: [u8; 6] = [255, 255, 0, 255, 0, 255];
+            const STEMS: [u8; 6] = [0, 0, 0, 255, 0, 255];
+            const INK: [[u8; 6]; 9] = [
+                [0, 255, 255, 255, 255, 255],
+                BOWL, BOWL, BOWL,
+                [0, 255, 255, 255, 0, 255],
+                STEMS, STEMS, STEMS, STEMS,
+            ];
+            return Some((&PARAGRAPH, INK.as_flattened()));
+        }
+
+        if ch == SECTION_SIGN {
+            const SECTION: Glyph = Glyph {
+                width: 4, height: 9, origin_x: 1, origin_y: -9, advance: 5, data_offset: 0,
+            };
+            const INK: [[u8; 4]; 9] = [
+                [0, 255, 255, 255],
+                [255, 0, 0, 0],
+                [255, 255, 0, 0],
+                [255, 255, 255, 0],
+                [255, 0, 0, 255],
+                [0, 255, 255, 255],
+                [0, 0, 255, 255],
+                [0, 0, 0, 255],
+                [255, 255, 255, 0],
+            ];
+            return Some((&SECTION, INK.as_flattened()));
+        }
+
+        if ch == '^' {
+            const CIRCUMFLEX: Glyph = Glyph {
+                width: 6, height: 5, origin_x: 1, origin_y: -9, advance: 7, data_offset: 0,
+            };
+            const TIP: [u8; 6] = [0, 0, 255, 255, 0, 0];
+            const MIDDLE: [u8; 6] = [0, 255, 255, 255, 255, 0];
+            const BASE: [u8; 6] = [255, 255, 0, 0, 255, 255];
+            const INK: [[u8; 6]; 5] = [TIP, MIDDLE, MIDDLE, BASE, BASE];
+            return Some((&CIRCUMFLEX, INK.as_flattened()));
+        }
+
+        if ch == '?' {
+            const QUESTION: Glyph = Glyph {
+                width: 5, height: 9, origin_x: 1, origin_y: -9, advance: 6, data_offset: 0,
+            };
+            const HOOK: [u8; 5] = [0, 0, 0, 255, 255];
+            const STEM: [u8; 5] = [0, 255, 255, 0, 0];
+            const INK: [[u8; 5]; 9] = [
+                [255, 255, 255, 255, 0],
+                HOOK,
+                HOOK,
+                [0, 0, 255, 255, 0],
+                STEM,
+                STEM,
+                [0; 5],
+                STEM,
+                STEM,
+            ];
+            return Some((&QUESTION, INK.as_flattened()));
+        }
+
+        if matches!(ch, '/' | '\\') {
+            // The diagonals mirror across the full cell, including the blank column.
+            const SLASH: Glyph = Glyph {
+                width: 5, height: 9, origin_x: 1, origin_y: -9, advance: 6, data_offset: 0,
+            };
+            const BACKSLASH: Glyph = Glyph { origin_x: 0, ..SLASH };
+            const fn diagonal(reverse: bool) -> [u8; 45] {
+                let mut ink = [0; 45];
+                let mut y = 0usize;
+                while y < 9 {
+                    let row = if reverse { 8 - y } else { y };
+                    ink[y * 5 + row / 2] = 255;
+                    ink[y * 5 + row.div_ceil(2)] = 255;
+                    y += 1;
+                }
+                ink
+            }
+            const FORWARD: [u8; 45] = diagonal(true);
+            const BACKWARD: [u8; 45] = diagonal(false);
+            return Some(if ch == '/' { (&SLASH, &FORWARD) } else { (&BACKSLASH, &BACKWARD) });
+        }
+
+        if ch == '|' {
+            const BAR: Glyph = Glyph {
+                width: 2, height: 11, origin_x: 2, origin_y: -9, advance: 5, data_offset: 0,
+            };
+            return Some((&BAR, &[255; 22]));
+        }
+
+        if ch == '_' {
+            const UNDERSCORE: Glyph = Glyph {
+                width: 5, height: 1, origin_x: 1, origin_y: 1, advance: 6, data_offset: 0,
+            };
+            return Some((&UNDERSCORE, &[255; 5]));
+        }
+
+        if matches!(ch, '<' | '>') {
+            const SIGN: Glyph = Glyph {
+                width: 4, height: 6, origin_x: 1, origin_y: -6, advance: 6, data_offset: 0,
+            };
+            const LEFT: [u8; 4] = [255, 255, 0, 0];
+            const MID: [u8; 4] = [0, 255, 255, 0];
+            const RIGHT: [u8; 4] = [0, 0, 255, 255];
+            const LESS: [[u8; 4]; 6] = [RIGHT, MID, LEFT, LEFT, MID, RIGHT];
+            const GREATER: [[u8; 4]; 6] = [LEFT, MID, RIGHT, RIGHT, MID, LEFT];
+            let rows = if ch == '<' { &LESS } else { &GREATER };
+            return Some((&SIGN, rows.as_flattened()));
+        }
+
+        if matches!(ch, '[' | ']') {
+            const BRACKET: Glyph = Glyph {
+                width: 3, height: 11, origin_x: 1, origin_y: -9, advance: 5, data_offset: 0,
+            };
+            const fn bracket_ink(gap: usize) -> [u8; 33] {
+                let mut ink = [255; 33];
+                let mut row = 1;
+                while row < 10 {
+                    ink[3 * row + gap] = 0;
+                    row += 1;
+                }
+                ink
+            }
+            const OPEN: [u8; 33] = bracket_ink(2);
+            const CLOSE: [u8; 33] = bracket_ink(0);
+            return Some((&BRACKET, if ch == '[' { &OPEN } else { &CLOSE }));
+        }
+
+        if ch == '@' {
+            const AT_SIGN: Glyph = Glyph {
+                width: 10, height: 11, origin_x: 1, origin_y: -9, advance: 11, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 110]> = LazyLock::new(|| {
+                let rows = [
+                    0b0001111000, 0b0110000110, 0b0100000010, 0b1001101001,
+                    0b1011011001, 0b1011011001, 0b1011011001, 0b1001101110,
+                    0b0100000000, 0b0110000000, 0b0001111000,
+                ];
+                std::array::from_fn(|i| if rows[i / 10] & (512 >> (i % 10)) != 0 { 255 } else { 0 })
+            });
+            return Some((&AT_SIGN, &INK[..]));
+        }
+
+        if ch == '#' {
+            const NUMBER_SIGN: Glyph = Glyph {
+                width: 9, height: 9, origin_x: 0, origin_y: -9, advance: 10, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 81]> = LazyLock::new(|| {
+                let rows = [
+                    0b000010100, 0b000010100, 0b011111111,
+                    0b011111111, 0b000101000, 0b111111110,
+                    0b111111110, 0b001010000, 0b001010000,
+                ];
+                std::array::from_fn(|i| if rows[i / 9] & (256 >> (i % 9)) != 0 { 255 } else { 0 })
+            });
+            return Some((&NUMBER_SIGN, &INK[..]));
+        }
+
+        if ch == '%' {
+            const PERCENT: Glyph = Glyph {
+                width: 11, height: 9, origin_x: 0, origin_y: -9, advance: 11, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 99]> = LazyLock::new(|| {
+                let rows = [
+                    0b01110001000, 0b11011001000, 0b11011010000,
+                    0b01110100000, 0b00000100000, 0b00001001110,
+                    0b00001011011, 0b00010011011, 0b00010001110,
+                ];
+                std::array::from_fn(|i| if rows[i / 11] & (1024 >> (i % 11)) != 0 { 255 } else { 0 })
+            });
+            return Some((&PERCENT, &INK[..]));
+        }
+
+        if ch == '&' {
+            const AMPERSAND: Glyph = Glyph {
+                width: 8, height: 9, origin_x: 1, origin_y: -9, advance: 9, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 72]> = LazyLock::new(|| {
+                let rows = [
+                    0b00111000, 0b01101100, 0b01101100,
+                    0b00111000, 0b01110011, 0b11011011,
+                    0b11001110, 0b11001110, 0b01111011,
+                ];
+                std::array::from_fn(|i| if rows[i / 8] & (128 >> (i % 8)) != 0 { 255 } else { 0 })
+            });
+            return Some((&AMPERSAND, &INK[..]));
+        }
+
+        if ch == '$' {
+            const DOLLAR: Glyph = Glyph {
+                width: 6, height: 11, origin_x: 1, origin_y: -10, advance: 7, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 66]> = LazyLock::new(|| {
+                let rows = [
+                    0b000100, 0b011111, 0b110100, 0b110100, 0b111100, 0b011110,
+                    0b001111, 0b001011, 0b001011, 0b111110, 0b001000,
+                ];
+                std::array::from_fn(|i| if rows[i / 6] & (32 >> (i % 6)) != 0 { 255 } else { 0 })
+            });
+            return Some((&DOLLAR, &INK[..]));
+        }
+
+        if ch == '=' {
+            const EQUALS: Glyph = Glyph {
+                width: 5, height: 5, origin_x: 0, origin_y: -6, advance: 8, data_offset: 0,
+            };
+            const INK: [u8; 25] = [
+                255, 255, 255, 255, 255,
+                255, 255, 255, 255, 255,
+                0, 0, 0, 0, 0,
+                255, 255, 255, 255, 255,
+                255, 255, 255, 255, 255,
+            ];
+            return Some((&EQUALS, &INK));
+        }
+
+        if matches!(ch, '+' | PLUS_MINUS) {
+            const PLUS: Glyph = Glyph {
+                width: 6, height: 6, origin_x: 0, origin_y: -7, advance: 7, data_offset: 0,
+            };
+            const INK: [u8; 54] = [
+                0, 0, 255, 255, 0, 0,
+                0, 0, 255, 255, 0, 0,
+                255, 255, 255, 255, 255, 255,
+                255, 255, 255, 255, 255, 255,
+                0, 0, 255, 255, 0, 0,
+                0, 0, 255, 255, 0, 0,
+                // The plus-minus adds a blank row and a two-row minus.
+                0, 0, 0, 0, 0, 0,
+                255, 255, 255, 255, 255, 255,
+                255, 255, 255, 255, 255, 255,
+            ];
+            if ch == PLUS_MINUS {
+                const PM: Glyph = Glyph {
+                    height: 9, origin_x: 1, origin_y: -8, ..PLUS
+                };
+                return Some((&PM, &INK));
+            }
+            return Some((&PLUS, &INK[..36]));
+        }
+
+        if ch == '*' {
+            const STAR: Glyph = Glyph {
+                width: 6, height: 5, origin_x: 0, origin_y: -8, advance: 7, data_offset: 0,
+            };
+            const INK: [u8; 30] = [
+                0, 255, 0, 0, 255, 0,
+                0, 0, 255, 255, 0, 0,
+                255, 255, 255, 255, 255, 255,
+                0, 0, 255, 255, 0, 0,
+                0, 255, 0, 0, 255, 0,
+            ];
+            return Some((&STAR, &INK));
+        }
+
+        const LEFT: Glyph = Glyph {
+            width: 4, height: 11, origin_x: 1, origin_y: -9, advance: 5, data_offset: 0,
+        };
+        const RIGHT: Glyph = Glyph { origin_x: 0, ..LEFT };
+        static LEFT_INK: LazyLock<[u8; 44]> = LazyLock::new(|| {
+            let rows = [3, 6, 6, 6, 12, 6, 6, 6, 6, 6, 3];
+            std::array::from_fn(|i| if rows[i / 4] & (8 >> (i % 4)) != 0 { 255 } else { 0 })
+        });
+        static RIGHT_INK: LazyLock<[u8; 44]> =
+            LazyLock::new(|| std::array::from_fn(|i| LEFT_INK[i ^ 3]));
+        return if ch == '{' {
+            Some((&LEFT, &LEFT_INK[..]))
+        } else {
+            Some((&RIGHT, &RIGHT_INK[..]))
+        };
+    }
+    if matches!(ch, '\x06' | '\x1b' | '\x7f') {
+        use crate::quickdraw::fonts::{get_macroman_glyph, system_control_glyph, Glyph};
+        if let Some(glyph) = get_macroman_glyph(font, size, ch as u8) {
+            return Some(glyph);
+        }
+        // Mac OS 8.1 Chicago 12 draws Control-F as a chevron. Escape
+        // has the same advance but uses the circular arrow.
+        if ch == '\x06' && font == PPC_QD_TEXT_FONT_DEFAULT && matches!(size, 0 | 12) {
+            const CHEVRON: Glyph = Glyph {
+                width: 7, height: 5, origin_x: 2, origin_y: -9, advance: 11, data_offset: 0,
+            };
+            const INK: [u8; 35] = [
+                0, 0, 0, 255, 0, 0, 0,
+                0, 0, 255, 255, 255, 0, 0,
+                0, 255, 255, 0, 255, 255, 0,
+                255, 255, 255, 0, 255, 255, 255,
+                0, 255, 0, 0, 0, 255, 0,
+            ];
+            return Some((&CHEVRON, &INK));
+        }
+        if let Some(glyph) = system_control_glyph(font, size, ch) {
+            return Some(glyph);
+        }
+    }
+    crate::quickdraw::text::get_glyph(font, size, ch)
 }
 
 pub(crate) fn ppc_text_byte_advance_for_font(ch: u8, text_font: i16, text_size: i16) -> i16 {
@@ -2158,15 +3171,14 @@ pub(crate) fn ppc_trunc_string(
     font: i16,
     size: i16,
     style: u8,
-    char_extra: i16,
+    extra: PpcTextExtra,
 ) -> i16 {
     let Some(bytes) = ppc_read_pstring_bytes(memory, string) else {
         return crate::text_utils::TRUNC_ERR;
     };
     let measure = |text: &[u8]| {
-        (i32::from(ppc_text_width_bytes(font, size, style, text))
-            + ppc_char_extra_width(char_extra, size, text))
-        .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+        (i32::from(ppc_text_width_bytes(font, size, style, text)) + extra.width(size, text))
+            .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
     };
     let eval = crate::text_utils::evaluate_trunc_string(
         &bytes,
@@ -2187,6 +3199,7 @@ pub(crate) fn ppc_trunc_string(
 }
 
 pub(crate) fn ppc_text_width_bytes(text_font: i16, text_size: i16, style: u8, bytes: &[u8]) -> i16 {
+    let (text_font, style) = crate::quickdraw::fonts::styled_face(text_font, text_size, style);
     let style = QuickDrawTextStyle::from_bits(style);
     let (face, numerator, denominator) = get_font_face_scale_ratio(text_font, text_size);
     let base_advance = bytes.iter().fold(0i32, |advance, ch| {
@@ -2200,11 +3213,17 @@ pub(crate) fn ppc_text_width_bytes(text_font: i16, text_size: i16, style: u8, by
 }
 
 pub(crate) fn ppc_scale_font_value(value: i32, numerator: i32, denominator: i32) -> i16 {
-    let scaled = value
+    ppc_scale_font_distance(value, numerator, denominator)
+        .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+}
+
+/// [`ppc_scale_font_value`] for a distance a stretch may still bring into
+/// QuickDraw's coordinate range.
+fn ppc_scale_font_distance(value: i32, numerator: i32, denominator: i32) -> i32 {
+    value
         .saturating_mul(numerator)
         .saturating_add(denominator / 2)
-        / denominator;
-    i16::try_from(scaled).unwrap_or(if scaled < 0 { i16::MIN } else { i16::MAX })
+        / denominator
 }
 
 pub(crate) fn ppc_scale_font_floor(value: i32, numerator: i32, denominator: i32) -> i32 {
@@ -2213,6 +3232,117 @@ pub(crate) fn ppc_scale_font_floor(value: i32, numerator: i32, denominator: i32)
         scaled / denominator
     } else {
         -((-scaled).saturating_add(denominator - 1) / denominator)
+    }
+}
+
+/// The horizontal scaling a text bottleneck applies on top of the strike it
+/// draws: StdText's numer.h/denom.h relative to numer.v/denom.v, which has
+/// already selected the size. Inside Macintosh: Imaging With QuickDraw
+/// (1994), StdText.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PpcTextStretch {
+    numer: i32,
+    denom: i32,
+}
+
+impl PpcTextStretch {
+    pub(crate) const NONE: Self = Self { numer: 1, denom: 1 };
+
+    /// `numer/denom` in lowest terms. A ratio that is not positive is no
+    /// stretch.
+    pub(crate) fn new(numer: i32, denom: i32) -> Self {
+        if numer <= 0 || denom <= 0 {
+            return Self::NONE;
+        }
+        let (mut divisor, mut rest) = (numer, denom);
+        while rest != 0 {
+            (divisor, rest) = (rest, divisor % rest);
+        }
+        Self {
+            numer: numer / divisor,
+            denom: denom / divisor,
+        }
+    }
+
+    pub(crate) fn is_none(self) -> bool {
+        self.numer == self.denom
+    }
+
+    /// The pen advance of a run that advances `advance` unstretched, not yet
+    /// limited to QuickDraw's coordinates.
+    fn distance(self, advance: i32) -> i64 {
+        let (numer, denom) = (i64::from(self.numer), i64::from(self.denom));
+        (i64::from(advance) * numer + denom / 2).div_euclid(denom)
+    }
+
+    fn floor(self, distance: i32) -> i32 {
+        (i64::from(distance) * i64::from(self.numer))
+            .div_euclid(i64::from(self.denom))
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    }
+}
+
+/// A [`PpcTextStretch`] anchored at the left edge of the run it draws, in
+/// the surface's coordinates.
+#[derive(Clone, Copy)]
+struct PpcTextRunStretch {
+    stretch: PpcTextStretch,
+    origin: i32,
+    /// The size of the surface's pixel image. Stretched pixels outside it
+    /// are never visited, as a large ratio can produce millions of them.
+    size: (i32, i32),
+}
+
+impl PpcTextRunStretch {
+    fn new(stretch: PpcTextStretch, origin: i32, front: PpcFrontBuffer) -> Self {
+        let pixels = |length: u32| i32::try_from(length).unwrap_or(i32::MAX);
+        Self {
+            stretch,
+            origin,
+            size: (pixels(front.width), pixels(front.height)),
+        }
+    }
+
+    /// Where the unstretched column edge `x` lands.
+    fn x(self, x: i32) -> i32 {
+        if self.stretch.is_none() {
+            return x;
+        }
+        self.origin
+            .saturating_add(self.stretch.floor(x.saturating_sub(self.origin)))
+    }
+
+    /// The visible columns of the unstretched character cell `left..right`.
+    fn cell(self, left: i32, right: i32) -> (i32, i32) {
+        if self.stretch.is_none() {
+            return (left, right);
+        }
+        (self.x(left).max(0), self.x(right).min(self.size.0))
+    }
+
+    /// The visible rows of `top..bottom`.
+    fn rows(self, top: i32, bottom: i32) -> std::ops::Range<i32> {
+        if self.stretch.is_none() {
+            return top..bottom;
+        }
+        top.max(0)..bottom.min(self.size.1)
+    }
+
+    /// The visible columns that the unstretched ink columns `left..right`
+    /// cover. Ink always covers at least one column.
+    fn ink(self, left: i32, right: i32) -> (i32, i32) {
+        if self.stretch.is_none() {
+            return (left, right);
+        }
+        let stretched = self.x(left);
+        let end = self.x(right).max(stretched.saturating_add(1));
+        (stretched.max(0), end.min(self.size.0))
+    }
+
+    /// The pixels a narrowed run has painted. Columns that land on the same
+    /// pixel must reach a mode that is not a plain copy only once.
+    fn painted(self, text_mode: i16) -> Option<HashSet<(i32, i32)>> {
+        (!self.stretch.is_none() && text_mode & 0x3f != 0).then(HashSet::new)
     }
 }
 
@@ -2258,6 +3388,24 @@ pub(crate) fn ppc_begin_outline_text_glyph(
     let Some((top, left, bottom, right)) = bounds else {
         return;
     };
+    // The one-bit glyph the guest then stores can reach past the outline
+    // (bitmap and outline faces differ in places, such as the arm of an "r").
+    // Cells over its box too make such pixels show the background, like the
+    // uncovered pixels inside the outline; cells nothing stores into stay
+    // blank and go when the run ends.
+    let bitmap_left = i32::from(h) + i32::from(glyph.origin_x);
+    let bitmap_top = i32::from(v) + i32::from(glyph.origin_y);
+    let bitmap_right = bitmap_left
+        + i32::from(glyph.width)
+        + i32::from(style.bold())
+        + italic.map_or(0, |_| (i32::from(glyph.height) + 1) / 2);
+    let bitmap_bottom = bitmap_top + i32::from(glyph.height);
+    let (top, left, bottom, right) = (
+        top.min(bitmap_top),
+        left.min(bitmap_left),
+        bottom.max(bitmap_bottom),
+        right.max(bitmap_right),
+    );
     let fb = surface.front_buffer;
     let lanes = fb.depth / 8;
     let band_top = (top.max(0) + i32::from(surface.top))
@@ -2266,19 +3414,80 @@ pub(crate) fn ppc_begin_outline_text_glyph(
         .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
     let mut vis_rows = regions::PpcRegionRowCache::for_band(vis, band_top, band_bottom);
     let mut clip_rows = regions::PpcRegionRowCache::for_band(clip, band_top, band_bottom);
+    let foreground = if lanes == 1 {
+        [color as u8, 0]
+    } else {
+        color.to_be_bytes()
+    };
+    const STACK_PIXELS: usize = 64;
+    let mut backgrounds_stack = [0u8; STACK_PIXELS * 2];
+    let stored_stack = [255u8; STACK_PIXELS];
+    let mut backgrounds_heap = Vec::new();
+    let mut stored_heap = Vec::new();
+    let left = left.max(0);
+    let right = right.min(fb.width as i32);
     for y in top.max(0)..bottom.min(fb.height as i32) {
-        for x in left.max(0)..right.min(fb.width as i32) {
+        let mut x = left;
+        while x < right {
             if !ppc_cached_point_in_port_regions(surface, (x, y), &mut vis_rows, &mut clip_rows) {
+                x += 1;
                 continue;
             }
-            let address = fb.base_addr + y as u32 * fb.row_bytes + x as u32 * lanes;
-            for lane in 0..lanes {
-                let foreground = (color >> ((lanes - 1 - lane) * 8)) as u8;
-                let Some(background) = memory.read_u8(address + lane) else {
-                    continue;
+            let start = x;
+            x += 1;
+            while x < right
+                && ppc_cached_point_in_port_regions(surface, (x, y), &mut vis_rows, &mut clip_rows)
+            {
+                x += 1;
+            }
+            let count = (x - start) as usize;
+            let byte_len = count * lanes as usize;
+            let address = fb.base_addr + y as u32 * fb.row_bytes + start as u32 * lanes;
+            let backgrounds: &mut [u8] = if byte_len <= backgrounds_stack.len() {
+                &mut backgrounds_stack[..byte_len]
+            } else {
+                backgrounds_heap.resize(byte_len, 0);
+                &mut backgrounds_heap
+            };
+            if memory.read_bytes_into(address, backgrounds).is_some() {
+                // Keep blank cells too: the later bitmap stores may hit any
+                // byte in this interval. The span API preserves the scalar
+                // coverage and repeated-ink rules while grouping offscreen work.
+                let stored: &[u8] = if count <= stored_stack.len() {
+                    &stored_stack[..count]
+                } else {
+                    stored_heap.resize(count, 255);
+                    &stored_heap
                 };
                 if let Some(mut p) = slot.as_mut() {
-                    p.glyph_pixel(address + lane, x as i16, y as i16, foreground, background);
+                    p.glyph_span(
+                        address,
+                        (start as i16, y as i16),
+                        lanes as usize,
+                        &foreground[..lanes as usize],
+                        backgrounds,
+                        stored,
+                    );
+                }
+                continue;
+            }
+            // A partially mapped row still registers each readable byte, as
+            // before. Never manufacture a background for an inaccessible lane.
+            for x in start..x {
+                let address = fb.base_addr + y as u32 * fb.row_bytes + x as u32 * lanes;
+                for lane in 0..lanes {
+                    let Some(background) = memory.read_u8(address + lane) else {
+                        continue;
+                    };
+                    if let Some(mut p) = slot.as_mut() {
+                        p.glyph_pixel(
+                            address + lane,
+                            x as i16,
+                            y as i16,
+                            foreground[lane as usize],
+                            background,
+                        );
+                    }
                 }
             }
         }
@@ -2372,9 +3581,10 @@ fn ppc_gpu_text_mask(
             }
         }
         let bits = (1u32 << fb.depth) - 1;
+        // `color` is already the mode's ink (see ppc_text_mode_ink_pixel):
+        // srcXor flips those bits, every other mode stores it.
         let transfer = match text_mode & 0x3f {
             2 => [bits, u32::from(color)],
-            3 => [bits & !u32::from(color), 0],
             _ => [0, u32::from(color)],
         };
         let command = QuickDrawGpuCommand {
@@ -2535,13 +3745,33 @@ fn ppc_apply_text_pixel_unclipped(
             };
             ppc_quickdraw_write_raw_pixel(memory, front_buffer, point, dst ^ color_pixel)
         }
-        3 => {
-            let Some(dst) = ppc_quickdraw_read_pixel(memory, front_buffer, point) else {
-                return false;
-            };
-            ppc_quickdraw_write_raw_pixel(memory, front_buffer, point, dst & !color_pixel)
-        }
         _ => ppc_quickdraw_write_raw_pixel(memory, front_buffer, point, color_pixel),
+    }
+}
+
+/// Inside Macintosh: Imaging With QuickDraw (boolean transfer modes in a
+/// colour port): where a glyph is set, srcXor inverts the destination pixel
+/// and srcBic paints it with the background colour; neither uses the
+/// foreground colour. Return the ink those modes apply: the inversion mask
+/// for srcXor and the background pixel for srcBic. Treating them as bitwise
+/// operations on the foreground pixel made both no-ops for a black
+/// foreground on direct-colour screens, where black is pixel 0.
+fn ppc_text_mode_ink_pixel(
+    memory: &mut PpcSectionMem,
+    surface: PpcQuickDrawSurface,
+    port: u32,
+    color_pixel: u16,
+    text_mode: i16,
+) -> u16 {
+    match text_mode & 0x3f {
+        2 => match surface.front_buffer.depth {
+            16 => 0x7fff,
+            depth => ((1u32 << depth) - 1) as u16,
+        },
+        3 => ppc_read_rgb_color(memory, port + PPC_CGRAF_PORT_RGB_BK_COLOR_OFFSET)
+            .and_then(|color| ppc_quickdraw_surface_color_pixel(memory, surface, color))
+            .unwrap_or(color_pixel),
+        _ => color_pixel,
     }
 }
 
@@ -2611,9 +3841,9 @@ pub(crate) fn ppc_draw_text_bytes_clipped(
     clip_rect: Option<(i16, i16, i16, i16)>,
     bytes: &[u8],
 ) -> i16 {
-    let packed_extra = ppc_port_char_extra_packed(memory, current_gworld);
+    let extra = PpcTextExtra::of_port(memory, current_gworld);
     let advance = i32::from(ppc_text_bytes_advance_for_font(bytes, text_font, text_size))
-        .saturating_add(ppc_char_extra_width(packed_extra, text_size, bytes))
+        .saturating_add(extra.width(text_size, bytes))
         .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
     ppc_draw_text_chars(
         memory,
@@ -2678,21 +3908,117 @@ pub(crate) fn ppc_draw_text_bytes_styled_clipped(
     clip_rect: Option<(i16, i16, i16, i16)>,
     bytes: &[u8],
 ) -> i16 {
-    let style = QuickDrawTextStyle::from_bits(style);
-    let (face, numerator, denominator) = get_font_face_scale_ratio(text_font, text_size);
-    let base_advance = bytes.iter().fold(0i32, |advance, ch| {
-        advance.saturating_add(
-            get_glyph(text_font, face.size, *ch as char)
-                .map(|(glyph, _)| style.glyph_advance(i32::from(glyph.advance)))
-                .unwrap_or_else(|| style.glyph_advance(6)),
+    ppc_draw_text_bytes_styled_stretched(
+        memory,
+        gworlds,
+        current_gworld,
+        pen,
+        text_font,
+        text_size,
+        text_mode,
+        color,
+        explicit_index,
+        style,
+        clip_rect,
+        PpcTextStretch::NONE,
+        bytes,
+    )
+}
+
+/// Measures a run of text piece by piece. Scaling and rounding apply to the
+/// totals, so a run measures the same however it is split.
+pub(crate) struct PpcTextMeasure {
+    text_font: i16,
+    text_size: i16,
+    style: QuickDrawTextStyle,
+    stretch: PpcTextStretch,
+    extra: PpcTextExtra,
+    /// In strike units.
+    base_advance: i32,
+    spaces: i32,
+    nonspaces: i32,
+}
+
+impl PpcTextMeasure {
+    pub(crate) fn new(
+        memory: &mut PpcSectionMem,
+        port: u32,
+        text_font: i16,
+        text_size: i16,
+        style: u8,
+        stretch: PpcTextStretch,
+    ) -> Self {
+        // A family's own bold face, where one stands in, replaces synthesized
+        // bold: its glyphs and widths, with no extra advance or second strike.
+        let (text_font, style) = crate::quickdraw::fonts::styled_face(text_font, text_size, style);
+        Self {
+            text_font,
+            text_size,
+            style: QuickDrawTextStyle::from_bits(style),
+            stretch,
+            extra: PpcTextExtra::of_port(memory, port),
+            base_advance: 0,
+            spaces: 0,
+            nonspaces: 0,
+        }
+    }
+
+    pub(crate) fn add(&mut self, bytes: &[u8]) {
+        let (face, ..) = get_font_face_scale_ratio(self.text_font, self.text_size);
+        for &byte in bytes {
+            let advance = get_glyph(self.text_font, face.size, char::from(byte))
+                .map_or(6, |(glyph, _)| i32::from(glyph.advance));
+            self.base_advance = self
+                .base_advance
+                .saturating_add(self.style.glyph_advance(advance));
+            self.spaces += i32::from(byte == b' ');
+            self.nonspaces += i32::from(byte != b' ');
+        }
+    }
+
+    /// The pen advance of the text so far, not yet limited to QuickDraw's
+    /// coordinates.
+    pub(crate) fn distance(&self) -> i64 {
+        let (_, numerator, denominator) = get_font_face_scale_ratio(self.text_font, self.text_size);
+        let extra = self
+            .extra
+            .pixels(self.text_size, self.spaces, self.nonspaces);
+        self.stretch.distance(
+            ppc_scale_font_distance(self.base_advance, numerator, denominator)
+                .saturating_add(extra),
         )
-    });
-    let packed_extra = ppc_port_char_extra_packed(memory, current_gworld);
-    let advance = i32::from(ppc_scale_font_value(base_advance, numerator, denominator))
-        .saturating_add(ppc_char_extra_width(packed_extra, text_size, bytes))
-        .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    }
+
+    pub(crate) fn advance(&self) -> i16 {
+        self.distance()
+            .clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
+    }
+}
+
+/// [`ppc_draw_text_bytes_styled_clipped`] with the run and its pen advance
+/// stretched horizontally by `stretch`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ppc_draw_text_bytes_styled_stretched(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    current_gworld: u32,
+    pen: (i16, i16),
+    text_font: i16,
+    text_size: i16,
+    text_mode: i16,
+    color: PpcRgbColor,
+    explicit_index: Option<u8>,
+    style: u8,
+    clip_rect: Option<(i16, i16, i16, i16)>,
+    stretch: PpcTextStretch,
+    bytes: &[u8],
+) -> i16 {
+    let mut measure =
+        PpcTextMeasure::new(memory, current_gworld, text_font, text_size, style, stretch);
+    measure.add(bytes);
+    let (text_font, style) = (measure.text_font, measure.style);
     if style.is_plain() && !matches!(text_mode & 0x3f, 4..=7) {
-        ppc_draw_text_chars(
+        ppc_draw_text_chars_stretched(
             memory,
             gworlds,
             current_gworld,
@@ -2703,6 +4029,7 @@ pub(crate) fn ppc_draw_text_bytes_styled_clipped(
             color,
             explicit_index,
             clip_rect,
+            stretch,
             bytes.iter().map(|byte| char::from(*byte)),
         );
     } else {
@@ -2717,12 +4044,13 @@ pub(crate) fn ppc_draw_text_bytes_styled_clipped(
             color,
             explicit_index,
             style,
-            base_advance,
+            measure.base_advance,
             clip_rect,
+            stretch,
             bytes.iter().map(|byte| char::from(*byte)),
         );
     }
-    advance
+    measure.advance()
 }
 
 // srcCopy replaces the complete character cell, including a space's background.
@@ -2739,6 +4067,7 @@ fn ppc_clear_text_cell(
     metrics: super::super::super::quickdraw::fonts::FontMetrics,
     numerator: i32,
     denominator: i32,
+    run: PpcTextRunStretch,
 ) {
     let Some(background) = ppc_read_rgb_color(memory, port + PPC_CGRAF_PORT_RGB_BK_COLOR_OFFSET)
         .and_then(|color| ppc_quickdraw_surface_color_pixel(memory, surface, color))
@@ -2749,13 +4078,14 @@ fn ppc_clear_text_cell(
     let bottom =
         baseline + ppc_scale_font_floor(i32::from(metrics.descent), numerator, denominator);
     let right = left + ppc_scale_font_floor(advance, numerator, denominator);
+    let (left, right) = run.cell(left, right);
     let band_top = (top + i32::from(surface.top))
         .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
     let band_bottom = (bottom + i32::from(surface.top))
         .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
     let mut vis_rows = regions::PpcRegionRowCache::for_band(vis, band_top, band_bottom);
     let mut clip_rows = regions::PpcRegionRowCache::for_band(clip, band_top, band_bottom);
-    for y in top..bottom {
+    for y in run.rows(top, bottom) {
         for x in left..right {
             if ppc_cached_point_in_port_regions(surface, (x, y), &mut vis_rows, &mut clip_rows) {
                 let _ =
@@ -2779,6 +4109,40 @@ pub(crate) fn ppc_draw_text_chars(
     clip_rect: Option<(i16, i16, i16, i16)>,
     chars: impl IntoIterator<Item = char>,
 ) {
+    ppc_draw_text_chars_stretched(
+        memory,
+        gworlds,
+        current_gworld,
+        pen,
+        text_font,
+        text_size,
+        text_mode,
+        color,
+        explicit_index,
+        clip_rect,
+        PpcTextStretch::NONE,
+        chars,
+    );
+}
+
+/// [`ppc_draw_text_chars`] with the run stretched horizontally by `stretch`.
+#[allow(clippy::too_many_arguments)]
+fn ppc_draw_text_chars_stretched(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    current_gworld: u32,
+    pen: (i16, i16),
+    text_font: i16,
+    text_size: i16,
+    text_mode: i16,
+    color: PpcRgbColor,
+    explicit_index: Option<u8>,
+    clip_rect: Option<(i16, i16, i16, i16)>,
+    stretch: PpcTextStretch,
+    chars: impl IntoIterator<Item = char>,
+) {
+    // One text run: its offscreen detail is kept or dropped together.
+    let _run = PpcDetailRun::begin(memory);
     let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
         return;
     };
@@ -2791,6 +4155,8 @@ pub(crate) fn ppc_draw_text_chars(
     else {
         return;
     };
+    let color_pixel =
+        ppc_text_mode_ink_pixel(memory, surface, current_gworld, color_pixel, text_mode);
     let clip_storage = ppc_port_clip_storage(memory, current_gworld, clip_rect);
     let vis_storage = memory
         .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET))
@@ -2799,12 +4165,15 @@ pub(crate) fn ppc_draw_text_chars(
     let mut text_vis_rows = regions::PpcRegionRowCache::new(vis_storage.as_deref());
     let mut text_clip_rows = regions::PpcRegionRowCache::new(clip_storage.as_deref());
     let (local_h, local_v) = surface.local_point((i32::from(pen.0), i32::from(pen.1)));
+    let run = PpcTextRunStretch::new(stretch, local_h, front_buffer);
+    let mut painted = run.painted(text_mode);
     let (face, numerator, denominator) = get_font_face_scale_ratio(text_font, text_size);
     let mut base_advance = 0i32;
-    let packed_extra = ppc_port_char_extra_packed(memory, current_gworld);
-    let mut nonspaces = 0i32;
+    let extra = PpcTextExtra::of_port(memory, current_gworld);
+    let (mut spaces, mut nonspaces) = (0i32, 0i32);
+    let chars: Vec<char> = chars.into_iter().collect();
     for ch in chars {
-        let local_h = local_h + ppc_char_extra_pixels(packed_extra, text_size, nonspaces);
+        let local_h = local_h + extra.pixels(text_size, spaces, nonspaces);
         if let Some((glyph, data)) = get_glyph(text_font, face.size, ch) {
             if text_mode & 0x3f == 0 {
                 ppc_clear_text_cell(
@@ -2819,9 +4188,10 @@ pub(crate) fn ppc_draw_text_chars(
                     get_font_metrics(text_font, face.size),
                     numerator,
                     denominator,
+                    run,
                 );
             }
-            if matches!(text_mode & 0x3f, 0 | 1) && numerator == denominator {
+            if matches!(text_mode & 0x3f, 0 | 1) && numerator == denominator && stretch.is_none() {
                 ppc_begin_outline_text_glyph(
                     memory,
                     surface,
@@ -2837,7 +4207,9 @@ pub(crate) fn ppc_draw_text_chars(
                     None,
                 );
             }
-            let gpu_glyph = if numerator == denominator {
+            let gpu_glyph = if !stretch.is_none() {
+                false
+            } else if numerator == denominator {
                 ppc_gpu_text_glyph(
                     memory,
                     surface,
@@ -2887,14 +4259,18 @@ pub(crate) fn ppc_draw_text_chars(
                                 + ppc_scale_font_floor(source_x + 1, numerator, denominator).max(
                                     ppc_scale_font_floor(source_x, numerator, denominator) + 1,
                                 );
+                            let (left, right) = run.ink(left, right);
                             let top =
                                 local_v + ppc_scale_font_floor(source_y, numerator, denominator);
                             let bottom = local_v
                                 + ppc_scale_font_floor(source_y + 1, numerator, denominator).max(
                                     ppc_scale_font_floor(source_y, numerator, denominator) + 1,
                                 );
-                            for y in top..bottom {
+                            for y in run.rows(top, bottom) {
                                 for x in left..right {
+                                    if painted.as_mut().is_some_and(|seen| !seen.insert((x, y))) {
+                                        continue;
+                                    }
                                     if ppc_cached_point_in_port_regions(
                                         surface, (x, y), &mut text_vis_rows, &mut text_clip_rows,
                                     ) {
@@ -2913,12 +4289,13 @@ pub(crate) fn ppc_draw_text_chars(
         } else {
             base_advance = base_advance.saturating_add(6);
         }
+        spaces += i32::from(ch == ' ');
         nonspaces += i32::from(ch != ' ');
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn ppc_apply_scaled_text_source_pixel(
+fn ppc_apply_scaled_text_source_pixel(
     memory: &mut PpcSectionMem,
     surface: PpcQuickDrawSurface,
     vis_storage: Option<&[u8]>,
@@ -2931,17 +4308,23 @@ pub(crate) fn ppc_apply_scaled_text_source_pixel(
     denominator: i32,
     color_pixel: u16,
     text_mode: i16,
+    run: PpcTextRunStretch,
+    painted: &mut Option<HashSet<(i32, i32)>>,
 ) {
     let scaled_x = ppc_scale_font_floor(source_x, numerator, denominator);
     let scaled_y = ppc_scale_font_floor(source_y, numerator, denominator);
     let left = local_h + scaled_x;
     let right =
         local_h + ppc_scale_font_floor(source_x + 1, numerator, denominator).max(scaled_x + 1);
+    let (left, right) = run.ink(left, right);
     let top = local_v + scaled_y;
     let bottom =
         local_v + ppc_scale_font_floor(source_y + 1, numerator, denominator).max(scaled_y + 1);
-    for y in top..bottom {
+    for y in run.rows(top, bottom) {
         for x in left..right {
+            if painted.as_mut().is_some_and(|seen| !seen.insert((x, y))) {
+                continue;
+            }
             let _ = ppc_apply_text_pixel(
                 memory,
                 surface,
@@ -2969,8 +4352,11 @@ pub(crate) fn ppc_draw_text_chars_styled(
     style: QuickDrawTextStyle,
     line_advance: i32,
     clip_rect: Option<(i16, i16, i16, i16)>,
+    stretch: PpcTextStretch,
     chars: impl IntoIterator<Item = char>,
 ) {
+    // One text run: its offscreen detail is kept or dropped together.
+    let _run = PpcDetailRun::begin(memory);
     let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
         return;
     };
@@ -2983,19 +4369,23 @@ pub(crate) fn ppc_draw_text_chars_styled(
     else {
         return;
     };
+    let color_pixel =
+        ppc_text_mode_ink_pixel(memory, surface, current_gworld, color_pixel, text_mode);
     let clip_storage = ppc_port_clip_storage(memory, current_gworld, clip_rect);
     let vis_storage = memory
         .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET))
         .and_then(|vis_rgn| ppc_region_storage(memory, vis_rgn));
     let (local_h, local_v) = surface.local_point((i32::from(pen.0), i32::from(pen.1)));
+    let run = PpcTextRunStretch::new(stretch, local_h, front_buffer);
+    let mut painted = run.painted(text_mode);
     let (face, numerator, denominator) = get_font_face_scale_ratio(text_font, text_size);
     let metrics = get_font_metrics(text_font, face.size);
     let mut source_advance = 0i32;
-    let packed_extra = ppc_port_char_extra_packed(memory, current_gworld);
-    let mut nonspaces = 0i32;
+    let extra = PpcTextExtra::of_port(memory, current_gworld);
+    let (mut spaces, mut nonspaces) = (0i32, 0i32);
 
     for ch in chars {
-        let local_h = local_h + ppc_char_extra_pixels(packed_extra, text_size, nonspaces);
+        let local_h = local_h + extra.pixels(text_size, spaces, nonspaces);
         let (glyph_hit, synthetic_italic) = if style.italic() {
             if let Some(hit) = get_glyph_italic(text_font, face.size, ch) {
                 (Some(hit), false)
@@ -3007,6 +4397,7 @@ pub(crate) fn ppc_draw_text_chars_styled(
         };
         let Some((glyph, data)) = glyph_hit else {
             source_advance = source_advance.saturating_add(6);
+            spaces += i32::from(ch == ' ');
             nonspaces += i32::from(ch != ' ');
             continue;
         };
@@ -3023,9 +4414,10 @@ pub(crate) fn ppc_draw_text_chars_styled(
                 metrics,
                 numerator,
                 denominator,
+                run,
             );
         }
-        if matches!(text_mode & 0x3f, 0 | 1) && numerator == denominator {
+        if matches!(text_mode & 0x3f, 0 | 1) && numerator == denominator && stretch.is_none() {
             ppc_begin_outline_text_glyph(
                 memory,
                 surface,
@@ -3150,21 +4542,23 @@ pub(crate) fn ppc_draw_text_chars_styled(
                 let y = ppc_scale_font_floor(source_y, numerator, denominator);
                 let right = ppc_scale_font_floor(source_x + 1, numerator, denominator).max(x + 1);
                 let bottom = ppc_scale_font_floor(source_y + 1, numerator, denominator).max(y + 1);
-                for py in local_v + y..local_v + bottom {
-                    for px in local_h + x..local_h + right {
+                let (ink_left, ink_right) = run.ink(local_h + x, local_h + right);
+                for py in run.rows(local_v + y, local_v + bottom) {
+                    for px in ink_left..ink_right {
                         ink.insert((px, py));
                     }
                 }
             }
             let left = local_h + ppc_scale_font_floor(source_advance, numerator, denominator);
             let right = left + ppc_scale_font_floor(style.glyph_advance(i32::from(glyph.advance)), numerator, denominator);
+            let (left, right) = run.cell(left, right);
             let top = local_v + ppc_scale_font_floor(-i32::from(metrics.ascent), numerator, denominator);
             let bottom = local_v + ppc_scale_font_floor(i32::from(metrics.descent), numerator, denominator);
             let background = ppc_read_rgb_color(memory, current_gworld + PPC_CGRAF_PORT_RGB_BK_COLOR_OFFSET)
                 .and_then(|color| ppc_quickdraw_surface_color_pixel(memory, surface, color));
             if let Some(background) = background {
                 let mut points = ink.clone();
-                for y in top..bottom {
+                for y in run.rows(top, bottom) {
                     for x in left..right {
                         points.insert((x, y));
                     }
@@ -3187,20 +4581,22 @@ pub(crate) fn ppc_draw_text_chars_styled(
                 }
             }
             source_advance = source_advance.saturating_add(style.glyph_advance(i32::from(glyph.advance)));
+            spaces += i32::from(ch == ' ');
             nonspaces += i32::from(ch != ' ');
             continue;
         }
-        let gpu_painted = ppc_gpu_text_points(
-            memory,
-            surface,
-            vis_storage.as_deref(),
-            clip_storage.as_deref(),
-            paint_pixels.iter().copied(),
-            (local_h, local_v),
-            color_pixel,
-            text_mode,
-            (numerator, denominator),
-        );
+        let gpu_painted = stretch.is_none()
+            && ppc_gpu_text_points(
+                memory,
+                surface,
+                vis_storage.as_deref(),
+                clip_storage.as_deref(),
+                paint_pixels.iter().copied(),
+                (local_h, local_v),
+                color_pixel,
+                text_mode,
+                (numerator, denominator),
+            );
         if !gpu_painted {
             for (source_x, source_y) in paint_pixels {
                 ppc_apply_scaled_text_source_pixel(
@@ -3216,28 +4612,32 @@ pub(crate) fn ppc_draw_text_chars_styled(
                     denominator,
                     color_pixel,
                     text_mode,
+                    run,
+                    &mut painted,
                 );
             }
         }
         memory.presentation().end_outline_glyph();
         source_advance =
             source_advance.saturating_add(style.glyph_advance(i32::from(glyph.advance)));
+        spaces += i32::from(ch == ' ');
         nonspaces += i32::from(ch != ' ');
     }
 
     if style.underline() && style.smear_max().is_none() && source_advance > 0 && !matches!(text_mode & 0x3f, 4..=7) {
         let thickness = get_underline_thickness(text_font, face.size).max(1);
-        let gpu_painted = ppc_gpu_text_points(
-            memory,
-            surface,
-            vis_storage.as_deref(),
-            clip_storage.as_deref(),
-            (1..=i32::from(thickness)).flat_map(|y| (0..source_advance).map(move |x| (x, y))),
-            (local_h, local_v),
-            color_pixel,
-            text_mode,
-            (numerator, denominator),
-        );
+        let gpu_painted = stretch.is_none()
+            && ppc_gpu_text_points(
+                memory,
+                surface,
+                vis_storage.as_deref(),
+                clip_storage.as_deref(),
+                (1..=i32::from(thickness)).flat_map(|y| (0..source_advance).map(move |x| (x, y))),
+                (local_h, local_v),
+                color_pixel,
+                text_mode,
+                (numerator, denominator),
+            );
         if !gpu_painted {
             for dy in 1..=i32::from(thickness) {
                 for source_x in 0..source_advance {
@@ -3254,6 +4654,8 @@ pub(crate) fn ppc_draw_text_chars_styled(
                         denominator,
                         color_pixel,
                         text_mode,
+                        run,
+                        &mut painted,
                     );
                 }
             }
@@ -3309,12 +4711,17 @@ pub(crate) fn ppc_paint_rect(
             gworlds,
             current_gworld,
             top,
-            bottom,
             rows,
             &sampler,
             mode,
         );
     }
+    // Only notPatCopy is distinguished here; other pattern modes still copy.
+    let inverted = pattern.map(|row| !row);
+    let not_pat_copy = memory
+        .read_u16_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_MODE_OFFSET))
+        == Some(12);
+    let pattern = if not_pat_copy { &inverted } else { pattern };
     if pattern.iter().all(|row| *row == 0xff) {
         return ppc_paint_rect_bounds(
             memory,
@@ -3345,28 +4752,22 @@ pub(crate) fn ppc_paint_rect(
     let top = top.max(0).min(front_buffer.height as i32);
     let right = right.max(0).min(front_buffer.width as i32);
     let bottom = bottom.max(0).min(front_buffer.height as i32);
-    if memory.quickdraw_gpu_renderer().prefers_precomputed_raster() {
-        let area = (|| {
-            Some(crate::trap::types::Rect {
-                top: i16::try_from(top + i32::from(surface.top)).ok()?,
-                left: i16::try_from(left + i32::from(surface.left)).ok()?,
-                bottom: i16::try_from(bottom + i32::from(surface.top)).ok()?,
-                right: i16::try_from(right + i32::from(surface.left)).ok()?,
-            })
-        })();
-        if let Some(area) = area {
-            if let Some(clip) = ppc_port_clip_rows(memory, current_gworld, area.top, area.bottom) {
-                let ink = crate::quickdraw::raster::paint::Ink {
-                    fg: u32::from(fore_pixel),
-                    bg: u32::from(back_pixel),
-                    pattern: *pattern,
-                    mode: crate::quickdraw::raster::paint::TransferMode::PatCopy,
-                    pat_origin: (surface.left, surface.top),
-                };
-                if let Some(wrote) = ppc_gpu_pattern_rect(memory, surface, area, &clip, &ink) {
-                    return wrote;
-                }
-            }
+    if left >= right || top >= bottom {
+        return false;
+    }
+    if let Some(area) = ppc_local_to_port_rect(surface, top, left, bottom, right) {
+        let ink = crate::quickdraw::raster::paint::Ink {
+            fg: u32::from(fore_pixel),
+            bg: u32::from(back_pixel),
+            pattern: *pattern,
+            mode: crate::quickdraw::raster::paint::TransferMode::PatCopy,
+            pat_origin: (surface.left, surface.top),
+        };
+        let writes = PpcRunWrites::PerPixelOnFailure;
+        if let Some(wrote) =
+            ppc_draw_mono_rect(memory, surface, current_gworld, area, true, &ink, writes)
+        {
+            return wrote;
         }
     }
     let clip_storage = memory
@@ -3428,6 +4829,21 @@ pub(crate) fn ppc_paint_window_background_bounds(
     ppc_paint_rect_bounds_with_clip(memory, gworlds, window, rect, color, None, false)
 }
 
+fn ppc_local_to_port_rect(
+    surface: PpcQuickDrawSurface,
+    top: i32,
+    left: i32,
+    bottom: i32,
+    right: i32,
+) -> Option<crate::trap::types::Rect> {
+    Some(crate::trap::types::Rect {
+        top: i16::try_from(top + i32::from(surface.top)).ok()?,
+        left: i16::try_from(left + i32::from(surface.left)).ok()?,
+        bottom: i16::try_from(bottom + i32::from(surface.top)).ok()?,
+        right: i16::try_from(right + i32::from(surface.left)).ok()?,
+    })
+}
+
 fn ppc_paint_rect_bounds_with_clip(
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
@@ -3459,6 +4875,28 @@ fn ppc_paint_rect_bounds_with_clip(
     else {
         return false;
     };
+    // Window Manager exposure painting uses visRgn without the application's
+    // clipRgn; ordinary QuickDraw drawing uses their intersection.
+    if let Some(area) = ppc_local_to_port_rect(surface, top, left, bottom, right) {
+        let ink = crate::quickdraw::raster::paint::Ink {
+            fg: u32::from(color_pixel),
+            bg: u32::from(color_pixel),
+            pattern: [0xff; 8],
+            mode: crate::quickdraw::raster::paint::TransferMode::PatCopy,
+            pat_origin: (0, 0),
+        };
+        if let Some(wrote) = ppc_draw_mono_rect(
+            memory,
+            surface,
+            current_gworld,
+            area,
+            respect_clip,
+            &ink,
+            PpcRunWrites::Whole,
+        ) {
+            return wrote;
+        }
+    }
     let clip_storage = respect_clip
         .then(|| {
             memory
@@ -3469,116 +4907,8 @@ fn ppc_paint_rect_bounds_with_clip(
     let vis_storage = memory
         .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET))
         .and_then(|vis_rgn| ppc_region_storage(memory, vis_rgn));
-    if memory.quickdraw_gpu_renderer().prefers_precomputed_raster() {
-        // Clip in port coordinates, then convert to framebuffer coordinates.
-        // Ordinary and Window Manager painting differ only in clipRgn use.
-        let command = (|| {
-            let port_top = i16::try_from(top + i32::from(surface.top)).ok()?;
-            let port_bottom = i16::try_from(bottom + i32::from(surface.top)).ok()?;
-            let port_left = i16::try_from(left + i32::from(surface.left)).ok()?;
-            let port_right = i16::try_from(right + i32::from(surface.left)).ok()?;
-            let mut rows = vec![vec![port_left, port_right]; (bottom - top) as usize];
-            for storage in [vis_storage.as_deref(), clip_storage.as_deref()]
-                .into_iter()
-                .flatten()
-            {
-                let clips = ppc_region_rows_for_band(storage, port_top, port_bottom)?;
-                for (row, clip) in rows.iter_mut().zip(clips) {
-                    *row = ppc_region_intersect_rows(row, &clip);
-                }
-            }
-            Some(crate::quickdraw::gpu::QuickDrawGpuCommand {
-                mask: None,
-                area: [left, top, right, bottom],
-                rect: [left, top, right, bottom],
-                border: None,
-                pattern: [0xff; 8],
-                transfer: [[0, u32::from(color_pixel)]; 2],
-                polygon_edges: None,
-                clip_rows: Some(
-                    rows.into_iter()
-                        .map(|row| {
-                            row.into_iter()
-                                .map(|x| i32::from(x) - i32::from(surface.left))
-                                .collect()
-                        })
-                        .collect(),
-                ),
-            })
-        })();
-        if let Some(command) = command {
-            if command
-                .clip_rows
-                .as_ref()
-                .is_some_and(|rows| rows.iter().all(Vec::is_empty))
-            {
-                return false;
-            }
-            if crate::quickdraw::gpu::try_native_rectangle(
-                memory,
-                crate::quickdraw::gpu::RasterTarget {
-                    base: front_buffer.base_addr,
-                    row_bytes: front_buffer.row_bytes,
-                    depth: front_buffer.depth as u16,
-                    origin: [0, 0],
-                },
-                command,
-            ) {
-                return true;
-            }
-        }
-    }
-    // Window Manager exposure painting uses visRgn without the application's
-    // clipRgn; ordinary QuickDraw drawing uses their intersection.
-    // Per-pixel writes preserve neighboring packed 1/2/4-bit PixMap fields.
-    if matches!(front_buffer.depth, 8 | 16)
-        && [
-            top + i32::from(surface.top),
-            bottom + i32::from(surface.top),
-            left + i32::from(surface.left),
-            right + i32::from(surface.left),
-        ]
-        .into_iter()
-        .all(|value| i16::try_from(value).is_ok())
-    {
-        let port_top = (top + i32::from(surface.top)) as i16;
-        let port_bottom = (bottom + i32::from(surface.top)) as i16;
-        let port_left = (left + i32::from(surface.left)) as i16;
-        let port_right = (right + i32::from(surface.left)) as i16;
-        let mut rows = vec![
-            vec![port_left, port_right];
-            (port_bottom as i32 - port_top as i32).max(0) as usize
-        ];
-        for storage in [vis_storage.as_deref(), clip_storage.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            let Some(clip_rows) = ppc_region_rows_for_band(storage, port_top, port_bottom) else {
-                return false;
-            };
-            for (row, clip) in rows.iter_mut().zip(clip_rows) {
-                *row = ppc_region_intersect_rows(row, &clip);
-            }
-        }
-        let lanes = (front_buffer.depth / 8) as usize;
-        let pixel = color_pixel.to_be_bytes();
-        let row_bytes: Vec<_> = (left..right)
-            .flat_map(|_| pixel[2 - lanes..].iter().copied())
-            .collect();
-        let mut wrote = false;
-        for (dy, row) in rows.iter().enumerate() {
-            let y = i32::from(port_top) + dy as i32 - i32::from(surface.top);
-            for pair in row.chunks_exact(2) {
-                let x = i32::from(pair[0]) - i32::from(surface.left);
-                let len = (i32::from(pair[1]) - i32::from(pair[0])) as usize * lanes;
-                let address = front_buffer.base_addr
-                    + y as u32 * front_buffer.row_bytes
-                    + x as u32 * lanes as u32;
-                wrote |= memory.write_bytes(address, &row_bytes[..len]).is_some();
-            }
-        }
-        return wrote;
-    }
+    // Per-pixel writes preserve neighboring packed 2/4-bit PixMap fields and
+    // handle malformed region storage or coordinates outside i16.
     let mut wrote = false;
     for y in top..bottom {
         for x in left..right {
@@ -3635,11 +4965,9 @@ pub(crate) fn ppc_invert_rect_bounds(
         return false;
     };
     let front_buffer = surface.front_buffer;
-    let mask = match front_buffer.depth {
-        depth @ (1 | 2 | 4 | 8) => (1u16 << depth) - 1,
-        16 => 0x7fff,
-        _ => return false,
-    };
+    if !matches!(front_buffer.depth, 1 | 2 | 4 | 8 | 16) {
+        return false;
+    }
     let (top, left, bottom, right) = surface.local_rect(rect);
     let left = left.max(0).min(front_buffer.width as i32);
     let top = top.max(0).min(front_buffer.height as i32);
@@ -3648,21 +4976,18 @@ pub(crate) fn ppc_invert_rect_bounds(
     if left >= right || top >= bottom {
         return false;
     }
+    let Some(area) = ppc_local_to_port_rect(surface, top, left, bottom, right) else {
+        return false;
+    };
 
     // Inside Macintosh: Imaging With QuickDraw (1994), pp. 3-42--3-43:
     // InvertRect complements every destination pixel in the rectangle and is
-    // independent of the current foreground color and pen pattern. The same
-    // volume, pp. 2-13--2-14, defines a basic BitMap as one bit per pixel, so
-    // monochrome offscreen ports must participate in that complement too.
-    let mut wrote = false;
-    for y in top..bottom {
-        for x in left..right {
-            if let Some(pixel) = ppc_quickdraw_read_pixel(memory, front_buffer, (x, y)) {
-                wrote |= ppc_invert_pixel_detail(memory, front_buffer, (x, y), pixel, mask);
-            }
-        }
-    }
-    wrote
+    // independent of the current foreground color and pen pattern. Like every
+    // QuickDraw drawing call it is limited to the port's visRgn and clipRgn
+    // (pp. 2-10--2-11), so a highlight wider than the clip rectangle must not
+    // spill into scroll bars or neighbouring windows.
+    let rows = vec![vec![area.left, area.right]; (area.bottom - area.top) as usize];
+    ppc_invert_rows(memory, gworlds, current_gworld, area.top, rows)
 }
 
 pub(crate) fn ppc_frame_rect(
@@ -3673,9 +4998,50 @@ pub(crate) fn ppc_frame_rect(
     color: PpcRgbColor,
     explicit_index: Option<u8>,
 ) -> bool {
-    let Some(rect) = ppc_read_rect(memory, cpu.gpr[3]) else {
+    let Some((top, left, bottom, right)) = ppc_read_rect(memory, cpu.gpr[3]) else {
         return false;
     };
+    if left >= right || top >= bottom {
+        return false;
+    }
+    let pen_height = (memory
+        .read_u16_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_SIZE_OFFSET))
+        .unwrap_or(1) as i16)
+        .clamp(0, bottom.saturating_sub(top));
+    let pen_width = (memory
+        .read_u16_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_SIZE_OFFSET + 2))
+        .unwrap_or(1) as i16)
+        .clamp(0, right.saturating_sub(left));
+    if pen_width == 0 || pen_height == 0 {
+        return true;
+    }
+
+    // Each edge is painted through the port's visRgn and clipRgn: drawing
+    // into a back window must not run over the windows in front of it.
+    // Inside Macintosh: Imaging With QuickDraw (1994), pp. 2-10--2-11.
+    let edges = [
+        (top, left, top.saturating_add(pen_height), right),
+        (bottom.saturating_sub(pen_height), left, bottom, right),
+        (top, left, bottom, left.saturating_add(pen_width)),
+        (top, right.saturating_sub(pen_width), bottom, right),
+    ];
+    let mut wrote = false;
+    for edge in edges {
+        wrote |=
+            ppc_paint_rect_bounds(memory, gworlds, current_gworld, edge, color, explicit_index);
+    }
+    wrote
+}
+
+/// FrameRect with a pen whose pattern is not solid. Each visible pixel of the
+/// frame is combined with the pen once, also where two edges overlap.
+pub(crate) fn ppc_frame_rect_with_pattern_pen(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    current_gworld: u32,
+    rect: (i16, i16, i16, i16),
+    pen: &PpcPatternPen,
+) -> bool {
     let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
         return false;
     };
@@ -3683,62 +5049,97 @@ pub(crate) fn ppc_frame_rect(
     if !matches!(front_buffer.depth, 1 | 2 | 4 | 8 | 16) {
         return false;
     }
-
-    let (top, left, bottom, right) = surface.local_rect(rect);
-    let left = left.max(0).min(front_buffer.width as i32);
-    let top = top.max(0).min(front_buffer.height as i32);
-    let right = right.max(0).min(front_buffer.width as i32);
-    let bottom = bottom.max(0).min(front_buffer.height as i32);
-    if left >= right || top >= bottom {
-        return false;
-    }
-    let pen_height = i32::from(
-        memory
-            .read_u16_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_SIZE_OFFSET))
-            .unwrap_or(1),
-    )
-    .min(bottom - top);
-    let pen_width = i32::from(
-        memory
-            .read_u16_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_SIZE_OFFSET + 2))
-            .unwrap_or(1),
-    )
-    .min(right - left);
-    if pen_width == 0 || pen_height == 0 {
-        return true;
-    }
-
-    let Some(color_pixel) =
-        ppc_quickdraw_surface_fore_pixel(memory, surface, color, explicit_index)
-    else {
-        return false;
+    let mut pen_side = |offset: u32| {
+        let side = memory.read_u16_be(current_gworld.wrapping_add(offset));
+        i32::from(side.unwrap_or(1) as i16)
     };
-    let mut wrote = false;
-    for dy in 0..pen_height {
-        for x in left..right {
-            wrote |=
-                ppc_quickdraw_write_raw_pixel(memory, front_buffer, (x, top + dy), color_pixel);
-            wrote |= ppc_quickdraw_write_raw_pixel(
-                memory,
-                front_buffer,
-                (x, bottom - 1 - dy),
-                color_pixel,
-            );
-        }
+    let pen_height = pen_side(PPC_CGRAF_PORT_PN_SIZE_OFFSET);
+    let pen_width = pen_side(PPC_CGRAF_PORT_PN_SIZE_OFFSET + 2);
+    if pen_height <= 0 || pen_width <= 0 {
+        return false;
     }
-    for dx in 0..pen_width {
-        for y in top..bottom {
-            wrote |=
-                ppc_quickdraw_write_raw_pixel(memory, front_buffer, (left + dx, y), color_pixel);
-            wrote |= ppc_quickdraw_write_raw_pixel(
-                memory,
-                front_buffer,
-                (right - 1 - dx, y),
-                color_pixel,
-            );
+    let clip_storage = memory
+        .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET))
+        .and_then(|clip_rgn| ppc_region_storage(memory, clip_rgn));
+    let vis_storage = memory
+        .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET))
+        .and_then(|vis_rgn| ppc_region_storage(memory, vis_rgn));
+    let (top, left, bottom, right) = surface.local_rect(rect);
+    let columns = left.max(0)..right.min(front_buffer.width as i32);
+    let mut wrote = false;
+    for y in top.max(0)..bottom.min(front_buffer.height as i32) {
+        let edge_row = y < top + pen_height || y >= bottom - pen_height;
+        for x in columns.clone() {
+            if (edge_row || x < left + pen_width || x >= right - pen_width)
+                && ppc_local_point_in_port_regions(
+                    surface,
+                    (x, y),
+                    vis_storage.as_deref(),
+                    clip_storage.as_deref(),
+                )
+            {
+                wrote |= pen.draw(memory, front_buffer, (x, y));
+            }
         }
     }
     wrote
+}
+
+/// FrameRect with the port's pnMode and a solid pen, combined as in
+/// [`ppc_line_to_with_mode`]. A patXor outline framed twice restores the
+/// destination, so each pixel of the frame is visited once. Imaging With
+/// QuickDraw (1994), pp. 3-5 and 3-21.
+pub(crate) fn ppc_frame_rect_with_pen_mode(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    current_gworld: u32,
+    fore: (PpcRgbColor, Option<u8>),
+    back: (PpcRgbColor, Option<u8>),
+) -> bool {
+    let pen_mode = memory
+        .read_u16_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_MODE_OFFSET))
+        .filter(|&mode| mode < 16)
+        .unwrap_or(PPC_QD_PEN_MODE_PAT_COPY as u16);
+    match pen_mode & 7 {
+        0 | 1 => ppc_frame_rect(cpu, memory, gworlds, current_gworld, fore.0, fore.1),
+        2 => {
+            let Some((top, left, bottom, right)) = ppc_read_rect(memory, cpu.gpr[3]) else {
+                return false;
+            };
+            if left >= right || top >= bottom {
+                return false;
+            }
+            let mut pen_size = |offset| {
+                let size = memory.read_u16_be(
+                    current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_SIZE_OFFSET + offset),
+                );
+                i32::from(size.unwrap_or(1) as i16).max(0)
+            };
+            let (pen_height, pen_width) = (pen_size(0), pen_size(2));
+            if pen_height == 0 || pen_width == 0 {
+                return true;
+            }
+            let (first, last) = (i32::from(top), i32::from(bottom));
+            let (inner_left, inner_right) =
+                (i32::from(left) + pen_width, i32::from(right) - pen_width);
+            let rows = (first..last)
+                .map(|y| {
+                    let edge = y < first + pen_height || y >= last - pen_height;
+                    if edge || inner_left >= inner_right {
+                        vec![left, right]
+                    } else {
+                        vec![left, inner_left as i16, inner_right as i16, right]
+                    }
+                })
+                .collect();
+            ppc_invert_rows(memory, gworlds, current_gworld, top, rows)
+        }
+        3 | 4 => ppc_frame_rect(cpu, memory, gworlds, current_gworld, back.0, back.1),
+        // notPatOr, notPatXor and notPatBic leave the destination alone
+        // under a solid pen.
+        _ => false,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -3888,6 +5289,7 @@ pub(crate) fn ppc_frame_round_rect(
     current_gworld: u32,
     color: PpcRgbColor,
     explicit_index: Option<u8>,
+    pen: Option<&PpcPatternPen>,
 ) -> bool {
     let Some(rect) = ppc_read_rect(memory, cpu.gpr[3]) else {
         return false;
@@ -3939,24 +5341,26 @@ pub(crate) fn ppc_frame_round_rect(
     let inner_top = top + pen_height;
     let inner_right = right - pen_width;
     let inner_bottom = bottom - pen_height;
-    if let Some(wrote) = ppc_gpu_round_rect(
-        memory,
-        surface,
-        current_gworld,
-        PpcRoundedRect {
-            bounds: [left, top, right, bottom],
-            corner: [oval_width, oval_height],
-        },
-        Some(PpcRoundedRect {
-            bounds: [inner_left, inner_top, inner_right, inner_bottom],
-            corner: [
-                oval_width.saturating_sub(pen_width.saturating_mul(2)),
-                oval_height.saturating_sub(pen_height.saturating_mul(2)),
-            ],
-        }),
-        color_pixel,
-    ) {
-        return wrote;
+    if pen.is_none() {
+        if let Some(wrote) = ppc_gpu_round_rect(
+            memory,
+            surface,
+            current_gworld,
+            PpcRoundedRect {
+                bounds: [left, top, right, bottom],
+                corner: [oval_width, oval_height],
+            },
+            Some(PpcRoundedRect {
+                bounds: [inner_left, inner_top, inner_right, inner_bottom],
+                corner: [
+                    oval_width.saturating_sub(pen_width.saturating_mul(2)),
+                    oval_height.saturating_sub(pen_height.saturating_mul(2)),
+                ],
+            }),
+            color_pixel,
+        ) {
+            return wrote;
+        }
     }
     let mut wrote = false;
     for y in top..bottom {
@@ -3984,7 +5388,12 @@ pub(crate) fn ppc_frame_round_rect(
                     clip_storage.as_deref(),
                 )
             {
-                wrote |= ppc_quickdraw_write_raw_pixel(memory, front_buffer, (x, y), color_pixel);
+                wrote |= match pen {
+                    Some(pen) => pen.draw(memory, front_buffer, (x, y)),
+                    None => {
+                        ppc_quickdraw_write_raw_pixel(memory, front_buffer, (x, y), color_pixel)
+                    }
+                };
             }
         }
     }
@@ -4107,27 +5516,58 @@ pub(crate) fn ppc_gworld_pixel_state_from_mirror(record: &PpcGWorldRecord) -> u3
         | (u32::from(record.pixels_locked) * PPC_PIXELS_LOCKED)
 }
 
+fn ppc_gworld_pixel_mirror_signature(gworlds: &[PpcGWorldRecord]) -> u64 {
+    let mut hash = (gworlds.len() as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    for record in gworlds {
+        let word = (u64::from(record.pixmap_handle) << 2)
+            | (u64::from(record.pixels_locked) << 1)
+            | u64::from(record.pixels_no_purge);
+        hash = (hash ^ word)
+            .wrapping_mul(0x517c_c1b7_2722_0a95)
+            .rotate_left(5);
+    }
+    hash
+}
+
+#[cfg(test)]
+thread_local! {
+    static PIXEL_STATE_MIRROR_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn pixel_state_mirror_scan_count() -> u64 {
+    PIXEL_STATE_MIRROR_SCANS.with(std::cell::Cell::get)
+}
+
 pub(crate) fn ppc_sync_gworld_pixel_state_mirrors(
     gworlds: &mut [PpcGWorldRecord],
     pixel_states: &SharedProcessQuickDrawPixelStates,
 ) {
-    for record in gworlds {
-        if record.pixmap_handle == 0 {
-            continue;
-        }
-        if !pixel_states.has_quickdraw_pixel_state(record.pixmap_handle) {
+    let pre_signature = ppc_gworld_pixel_mirror_signature(gworlds);
+    if pixel_states.mirrors_match(pre_signature) {
+        return;
+    }
+    #[cfg(test)]
+    PIXEL_STATE_MIRROR_SCANS.with(|count| count.set(count.get() + 1));
+    // Runs when pixel-state revision or GWorld mirror state changed: one
+    // registry borrow and one lookup per record.
+    pixel_states.with_mut(|states| {
+        for record in gworlds.iter_mut() {
+            if record.pixmap_handle == 0 {
+                continue;
+            }
             // Synthetic/native records created before the process registry
             // existed contribute their old booleans exactly once; after this
             // adoption the registry is canonical.
-            pixel_states.set_quickdraw_pixel_state(
-                record.pixmap_handle,
-                ppc_gworld_pixel_state_from_mirror(record),
-            );
+            let state = *states
+                .entry(record.pixmap_handle)
+                .or_insert_with(|| ppc_gworld_pixel_state_from_mirror(record));
+            record.pixels_locked = state & PPC_PIXELS_LOCKED != 0;
+            record.pixels_no_purge = state & PPC_PIXELS_PURGEABLE == 0;
         }
-        let state = pixel_states.quickdraw_pixel_state(record.pixmap_handle);
-        record.pixels_locked = state & PPC_PIXELS_LOCKED != 0;
-        record.pixels_no_purge = state & PPC_PIXELS_PURGEABLE == 0;
-    }
+    });
+    let post_signature = ppc_gworld_pixel_mirror_signature(gworlds);
+    pixel_states.record_synced_mirrors(post_signature);
 }
 
 /// Return a process-owned state word, adopting a legacy native mirror only
@@ -4141,8 +5581,8 @@ pub(crate) fn ppc_ensure_gworld_pixel_state(
     if pixmap_handle == 0 {
         return None;
     }
-    if pixel_states.has_quickdraw_pixel_state(pixmap_handle) {
-        return Some(pixel_states.quickdraw_pixel_state(pixmap_handle));
+    if let Some(state) = pixel_states.get_quickdraw_pixel_state(pixmap_handle) {
+        return Some(state);
     }
     let state = gworlds
         .iter()
@@ -4157,12 +5597,31 @@ pub(crate) fn ppc_sync_gworld_pixel_state_mirror(
     pixmap_handle: u32,
     state: u32,
 ) {
-    if let Some(record) = gworlds
+    // Ports can share one PixMapHandle (for example, the screen's), so every
+    // matching record must see the transition before the signature is recorded.
+    for record in gworlds
         .iter_mut()
-        .find(|record| record.pixmap_handle == pixmap_handle)
+        .filter(|record| record.pixmap_handle == pixmap_handle)
     {
         record.pixels_locked = state & PPC_PIXELS_LOCKED != 0;
         record.pixels_no_purge = state & PPC_PIXELS_PURGEABLE == 0;
+    }
+}
+
+fn ppc_commit_gworld_pixel_state_transition(
+    gworlds: &mut [PpcGWorldRecord],
+    pixel_states: &SharedProcessQuickDrawPixelStates,
+    pixmap_handle: u32,
+    existing: u32,
+    next: u32,
+) {
+    let was_synced = pixel_states.mirrors_match(ppc_gworld_pixel_mirror_signature(gworlds));
+    if next != existing {
+        pixel_states.set_quickdraw_pixel_state(pixmap_handle, next);
+    }
+    ppc_sync_gworld_pixel_state_mirror(gworlds, pixmap_handle, next);
+    if was_synced {
+        pixel_states.record_synced_mirrors(ppc_gworld_pixel_mirror_signature(gworlds));
     }
 }
 
@@ -4179,8 +5638,7 @@ pub(crate) fn ppc_set_gworld_pixel_state(
     let masked = state & (PPC_KEEP_LOCAL | PPC_PIXELS_PURGEABLE | PPC_PIXELS_LOCKED);
     let preserved = existing & !(PPC_PIXELS_PURGEABLE | PPC_PIXELS_LOCKED);
     let next = preserved | masked;
-    pixel_states.set_quickdraw_pixel_state(pixmap_handle, next);
-    ppc_sync_gworld_pixel_state_mirror(gworlds, pixmap_handle, next);
+    ppc_commit_gworld_pixel_state_transition(gworlds, pixel_states, pixmap_handle, existing, next);
 }
 
 pub(crate) fn ppc_lock_pixels(
@@ -4192,8 +5650,7 @@ pub(crate) fn ppc_lock_pixels(
         return 0;
     };
     let next = state | PPC_PIXELS_LOCKED;
-    pixel_states.set_quickdraw_pixel_state(pixmap_handle, next);
-    ppc_sync_gworld_pixel_state_mirror(gworlds, pixmap_handle, next);
+    ppc_commit_gworld_pixel_state_transition(gworlds, pixel_states, pixmap_handle, state, next);
     1
 }
 
@@ -4206,8 +5663,7 @@ pub(crate) fn ppc_unlock_pixels(
         return;
     };
     let next = state & !PPC_PIXELS_LOCKED;
-    pixel_states.set_quickdraw_pixel_state(pixmap_handle, next);
-    ppc_sync_gworld_pixel_state_mirror(gworlds, pixmap_handle, next);
+    ppc_commit_gworld_pixel_state_transition(gworlds, pixel_states, pixmap_handle, state, next);
 }
 
 pub(crate) fn ppc_allow_purge_pixels(
@@ -4219,8 +5675,7 @@ pub(crate) fn ppc_allow_purge_pixels(
         return;
     };
     let next = state | PPC_PIXELS_PURGEABLE;
-    pixel_states.set_quickdraw_pixel_state(pixmap_handle, next);
-    ppc_sync_gworld_pixel_state_mirror(gworlds, pixmap_handle, next);
+    ppc_commit_gworld_pixel_state_transition(gworlds, pixel_states, pixmap_handle, state, next);
 }
 
 pub(crate) fn ppc_no_purge_pixels(
@@ -4232,8 +5687,7 @@ pub(crate) fn ppc_no_purge_pixels(
         return;
     };
     let next = state & !PPC_PIXELS_PURGEABLE;
-    pixel_states.set_quickdraw_pixel_state(pixmap_handle, next);
-    ppc_sync_gworld_pixel_state_mirror(gworlds, pixmap_handle, next);
+    ppc_commit_gworld_pixel_state_transition(gworlds, pixel_states, pixmap_handle, state, next);
 }
 
 pub(crate) fn ppc_read_pixmap_bits(memory: &mut PpcSectionMem, pixmap: u32) -> Option<PpcPixMapBits> {
@@ -4334,29 +5788,44 @@ pub(crate) fn ppc_resolve_pixmap_bits(
     ppc_resolve_pixmap_bits_with_provenance(memory, gworlds, bits_ptr).map(|resolved| resolved.bits)
 }
 
+/// Returns `PPC_MAIN_PIXMAP` when `bits_ptr` is a basic `BitMap` (`rowBytes`
+/// high bit clear) whose `baseAddr` addresses a multi-bit main screen.
+pub(crate) fn ppc_screen_bitmap_pixmap(
+    memory: &mut PpcSectionMem,
+    bits_ptr: u32,
+) -> Option<u32> {
+    let basic_bitmap = bits_ptr
+        .checked_add(4)
+        .and_then(|row_bytes| memory.read_u16_be(row_bytes))
+        .is_some_and(|row_bytes| row_bytes & 0x8000 == 0);
+    if !basic_bitmap {
+        return None;
+    }
+    let base_addr = memory.read_u32_be(bits_ptr).filter(|addr| *addr != 0)?;
+    let screen = ppc_read_pixmap_bits(memory, PPC_MAIN_PIXMAP)?;
+    (screen.base_addr == base_addr && screen.depth != 1).then_some(PPC_MAIN_PIXMAP)
+}
+
 /// An old-style GrafPort's portBits is a basic BitMap. When it addresses the
 /// screen, Color QuickDraw draws through the screen's PixMap, so a window
 /// created with NewWindow on a 16-bit screen still receives 16-bit pixels.
 /// Such a BitMap keeps its own bounds and takes the screen's depth and
 /// rowBytes; any other BitMap remains one bit deep.
-fn ppc_screen_bitmap_as_screen_pixmap(
+pub(crate) fn ppc_screen_bitmap_as_screen_pixmap(
     memory: &mut PpcSectionMem,
     bits_ptr: u32,
     bits: PpcPixMapBits,
 ) -> PpcPixMapBits {
-    let basic_bitmap = memory
-        .read_u16_be(bits_ptr + 4)
-        .is_some_and(|row_bytes| row_bytes & 0x8000 == 0);
-    if !basic_bitmap {
+    let Some(pixmap) = ppc_screen_bitmap_pixmap(memory, bits_ptr) else {
         return bits;
-    }
-    match ppc_read_pixmap_bits(memory, PPC_MAIN_PIXMAP) {
-        Some(screen) if screen.base_addr == bits.base_addr && screen.depth != 1 => PpcPixMapBits {
-            row_bytes: screen.row_bytes,
-            depth: screen.depth,
-            ..bits
-        },
-        _ => bits,
+    };
+    let Some(screen) = ppc_read_pixmap_bits(memory, pixmap) else {
+        return bits;
+    };
+    PpcPixMapBits {
+        row_bytes: screen.row_bytes,
+        depth: screen.depth,
+        ..bits
     }
 }
 
@@ -4379,7 +5848,7 @@ pub(crate) fn ppc_resolve_pixmap_bits_with_provenance(
         .copied()
     {
         if record.port == bits_ptr || record.port.checked_add(2) == Some(bits_ptr) {
-            let surface = ppc_live_quickdraw_surface(memory, gworlds, record.port)?;
+            let surface = ppc_live_quickdraw_surface_pixels(memory, gworlds, record.port)?;
             let front = surface.front_buffer;
             let bits = PpcPixMapBits {
                 base_addr: front.base_addr,
@@ -4612,6 +6081,346 @@ pub(crate) fn ppc_deep_mask_boolean_pixel(source: u32, destination: u32, depth: 
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests compare the row fast path with the per-pixel loop.
+    pub(crate) static FORCE_GENERIC_COPY_BITS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+fn generic_copy_bits_forced() -> bool {
+    #[cfg(test)]
+    return FORCE_GENERIC_COPY_BITS.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    false
+}
+
+/// CopyBits from 8-bit indexed pixels to a 16-bit PixMap of the same size,
+/// a row at a time, with exactly the per-pixel loop's result: every source
+/// pixel is read before any destination pixel is written, pixels outside
+/// `mask_rows` or equal to `skip_index` keep their destination, and each
+/// written pixel is its colour table entry in RGB555.
+///
+/// `rows` and `columns` are destination coordinates and `shift` adds the
+/// source offset. Returns `None`, having touched nothing, when some pixel
+/// falls outside either PixMap or a source row cannot be read, so the
+/// per-pixel loop can handle the copy. Otherwise returns the number of pixels
+/// written, or `Some(None)` after a failed write, leaving destination memory
+/// as the per-pixel loop would have.
+#[allow(clippy::too_many_arguments)]
+fn ppc_copy_indexed8_rows_to_rgb555(
+    memory: &mut PpcSectionMem,
+    src_bits: PpcPixMapBits,
+    dst_bits: PpcPixMapBits,
+    clut: &[[u16; 3]; 256],
+    (rows, columns): (std::ops::Range<i32>, std::ops::Range<i32>),
+    (shift_x, shift_y): (i32, i32),
+    mask_storage: Option<&[u8]>,
+    mask_rows: &mut regions::PpcRegionRowCache<'_>,
+    skip_index: Option<u32>,
+) -> Option<Option<usize>> {
+    if rows.is_empty() || columns.is_empty() {
+        return None;
+    }
+    let inside = |bits: PpcPixMapBits, x: std::ops::Range<i32>, y: std::ops::Range<i32>, lanes: i32| {
+        x.start >= i32::from(bits.left)
+            && x.end <= i32::from(bits.right)
+            && y.start >= i32::from(bits.top)
+            && y.end <= i32::from(bits.bottom)
+            && (x.end - i32::from(bits.left)) * lanes <= bits.row_bytes as i32
+    };
+    let source_columns = columns.start + shift_x..columns.end + shift_x;
+    let source_rows = rows.start + shift_y..rows.end + shift_y;
+    if !inside(src_bits, source_columns.clone(), source_rows.clone(), 1)
+        || !inside(dst_bits, columns.clone(), rows.clone(), 2)
+    {
+        return None;
+    }
+    let row_address = |bits: PpcPixMapBits, x: i32, y: i32, lanes: u32| {
+        bits.base_addr
+            .checked_add((y - i32::from(bits.top)) as u32 * bits.row_bytes)?
+            .checked_add((x - i32::from(bits.left)) as u32 * lanes)
+    };
+    // Text detail in the source rides along: the rows are written plain
+    // (replacing the destination's detail, as any plain pixel does), then
+    // each source pixel that holds a detail cell gets it back, mapped to the
+    // high and low bytes of its 16-bit pixel.
+    let first = row_address(src_bits, source_columns.start, source_rows.start, 1)?;
+    let last = row_address(src_bits, source_columns.end, source_rows.end - 1, 1)?;
+    let presentation = memory.presentation();
+    let carries_detail = presentation.may_hold_offscreen_detail(first, u64::from(last));
+    let width = columns.len();
+    let mut source = vec![0u8; width * rows.len()];
+    for (bytes, y) in source.chunks_mut(width).zip(rows.clone()) {
+        let address = row_address(src_bits, source_columns.start, y + shift_y, 1)?;
+        memory.read_bytes_into(address, bytes)?;
+    }
+    let rgb555_be: [[u8; 2]; 256] = std::array::from_fn(|index| {
+        let [red, green, blue] = clut[index];
+        ppc_rgb_color_to_rgb555(PpcRgbColor { red, green, blue }).to_be_bytes()
+    });
+    let detail_bytes: Option<([u8; 256], [u8; 256])> = carries_detail.then(|| {
+        (
+            std::array::from_fn(|index| rgb555_be[index][0]),
+            std::array::from_fn(|index| rgb555_be[index][1]),
+        )
+    });
+    let skip_byte = skip_index.and_then(|value| u8::try_from(value).ok());
+    enum RowMaskPlan<'a> {
+        Unmasked,
+        Empty,
+        Rect((i16, i16, i16, i16)),
+        Band {
+            bbox: (i16, i16, i16, i16),
+            band_top: i16,
+            band: &'a [Vec<i16>],
+        },
+        Fallback,
+    }
+    // Extract the mask geometry once before scanning rows so rectangular and
+    // band-decoded regions iterate horizontal spans instead of testing every
+    // pixel through `mask_rows.contains`. Only tall complex regions (> 4096
+    // rows, where `band_rows()` is `None`) use the per-pixel fallback.
+    let mask_plan = match mask_storage {
+        None => RowMaskPlan::Unmasked,
+        Some(storage) => match regions::ppc_region_storage_bbox(storage) {
+            None => RowMaskPlan::Empty,
+            Some(bbox) if storage.len() == 10 => RowMaskPlan::Rect(bbox),
+            Some(bbox) => match mask_rows.band_rows() {
+                Some((band_top, band))
+                    if i32::from(band_top) <= rows.start.max(i32::from(bbox.0))
+                        && i32::from(band_top) + band.len() as i32
+                            >= rows.end.min(i32::from(bbox.2)) =>
+                {
+                    RowMaskPlan::Band {
+                        bbox,
+                        band_top,
+                        band,
+                    }
+                }
+                _ => RowMaskPlan::Fallback,
+            },
+        },
+    };
+    let flush_run = |memory: &mut PpcSectionMem,
+                     y: i32,
+                     start: i32,
+                     run: &[u8]|
+     -> Option<()> {
+        // The per-pixel loop fails at this same pixel when the address
+        // does not fit, after the runs already written.
+        let address = row_address(dst_bits, start, y, 2)?;
+        if memory.write_bytes(address, run).is_none() {
+            // Write what the per-pixel loop would have before it failed.
+            for (offset, pixel) in run.chunks_exact(2).enumerate() {
+                let pixel = u32::from(u16::from_be_bytes([pixel[0], pixel[1]]));
+                ppc_write_pixmap_raw_pixel(memory, dst_bits, start + offset as i32, y, pixel)?;
+            }
+        }
+        Some(())
+    };
+    let write_masked_span = |memory: &mut PpcSectionMem,
+                             bytes: &[u8],
+                             y: i32,
+                             span_start: i32,
+                             span_end: i32,
+                             run: &mut Vec<u8>,
+                             written: &mut usize|
+     -> Option<()> {
+        if span_start >= span_end {
+            return Some(());
+        }
+        let base_offset = (span_start - columns.start) as usize;
+        let span_bytes = &bytes[base_offset..base_offset + (span_end - span_start) as usize];
+        if let Some(skip) = skip_byte {
+            let mut cursor = 0usize;
+            while cursor < span_bytes.len() {
+                if span_bytes[cursor] == skip {
+                    cursor += 1;
+                    continue;
+                }
+                let run_start = cursor;
+                while cursor < span_bytes.len() && span_bytes[cursor] != skip {
+                    cursor += 1;
+                }
+                let slice = &span_bytes[run_start..cursor];
+                run.resize(slice.len() * 2, 0);
+                for (dst, &index) in run.chunks_exact_mut(2).zip(slice.iter()) {
+                    dst.copy_from_slice(&rgb555_be[usize::from(index)]);
+                }
+                flush_run(memory, y, span_start + run_start as i32, run)?;
+                *written += slice.len();
+            }
+        } else {
+            run.resize(span_bytes.len() * 2, 0);
+            for (dst, &index) in run.chunks_exact_mut(2).zip(span_bytes.iter()) {
+                dst.copy_from_slice(&rgb555_be[usize::from(index)]);
+            }
+            flush_run(memory, y, span_start, run)?;
+            *written += span_bytes.len();
+        }
+        Some(())
+    };
+    let mut details = crate::memory::SavedPixels::<()>::default();
+    let mut written = 0;
+    let mut run = Vec::with_capacity(width * 2);
+    if matches!(mask_plan, RowMaskPlan::Fallback) {
+        for (bytes, y) in source.chunks(width).zip(rows) {
+            let mut x = columns.start;
+            while x < columns.end {
+                let kept = |x: i32, mask_rows: &mut regions::PpcRegionRowCache<'_>| {
+                    let index = bytes[(x - columns.start) as usize];
+                    mask_rows.contains(y as i16, x as i16) && skip_index != Some(u32::from(index))
+                };
+                if !kept(x, mask_rows) {
+                    x += 1;
+                    continue;
+                }
+                let start = x;
+                run.clear();
+                while x < columns.end && kept(x, mask_rows) {
+                    let index = bytes[(x - columns.start) as usize];
+                    run.extend_from_slice(&rgb555_be[usize::from(index)]);
+                    x += 1;
+                }
+                if flush_run(memory, y, start, &run).is_none() {
+                    return Some(None);
+                }
+                written += (x - start) as usize;
+            }
+            if let Some((high, low)) = detail_bytes.as_ref() {
+                let source_row = row_address(src_bits, source_columns.start, y + shift_y, 1)?;
+                for offset in presentation.offscreen_detail_offsets(source_row, width) {
+                    let x = columns.start + offset as i32;
+                    let index = bytes[offset];
+                    if !mask_rows.contains(y as i16, x as i16)
+                        || skip_index == Some(u32::from(index))
+                    {
+                        continue;
+                    }
+                    let Some(address) = row_address(dst_bits, x, y, 2) else {
+                        continue;
+                    };
+                    presentation.capture_detail(&mut details, 0, source_row + offset as u32, 1);
+                    presentation.restore_copy_detail(&details, 0, address, 1, Some(high));
+                    presentation.restore_copy_detail(&details, 0, address + 1, 1, Some(low));
+                }
+            }
+        }
+        return Some(Some(written));
+    }
+    for (bytes, y) in source.chunks(width).zip(rows) {
+        let y_i16 = y as i16;
+        match mask_plan {
+            RowMaskPlan::Unmasked => {
+                if write_masked_span(
+                    memory,
+                    bytes,
+                    y,
+                    columns.start,
+                    columns.end,
+                    &mut run,
+                    &mut written,
+                )
+                .is_none()
+                {
+                    return Some(None);
+                }
+            }
+            RowMaskPlan::Empty => {}
+            RowMaskPlan::Rect((top, left, bottom, right)) => {
+                if y_i16 >= top && y_i16 < bottom {
+                    let span_start = columns.start.max(i32::from(left));
+                    let span_end = columns.end.min(i32::from(right));
+                    if write_masked_span(
+                        memory,
+                        bytes,
+                        y,
+                        span_start,
+                        span_end,
+                        &mut run,
+                        &mut written,
+                    )
+                    .is_none()
+                    {
+                        return Some(None);
+                    }
+                }
+            }
+            RowMaskPlan::Band {
+                bbox: (top, left, bottom, right),
+                band_top,
+                band,
+            } => {
+                if y_i16 >= top && y_i16 < bottom {
+                    let offset = (i32::from(y_i16) - i32::from(band_top)) as usize;
+                    let clip_left = columns.start.max(i32::from(left));
+                    let clip_right = columns.end.min(i32::from(right));
+                    for interval in band[offset].chunks_exact(2) {
+                        let span_start = i32::from(interval[0]).max(clip_left);
+                        let span_end = i32::from(interval[1]).min(clip_right);
+                        if write_masked_span(
+                            memory,
+                            bytes,
+                            y,
+                            span_start,
+                            span_end,
+                            &mut run,
+                            &mut written,
+                        )
+                        .is_none()
+                        {
+                            return Some(None);
+                        }
+                    }
+                }
+            }
+            RowMaskPlan::Fallback => unreachable!(),
+        }
+        if let Some((high, low)) = detail_bytes.as_ref() {
+            let source_row = row_address(src_bits, source_columns.start, y + shift_y, 1)?;
+            for offset in presentation.offscreen_detail_offsets(source_row, width) {
+                let x = columns.start + offset as i32;
+                let index = bytes[offset];
+                let in_mask = match mask_plan {
+                    RowMaskPlan::Unmasked => true,
+                    RowMaskPlan::Empty => false,
+                    RowMaskPlan::Rect((top, left, bottom, right)) => {
+                        let x_i16 = x as i16;
+                        y_i16 >= top && y_i16 < bottom && x_i16 >= left && x_i16 < right
+                    }
+                    RowMaskPlan::Band {
+                        bbox: (top, left, bottom, right),
+                        band_top,
+                        band,
+                    } => {
+                        let x_i16 = x as i16;
+                        if y_i16 < top || y_i16 >= bottom || x_i16 < left || x_i16 >= right {
+                            false
+                        } else {
+                            let row_idx = (i32::from(y_i16) - i32::from(band_top)) as usize;
+                            band[row_idx]
+                                .chunks_exact(2)
+                                .any(|iv| x_i16 >= iv[0] && x_i16 < iv[1])
+                        }
+                    }
+                    RowMaskPlan::Fallback => unreachable!(),
+                };
+                if !in_mask || skip_index == Some(u32::from(index)) {
+                    continue;
+                }
+                let Some(address) = row_address(dst_bits, x, y, 2) else {
+                    continue;
+                };
+                presentation.capture_detail(&mut details, 0, source_row + offset as u32, 1);
+                presentation.restore_copy_detail(&details, 0, address, 1, Some(high));
+                presentation.restore_copy_detail(&details, 0, address + 1, 1, Some(low));
+            }
+        }
+    }
+    Some(Some(written))
+}
+
 pub(crate) fn ppc_write_pixmap_raw_pixel(
     memory: &mut PpcSectionMem,
     bits: PpcPixMapBits,
@@ -4692,24 +6501,60 @@ pub(crate) fn ppc_resolve_pixmap_ctable_handle_with_provenance(
     gworlds: &[PpcGWorldRecord],
     bits_ptr: u32,
 ) -> PpcOptionalHandleResolution {
-    let tracked_pixmap = gworlds.iter().find_map(|record| {
+    let mut tracked_pixmap = None;
+    for record in gworlds {
         if record.pixmap == bits_ptr {
-            return Some(record.pixmap);
+            tracked_pixmap = Some(record.pixmap);
+            break;
         }
         if record.pixmap_handle == bits_ptr {
-            return memory.read_u32_be(bits_ptr);
+            if let Some(pixmap) = memory.read_u32_be(bits_ptr) {
+                tracked_pixmap = Some(pixmap);
+                break;
+            }
+            continue;
         }
         if record.port == bits_ptr || record.port.checked_add(2) == Some(bits_ptr) {
-            let port_bits = record.port.checked_add(2)?;
-            return memory
-                .read_u32_be(port_bits)
-                .and_then(|pixmap_handle| memory.read_u32_be(pixmap_handle));
+            let Some(port_bits) = record.port.checked_add(2) else {
+                continue;
+            };
+            let is_color = record
+                .port
+                .checked_add(6)
+                .and_then(|row_bytes| memory.read_u16_be(row_bytes))
+                .map(|row_bytes| row_bytes & 0x8000 != 0);
+            match is_color {
+                Some(true) => {
+                    if let Some(pixmap) = memory
+                        .read_u32_be(port_bits)
+                        .and_then(|pixmap_handle| memory.read_u32_be(pixmap_handle))
+                    {
+                        tracked_pixmap = Some(pixmap);
+                        break;
+                    }
+                }
+                Some(false) => {
+                    if let Some(screen_pixmap) = ppc_screen_bitmap_pixmap(memory, port_bits) {
+                        tracked_pixmap = Some(screen_pixmap);
+                        break;
+                    }
+                    if ppc_read_pixmap_bits(memory, port_bits).is_some() {
+                        return PpcOptionalHandleResolution {
+                            handle: None,
+                            known: false,
+                        };
+                    }
+                }
+                None => {}
+            }
         }
-        None
-    });
+    }
     let pixmap = tracked_pixmap.or_else(|| {
         if ppc_is_color_port_bitmap_proxy(memory, bits_ptr) {
             return ppc_color_port_bitmap_proxy_pixmap(memory, bits_ptr);
+        }
+        if let Some(screen_pixmap) = ppc_screen_bitmap_pixmap(memory, bits_ptr) {
+            return Some(screen_pixmap);
         }
         let direct_is_pixmap = bits_ptr
             .checked_add(4)
@@ -4717,6 +6562,9 @@ pub(crate) fn ppc_resolve_pixmap_ctable_handle_with_provenance(
             .is_some_and(|row_bytes| row_bytes & 0x8000 != 0);
         if direct_is_pixmap {
             return Some(bits_ptr);
+        }
+        if ppc_read_pixmap_bits(memory, bits_ptr).is_some() {
+            return None;
         }
         let indirect = memory.read_u32_be(bits_ptr)?;
         indirect
@@ -4751,37 +6599,57 @@ pub(crate) fn ppc_color_tables_share_index_space(
     src_ctable_handle: Option<u32>,
     dst_ctable_handle: Option<u32>,
 ) -> bool {
-    let identity = |memory: &mut PpcSectionMem, handle: Option<u32>| {
+    let header = |memory: &mut PpcSectionMem, handle: Option<u32>| -> Option<(u32, usize)> {
         let table = handle
             .and_then(|handle| memory.read_u32_be(handle))
             .filter(|table| *table != 0)?;
-        let seed = memory.read_u32_be(table)?;
-        let flags = memory.read_u16_be(table.checked_add(4)?)?;
-        if seed == 0 || flags & 0xc000 != 0 {
+        let mut bytes = [0u8; 4];
+        memory.read_bytes_into(table.checked_add(4)?, &mut bytes)?;
+        let flags = u16::from_be_bytes([bytes[0], bytes[1]]);
+        if flags & 0xc000 != 0 {
             return None;
         }
-        let entry_count = usize::from(memory.read_u16_be(table.checked_add(6)?)?).checked_add(1)?;
-        if entry_count > 256 {
-            return None;
-        }
+        let entry_count = usize::from(u16::from_be_bytes([bytes[2], bytes[3]])).checked_add(1)?;
+        (entry_count <= 256).then_some((table, entry_count))
+    };
+    let (Some((src_table, src_count)), Some((dst_table, dst_count))) = (
+        header(memory, src_ctable_handle),
+        header(memory, dst_ctable_handle),
+    ) else {
+        return false;
+    };
+    if src_count != dst_count {
+        return false;
+    }
+    let identity = |memory: &mut PpcSectionMem, table: u32, entry_count: usize| {
+        // Compare the indexed colors themselves, including resource tables
+        // with a zero ctSeed. A seed is not evidence against content equality.
+        // Remapping an identical offscreen table through a different current
+        // device would change the pixel indices used by later palette changes.
+        let byte_count = entry_count * 8;
+        let mut entries = [0u8; 256 * 8];
+        memory.read_bytes_into(table.checked_add(8)?, &mut entries[..byte_count])?;
         let mut colors = [None; 256];
-        for slot in 0..entry_count {
-            let entry = table.checked_add(8 + u32::try_from(slot).ok()?.checked_mul(8)?)?;
-            let index = usize::from(memory.read_u16_be(entry)?);
+        for entry in entries[..byte_count].chunks_exact(8) {
+            let index = usize::from(u16::from_be_bytes([entry[0], entry[1]]));
             if index >= colors.len() || colors[index].is_some() {
                 return None;
             }
             colors[index] = Some([
-                memory.read_u16_be(entry.checked_add(2)?)?,
-                memory.read_u16_be(entry.checked_add(4)?)?,
-                memory.read_u16_be(entry.checked_add(6)?)?,
+                u16::from_be_bytes([entry[2], entry[3]]),
+                u16::from_be_bytes([entry[4], entry[5]]),
+                u16::from_be_bytes([entry[6], entry[7]]),
             ]);
         }
         Some(colors)
     };
-    let src_identity = identity(memory, src_ctable_handle);
-    let dst_identity = identity(memory, dst_ctable_handle);
-    matches!((src_identity, dst_identity), (Some(src), Some(dst)) if src == dst)
+    matches!(
+        (
+            identity(memory, src_table, src_count),
+            identity(memory, dst_table, dst_count),
+        ),
+        (Some(src), Some(dst)) if src == dst
+    )
 }
 
 pub(crate) fn ppc_copy_bits_clut(
@@ -4830,9 +6698,7 @@ pub(crate) fn ppc_copy_bits_palette_index_map(
     let entry_count = usize::from(memory.read_u16_be(ctable + 6)?)
         .saturating_add(1)
         .min(256);
-    let assigned_palette = memory
-        .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET))
-        .unwrap_or(0);
+    let assigned_palette = ppc_window_palette_handle(toolbox_startup, current_gworld);
     let palette_handle = if assigned_palette != 0 {
         assigned_palette
     } else {
@@ -4915,9 +6781,7 @@ pub(crate) fn ppc_copy_bits_linked_palette_clut(
     let entry_count = usize::from(memory.read_u16_be(ctable + 6)?)
         .saturating_add(1)
         .min(256);
-    let assigned_palette = memory
-        .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET))
-        .unwrap_or(0);
+    let assigned_palette = ppc_window_palette_handle(toolbox_startup, current_gworld);
     let palette_handle = if assigned_palette != 0 {
         assigned_palette
     } else {
@@ -4948,11 +6812,7 @@ pub(crate) fn ppc_record_copy_bits(
     gworlds: &[PpcGWorldRecord],
     commands: &mut Vec<u8>,
 ) -> bool {
-    let src_bits_ptr = cpu.gpr[3];
-    let Some(src_bits) = ppc_resolve_pixmap_bits(memory, gworlds, src_bits_ptr) else {
-        return false;
-    };
-    if src_bits.depth != 8 || cpu.gpr[8] != 0 || cpu.gpr[7] as u16 & 0x3f != 0 {
+    if cpu.gpr[8] != 0 || cpu.gpr[7] as u16 & 0x3f != 0 {
         return false;
     }
     let Some(src_rect) = ppc_read_rect(memory, cpu.gpr[5]) else {
@@ -4961,6 +6821,40 @@ pub(crate) fn ppc_record_copy_bits(
     let Some(dst_rect) = ppc_read_rect(memory, cpu.gpr[6]) else {
         return false;
     };
+    ppc_record_indexed_bits(
+        memory,
+        gworlds,
+        cpu.gpr[3],
+        src_rect,
+        dst_rect,
+        cpu.gpr[7] as u16,
+        None,
+        commands,
+    )
+}
+
+/// Appends an opcode that copies `src_rect` of an 8-bit indexed PixMap or
+/// BitMap to `dst_rect`, as StdBits records a transfer into an open picture:
+/// BitsRect, or BitsRgn when `mask_rgn` (region storage in destination
+/// coordinates) limits the transfer. Inside Macintosh: Imaging With
+/// QuickDraw (1994), pp. A-13 and A-26.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ppc_record_indexed_bits(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    src_bits_ptr: u32,
+    src_rect: (i16, i16, i16, i16),
+    dst_rect: (i16, i16, i16, i16),
+    mode: u16,
+    mask_rgn: Option<&[u8]>,
+    commands: &mut Vec<u8>,
+) -> bool {
+    let Some(src_bits) = ppc_resolve_pixmap_bits(memory, gworlds, src_bits_ptr) else {
+        return false;
+    };
+    if src_bits.depth != 8 {
+        return false;
+    }
     let width = src_rect.3.saturating_sub(src_rect.1);
     let height = src_rect.2.saturating_sub(src_rect.0);
     if width <= 0 || height <= 0 || width > 0x3fff {
@@ -4986,7 +6880,8 @@ pub(crate) fn ppc_record_copy_bits(
     // Assemble the complete opcode before appending it so a malformed source
     // PixMap cannot leave a partial command in an otherwise valid picture.
     let mut recording = Vec::new();
-    pict::recording_push_word(&mut recording, 0x0090); // BitsRect with indexed PixMap
+    // BitsRect / BitsRgn with an indexed PixMap.
+    pict::recording_push_word(&mut recording, if mask_rgn.is_some() { 0x0091 } else { 0x0090 });
     pict::recording_push_word(&mut recording, 0x8000 | width as u16);
     for value in [src_rect.0, src_rect.1, src_rect.2, src_rect.3] {
         pict::recording_push_word(&mut recording, value as u16);
@@ -5018,7 +6913,16 @@ pub(crate) fn ppc_record_copy_bits(
             pict::recording_push_word(&mut recording, value as u16);
         }
     }
-    pict::recording_push_word(&mut recording, cpu.gpr[7] as u16);
+    pict::recording_push_word(&mut recording, mode);
+    if let Some(mask_rgn) = mask_rgn {
+        // Region storage is whole words and begins with its own rgnSize, so
+        // the pixel data that follows stays word aligned.
+        let rgn_size = mask_rgn.get(..2).map(|size| u16::from_be_bytes([size[0], size[1]]));
+        if mask_rgn.len() < 10 || rgn_size.map(usize::from) != Some(mask_rgn.len()) {
+            return false;
+        }
+        recording.extend_from_slice(mask_rgn);
+    }
     for y in src_rect.0..src_rect.2 {
         for x in src_rect.1..src_rect.3 {
             let Some(pixel) = ppc_read_pixmap_raw_pixel(memory, src_bits, i32::from(x), i32::from(y))
@@ -5057,6 +6961,91 @@ pub(crate) fn ppc_arithmetic_transfer_channel(
     }
 }
 
+/// One destination pixel for the Boolean CopyBits modes 1-7 (srcOr, srcXor,
+/// srcBic, notSrcCopy, notSrcOr, notSrcXor, notSrcBic), or `None` when the
+/// mode leaves the destination pixel unchanged. Bitmaps, and uncolorized
+/// pixels that share one indexed color space, combine their values bitwise.
+/// Otherwise Color QuickDraw applies the foreground and background colors
+/// to black, white and weighted source colors, and inverts for the Xor modes
+/// (so notSrcCopy with a white foreground and black background copies).
+/// Inside Macintosh: Imaging With QuickDraw (1994), pp. 3-8--3-9 and
+/// Table 4-1, pp. 4-32--4-34.
+pub(crate) fn ppc_copy_bits_boolean_pixel(
+    mode: u16,
+    (src_bits, src_pixel, src_clut): (PpcPixMapBits, u32, Option<&[[u16; 3]; 256]>),
+    (dst_bits, dst_pixel, dst_clut): (PpcPixMapBits, u32, Option<&[[u16; 3]; 256]>),
+    shared_index_space: bool,
+    fore_color: PpcRgbColor,
+    back_color: PpcRgbColor,
+) -> Option<u32> {
+    if shared_index_space {
+        let pixel_mask = if dst_bits.depth >= 8 {
+            u8::MAX
+        } else {
+            (1u8 << dst_bits.depth) - 1
+        };
+        return TrapDispatcher::indexed_boolean_transfer(
+            src_pixel as u8,
+            dst_pixel as u8,
+            mode,
+            pixel_mask,
+        )
+        .map(u32::from);
+    }
+    let source = ppc_pixmap_pixel_rgb(src_bits, src_pixel, src_clut)?;
+    let destination = ppc_pixmap_pixel_rgb(dst_bits, dst_pixel, dst_clut)?;
+    let rgb = TrapDispatcher::copy_bits_direct_source_mode_rgb(
+        source,
+        destination,
+        mode,
+        [fore_color.red, fore_color.green, fore_color.blue],
+        [back_color.red, back_color.green, back_color.blue],
+    )?;
+    ppc_rgb_to_pixmap_pixel(dst_bits, rgb, dst_clut)
+}
+
+/// visRgn ∩ clipRgn of the current port when `dst_bits` is that port's
+/// pixel image: the same baseAddr and bounds.topLeft (QuickDraw BitMaps.a,
+/// CopyBits). Other destinations are only clipped to their bounds and mask.
+pub(super) fn ppc_copy_bits_current_port_clip(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    current_gworld: u32,
+    dst_bits: PpcPixMapBits,
+) -> Option<Vec<u8>> {
+    if current_gworld == 0 {
+        return None;
+    }
+    let port_bits =
+        ppc_resolve_pixmap_bits_with_provenance(memory, gworlds, current_gworld.wrapping_add(2))?
+            .bits;
+    if port_bits.base_addr != dst_bits.base_addr
+        || port_bits.top != dst_bits.top
+        || port_bits.left != dst_bits.left
+    {
+        return None;
+    }
+    let mut clip: Option<Vec<u8>> = None;
+    for offset in [PPC_CGRAF_PORT_VIS_RGN_OFFSET, PPC_CGRAF_PORT_CLIP_RGN_OFFSET] {
+        let Some(storage) = memory
+            .read_u32_be(current_gworld.wrapping_add(offset))
+            .and_then(|region| ppc_region_storage(memory, region))
+        else {
+            continue;
+        };
+        clip = Some(match clip {
+            Some(previous) => ppc_region_storage_boolean(
+                &previous,
+                &storage,
+                PpcRegionBooleanOp::Intersection,
+            )
+            .ok()?,
+            None => storage,
+        });
+    }
+    clip
+}
+
 pub(crate) fn ppc_copy_bits(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
@@ -5071,6 +7060,9 @@ pub(crate) fn ppc_copy_bits(
     back_index: Option<u8>,
     op_color: PpcRgbColor,
 ) -> bool {
+    // Detail this copy writes into an offscreen buffer is one run there, so a
+    // guest store that later changes any of it drops all of it.
+    let _run = PpcDetailRun::begin(memory);
     let src_bits_ptr = cpu.gpr[3];
     let dst_bits_ptr = cpu.gpr[4];
     let src_rect_ptr = cpu.gpr[5];
@@ -5081,9 +7073,9 @@ pub(crate) fn ppc_copy_bits(
     let mut trace_details = None;
     let copied = (|| {
         let mode = transfer_mode & 0x3f;
-        // 0 srcCopy, 32 blend, 33 addPin, 34 addOver, 35 subPin,
-        // 36 transparent, 37 addMax, 38 subOver, 39 adMin.
-        if !matches!(mode, 0 | 32..=39) {
+        // 0 srcCopy, 1-7 Boolean modes, 32 blend, 33 addPin, 34 addOver,
+        // 35 subPin, 36 transparent, 37 addMax, 38 subOver, 39 adMin.
+        if !matches!(mode, 0..=7 | 32..=39) {
             reason = "unsupported-mode";
             return None;
         }
@@ -5102,9 +7094,14 @@ pub(crate) fn ppc_copy_bits(
         let src_bits = src_resolved.bits;
         let dst_bits = dst_resolved.bits;
         let transparent = mode == 36;
+        let boolean = matches!(mode, 1..=7);
+        // Black on white applies no colorizing, so Boolean modes between
+        // pixels of one indexed color space reduce to bitwise pixel values.
+        let uncolorized = [fore_color.red, fore_color.green, fore_color.blue] == [0; 3]
+            && [back_color.red, back_color.green, back_color.blue] == [u16::MAX; 3];
         let supported_source = matches!(src_bits.depth, 1 | 2 | 4 | 8 | 16 | 32);
         let supported_destination = matches!(dst_bits.depth, 1 | 2 | 4 | 8 | 16 | 32);
-        let compatible_depths = if transparent || mode == 0 {
+        let compatible_depths = if transparent || boolean || mode == 0 {
             // Imaging With QuickDraw (1994), p. 3-117 and pp. 4-27--4-28:
             // CopyBits converts source colors into the destination device's
             // pixel format, and expands a BitMap through the foreground and
@@ -5117,6 +7114,118 @@ pub(crate) fn ppc_copy_bits(
             reason = "depth";
             return None;
         }
+        let (src_top, src_left, src_bottom, src_right) = if src_rect_ptr != 0 {
+            ppc_read_rect(memory, src_rect_ptr).unwrap_or((
+                src_bits.top,
+                src_bits.left,
+                src_bits.bottom,
+                src_bits.right,
+            ))
+        } else {
+            (src_bits.top, src_bits.left, src_bits.bottom, src_bits.right)
+        };
+        let (dst_top, dst_left, dst_bottom, dst_right) = if dst_rect_ptr != 0 {
+            ppc_read_rect(memory, dst_rect_ptr).unwrap_or((
+                dst_bits.top,
+                dst_bits.left,
+                dst_bits.bottom,
+                dst_bits.right,
+            ))
+        } else {
+            (dst_bits.top, dst_bits.left, dst_bits.bottom, dst_bits.right)
+        };
+        trace_details = Some((
+            src_bits,
+            dst_bits,
+            (src_top, src_left, src_bottom, src_right),
+            (dst_top, dst_left, dst_bottom, dst_right),
+        ));
+
+        let src_width = i64::from(src_right) - i64::from(src_left);
+        let src_height = i64::from(src_bottom) - i64::from(src_top);
+        let dst_width = i64::from(dst_right) - i64::from(dst_left);
+        let dst_height = i64::from(dst_bottom) - i64::from(dst_top);
+        if src_width <= 0 || src_height <= 0 || dst_width <= 0 || dst_height <= 0 {
+            reason = "empty-rect";
+            return None;
+        }
+
+        let mut copy_left = i32::from(dst_left).max(i32::from(dst_bits.left));
+        let mut copy_top = i32::from(dst_top).max(i32::from(dst_bits.top));
+        let mut copy_right = i32::from(dst_right).min(i32::from(dst_bits.right));
+        let mut copy_bottom = i32::from(dst_bottom).min(i32::from(dst_bits.bottom));
+        if copy_left >= copy_right || copy_top >= copy_bottom {
+            reason = "clipped-empty";
+            return None;
+        }
+
+        let mut mask_storage = if mask_rgn == 0 {
+            None
+        } else {
+            let Some(storage) = ppc_region_storage(memory, mask_rgn) else {
+                reason = "mask-rgn";
+                return None;
+            };
+            Some(storage)
+        };
+
+        // A copy into the current port is also clipped to its visRgn and
+        // clipRgn. Imaging With QuickDraw (1994), p. 3-116; Apple's CopyBits
+        // (QuickDraw BitMaps.a) treats dstBits as the port when its baseAddr
+        // and bounds.topLeft match the port's, and draws through StdBits,
+        // which passes visRgn and clipRgn to the blit.
+        if let Some(port_clip) =
+            ppc_copy_bits_current_port_clip(memory, gworlds, current_gworld, dst_bits)
+        {
+            let clip = match mask_storage.take() {
+                Some(mask) => ppc_region_storage_boolean(
+                    &mask,
+                    &port_clip,
+                    PpcRegionBooleanOp::Intersection,
+                )
+                .ok()?,
+                None => port_clip,
+            };
+            let Some((top, left, bottom, right)) = ppc_region_storage_bbox(&clip) else {
+                reason = "port-clip-empty";
+                return Some(());
+            };
+            copy_top = copy_top.max(i32::from(top));
+            copy_left = copy_left.max(i32::from(left));
+            copy_bottom = copy_bottom.min(i32::from(bottom));
+            copy_right = copy_right.min(i32::from(right));
+            if copy_left >= copy_right || copy_top >= copy_bottom {
+                reason = "port-clip-empty";
+                return Some(());
+            }
+            // A rectangular clip is fully expressed by the narrowed copy
+            // bounds, which keeps whole-row copies on their fast path.
+            if clip.len() > 10 || mask_rgn != 0 {
+                mask_storage = Some(clip);
+            }
+        } else if let Some(mask) = mask_storage.as_deref() {
+            let Some((top, left, bottom, right)) = ppc_region_storage_bbox(mask) else {
+                if transparent || boolean {
+                    return Some(());
+                }
+                reason = "no-pixels";
+                return None;
+            };
+            copy_top = copy_top.max(i32::from(top));
+            copy_left = copy_left.max(i32::from(left));
+            copy_bottom = copy_bottom.min(i32::from(bottom));
+            copy_right = copy_right.min(i32::from(right));
+            if copy_left >= copy_right || copy_top >= copy_bottom {
+                if transparent || boolean {
+                    return Some(());
+                }
+                reason = "no-pixels";
+                return None;
+            }
+        }
+
+        // Resolve the color tables only for a transfer that draws: empty and
+        // fully clipped copies return above without reading them.
         let src_ctable_resolution =
             ppc_resolve_pixmap_ctable_handle_with_provenance(memory, gworlds, src_bits_ptr);
         let dst_ctable_resolution =
@@ -5158,9 +7267,35 @@ pub(crate) fn ppc_copy_bits(
         // device table.
         let dst_device_ctable_resolution =
             ppc_gdevice_ctable_handle_with_provenance(memory, current_gdevice);
+        // A GWorld made without noNewDevice has its own device built from its
+        // table, but its record shares the main device. Imaging With QuickDraw
+        // (1994), chapter 6.
+        // The shared record cannot tell a selected main device from the implicit
+        // one, so screen destinations keep the main table and a noNewDevice GWorld
+        // on the main device uses its own.
+        let screen_base = gworlds
+            .iter()
+            .find(|record| record.port == PPC_MAIN_GWORLD)
+            .map(|record| record.base_addr);
+        let offscreen_device_ctable = gworlds
+            .iter()
+            .find(|record| {
+                record.port == current_gworld
+                    && record.port != PPC_MAIN_GWORLD
+                    && record.gdevice == PPC_MAIN_GDEVICE
+                    && Some(record.base_addr) != screen_base
+                    && Some(dst_bits.base_addr) != screen_base
+            })
+            .filter(|_| current_gdevice == PPC_MAIN_GDEVICE)
+            .and_then(|_| ppc_live_gworld_ctable_handle(memory, gworlds, current_gworld));
         let mut dst_clut_resolution_known = false;
         let dst_clut = ppc_indexed_depth_entry_count(dst_bits.depth).map(|_| {
-            if let Some(handle) = dst_device_ctable_resolution.handle {
+            if let Some(handle) = offscreen_device_ctable {
+                let (clut, known) =
+                    ppc_copy_bits_clut_with_provenance(memory, handle, color_manager_clut);
+                dst_clut_resolution_known = known;
+                clut
+            } else if let Some(handle) = dst_device_ctable_resolution.handle {
                 let (clut, known) =
                     ppc_copy_bits_clut_with_provenance(memory, handle, color_manager_clut);
                 dst_clut_resolution_known = dst_device_ctable_resolution.known && known;
@@ -5185,10 +7320,8 @@ pub(crate) fn ppc_copy_bits(
             let src_ctable = src_ctable.unwrap_or(0);
             let src_clut = src_clut.as_ref().unwrap();
             let dst_clut = dst_clut.as_ref().unwrap();
-            let source_uses_device_indices = memory
-                .read_u32_be(src_ctable)
-                .and_then(|table| memory.read_u16_be(table + 4))
-                .is_some_and(|flags| flags & 0x8000 != 0);
+            let source_uses_device_indices =
+                ppc_copy_bits_source_uses_device_indices(memory, src_ctable, dst_ctable);
             let linked_palette_map = ppc_copy_bits_palette_index_map(
                 memory,
                 src_ctable,
@@ -5223,10 +7356,8 @@ pub(crate) fn ppc_copy_bits(
             let src_ctable = src_ctable.unwrap_or(0);
             let src_clut = src_clut.as_ref().unwrap();
             let dst_clut = dst_clut.as_ref().unwrap();
-            let source_uses_device_indices = memory
-                .read_u32_be(src_ctable)
-                .and_then(|table| memory.read_u16_be(table + 4))
-                .is_some_and(|flags| flags & 0x8000 != 0);
+            let source_uses_device_indices =
+                ppc_copy_bits_source_uses_device_indices(memory, src_ctable, dst_ctable);
             (!same_indexed_ctable_identity && !source_uses_device_indices && src_clut != dst_clut)
                 .then(|| {
                     let entry_count = ppc_indexed_depth_entry_count(src_bits.depth).unwrap_or(1);
@@ -5248,78 +7379,21 @@ pub(crate) fn ppc_copy_bits(
         } else {
             None
         };
-        let (src_top, src_left, src_bottom, src_right) = if src_rect_ptr != 0 {
-            ppc_read_rect(memory, src_rect_ptr).unwrap_or((
-                src_bits.top,
-                src_bits.left,
-                src_bits.bottom,
-                src_bits.right,
-            ))
-        } else {
-            (src_bits.top, src_bits.left, src_bits.bottom, src_bits.right)
-        };
-        let (dst_top, dst_left, dst_bottom, dst_right) = if dst_rect_ptr != 0 {
-            ppc_read_rect(memory, dst_rect_ptr).unwrap_or((
-                dst_bits.top,
-                dst_bits.left,
-                dst_bits.bottom,
-                dst_bits.right,
-            ))
-        } else {
-            (dst_bits.top, dst_bits.left, dst_bits.bottom, dst_bits.right)
-        };
-        trace_details = Some((
-            src_bits,
-            dst_bits,
-            (src_top, src_left, src_bottom, src_right),
-            (dst_top, dst_left, dst_bottom, dst_right),
-        ));
-
-        let src_width = i64::from(src_right) - i64::from(src_left);
-        let src_height = i64::from(src_bottom) - i64::from(src_top);
-        let dst_width = i64::from(dst_right) - i64::from(dst_left);
-        let dst_height = i64::from(dst_bottom) - i64::from(dst_top);
-        if src_width <= 0 || src_height <= 0 || dst_width <= 0 || dst_height <= 0 {
-            reason = "empty-rect";
-            return None;
-        }
-
-        let copy_left = i32::from(dst_left).max(i32::from(dst_bits.left));
-        let copy_top = i32::from(dst_top).max(i32::from(dst_bits.top));
-        let copy_right = i32::from(dst_right).min(i32::from(dst_bits.right));
-        let copy_bottom = i32::from(dst_bottom).min(i32::from(dst_bits.bottom));
-        if copy_left >= copy_right || copy_top >= copy_bottom {
-            reason = "clipped-empty";
-            return None;
-        }
-
-        let mask_storage = if mask_rgn == 0 {
-            None
-        } else {
-            let Some(storage) = ppc_region_storage(memory, mask_rgn) else {
-                reason = "mask-rgn";
-                return None;
-            };
-            Some(storage)
-        };
+        // The mask snapshot cannot change during this transfer. Decode its
+        // scanline intervals once, rather than allocating them per pixel.
+        let mut mask_rows = regions::PpcRegionRowCache::for_band(
+            mask_storage.as_deref(), copy_top as i16, copy_bottom as i16,
+        );
 
         // Inside Macintosh: Imaging With QuickDraw (1994), pp. 3-112–3-116
         // and 4-27: CopyBits copies bitmap or PixMap pixels between graphics
         // ports and GWorlds, including indexed-color PixMaps. The import
         // resolves records and masks; the shared operation owns pure
         // byte-aligned or packed srcCopy format, mode, and geometry eligibility.
-        if mask_storage.is_none() {
+        {
             use crate::copy_bits::{BytePixmap, Indexed8ScalingSelection, RowCopy, RowCopyOutcome};
 
-            let indexed8_scaling = Indexed8ScalingSelection::from_adapter_facts(
-                mask_rgn == 0,
-                src_resolved.guest_bounds,
-                dst_resolved.authoritative_bounds,
-                indexed_palette_identity_known,
-                transfer_mode,
-            );
-
-            let outcome = RowCopy {
+            let row_copy = RowCopy {
                 mode,
                 source: BytePixmap {
                     base: src_bits.base_addr,
@@ -5339,10 +7413,36 @@ pub(crate) fn ppc_copy_bits(
                 destination_rect: [dst_top, dst_left, dst_bottom, dst_right].map(i32::from),
                 clip: [copy_top, copy_left, copy_bottom, copy_right],
                 palette: palette_map.as_ref(),
-            }
-            .execute_with_indexed8_scaling(memory, indexed8_scaling);
+            };
+            let outcome = match mask_storage.as_deref() {
+                None => {
+                    let indexed8_scaling = Indexed8ScalingSelection::from_adapter_facts(
+                        mask_rgn == 0,
+                        src_resolved.guest_bounds,
+                        dst_resolved.authoritative_bounds,
+                        indexed_palette_identity_known,
+                        transfer_mode,
+                    );
+                    row_copy.execute_with_indexed8_scaling(memory, indexed8_scaling)
+                }
+                Some(storage) if memory.quickdraw_gpu_renderer().is_none() => {
+                    if storage.len() == 10 {
+                        row_copy.execute_clipped_rows(memory, None)
+                    } else if let Some((band_top, band_rows)) = mask_rows.band_rows() {
+                        row_copy
+                            .execute_clipped_rows(memory, Some((i32::from(band_top), band_rows)))
+                    } else {
+                        RowCopyOutcome::Declined
+                    }
+                }
+                Some(_) => RowCopyOutcome::Declined,
+            };
             match outcome {
                 RowCopyOutcome::Completed => return Some(()),
+                RowCopyOutcome::NoOp if mask_rgn != 0 => {
+                    reason = "no-pixels";
+                    return None;
+                }
                 RowCopyOutcome::NoOp => {
                     reason = "row-copy-no-op";
                     return Some(());
@@ -5421,6 +7521,23 @@ pub(crate) fn ppc_copy_bits(
             _ => return None,
         };
         let mut details = crate::memory::SavedPixels::<()>::default();
+        // An indexed source copied to a 16-bit destination changes every
+        // pixel's representation, so presented text detail cannot be copied
+        // byte for byte. Each source index instead maps to the high and low
+        // bytes of its 16-bit pixel, one table per destination byte.
+        let indexed_to_direct16 = (matches!(mode, 0 | 36)
+            && src_bits.depth == 8
+            && dst_bits.depth == 16)
+            .then_some(src_clut.as_ref())
+            .flatten()
+            .map(|clut| {
+                let (mut high, mut low) = ([0u8; 256], [0u8; 256]);
+                for (index, &[red, green, blue]) in clut.iter().enumerate().take(256) {
+                    let pixel = ppc_rgb_color_to_rgb555(PpcRgbColor { red, green, blue });
+                    [high[index], low[index]] = pixel.to_be_bytes();
+                }
+                (high, low)
+            });
         let gpu_selected = memory.quickdraw_gpu_renderer().prefers_blit(
             ((copy_right - copy_left) as usize).saturating_mul((copy_bottom - copy_top) as usize),
             matches!(mode, 32..=35 | 37..=39)
@@ -5492,16 +7609,17 @@ pub(crate) fn ppc_copy_bits(
                 }),
                 (mask_storage.is_some() || transparent).then(|| {
                     crate::quickdraw::gpu::QuickDrawGpuBlitClip {
-                        coverage: mask_storage.as_ref().map(|storage| {
-                            (copy_top..copy_bottom)
-                                .flat_map(|y| {
-                                    (copy_left..copy_right).map(move |x| {
-                                        u8::from(ppc_point_in_region_storage(
-                                            storage, y as i16, x as i16,
-                                        ))
-                                    })
-                                })
-                                .collect()
+                        coverage: mask_storage.as_ref().map(|_| {
+                            let mut coverage = Vec::with_capacity(
+                                (copy_bottom - copy_top) as usize
+                                    * (copy_right - copy_left) as usize,
+                            );
+                            for y in copy_top..copy_bottom {
+                                for x in copy_left..copy_right {
+                                    coverage.push(u8::from(mask_rows.contains(y as i16, x as i16)));
+                                }
+                            }
+                            coverage
                         }),
                         transparent: transparent.then_some([
                             transparent_back_pixel,
@@ -5540,7 +7658,41 @@ pub(crate) fn ppc_copy_bits(
         };
         let gpu_handled = gpu_writes.is_some();
         let mut writes = gpu_writes.unwrap_or_default();
+        if !gpu_handled
+            && !generic_copy_bits_forced()
+            && matches!(mode, 0 | 36)
+            && src_bits.depth == 8
+            && dst_bits.depth == 16
+            && src_width == dst_width
+            && src_height == dst_height
+        {
+            if let Some(written) = src_clut.as_ref().and_then(|clut| {
+                ppc_copy_indexed8_rows_to_rgb555(
+                    memory,
+                    src_bits,
+                    dst_bits,
+                    clut,
+                    (copy_top..copy_bottom, copy_left..copy_right),
+                    (i32::from(src_left) - i32::from(dst_left), i32::from(src_top) - i32::from(dst_top)),
+                    mask_storage.as_deref(),
+                    &mut mask_rows,
+                    transparent.then_some(transparent_back_pixel),
+                )
+            }) {
+                return match written? {
+                    0 if transparent => Some(()),
+                    0 => {
+                        reason = "no-pixels";
+                        None
+                    }
+                    _ => Some(()),
+                };
+            }
+        }
         if !gpu_handled {
+            // This transfer owns one destination palette snapshot. Cache exact
+            // RGB555 conversions locally, with an out-of-range index sentinel.
+            let mut direct_index_cache: Option<Vec<u16>> = None;
             for dst_y in copy_top..copy_bottom {
                 let rel_y = i64::from(dst_y) - i64::from(dst_top);
                 let src_y = i64::from(src_top) + (rel_y * src_height) / dst_height;
@@ -5557,9 +7709,7 @@ pub(crate) fn ppc_copy_bits(
                     else {
                         continue;
                     };
-                    if mask_storage.as_ref().is_some_and(|storage| {
-                        !ppc_point_in_region_storage(storage, dst_y as i16, dst_x as i16)
-                    }) {
+                    if !mask_rows.contains(dst_y as i16, dst_x as i16) {
                         continue;
                     }
                     // The high byte of a classic 32-bit xRGB pixel is padding.
@@ -5571,7 +7721,26 @@ pub(crate) fn ppc_copy_bits(
                     if transparent && transparent_source == transparent_back_pixel {
                         continue;
                     }
-                    let pixel = if dst_bits.depth == 1
+                    let pixel = if boolean {
+                        let destination =
+                            ppc_read_pixmap_raw_pixel(memory, dst_bits, dst_x, dst_y)?;
+                        let Some(pixel) = ppc_copy_bits_boolean_pixel(
+                            mode,
+                            (src_bits, src_pixel, src_clut.as_ref()),
+                            (dst_bits, destination, dst_clut.as_ref()),
+                            src_bits.depth == dst_bits.depth
+                                && (src_bits.depth == 1
+                                    || (uncolorized
+                                        && palette_map.is_none()
+                                        && ppc_indexed_depth_entry_count(src_bits.depth)
+                                            .is_some())),
+                            fore_color,
+                            back_color,
+                        ) else {
+                            continue;
+                        };
+                        pixel
+                    } else if dst_bits.depth == 1
                         && matches!(mode, 32 | 33 | 34 | 35 | 37 | 38 | 39)
                     {
                         // Arithmetic modes on a one-bit destination use the
@@ -5637,12 +7806,19 @@ pub(crate) fn ppc_copy_bits(
                     } else if src_bits.depth == 16
                         && ppc_indexed_depth_entry_count(dst_bits.depth).is_some()
                     {
-                        let [red, green, blue] = ppc_rgb555_to_rgb16(src_pixel as u16);
-                        u32::from(ppc_rgb_color_to_index_in_clut(
-                            PpcRgbColor { red, green, blue },
-                            dst_clut.as_ref()?,
-                            ppc_indexed_depth_entry_count(dst_bits.depth)?,
-                        ))
+                        let clut = dst_clut.as_ref()?;
+                        let indices = direct_index_cache
+                            .get_or_insert_with(|| vec![u16::MAX; 1 << 15]);
+                        let slot = &mut indices[(src_pixel & 0x7fff) as usize];
+                        if *slot == u16::MAX {
+                            let [red, green, blue] = ppc_rgb555_to_rgb16(src_pixel as u16);
+                            *slot = u16::from(ppc_rgb_color_to_index_in_clut(
+                                PpcRgbColor { red, green, blue },
+                                clut,
+                                ppc_indexed_depth_entry_count(dst_bits.depth)?,
+                            ));
+                        }
+                        u32::from(*slot)
                     } else if ppc_indexed_depth_entry_count(src_bits.depth).is_some()
                         && ppc_indexed_depth_entry_count(dst_bits.depth).is_some()
                     {
@@ -5675,18 +7851,33 @@ pub(crate) fn ppc_copy_bits(
                             address,
                             lanes as usize,
                         );
+                    } else if indexed_to_direct16.is_some() {
+                        let address = src_bits.base_addr
+                            + (src_y - i32::from(src_bits.top)) as u32 * src_bits.row_bytes
+                            + (src_x - i32::from(src_bits.left)) as u32;
+                        memory
+                            .presentation()
+                            .capture_detail(&mut details, writes.len(), address, 1);
                     }
                     writes.push((dst_x, dst_y, pixel));
                 }
             }
         }
         if writes.is_empty() {
-            if transparent {
+            // Transparent and Boolean modes legitimately leave every
+            // destination pixel untouched for some sources.
+            if transparent || boolean {
                 return Some(());
             }
             reason = "no-pixels";
             return None;
         }
+        // A run of plain pixels along a single destination row, whose bytes
+        // replace whatever detail the destination held there. Splitting at row
+        // boundaries keeps each `discard_detail` call within one row so its
+        // per-row text-count fast path stays exact.
+        let mut plain_run: (i32, u32, Vec<u8>) = (0, 0, Vec::new());
+        let copies_detail = details.detail_offsets().next().is_some();
         for (index, (x, y, pixel)) in writes.into_iter().enumerate() {
             ppc_write_pixmap_raw_pixel(memory, dst_bits, x, y, pixel)?;
             if matches!(dst_bits.depth, 8 | 16) {
@@ -5694,14 +7885,32 @@ pub(crate) fn ppc_copy_bits(
                 let address = dst_bits.base_addr
                     + (y - i32::from(dst_bits.top)) as u32 * dst_bits.row_bytes
                     + (x - i32::from(dst_bits.left)) as u32 * lanes;
-                memory.presentation().restore_detail(
-                    &details,
-                    index * lanes as usize,
-                    address,
-                    lanes as usize,
-                );
+                if let Some((high, low)) = indexed_to_direct16.as_ref() {
+                    if copies_detail && details.has_detail_at(index) {
+                        let presentation = memory.presentation();
+                        presentation.discard_detail(plain_run.1, &plain_run.2);
+                        plain_run.2.clear();
+                        presentation.restore_copy_detail(&details, index, address, 1, Some(high));
+                        presentation.restore_copy_detail(&details, index, address + 1, 1, Some(low));
+                    } else {
+                        if plain_run.1 + plain_run.2.len() as u32 != address || plain_run.0 != y {
+                            memory.presentation().discard_detail(plain_run.1, &plain_run.2);
+                            plain_run = (y, address, std::mem::take(&mut plain_run.2));
+                            plain_run.2.clear();
+                        }
+                        plain_run.2.extend_from_slice(&(pixel as u16).to_be_bytes());
+                    }
+                } else {
+                    memory.presentation().restore_detail(
+                        &details,
+                        index * lanes as usize,
+                        address,
+                        lanes as usize,
+                    );
+                }
             }
         }
+        memory.presentation().discard_detail(plain_run.1, &plain_run.2);
         Some(())
     })();
     let copied = copied.is_some();
@@ -5899,6 +8108,41 @@ pub(crate) fn ppc_copy_mask(
                     ppc_write_pixmap_raw_pixel(memory, dst_bits, x, y, pixel)?;
                 }
                 return Some(());
+            }
+        }
+
+        if memory.quickdraw_gpu_renderer().is_none() {
+            use crate::copy_bits::{BytePixmap, MaskedRowCopy, MaskedRowCopyOutcome};
+
+            let to_pixmap = |bits: PpcPixMapBits| BytePixmap {
+                base: bits.base_addr,
+                row_bytes: bits.row_bytes,
+                depth: bits.depth,
+                bounds: [bits.top, bits.left, bits.bottom, bits.right].map(i32::from),
+            };
+            match (MaskedRowCopy {
+                source: to_pixmap(src_bits),
+                mask: to_pixmap(mask_bits),
+                destination: to_pixmap(dst_bits),
+                source_rect: [src_rect.0, src_rect.1, src_rect.2, src_rect.3].map(i32::from),
+                mask_rect: [mask_rect.0, mask_rect.1, mask_rect.2, mask_rect.3].map(i32::from),
+                destination_rect: [dst_rect.0, dst_rect.1, dst_rect.2, dst_rect.3].map(i32::from),
+                clip: [copy_top, copy_left, copy_bottom, copy_right],
+                palette: palette_map.as_ref(),
+            })
+            .execute(memory)
+            {
+                MaskedRowCopyOutcome::Completed { wrote_any: true } => return Some(()),
+                MaskedRowCopyOutcome::Completed { wrote_any: false }
+                | MaskedRowCopyOutcome::NoOp => {
+                    reason = "no-pixels";
+                    return None;
+                }
+                MaskedRowCopyOutcome::WriteFailure { .. } => {
+                    reason = "write-failed";
+                    return None;
+                }
+                MaskedRowCopyOutcome::Declined => {}
             }
         }
 
@@ -6350,4 +8594,55 @@ pub(crate) fn ppc_read_packed_bitmap_index(
         8 => memory.read_u8(row.checked_add(x)?),
         _ => None,
     }
+}
+
+/// Draws inside one text run until dropped; see `begin_detail_run`.
+struct PpcDetailRun {
+    slot: crate::memory::presentation::PresentationSlot,
+    previous: u32,
+}
+
+impl PpcDetailRun {
+    fn begin(memory: &mut PpcSectionMem) -> Self {
+        let slot = memory.presentation();
+        let previous = slot.begin_detail_run();
+        Self { slot, previous }
+    }
+}
+
+impl Drop for PpcDetailRun {
+    fn drop(&mut self) {
+        self.slot.end_detail_run(self.previous);
+    }
+}
+
+/// Whether an indexed CopyBits may copy source pixels without colour mapping
+/// because they are already indexes into the destination's device table.
+///
+/// Inside Macintosh Volume V (1986), p. V-135: the high ctFlags bit marks a
+/// GDevice table, whose entries are indexed by position, so its pixels are
+/// device indexes. GDevice and standard system tables always carry a nonzero
+/// ctSeed. A table with seed 0 came straight from a 'clut' resource (Diablo
+/// II's banner GWorld uses clut 3200, flagged as a device table); its colours
+/// are unrelated to the screen, so QuickDraw colour-maps it like any other
+/// image table (Imaging With QuickDraw (1994), pp. 4-56--4-57).
+fn ppc_copy_bits_source_uses_device_indices(
+    memory: &mut PpcSectionMem,
+    src_ctable: u32,
+    dst_ctable: Option<u32>,
+) -> bool {
+    let header = |memory: &mut PpcSectionMem, handle: u32| {
+        let table = memory.read_u32_be(handle).filter(|table| *table != 0)?;
+        Some((memory.read_u32_be(table)?, memory.read_u16_be(table + 4)?))
+    };
+    let Some((src_seed, flags)) = header(memory, src_ctable) else {
+        return false;
+    };
+    if flags & 0x8000 == 0 {
+        return false;
+    }
+    src_seed != 0
+        || dst_ctable
+            .and_then(|handle| header(memory, handle))
+            .is_none_or(|(dst_seed, _)| dst_seed == 0)
 }

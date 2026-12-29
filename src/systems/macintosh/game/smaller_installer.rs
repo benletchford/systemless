@@ -52,10 +52,12 @@ fn directory(
         let size = take(bytes, position, 1)?[0];
         let name =
             crate::trap::types::decode_mac_roman(take(bytes, position, (size & 127) as usize)?);
-        if name.is_empty() || matches!(name.as_str(), "." | "..") || name.contains(['/', ':', '\0'])
-        {
+        if name.is_empty() || matches!(name.as_str(), "." | "..") || name.contains([':', '\0']) {
             return Err("invalid Smaller Installer path component".into());
         }
+        // HFS permits a literal slash in a basename. Encode the component before
+        // adding VFS hierarchy separators, as the StuffIt loader does.
+        let name = crate::trap::TrapDispatcher::encode_hfs_component_for_vfs(&name);
         let path = if prefix.is_empty() {
             name
         } else {
@@ -86,6 +88,17 @@ pub(crate) fn expand(bytes: &[u8], resources: &[u8]) -> Result<Option<Vec<File>>
     {
         return Ok(None);
     }
+    // Later installers store a CRC-checked Compact Pro directory at the start
+    // of the data fork; earlier ones use a fixed ten-byte header.
+    if let Some((count, records_start, end)) = compact_directory(bytes, 0) {
+        if count == 0 {
+            return Err("empty Smaller Installer directory".into());
+        }
+        let mut entries = Vec::new();
+        let mut position = records_start;
+        directory(bytes, &mut position, count, "", 0, &mut entries)?;
+        return expand_entries(bytes, entries, end, 0..end).map(Some);
+    }
     let mut position = 4;
     let count = word(take(bytes, &mut position, 2)?);
     take(bytes, &mut position, 4)?;
@@ -97,6 +110,26 @@ pub(crate) fn expand(bytes: &[u8], resources: &[u8]) -> Result<Option<Vec<File>>
     expand_entries(bytes, entries, position, 0..position).map(Some)
 }
 
+/// Locate a Compact Pro directory at `index` whose stored CRC matches.
+/// Returns its record count, first record offset, and end offset.
+fn compact_directory(bytes: &[u8], index: usize) -> Option<(usize, usize, usize)> {
+    if index.checked_add(7).is_none_or(|end| end > bytes.len()) {
+        return None;
+    }
+    let count = word(&bytes[index + 4..index + 6]);
+    let mut end = index + 7;
+    // The comment precedes the flattened directory records.
+    take(bytes, &mut end, bytes[index + 6] as usize).ok()?;
+    let records_start = end;
+    for _ in 0..count {
+        let size = take(bytes, &mut end, 1).ok()?[0];
+        take(bytes, &mut end, (size & 127) as usize).ok()?;
+        take(bytes, &mut end, if size & 128 != 0 { 2 } else { 45 }).ok()?;
+    }
+    let checksum = crc(bytes[index + 4..end].iter().copied());
+    (checksum == long(&bytes[index..]) as u32).then_some((count, records_start, end))
+}
+
 /// Recognize a normal Compact Pro container by its header and directory CRC.
 /// Check metadata before interpreting names, so arbitrary data forks are untouched.
 pub(crate) fn expand_compact_pro(bytes: &[u8]) -> Result<Option<Vec<File>>, String> {
@@ -104,30 +137,12 @@ pub(crate) fn expand_compact_pro(bytes: &[u8]) -> Result<Option<Vec<File>>, Stri
         return Ok(None);
     }
     let index = long(&bytes[4..8]);
-    if index < 8 || index.checked_add(7).is_none_or(|end| end > bytes.len()) {
+    if index < 8 {
         return Ok(None);
     }
-    let count = word(&bytes[index + 4..index + 6]);
-    let mut end = index + 7;
-    // The comment precedes the flattened directory records.
-    if take(bytes, &mut end, bytes[index + 6] as usize).is_err() {
+    let Some((count, records_start, end)) = compact_directory(bytes, index) else {
         return Ok(None);
-    }
-    let records_start = end;
-    for _ in 0..count {
-        let Ok(size) = take(bytes, &mut end, 1) else {
-            return Ok(None);
-        };
-        let size = size[0];
-        if take(bytes, &mut end, (size & 127) as usize).is_err()
-            || take(bytes, &mut end, if size & 128 != 0 { 2 } else { 45 }).is_err()
-        {
-            return Ok(None);
-        }
-    }
-    if crc(bytes[index + 4..end].iter().copied()) != long(&bytes[index..]) as u32 {
-        return Ok(None);
-    }
+    };
     if count == 0 {
         return Err("empty Compact Pro directory".into());
     }
@@ -385,7 +400,17 @@ fn decode(bytes: &[u8], size: usize, compressed: bool) -> Result<Vec<u8>, String
             previous = byte;
             continue;
         }
-        match next()? {
+        let following = match next() {
+            Ok(byte) => byte,
+            // A raw stream may end with the literal escape itself. Accept only
+            // the final declared byte; expand_entries still checks the fork CRC.
+            Err(_) if !compressed && output.len() + 1 == size => {
+                output.push(0x81);
+                break;
+            }
+            Err(error) => return Err(error),
+        };
+        match following {
             0x82 => match next()? {
                 0 => {
                     output.extend_from_slice(&[0x81, 0x82]);
@@ -470,6 +495,32 @@ mod tests {
         assert!(decode(&[129], 10, true).is_err());
         assert!(decode(&[1], 0, false).is_err());
     }
+    #[test]
+    fn final_raw_rle_literal_is_bounded_and_fork_checksum_checked() {
+        assert_eq!(decode(&[0x81], 1, false).unwrap(), [0x81]);
+        assert_eq!(decode(&[b'A', 0x81], 2, false).unwrap(), [b'A', 0x81]);
+        assert_eq!(decode(&[0x81, 0x81], 2, false).unwrap(), [0x81, 0x81]);
+        for resource_only in [false, true] {
+            let mut bytes = fixture();
+            bytes[60] = 0x81;
+            bytes[38..42].copy_from_slice(&crc([0x81].into_iter()).to_be_bytes());
+            if resource_only {
+                bytes[44..48].copy_from_slice(&1u32.to_be_bytes());
+                bytes[48..52].copy_from_slice(&0u32.to_be_bytes());
+                bytes[52..56].copy_from_slice(&1u32.to_be_bytes());
+                bytes[56..60].copy_from_slice(&0u32.to_be_bytes());
+            }
+            let files = expand(&bytes, b"Smaller Installer").unwrap().unwrap();
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].data, if resource_only { vec![] } else { vec![0x81] });
+            assert_eq!(files[0].rsrc, if resource_only { vec![0x81] } else { vec![] });
+            bytes[38] ^= 1;
+            assert!(expand(&bytes, b"Smaller Installer").is_err());
+        }
+        assert!(decode(&[0x81], 2, false).is_err());
+        assert!(decode(&[0x81, 0x82], 1, false).is_err());
+        assert!(decode(&[0x81, b'B'], 1, false).is_err());
+    }
     fn fixture() -> Vec<u8> {
         let mut bytes = vec![0; 10];
         bytes[4..6].copy_from_slice(&1u16.to_be_bytes());
@@ -540,9 +591,46 @@ mod tests {
         assert_eq!(files[0].finder_flags, 0x4000);
     }
     #[test]
+    fn compact_pro_preserves_literal_hfs_slashes_within_components() {
+        let mut bytes = compact_fixture();
+        bytes[18] = b'/';
+        seal_directory(&mut bytes);
+        let files = expand_compact_pro(&bytes).unwrap().unwrap();
+        let expected = crate::trap::TrapDispatcher::encode_hfs_component_for_vfs("T/st");
+        assert_eq!(files[0].name, expected);
+        assert!(!files[0].name.contains('/'));
+        assert_eq!(files[0].data, b"A");
+        assert_eq!(files[0].file_type, *b"TEXT");
+        assert_eq!(files[0].creator, *b"ttxt");
+
+        // A folder containing a literal slash must remain one directory too.
+        bytes[13..15].copy_from_slice(&2u16.to_be_bytes());
+        bytes.splice(16..16, [0x84, b'D', b'/', b'c', b's', 0, 1]);
+        seal_directory(&mut bytes);
+        let files = expand_compact_pro(&bytes).unwrap().unwrap();
+        let folder = crate::trap::TrapDispatcher::encode_hfs_component_for_vfs("D/cs");
+        assert_eq!(files[0].name, format!("{folder}/{expected}"));
+        assert_eq!(files[0].name.matches('/').count(), 1);
+        assert_eq!(files[0].data, b"A");
+    }
+
+    #[test]
+    fn compact_pro_still_rejects_invalid_hfs_components() {
+        for name in ["", ".", "..", ":", "a:b", "a\0b"] {
+            let mut bytes = compact_fixture();
+            bytes.splice(
+                16..21,
+                std::iter::once(name.len() as u8).chain(name.bytes()),
+            );
+            seal_directory(&mut bytes);
+            assert!(expand_compact_pro(&bytes).is_err(), "name {name:?}");
+        }
+    }
+
+    #[test]
     fn compact_pro_rejects_authenticated_invalid_paths_flags_and_ranges() {
         for (offset, replacement) in [
-            (17, b'/'), // Path traversal component.
+            (17, b':'), // HFS path separator in a component.
             (21, 2),    // Unsupported volume.
             (49, 1),    // Encrypted fork.
         ] {
@@ -557,6 +645,40 @@ mod tests {
             seal_directory(&mut bytes);
             assert!(expand_compact_pro(&bytes).is_err(), "fork offset {offset}");
         }
+    }
+    /// Ambrosia's Apeiron 1.0.2 installer begins with a Compact Pro directory:
+    /// CRC, record count, comment length and comment, then nested records.
+    fn compact_header_installer() -> Vec<u8> {
+        let mut bytes = vec![0, 0, 0, 0, 0, 2, 2, b'h', b'i'];
+        bytes.extend_from_slice(&[0x81, b'D', 0, 1]);
+        bytes.extend_from_slice(&fixture()[10..60]);
+        let fork = bytes.len() as u32;
+        bytes[19..23].copy_from_slice(&fork.to_be_bytes());
+        let checksum = crc(bytes[4..].iter().copied());
+        bytes[..4].copy_from_slice(&checksum.to_be_bytes());
+        bytes.push(b'A');
+        bytes
+    }
+    #[test]
+    fn installer_reads_crc_checked_compact_directory_header() {
+        let bytes = compact_header_installer();
+        let files = expand(&bytes, b"Smaller Installer").unwrap().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].name, "D/Test");
+        assert_eq!(files[0].data, b"A");
+        assert_eq!(files[0].file_type, *b"TEXT");
+
+        // Without a matching directory CRC the legacy fixed header applies,
+        // which cannot parse this layout.
+        let mut corrupt = bytes.clone();
+        corrupt[0] ^= 1;
+        assert!(expand(&corrupt, b"Smaller Installer").is_err());
+        // Forks may not start inside the leading directory.
+        let mut overlapping = bytes;
+        overlapping[19..23].copy_from_slice(&4u32.to_be_bytes());
+        let checksum = crc(overlapping[4..63].iter().copied());
+        overlapping[..4].copy_from_slice(&checksum.to_be_bytes());
+        assert!(expand(&overlapping, b"Smaller Installer").is_err());
     }
     #[test]
     fn installer_checks_metadata_and_crc() {

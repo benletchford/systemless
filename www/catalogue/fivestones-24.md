@@ -11,6 +11,8 @@ architectures:
 - ppc
 default_architecture: 68k
 category: Strategy
+aliases:
+- /five-stones-24
 launch_enabled: true
 compatibility:
   status: playable
@@ -90,6 +92,30 @@ compatibility:
       GUI-executable or release-browser test. This record covers native testing only.
     status: boots
     evidence: https://github.com/benletchford/systemless/issues/3976
+  - date: "2026-12-14"
+    tester: Catalogue maintainer
+    systemless_version: 5d50f6fb1
+    architecture: ppc
+    environment: >-
+      Native headless ci-test replay of the unchanged FiveStones 2.4 BinHex archive
+      (FiveStones2.4 ƒ/FiveStones2.4) on PowerPC at 800x600. Dismisses the shareware
+      splash dialog, starts a new game via Game -> New Game, places black stones on the
+      19x19 Go-Moku board, and receives AI white-stone counter-moves across 440 frontend
+      ticks (390 guest ticks) with zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/7577
+  - date: "2026-12-14"
+    tester: Catalogue maintainer
+    systemless_version: 5d50f6fb1
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged FiveStones 2.4 BinHex archive
+      (FiveStones2.4 ƒ/FiveStones2.4) on classic 68K at 800x600. Dismisses the shareware
+      splash dialog, starts a new game via Game -> New Game, places black stones on
+      the 19x19 Go-Moku board, and receives AI white-stone counter-moves across 440
+      frontend ticks (987 guest ticks) with zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/7577
 runtime:
   show_menu_bar: true
   runtime_pacing:
@@ -108,19 +134,19 @@ artifacts:
     original: true
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/five-stones-24.hqx
+    - https://github.com/benletchford/systemless/issues/7577
     rights_holder: Xin Xu
-    permission: >-
-      The bundled README_FIRST permits non-profit distribution with that document
-      attached without any modifications. Distribution for other purposes, explicitly
-      including CD-ROM, requires written author permission. This complete original package
-      retains the application and unchanged README_FIRST; no permission for commercial
-      or other-purpose distribution is asserted.
-    notes: >-
-      Original 109,973-byte Info-Mac BinHex/StuffIt package. The README identifies
-      version 2.4, copyright 1993-1995, and the FAT build. Both 68K CODE resources and a
-      PowerPC code fragment are present; both slices have bounded browser gameplay checks. This is
-      original $10 shareware, not freeware or a registered/unlocked copy. The authentic
-      shareware notice was dismissed using Not Yet, without registration or game patches.
+    permission: The bundled README_FIRST permits non-profit distribution with that document attached
+      without any modifications. Distribution for other purposes, explicitly including CD-ROM,
+      requires written author permission. This complete original package retains the application
+      and unchanged README_FIRST; no permission for commercial or other-purpose distribution is
+      asserted.
+    notes: Original 109,973-byte Info-Mac BinHex/StuffIt package. The README identifies version
+      2.4, copyright 1993-1995, and the FAT build. Both 68K CODE resources and a PowerPC code
+      fragment are present; both slices have bounded browser gameplay checks. This is original
+      $10 shareware, not freeware or a registered/unlocked copy. The authentic shareware notice
+      was dismissed using Not Yet, without registration or game patches.
+    license: Shareware
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -166,8 +192,28 @@ artifacts:
       from the 800-by-600 framebuffer; no rescaling or retouching. Host framing and the
       Classic Mac menu and window title bars are excluded. This is not a release-browser
       capture.
+- id: capture-five-stones-24
+  role: screenshot
+  format: png
+  source:
+    type: sha256
+    sha256: 51d21fd25d32767c6fa04bf7f4707f9d74f4c521afbc592f905114612e4f4f73
+    size_bytes: 778
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/7577
+    rights_holder: Xin Xu
+    permission: Fresh Systemless capture from the freely redistributable FiveStones 2.4 Macintosh
+      shareware application.
+    notes: 400-by-400 content-only PowerPC gameplay capture showing a 19x19 Go-Moku match in progress
+      with black player stones and white AI stones (triangle marking the latest AI move), excluding
+      the Classic Mac menu bar, window title bar, and host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/five-stones-24.hqx
+- https://github.com/benletchford/systemless/issues/7577
 ---
 
 ## Five in a row

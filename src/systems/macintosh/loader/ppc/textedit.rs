@@ -176,8 +176,9 @@ pub(super) fn ppc_te_initialize_record(
     let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_POINT_OFFSET + 2, dest_rect[1]);
     let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, 0);
     let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, 0);
-    let _ = memory.write_u32_be(te_ptr + PPC_TE_CARET_TIME_OFFSET, tick_count);
-    let _ = memory.write_u16_be(te_ptr + PPC_TE_CARET_STATE_OFFSET, 0);
+    let (caret_time, caret_state) = crate::text_edit::restarted_caret(tick_count);
+    let _ = memory.write_u32_be(te_ptr + PPC_TE_CARET_TIME_OFFSET, caret_time);
+    let _ = memory.write_u16_be(te_ptr + PPC_TE_CARET_STATE_OFFSET, caret_state);
     let _ = memory.write_u16_be(te_ptr + PPC_TE_JUST_OFFSET, 0);
     let _ = memory.write_u16_be(te_ptr + PPC_TE_LENGTH_OFFSET, 0);
     let _ = memory.write_u32_be(te_ptr + PPC_TE_HTEXT_OFFSET, h_text);
@@ -796,6 +797,28 @@ pub(super) fn ppc_te_primary_font_and_size(memory: &mut PpcSectionMem, te_ptr: u
     )
 }
 
+fn is_break(byte: u8, literal_lf: bool) -> bool {
+    byte == b'\r' || (byte == b'\n' && !literal_lf)
+}
+
+// Chicago displays Control-J as a forward-delete symbol in a single-line
+// dialog field. Ordinary TextEdit records still interpret LF as a break.
+fn ppc_te_literal_lf(memory: &mut PpcSectionMem, te_handle: u32, te_ptr: u32, text: &[u8]) -> bool {
+    if !text.contains(&b'\n') || text.contains(&b'\r') {
+        return false;
+    }
+    let port = memory.read_u32_be(te_ptr + PPC_TE_IN_PORT_OFFSET).unwrap_or(0);
+    let field = port.wrapping_add(crate::dialog_manager::DIALOG_TEXT_HANDLE_OFFSET);
+    if port == 0 || memory.read_u32_be(field) != Some(te_handle)
+        || memory.read_u16_be(te_ptr + PPC_TE_TX_SIZE_OFFSET) == Some(0xffff)
+    {
+        return false;
+    }
+    let (_, _, height, _) = ppc_te_metrics(memory, te_ptr);
+    ppc_read_rect(memory, te_ptr + PPC_TE_VIEW_RECT_OFFSET)
+        .is_some_and(|(top, _, bottom, _)| bottom.saturating_sub(top) < height.saturating_mul(2))
+}
+
 pub(super) fn ppc_te_recalculate_layout(
     mut allocator: Option<&mut PpcProcessAllocatorView<'_>>,
     memory: &mut PpcSectionMem,
@@ -821,14 +844,22 @@ pub(super) fn ppc_te_recalculate_layout(
         Vec::new()
     };
     let (font, size) = ppc_te_primary_font_and_size(memory, te_ptr);
-    let lines = crate::quickdraw::text::wrap_classic_text(&text, max_width, |index, byte| {
-        if styled {
-            let style = ppc_te_style_at_offset(&style_runs, index);
-            ppc_text_width_bytes(style.font, style.size, style.face, &[byte])
-        } else {
-            ppc_text_byte_advance_for_font(byte, font, size)
-        }
-    });
+    let lines = if ppc_te_literal_lf(memory, te_handle, te_ptr, &text) {
+        vec![crate::quickdraw::text::WrappedTextLine {
+            start: 0,
+            visible_end: text.len(),
+            next: text.len(),
+        }]
+    } else {
+        crate::quickdraw::text::wrap_classic_text(&text, max_width, |index, byte| {
+            if styled {
+                let style = ppc_te_style_at_offset(&style_runs, index);
+                ppc_text_width_bytes(style.font, style.size, style.face, &[byte])
+            } else {
+                ppc_text_byte_advance_for_font(byte, font, size)
+            }
+        })
+    };
     let starts = lines
         .iter()
         .map(|line| line.start.min(u16::MAX as usize) as u16)
@@ -967,6 +998,7 @@ pub(super) fn ppc_te_set_style_for_range(
     range_end: usize,
     mode: u16,
     text_style_ptr: u32,
+    stored_metrics: Option<(i16, i16)>,
 ) -> bool {
     if text_style_ptr == 0 {
         return false;
@@ -1036,14 +1068,19 @@ pub(super) fn ppc_te_set_style_for_range(
                     .unwrap_or(style.color.blue),
             };
         }
-        let metrics = get_font_metrics(style.font, ppc_te_font_lookup_size(style.size));
         style.size = ppc_te_font_lookup_size(style.size);
-        style.line_height = metrics
-            .ascent
-            .saturating_add(metrics.descent)
-            .saturating_add(metrics.leading)
-            .max(1);
-        style.ascent = metrics.ascent.max(0);
+        if let Some((line_height, ascent)) = stored_metrics {
+            style.line_height = line_height;
+            style.ascent = ascent;
+        } else {
+            let metrics = get_font_metrics(style.font, style.size);
+            style.line_height = metrics
+                .ascent
+                .saturating_add(metrics.descent)
+                .saturating_add(metrics.leading)
+                .max(1);
+            style.ascent = metrics.ascent.max(0);
+        }
         style
     };
     let old_range_end_style = ppc_te_style_at_offset(&existing_runs, range_end);
@@ -1266,14 +1303,14 @@ pub(super) fn ppc_measure_text(
     text_font: i16,
     text_size: i16,
     text_face: u8,
-    char_extra: i16,
+    extra: PpcTextExtra,
 ) {
     if count < 0 || char_locs_ptr == 0 {
         return;
     }
     let count = count as u32;
     let mut width = 0i16;
-    let mut nonspaces = 0i32;
+    let (mut spaces, mut nonspaces) = (0i32, 0i32);
     let mut previous_extra = 0i32;
     let _ = memory.write_u16_be(char_locs_ptr, 0);
     for index in 0..count {
@@ -1284,12 +1321,13 @@ pub(super) fn ppc_measure_text(
             text_face,
             &[byte],
         ));
+        spaces += i32::from(byte == b' ');
         nonspaces += i32::from(byte != b' ');
-        let extra = ppc_char_extra_pixels(char_extra, text_size, nonspaces);
+        let extra_width = extra.pixels(text_size, spaces, nonspaces);
         width = width.saturating_add(
-            (extra - previous_extra).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+            (extra_width - previous_extra).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
         );
-        previous_extra = extra;
+        previous_extra = extra_width;
         let _ = memory.write_u16_be(
             char_locs_ptr.saturating_add((index + 1).saturating_mul(2)),
             width as u16,
@@ -1339,6 +1377,8 @@ pub(super) fn ppc_te_set_text(
     let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) else {
         return PPC_PARAM_ERR;
     };
+    // A click before the text was replaced cannot start a double-click in the new text.
+    let _ = memory.write_u32_be(te_ptr + PPC_TE_CLICK_TIME_OFFSET, 0);
     let _ = memory.write_u16_be(te_ptr + PPC_TE_LENGTH_OFFSET, length as u16);
     let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, length as u16);
     let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, length as u16);
@@ -1366,6 +1406,11 @@ pub(super) fn ppc_te_replace_selection(
     let Some(mut buffer) = ppc_te_edit_buffer(memory, handles, te_handle) else {
         return PPC_NIL_HANDLE_ERR;
     };
+    // An empty paste at the caret must preserve the previous click time.
+    // With a selection, the same paste still deletes the selected text.
+    if inserted.is_empty() && buffer.selection().is_empty() {
+        return PPC_NO_ERR;
+    }
     buffer.replace_selection(inserted);
     ppc_te_commit_edit_buffer(
         allocator,
@@ -1394,6 +1439,72 @@ pub(super) fn ppc_te_edit_buffer(
     ))
 }
 
+/// Moves a styled record's run starts across an edit so every run keeps the
+/// characters it styled. Text (1993), pp. 2-21--2-22: deleted text takes its
+/// runs with it, and inserted text takes the style of the character before
+/// the insertion point (the first character's style at offset 0).
+///
+/// The edit is the span between the common prefix (no further than the old
+/// selection start) and the common suffix of the old and new text.
+pub(super) fn ppc_te_shift_style_runs_for_edit(
+    memory: &mut PpcSectionMem,
+    te_handle: u32,
+    old_text: &[u8],
+    new_text: &[u8],
+    selection_start: usize,
+) {
+    let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) else {
+        return;
+    };
+    if memory.read_u16_be(te_ptr + PPC_TE_TX_SIZE_OFFSET) != Some(0xffff) || old_text == new_text {
+        return;
+    }
+    let Some(style_ptr) = memory
+        .read_u32_be(te_ptr + PPC_TE_TX_FONT_OFFSET)
+        .filter(|handle| *handle != 0)
+        .and_then(|handle| memory.read_u32_be(handle))
+        .filter(|ptr| *ptr != 0)
+    else {
+        return;
+    };
+    let shared = old_text.len().min(new_text.len());
+    let prefix = old_text
+        .iter()
+        .zip(new_text)
+        .take_while(|(old, new)| old == new)
+        .count()
+        .min(selection_start)
+        .min(shared);
+    let suffix = old_text
+        .iter()
+        .rev()
+        .zip(new_text.iter().rev())
+        .take_while(|(old, new)| old == new)
+        .count()
+        .min(shared - prefix);
+    let deleted_end = old_text.len() - suffix;
+    let inserted_end = new_text.len() - suffix;
+    let run_count = memory
+        .read_u16_be(style_ptr + PPC_TE_STYLE_N_RUNS_OFFSET)
+        .unwrap_or(0)
+        .min(4096);
+    for run in 0..u32::from(run_count) {
+        let run_ptr = style_ptr + PPC_TE_STYLE_RUNS_OFFSET + run * 4;
+        let Some(start) = memory.read_u16_be(run_ptr).map(usize::from) else {
+            continue;
+        };
+        if start == 0 || start < prefix {
+            continue;
+        }
+        let moved = if start <= deleted_end {
+            inserted_end
+        } else {
+            start - deleted_end + inserted_end
+        };
+        let _ = memory.write_u16_be(run_ptr, moved.min(u16::MAX as usize) as u16);
+    }
+}
+
 pub(super) fn ppc_te_commit_edit_buffer(
     mut allocator: Option<&mut PpcProcessAllocatorView<'_>>,
     memory: &mut PpcSectionMem,
@@ -1404,6 +1515,17 @@ pub(super) fn ppc_te_commit_edit_buffer(
     te_handle: u32,
     buffer: &crate::text_edit::TextEditBuffer,
 ) -> i16 {
+    let previous = ppc_te_record_ptr(memory, te_handle).and_then(|te_ptr| {
+        let start = memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET)?;
+        let end = memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET)?;
+        Some((
+            ppc_te_text_bytes(memory, handles, te_handle)?,
+            usize::from(start.min(end)),
+        ))
+    });
+    if let Some((old_text, selection_start)) = previous {
+        ppc_te_shift_style_runs_for_edit(memory, te_handle, &old_text, buffer.text(), selection_start);
+    }
     let result = ppc_te_set_text(
         allocator.as_deref_mut(),
         memory,
@@ -1444,7 +1566,20 @@ pub(super) fn ppc_te_key(
     let Some(mut buffer) = ppc_te_edit_buffer(memory, handles, te_handle) else {
         return PPC_NIL_HANDLE_ERR;
     };
-    buffer.apply_key(key);
+    // A deletion at the corresponding boundary leaves the text unchanged.
+    // Reinstalling it would discard the first click of a double-click.
+    let selection = buffer.selection();
+    if selection.is_empty()
+        && ((key == 0x08 && selection.start == 0)
+            || (key == 0x7f && selection.end == buffer.text().len()))
+    {
+        return PPC_NO_ERR;
+    }
+    if key == 0x7f {
+        buffer.delete_forward();
+    } else {
+        buffer.apply_key(key);
+    }
     ppc_te_commit_edit_buffer(
         allocator,
         memory,
@@ -1504,6 +1639,26 @@ pub(super) fn ppc_te_point_to_offset(
     v: i16,
     h: i16,
 ) -> Option<usize> {
+    ppc_te_hit_test(memory, handles, te_handle, v, h, PpcCaretMode::TextEdit)
+        .map(|(caret, _)| caret)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PpcCaretMode {
+    TextEdit,
+    Dialog,
+}
+
+// The caret snaps to the nearest edge, but a double-click anywhere
+// within a character selects the word containing that character.
+pub(super) fn ppc_te_hit_test(
+    memory: &mut PpcSectionMem,
+    handles: &[PpcHandleRecord],
+    te_handle: u32,
+    v: i16,
+    h: i16,
+    mode: PpcCaretMode,
+) -> Option<(usize, usize)> {
     let te_ptr = ppc_te_record_ptr(memory, te_handle)?;
     let text = ppc_te_text_bytes(memory, handles, te_handle)?;
     let (top, left, _, right) =
@@ -1541,9 +1696,10 @@ pub(super) fn ppc_te_point_to_offset(
     }
     let (start, end) =
         ppc_te_line_range(memory, te_ptr, line, text.len()).unwrap_or((text.len(), text.len()));
+    let literal_lf = ppc_te_literal_lf(memory, te_handle, te_ptr, &text);
     let visible_end = (start..end)
         .rev()
-        .find(|index| !matches!(text[*index], b'\r' | b'\n'))
+        .find(|index| !is_break(text[*index], literal_lf))
         .map_or(start, |index| index + 1);
     let width = if styled {
         ppc_te_measure_text_width_styled(&style_runs, &text, start, visible_end)
@@ -1553,7 +1709,6 @@ pub(super) fn ppc_te_point_to_offset(
     let alignment = memory.read_u16_be(te_ptr + PPC_TE_JUST_OFFSET).unwrap_or(0) as i16;
     let line_left = crate::text_edit::aligned_line_left(left, right, width, alignment, 1);
     let target_x = h.saturating_sub(line_left);
-    let mut offset = start;
     let mut advance = 0i16;
     for (index, byte) in text[start..visible_end].iter().copied().enumerate() {
         let char_width = if styled {
@@ -1562,35 +1717,222 @@ pub(super) fn ppc_te_point_to_offset(
         } else {
             ppc_text_byte_advance_for_font(byte, font, size)
         };
-        if target_x < advance.saturating_add(char_width / 2) {
-            offset = start + index;
-            break;
+        let next = advance.saturating_add(char_width);
+        // At a shared edge the Roman dialog caret follows the character,
+        // but a double-click still targets that character.
+        if matches!(mode, PpcCaretMode::Dialog) && target_x == next && char_width > 0 {
+            return Some((start + index + 1, start + index));
         }
-        advance = advance.saturating_add(char_width);
-        offset = start + index + 1;
+        if target_x < next {
+            let glyph = start + index;
+            let midpoint = advance.saturating_add(char_width / 2);
+            // Roman dialog fields retain the leading caret through the
+            // midpoint on both mouse-down and drag tracking.
+            let trailing = match mode {
+                PpcCaretMode::TextEdit => target_x >= midpoint,
+                PpcCaretMode::Dialog => target_x > midpoint,
+            };
+            return Some((glyph + usize::from(trailing), glyph));
+        }
+        advance = next;
     }
 
-    Some(offset)
+    Some((visible_end, visible_end))
 }
 
+pub(super) fn ppc_te_record_word_bounds(
+    memory: &mut PpcSectionMem,
+    handle: u32,
+    ptr: u32,
+    text: &[u8],
+    offset: usize,
+) -> (usize, usize) {
+    let literal_lf = ppc_te_literal_lf(memory, handle, ptr, text);
+    ppc_te_word_bounds_with_lf(text, offset, literal_lf)
+}
+
+#[cfg(test)]
+pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
+    ppc_te_word_bounds_with_lf(text, offset, false)
+}
+
+pub(super) fn ppc_te_word_bounds_with_lf(
+    text: &[u8],
+    offset: usize,
+    literal_lf: bool,
+) -> (usize, usize) {
+    let mut word_start = offset.min(text.len().saturating_sub(1));
+    let mut word_end = word_start;
+    let is_space = |b: u8| matches!(b, b' ' | 0xCA); // MacRoman nonbreaking space
+    // Roman TextEdit joins hyphenated letters, but splits numeric ranges
+    // and repeated hyphens. Keep accented MacRoman letters eligible.
+    // A literal Forward Delete byte in stored text splits words like punctuation.
+    let macroman_separator = |b: u8| {
+        matches!(
+            b,
+            0x7F | 0xA0..=0xA6 | 0xA8..=0xAD | 0xB0..=0xBD | 0xC0..=0xC9
+                | 0xD0..=0xD7 | 0xDA..=0xDD | 0xE0..=0xE4 | 0xF0
+        )
+    };
+    let letter = |b: u8| {
+        b.is_ascii_alphabetic() || (!b.is_ascii() && !is_space(b) && !macroman_separator(b))
+    };
+    // MacRoman £, ¥ and the currency sign (0xDB) prefix amounts like $.
+    let prefix_mark = |b: u8| matches!(b, b'.' | b'$' | 0xA3 | 0xB4 | 0xDB);
+    let prefix = |i: usize| {
+        text.get(i).copied().is_some_and(prefix_mark)
+            && text.get(i + 1).is_some_and(u8::is_ascii_digit)
+    };
+    let numeric_sign = |b: u8| matches!(b, b'%' | 0xA2 | 0xE4);
+    let suffix = |i: usize| {
+        i > 0 && text.get(i).copied().is_some_and(numeric_sign) && text[i - 1].is_ascii_digit()
+    };
+    // Visible control glyphs bind like punctuation on either side of
+    // Option-Space. Control-J is a glyph only in single-line fields.
+    let punctuation = |b: u8| {
+        b.is_ascii_punctuation()
+            || macroman_separator(b)
+            || (matches!(b, 0x01..=0x08 | 0x0A..=0x1F) && !is_break(b, literal_lf))
+    };
+    let trailing_mark = |i: usize| {
+        i > 0
+            && text[i - 1] == 0xCA
+            && text.get(i).copied().is_some_and(punctuation)
+            && !prefix(i)
+    };
+    // Roman TextEdit keeps an embedded nonbreaking space inside a word.
+    // Use the same boundary for clicks on the gap and scans from either side.
+    let word_char = |b: u8| letter(b) || b.is_ascii_digit();
+    // Classify consecutive nonbreaking spaces by their outer neighbors.
+    // Cache the run so scanning a long gap in either direction stays linear.
+    let mut last_gap = (0, 0, false);
+    let mut space_break = |i: usize| match text.get(i) {
+        Some(b' ') => true,
+        Some(0xCA) => {
+            let (start, end, breaks) = last_gap;
+            if (start..end).contains(&i) {
+                return breaks;
+            }
+            let mut start = i;
+            let mut end = i + 1;
+            while start > 0 && text[start - 1] == 0xCA {
+                start -= 1;
+            }
+            while text.get(end) == Some(&0xCA) {
+                end += 1;
+            }
+            // Beside a regular space, keep the run with the word on
+            // its other side. Standalone whitespace still groups together.
+            let left_space = start > 0 && text[start - 1] == b' ';
+            let right_space = text.get(end) == Some(&b' ');
+            let joins_left =
+                start > 0 && (word_char(text[start - 1]) || punctuation(text[start - 1]));
+            let joins_right =
+                text.get(end).copied().is_some_and(word_char) || prefix(end) || trailing_mark(end);
+            let breaks = if left_space {
+                !joins_right
+            } else if right_space {
+                !joins_left
+            } else {
+                (start > 0 && !joins_left) || (end < text.len() && !joins_right)
+            };
+            last_gap = (start, end, breaks);
+            breaks
+        }
+        _ => false,
+    };
+    if space_break(word_start) {
+        while word_start > 0 && space_break(word_start - 1) {
+            word_start -= 1;
+        }
+        while space_break(word_end) {
+            word_end += 1;
+        }
+        return (word_start, word_end);
+    }
+    if trailing_mark(word_start) && !space_break(word_start - 1) {
+        word_start -= 1;
+    }
+    let mut is_separator = |i: usize| match text[i] {
+        // A numeric prefix following an embedded nonbreaking space
+        // belongs to the same word even when scanning from the left.
+        _ if i > 0 && text[i - 1] == 0xCA && prefix(i) => space_break(i - 1),
+        // A mark already attached to the left can join the next word.
+        _ if trailing_mark(i) && text.get(i + 1) == Some(&0xCA) => space_break(i + 1),
+        0x00..=0x20 => true,
+        // Periods and both forms of apostrophe join like neighbors only.
+        b'.' | b'\'' | 0xD5 => {
+            if i == 0 || i + 1 == text.len() {
+                return true;
+            }
+            let (prev, next) = (text[i - 1], text[i + 1]);
+            !((letter(prev) && letter(next)) || (prev.is_ascii_digit() && next.is_ascii_digit()))
+        }
+        // Like a comma, the MacRoman fraction slash joins adjacent digits.
+        // ASCII '/' remains ordinary punctuation.
+        b',' | 0xDA => {
+            !(i > 0
+                && text[i - 1].is_ascii_digit()
+                && text.get(i + 1).is_some_and(u8::is_ascii_digit))
+        }
+        0xCA => space_break(i),
+        // A numeric suffix normally ends the word, but an embedded
+        // nonbreaking space connects it to the following word.
+        _ if suffix(i) && text.get(i + 1) == Some(&0xCA) => space_break(i + 1),
+        b if macroman_separator(b) => true,
+        b'-' => !(i > 0 && letter(text[i - 1]) && text.get(i + 1).copied().is_some_and(letter)),
+        b => b.is_ascii_punctuation(),
+    };
+    // Roman TextEdit attaches these marks on one side only. Start a
+    // click on the mark at its digit, then include the mark after scanning
+    // so it still separates adjacent words ("a$12", "12%34").
+    // In "a.<NBSP>b" the period starts the second word. Keep it a
+    // separator when scanning from the left, just like a numeric prefix.
+    let starts_word = |i: usize| {
+        prefix(i)
+            || (text.get(i + 1) == Some(&0xCA)
+                && punctuation(text[i])
+                && !suffix(i)
+                && !trailing_mark(i))
+    };
+    if starts_word(word_start) {
+        word_start += 1;
+    } else if suffix(word_start) {
+        word_start -= 1;
+    } else if word_start < text.len() && is_separator(word_start) {
+        return (word_start, word_start + 1);
+    }
+    word_end = word_start;
+    while word_start > 0 && !is_separator(word_start - 1) {
+        word_start -= 1;
+    }
+    if word_start > 0 && starts_word(word_start - 1) {
+        word_start -= 1;
+    }
+    while word_end < text.len() && !is_separator(word_end) {
+        word_end += 1;
+    }
+    if suffix(word_end) || trailing_mark(word_end) {
+        word_end += 1;
+    }
+    (word_start, word_end)
+}
+
+/// Returns the fixed caret or word bounds for subsequent drag tracking.
 pub(super) fn ppc_te_click(
     memory: &mut PpcSectionMem,
     handles: &[PpcHandleRecord],
     te_handle: u32,
-    v: i16,
-    h: i16,
+    (v, h): (i16, i16),
+    mode: PpcCaretMode,
     extend: bool,
     tick_count: u32,
-) {
-    let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) else {
-        return;
-    };
-    let Some(text) = ppc_te_text_bytes(memory, handles, te_handle) else {
-        return;
-    };
-    let Some(offset) = ppc_te_point_to_offset(memory, handles, te_handle, v, h) else {
-        return;
-    };
+    direction: Option<&mut Option<(u32, u16, u16)>>,
+) -> Option<(u16, u16)> {
+    let previous = direction.as_deref().copied().flatten();
+    let te_ptr = ppc_te_record_ptr(memory, te_handle)?;
+    let text = ppc_te_text_bytes(memory, handles, te_handle)?;
+    let (offset, glyph) = ppc_te_hit_test(memory, handles, te_handle, v, h, mode)?;
 
     let previous_time = memory
         .read_u32_be(te_ptr + PPC_TE_CLICK_TIME_OFFSET)
@@ -1601,19 +1943,33 @@ pub(super) fn ppc_te_click(
     let double_time = memory
         .read_u32_be(crate::memory::globals::addr::DOUBLE_TIME)
         .unwrap_or(PPC_DEFAULT_DOUBLE_TIME_TICKS);
-    let is_double = previous_time != 0
+    let repeated = previous_time != 0
         && previous_offset == offset as u16
         && tick_count.wrapping_sub(previous_time) <= double_time;
-    let (selection_start, selection_end) = if is_double && !text.is_empty() {
-        let mut word_start = offset.min(text.len().saturating_sub(1));
-        let mut word_end = word_start;
-        while word_start > 0 && text[word_start - 1] > b' ' {
-            word_start -= 1;
-        }
-        while word_end < text.len() && text[word_end] > b' ' {
-            word_end += 1;
-        }
-        (word_start, word_end)
+    // A prompt Shift-click can continue a whole-word selection, but
+    // must not turn a lone insertion point into a selected word.
+    let word = (repeated && !text.is_empty())
+        .then(|| ppc_te_record_word_bounds(memory, te_handle, te_ptr, &text, glyph))
+        .and_then(|(start, end)| {
+            if !extend {
+                return Some((start, end));
+            }
+            if !matches!(mode, PpcCaretMode::Dialog) {
+                return None;
+            }
+            // A word drag can extend past the clicked word in either direction.
+            // Keep the selection's left edge and snap back to the word end.
+            let left = usize::from(memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET)?);
+            let right = usize::from(memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET)?);
+            // At the first caret, only an exact word selection can resume
+            // word tracking. A wider selection uses ordinary Shift-click.
+            if offset == start {
+                return ((left, right) == (start, end)).then_some((start, end));
+            }
+            (left <= start && start < end && end <= right).then_some((left, end))
+        });
+    let (selection_start, selection_end, anchor) = if let Some((start, end)) = word {
+        (start, end, (start, end))
     } else if extend {
         let old_start = usize::from(
             memory
@@ -1625,14 +1981,31 @@ pub(super) fn ppc_te_click(
                 .read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET)
                 .unwrap_or(0),
         );
-        if offset < old_start {
-            (offset, old_end)
-        } else {
-            (old_start, offset)
-        }
+        // Mac OS 8.1 single-line dialogs anchor each new Shift-click
+        // from the sorted selection, even after a right-to-left drag.
+        // Multiline fields keep the moving edge used by Shift-arrows.
+        let previous = previous.filter(|_| {
+            !matches!(mode, PpcCaretMode::Dialog)
+                || memory.read_u16_be(te_ptr + PPC_TE_N_LINES_OFFSET).is_some_and(|n| n > 1)
+        });
+        let fixed = match previous {
+            Some((handle, a, f)) if handle == te_handle
+                && (usize::from(a.min(f)), usize::from(a.max(f))) == (old_start, old_end) =>
+            {
+                usize::from(a)
+            }
+            // With no tracked direction, Shift-clicking the start of a
+            // selected word keeps its far edge anchored (Mac OS 8.1).
+            _ if offset <= old_start => old_end,
+            _ => old_start,
+        };
+        (fixed.min(offset), fixed.max(offset), (fixed, fixed))
     } else {
-        (offset, offset)
+        (offset, offset, (offset, offset))
     };
+    if let Some(direction) = direction {
+        *direction = (extend && word.is_none()).then_some((te_handle, anchor.0 as u16, offset as u16));
+    }
     let _ = memory.write_u16_be(
         te_ptr + PPC_TE_SEL_START_OFFSET,
         selection_start.min(i16::MAX as usize) as u16,
@@ -1645,7 +2018,15 @@ pub(super) fn ppc_te_click(
     let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_POINT_OFFSET + 2, h as u16);
     let _ = memory.write_u16_be(te_ptr + PPC_TE_CLICK_LOC_OFFSET, offset as u16);
     let _ = memory.write_u32_be(te_ptr + PPC_TE_CLICK_TIME_OFFSET, tick_count);
+    if matches!(mode, PpcCaretMode::Dialog) {
+        let (_, state) = crate::text_edit::restarted_caret(tick_count);
+        let _ = memory.write_u16_be(te_ptr + PPC_TE_CARET_STATE_OFFSET, state);
+    }
     let _ = memory.write_u32_be(te_ptr + PPC_TE_CARET_TIME_OFFSET, tick_count);
+    Some((
+        anchor.0.min(i16::MAX as usize) as u16,
+        anchor.1.min(i16::MAX as usize) as u16,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1806,9 +2187,10 @@ pub(super) fn ppc_te_get_point(
             .map(|range| range.1)
             .unwrap_or(text.len())
     };
+    let literal_lf = ppc_te_literal_lf(memory, te_handle, te_ptr, &text);
     let visible_end = (start..line_end)
         .rev()
-        .find(|index| !matches!(text[*index], b'\r' | b'\n'))
+        .find(|index| !is_break(text[*index], literal_lf))
         .map_or(start, |index| index + 1);
     let line_width = if styled {
         ppc_te_measure_text_width_styled(&style_runs, &text, start, visible_end)
@@ -2158,9 +2540,7 @@ pub(super) fn ppc_te_copy_or_cut(
     let Some(selected) = ppc_te_selected_bytes(memory, handles, te_handle) else {
         return PPC_NIL_HANDLE_ERR;
     };
-    if selected.is_empty() {
-        return PPC_NO_ERR;
-    }
+    // Copy and Cut at an insertion point clear the previous TextEdit scrap.
     let result = ppc_te_set_scrap_bytes(
         allocator.as_deref_mut(),
         memory,
@@ -2170,7 +2550,7 @@ pub(super) fn ppc_te_copy_or_cut(
         handles,
         &selected,
     );
-    if result != PPC_NO_ERR || !cut {
+    if result != PPC_NO_ERR || !cut || selected.is_empty() {
         return result;
     }
     ppc_te_replace_selection(
@@ -2183,6 +2563,52 @@ pub(super) fn ppc_te_copy_or_cut(
         te_handle,
         &[],
     )
+}
+
+/// Returns the top of every line, each line starting below the full height of
+/// the lines before it. A styled record's lines have their own heights from
+/// the line-height table, so a taller line pushes later lines down rather
+/// than every line being placed at `index * its own height`.
+/// Inside Macintosh: Text (1993), pp. 2-17 and 2-71.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ppc_te_line_tops(
+    memory: &mut PpcSectionMem,
+    te_ptr: u32,
+    text: &[u8],
+    style_runs: &[PpcTeStyleRun],
+    styled: bool,
+    line_count: usize,
+    top: i16,
+    fallback_line_height: i16,
+) -> Vec<i16> {
+    let mut tops = Vec::with_capacity(line_count);
+    let mut line_top = top;
+    for line in 0..line_count {
+        tops.push(line_top);
+        let line_height = if styled {
+            let start = usize::from(
+                memory
+                    .read_u16_be(te_ptr + PPC_TE_LINE_STARTS_OFFSET + line as u32 * 2)
+                    .unwrap_or(0),
+            )
+            .min(text.len());
+            let end = if line + 1 < line_count {
+                usize::from(
+                    memory
+                        .read_u16_be(te_ptr + PPC_TE_LINE_STARTS_OFFSET + (line + 1) as u32 * 2)
+                        .unwrap_or(text.len() as u16),
+                )
+                .min(text.len())
+            } else {
+                text.len()
+            };
+            ppc_te_line_metrics_for_range(style_runs, start, end).0
+        } else {
+            fallback_line_height
+        };
+        line_top = line_top.saturating_add(line_height);
+    }
+    tops
 }
 
 pub(super) fn ppc_te_draw(
@@ -2211,7 +2637,7 @@ pub(super) fn ppc_te_draw(
     };
     let port = memory
         .read_u32_be(te_ptr + PPC_TE_IN_PORT_OFFSET)
-        .filter(|port| *port != 0 && gworlds.iter().any(|g| g.port == *port))
+        .filter(|port| *port != 0 && ppc_port_is_open(gworlds, *port))
         .unwrap_or(fallback_port);
     let explicit_index = (!styled)
         .then(|| fore_indices.get(&port).copied())
@@ -2219,11 +2645,21 @@ pub(super) fn ppc_te_draw(
     let mode = memory
         .read_u16_be(te_ptr + PPC_TE_TX_MODE_OFFSET)
         .unwrap_or(PPC_QD_TEXT_MODE_SRC_OR as u16) as i16;
-    let line_count = usize::from(
+    let n_lines = usize::from(
         memory
             .read_u16_be(te_ptr + PPC_TE_N_LINES_OFFSET)
             .unwrap_or(0),
     );
+    let lines = crate::text_edit::record_lines(
+        n_lines,
+        |line| {
+            memory
+                .read_u16_be(te_ptr + PPC_TE_LINE_STARTS_OFFSET + line as u32 * 2)
+                .map(usize::from)
+        },
+        text.len(),
+    );
+    let line_count = lines.len();
     let active = memory
         .read_u16_be(te_ptr + PPC_TE_ACTIVE_OFFSET)
         .unwrap_or(0)
@@ -2238,25 +2674,21 @@ pub(super) fn ppc_te_draw(
     // the text, so drawing is clipped to it.
     let view_clip = ppc_read_rect(memory, te_ptr + PPC_TE_VIEW_RECT_OFFSET);
     let view = view_clip.unwrap_or((0, 0, 0, 0));
-    for line in 0..line_count {
-        let start = usize::from(
-            memory
-                .read_u16_be(te_ptr + PPC_TE_LINE_STARTS_OFFSET + line as u32 * 2)
-                .unwrap_or(0),
-        )
-        .min(text.len());
-        let end = if line + 1 < line_count {
-            usize::from(
-                memory
-                    .read_u16_be(te_ptr + PPC_TE_LINE_STARTS_OFFSET + (line + 1) as u32 * 2)
-                    .unwrap_or(text.len() as u16),
-            )
-            .min(text.len())
-        } else {
-            text.len()
-        };
+    let line_tops = ppc_te_line_tops(
+        memory,
+        te_ptr,
+        &text,
+        &style_runs,
+        styled,
+        line_count,
+        top,
+        fallback_line_height,
+    );
+    let literal_lf = ppc_te_literal_lf(memory, te_handle, te_ptr, &text);
+    let trailing = |byte| byte == b' ' || is_break(byte, literal_lf);
+    for (line, &(start, end)) in lines.iter().enumerate() {
         let mut visible_end = end;
-        while visible_end > start && matches!(text[visible_end - 1], b' ' | b'\r' | b'\n') {
+        while visible_end > start && trailing(text[visible_end - 1]) {
             visible_end -= 1;
         }
         let width = if styled {
@@ -2276,9 +2708,7 @@ pub(super) fn ppc_te_draw(
         } else {
             (fallback_line_height, fallback_ascent)
         };
-        let baseline = top
-            .saturating_add(ascent)
-            .saturating_add((line as i16).saturating_mul(line_height));
+        let baseline = line_tops[line].saturating_add(ascent);
         if styled {
             let mut offset = start;
             let mut pen = line_left;
@@ -2327,7 +2757,12 @@ pub(super) fn ppc_te_draw(
             // Text (1993), pp. 2-51--2-52: highlight each selected line segment.
             let selected_start = selection_start.min(selection_end).max(start);
             let selected_end = selection_start.max(selection_end).min(visible_end);
-            if selected_start < selected_end {
+            // TextEdit.a (ChkBounds): a block that ends at the end of its
+            // line is unbounded on the right in left-to-right text, so the
+            // highlight runs to the view edge, even over trailing spaces.
+            let reaches_line_end = selection_start.max(selection_end) >= end
+                && matches!(alignment, 0 | -2);
+            if selected_start < selected_end || (reaches_line_end && selected_start < end) {
                 let measure = |end| {
                     if styled {
                         ppc_te_measure_text_width_styled(&style_runs, &text, start, end)
@@ -2340,7 +2775,11 @@ pub(super) fn ppc_te_draw(
                 } else {
                     line_left.saturating_add(measure(selected_start))
                 };
-                let selection_right = line_left.saturating_add(measure(selected_end));
+                let selection_right = if reaches_line_end {
+                    view.3
+                } else {
+                    line_left.saturating_add(measure(selected_end))
+                };
                 let line_top = baseline.saturating_sub(ascent);
                 let selection = (
                     line_top.max(view.0),
@@ -2365,27 +2804,15 @@ pub(super) fn ppc_te_draw(
             .read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET)
             .unwrap_or(0),
     );
-    if active && sel_start == sel_end {
-        for line in 0..line_count {
-            let start = usize::from(
-                memory
-                    .read_u16_be(te_ptr + PPC_TE_LINE_STARTS_OFFSET + line as u32 * 2)
-                    .unwrap_or(0),
-            )
-            .min(text.len());
-            let end = if line + 1 < line_count {
-                usize::from(
-                    memory
-                        .read_u16_be(te_ptr + PPC_TE_LINE_STARTS_OFFSET + (line + 1) as u32 * 2)
-                        .unwrap_or(text.len() as u16),
-                )
-                .min(text.len())
-            } else {
-                text.len()
-            };
-            if sel_start >= start && (sel_start <= end || line + 1 == line_count) {
+    let caret_state = memory
+        .read_u16_be(te_ptr + PPC_TE_CARET_STATE_OFFSET)
+        .unwrap_or(0);
+    if crate::text_edit::caret_shown(active, (sel_start, sel_end), caret_state) {
+        if let Some(line) = crate::text_edit::caret_line(lines.iter().copied(), sel_start) {
+            let (start, end) = lines[line];
+            'caret: {
                 let mut visible_end = end;
-                while visible_end > start && matches!(text[visible_end - 1], b' ' | b'\r' | b'\n') {
+                while visible_end > start && trailing(text[visible_end - 1]) {
                     visible_end -= 1;
                 }
                 let (line_height, _) = if styled {
@@ -2406,7 +2833,14 @@ pub(super) fn ppc_te_draw(
                 let alignment = memory.read_u16_be(te_ptr + PPC_TE_JUST_OFFSET).unwrap_or(0) as i16;
                 let line_left =
                     crate::text_edit::aligned_line_left(left, right, width, alignment, 1);
-                let caret_offset = sel_start.min(visible_end).max(start);
+                // Text (1993), p. 2-11: the insertion point follows every
+                // character before it, including trailing spaces; only a
+                // line's closing break is not measured.
+                let mut break_start = end;
+                while break_start > start && is_break(text[break_start - 1], literal_lf) {
+                    break_start -= 1;
+                }
+                let caret_offset = sel_start.min(break_start).max(start);
                 let measured = if styled {
                     ppc_te_measure_text_width_styled(&style_runs, &text, start, caret_offset)
                 } else {
@@ -2417,27 +2851,35 @@ pub(super) fn ppc_te_draw(
                         &text[start..caret_offset],
                     )
                 };
-                let mut caret_x = line_left + measured;
-                if caret_offset > start {
-                    caret_x = caret_x.saturating_sub(1);
-                }
-                let line_top = top.saturating_add((line as i16).saturating_mul(line_height));
+                let line_top = line_tops[line];
                 let line_bottom = line_top.saturating_add(line_height);
-                let _ = ppc_paint_rect_bounds(
-                    memory,
-                    gworlds,
-                    port,
-                    (line_top, caret_x, line_bottom, caret_x.saturating_add(1)),
-                    if ppc_ui_theme(gworlds) != UiThemeId::ClassicSystem7 {
-                        ppc_theme_rgb(ppc_ui_theme(gworlds).provider().palette().selection)
-                    } else if styled {
-                        ppc_te_style_at_offset(&style_runs, caret_offset).color
-                    } else {
-                        fallback_color
-                    },
-                    explicit_index,
-                );
-                break;
+                let caret_width = ppc_ui_theme(gworlds).provider().text_theme().caret_width;
+                let Some(caret) = crate::text_edit::caret_rect(
+                    (line_top, line_bottom),
+                    line_left,
+                    measured,
+                    caret_offset > start,
+                    caret_width,
+                    view_clip.unwrap_or((i16::MIN, i16::MIN, i16::MAX, i16::MAX)),
+                ) else {
+                    break 'caret;
+                };
+                let theme = ppc_ui_theme(gworlds);
+                if theme == UiThemeId::ClassicSystem7 {
+                    // The insertion point overlaps the previous glyph's last
+                    // column. Invert its ink as well as the background.
+                    ppc_invert_rect_bounds(memory, gworlds, port, caret);
+                } else {
+                    let _ = ppc_paint_rect_bounds(
+                        memory,
+                        gworlds,
+                        port,
+                        caret,
+                        ppc_theme_rgb(theme.provider().palette().selection),
+                        explicit_index,
+                    );
+                }
+                break 'caret;
             }
         }
     }

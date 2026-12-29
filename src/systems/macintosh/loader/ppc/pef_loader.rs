@@ -157,7 +157,7 @@ pub enum PpcLoadError {
 
 struct PpcInitialCfmLibraryPlan {
     library_name: String,
-    fragment_bytes: Vec<u8>,
+    fragment_bytes: crate::cfm::CfmFragmentBytes,
     plan: CfmFragmentPlan,
 }
 
@@ -234,10 +234,7 @@ fn ppc_plan_initial_cfm_libraries(
     // GameSprockets are system libraries implemented by the native dispatcher.
     // Installer copies can require on-disk CFM initialization metadata that is
     // not present when the archive is expanded into the in-memory launch VFS.
-    fragments.retain(|fragment| {
-        !fragment.name.eq_ignore_ascii_case("DrawSprocketLib")
-            && !fragment.name.eq_ignore_ascii_case("InputSprocketLib")
-    });
+    fragments.retain(|fragment| !ppc_is_native_gamesprocket_library(&fragment.name));
     fragments.sort_by(|left, right| {
         left.name
             .to_ascii_lowercase()
@@ -498,9 +495,12 @@ fn load_pef_application_with_optional_disk_fragment(
     let initial_imports = import_plan.into_initial_bindings();
     let mut mapped_sections = map_instantiated_sections(data)?;
     let section_bases = section_bases(&mapped_sections);
-    let code_base = first_base_for_kind(&mapped_sections, SECTION_KIND_CODE)
+    let relocation_bases =
+        crate::loader::pef::pef_section_relocation_bases(&raw_sections, &section_bases)
+            .ok_or(PpcLoadError::PefParse)?;
+    first_base_for_kind(&mapped_sections, SECTION_KIND_CODE)
         .ok_or(PpcLoadError::NoCodeSection)?;
-    let data_base = first_data_base(&mapped_sections).ok_or(PpcLoadError::NoDataSection)?;
+    first_data_base(&mapped_sections).ok_or(PpcLoadError::NoDataSection)?;
     let initial_cfm = ppc_plan_initial_cfm_libraries(
         library_fragments.clone(),
         resolved_imports,
@@ -523,9 +523,9 @@ fn load_pef_application_with_optional_disk_fragment(
                 section_index: reloc.section_index,
             })?;
         let ctx = PefRelocContext {
-            code_base,
-            data_base,
-            section_bases: &section_bases,
+            code_base: relocation_bases.first().copied().flatten().unwrap_or(0),
+            data_base: relocation_bases.get(1).copied().flatten().unwrap_or(0),
+            section_bases: &relocation_bases,
             import_addrs,
         };
         apply_pef_relocations_detailed(&mut mapped.bytes, stream, &ctx).map_err(|failure| {
@@ -667,12 +667,26 @@ fn load_pef_application_with_optional_disk_fragment(
         crate::memory::globals::addr::KEY_REP_THRESH,
         crate::memory::globals::DEFAULT_AUTO_KEY_RATE_TICKS,
     );
+    let _ = memory.write_u16_be(
+        crate::memory::globals::addr::SYS_FONT_FAM,
+        crate::memory::globals::DEFAULT_SYS_FONT_FAM,
+    );
+    let _ = memory.write_u16_be(
+        crate::memory::globals::addr::SYS_FONT_SIZE,
+        crate::memory::globals::DEFAULT_SYS_FONT_SIZE,
+    );
+    let _ = memory.write_u16_be(
+        crate::memory::globals::addr::AP_FONT_ID,
+        crate::memory::globals::DEFAULT_AP_FONT_ID,
+    );
     let (red, green, blue) = crate::process_context::DEFAULT_QUICKDRAW_HILITE_COLOR;
     let address = crate::memory::globals::addr::HILITE_RGB;
     let _ = memory.write_u16_be(address, red);
     let _ = memory.write_u16_be(address + 2, green);
     let _ = memory.write_u16_be(address + 4, blue);
     let _ = memory.write_u16_be(crate::memory::globals::addr::RES_LOAD, 0x0100);
+    // PowerPC Macs always run in 32-bit addressing mode.
+    let _ = memory.write_u8(crate::memory::globals::addr::MMU32_BIT, 1);
     let _ = memory.write_u32_be(
         crate::memory::globals::addr::DEFLT_STACK,
         crate::memory::globals::DEFAULT_DEFLT_STACK_SIZE,
@@ -680,11 +694,17 @@ fn load_pef_application_with_optional_disk_fragment(
     let _ = memory.write_u32_be(crate::memory::globals::addr::CUR_STACK_BASE, stack_base);
     // Mac OS 9 reports a positive FSFCBLen of 4 when HFS is available.
     let _ = memory.write_u16_be(crate::memory::globals::addr::FS_FCB_LEN, 4);
+    let _ = memory.write_u16_be(crate::memory::globals::addr::SCR_V_RES, 72);
+    let _ = memory.write_u16_be(crate::memory::globals::addr::SCR_H_RES, 72);
     let _ = memory.write_u16_be(PPC_MBAR_HEIGHT_ADDR, 20);
     let _ = memory.write_u16_be(PPC_THE_MENU_ADDR, 0);
+    // The cursor follows the mouse: CrsrCouple is nonzero, so the classic
+    // warp idiom `CrsrNew = CrsrCouple` requests a cursor update. Apple
+    // Technical Note DV520, "How the Macintosh mouse/cursor mechanism works".
+    let _ = memory.write_u8(crate::memory::globals::addr::CRSR_COUPLE, 1);
     // PaintOne normally starts with PaintWhite enabled. Carbon's generated
     // low-memory accessors preserve this flag around window creation.
-    let _ = memory.write_u16_be(0x09dc, 1);
+    let _ = memory.write_u16_be(crate::memory::globals::addr::PAINT_WHITE, 1);
     // Inside Macintosh Volume V (1986), pp. V-592--V-593, documents the
     // MMU32Bit low-memory byte at $0CB2. Native PowerPC processes always use
     // 32-bit addressing.
@@ -786,6 +806,9 @@ fn load_pef_application_with_optional_disk_fragment(
     memory.add_region(PPC_MAIN_VIS_RGN, vec![0u8; 10]);
     memory.add_region(PPC_MAIN_CLIP_RGN_HANDLE, vec![0u8; 4]);
     memory.add_region(PPC_MAIN_CLIP_RGN, vec![0u8; 10]);
+    memory.add_region(PPC_WMGR_PORT, vec![0u8; 256]);
+    memory.add_region(PPC_WMGR_VIS_RGN_HANDLE, vec![0u8; 4]);
+    memory.add_region(PPC_WMGR_VIS_RGN, vec![0u8; 10]);
     // Universal Interfaces 3.4 Video.h defines GammaTbl as a six-word
     // header followed by formula bytes and channel data. The main display's
     // device-owned table is the standard one-channel, 8-bit linear ramp.
@@ -1129,9 +1152,6 @@ fn load_pef_application_with_optional_disk_fragment(
     }
 
     let sound = PpcSoundState::default();
-    sound
-        .manager
-        .set_default_output_volume(PPC_DEFAULT_OUTPUT_VOLUME);
 
     Ok(PpcLoadedApp {
         cpu,
@@ -1176,6 +1196,7 @@ fn load_pef_application_with_optional_disk_fragment(
         q3_error_state: PpcQ3ErrorState::default(),
         q3_lifecycle: PpcQ3LifecycleState::default(),
         q3_memory_storages: Vec::new(),
+        q3_gpu_texture_cache: Default::default(),
         q3_files: Vec::new(),
         q3_group_memberships: Vec::new(),
         q3_file_groups: Vec::new(),
@@ -1203,6 +1224,10 @@ fn load_pef_application_with_optional_disk_fragment(
         q3_styles: Vec::new(),
         q3_cameras: Vec::new(),
         q3_lights: Vec::new(),
+        q3_present_pacing: PpcQ3PresentPacingState {
+            enabled: qd3d_present_vsync_enabled(),
+            ..Default::default()
+        },
         input_sprocket: PpcInputSprocketState::default(),
         input_sprocket_virtual_elements: Vec::new(),
         toolbox_startup,
@@ -1237,6 +1262,7 @@ fn load_pef_application_with_optional_disk_fragment(
         import_trap_base: PPC_IMPORT_TRAP_BASE,
         import_count,
         imports,
+        import_indices_cache: PpcImportIndexCache::default(),
         section_bases,
         input: PpcInputSnapshot::default(),
         process_input: SharedProcessInputState::default(),
@@ -1251,6 +1277,8 @@ fn load_pef_application_with_optional_disk_fragment(
         rave: PpcRaveState::default(),
         glm_page_free_all_queue: VecDeque::new(),
         glm_error: 0,
+        #[cfg(feature = "ppc-jit-wasm")]
+        wasm_jit: wasm_jit::PpcWasmJitState::default(),
     })
 }
 

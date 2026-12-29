@@ -4,6 +4,20 @@ use super::graphics::*;
 use super::*;
 use crate::quickdraw::raster::region_rows;
 
+pub(crate) fn ppc_port_bounds_rect_addr(memory: &mut PpcSectionMem, port: u32) -> Option<u32> {
+    if port == 0 {
+        return None;
+    }
+    let is_color = memory.read_u16_be(port.checked_add(6)?)? & 0x8000 != 0;
+    if is_color {
+        let pixmap_handle = memory.read_u32_be(port.checked_add(2)?)?;
+        let pixmap = memory.read_u32_be(pixmap_handle)?;
+        pixmap.checked_add(6)
+    } else {
+        port.checked_add(8)
+    }
+}
+
 pub(super) fn ppc_transform_port_point(
     memory: &mut PpcSectionMem,
     port: u32,
@@ -13,11 +27,13 @@ pub(super) fn ppc_transform_port_point(
     if port == 0 || point_ptr == 0 {
         return None;
     }
-    let pixmap_handle = memory.read_u32_be(port.checked_add(2)?)?;
-    let pixmap = memory.read_u32_be(pixmap_handle)?;
-    let (pixel_top, pixel_left, _, _) = ppc_read_rect(memory, pixmap.checked_add(6)?)?;
-    let v = memory.read_u16_be(point_ptr)? as i16;
-    let h = memory.read_u16_be(point_ptr.checked_add(2)?)? as i16;
+    let bounds_addr = ppc_port_bounds_rect_addr(memory, port)?;
+    let origin = memory.read_u32_be(bounds_addr)?;
+    let pixel_top = (origin >> 16) as i16;
+    let pixel_left = origin as i16;
+    let point = memory.read_u32_be(point_ptr)?;
+    let v = (point >> 16) as i16;
+    let h = point as i16;
     let (v, h) = if local_to_global {
         (v.wrapping_sub(pixel_top), h.wrapping_sub(pixel_left))
     } else {
@@ -27,26 +43,21 @@ pub(super) fn ppc_transform_port_point(
     // Inside Macintosh: Imaging With QuickDraw (1994), Basic QuickDraw
     // pp. 2-9–2-10 and 2-51–2-52: the boundary rectangle's upper-left
     // coordinates are subtracted from a local point to convert it to global.
-    memory.write_u16_be(point_ptr, v as u16)?;
-    memory.write_u16_be(point_ptr + 2, h as u16)?;
+    let packed = (u32::from(v as u16) << 16) | u32::from(h as u16);
+    memory.write_u32_be(point_ptr, packed)?;
     Some(())
 }
 
 pub(super) fn ppc_set_port_origin(memory: &mut PpcSectionMem, port: u32, h: i16, v: i16) -> Option<()> {
-    if port == 0 {
-        return None;
-    }
-    let pixmap_handle = memory.read_u32_be(port.checked_add(2)?)?;
-    let pixmap = memory.read_u32_be(pixmap_handle)?;
-    let (pixel_top, pixel_left, pixel_bottom, pixel_right) =
-        ppc_read_rect(memory, pixmap.checked_add(6)?)?;
+    let bounds_addr = ppc_port_bounds_rect_addr(memory, port)?;
+    let (pixel_top, pixel_left, pixel_bottom, pixel_right) = ppc_read_rect(memory, bounds_addr)?;
     let (port_top, port_left, port_bottom, port_right) =
         ppc_read_rect(memory, port.checked_add(16)?)?;
     let vertical_delta = v.wrapping_sub(port_top);
     let horizontal_delta = h.wrapping_sub(port_left);
     ppc_write_rect(
         memory,
-        pixmap + 6,
+        bounds_addr,
         pixel_top.wrapping_add(vertical_delta),
         pixel_left.wrapping_add(horizontal_delta),
         pixel_bottom.wrapping_add(vertical_delta),
@@ -616,8 +627,13 @@ pub(super) fn ppc_write_rgn_bbox(
     right: i16,
 ) -> Option<()> {
     let ptr = ppc_rgn_ptr(memory, rgn_handle)?;
-    memory.write_u16_be(ptr, 10)?;
-    ppc_write_rect(memory, ptr + 2, top, left, bottom, right)
+    let mut bytes = [0u8; 10];
+    bytes[0..2].copy_from_slice(&10u16.to_be_bytes());
+    bytes[2..4].copy_from_slice(&(top as u16).to_be_bytes());
+    bytes[4..6].copy_from_slice(&(left as u16).to_be_bytes());
+    bytes[6..8].copy_from_slice(&(bottom as u16).to_be_bytes());
+    bytes[8..10].copy_from_slice(&(right as u16).to_be_bytes());
+    memory.write_bytes(ptr, &bytes)
 }
 
 pub(super) fn ppc_read_rgn_bbox(memory: &mut PpcSectionMem, rgn_handle: u32) -> Option<(i16, i16, i16, i16)> {
@@ -726,6 +742,10 @@ pub(super) fn ppc_region_storage(memory: &mut PpcSectionMem, rgn_handle: u32) ->
     if size < 10 || !ppc_memory_can_read_bytes(memory, ptr, size) {
         return None;
     }
+    let mut storage = vec![0; size as usize];
+    if memory.read_bytes_into(ptr, &mut storage).is_some() {
+        return Some(storage);
+    }
     (0..size)
         .map(|offset| memory.read_u8(ptr + offset))
         .collect()
@@ -805,32 +825,10 @@ pub(super) fn ppc_region_rows_for_band(storage: &[u8], top: i16, bottom: i16) ->
         return Some(rows);
     }
 
-    const REGION_STOP: i16 = i16::MAX;
-    let mut cursor = 10usize;
-    let read_word = |storage: &[u8], cursor: &mut usize| {
-        let bytes = storage.get(*cursor..cursor.checked_add(2)?)?;
-        *cursor += 2;
-        Some(i16::from_be_bytes([bytes[0], bytes[1]]))
-    };
-    let mut next_change_y = read_word(storage, &mut cursor)?;
-    let mut active = Vec::new();
-    for y32 in i32::from(rgn_top)..i32::from(overlap_bottom) {
-        let y = y32 as i16;
-        while next_change_y != REGION_STOP && next_change_y <= y {
-            let mut delta = Vec::new();
-            loop {
-                let value = read_word(storage, &mut cursor)?;
-                if value == REGION_STOP {
-                    break;
-                }
-                delta.push(value);
-            }
-            active = ppc_region_merge_endpoints(&active, &delta);
-            next_change_y = read_word(storage, &mut cursor)?;
-        }
-        if y >= overlap_top {
-            rows[(i32::from(y) - i32::from(top)) as usize] = active.clone();
-        }
+    let decoded = region_rows::decode_rows(storage, overlap_top, overlap_bottom)?;
+    let first = (i32::from(overlap_top) - i32::from(top)) as usize;
+    for (offset, row) in decoded.into_iter().enumerate() {
+        rows[first + offset] = row;
     }
     Some(rows)
 }
@@ -927,7 +925,11 @@ pub(super) fn ppc_write_region_storage(
         u32::try_from(storage.len()).unwrap_or(u32::MAX),
     );
     if result != PPC_NO_ERR {
-        return result;
+        // System regions such as GrayRgn live in fixed storage outside the
+        // application heap, so they cannot be resized. Apps still rewrite
+        // them, e.g. UnionRgn(saved, menuBarRgn, GetGrayRgn()) to hide the
+        // menu bar; like CopyRgn, write in place when the result fits.
+        return ppc_write_region_storage_in_place(memory, rgn_handle, storage).unwrap_or(result);
     }
     let Some(ptr) = ppc_rgn_ptr(memory, rgn_handle) else {
         return PPC_PARAM_ERR;
@@ -938,6 +940,21 @@ pub(super) fn ppc_write_region_storage(
         }
     }
     PPC_NO_ERR
+}
+
+fn ppc_write_region_storage_in_place(
+    memory: &mut PpcSectionMem,
+    rgn_handle: u32,
+    storage: &[u8],
+) -> Option<i16> {
+    let ptr = ppc_rgn_ptr(memory, rgn_handle)?;
+    let capacity = u32::from(memory.read_u16_be(ptr)?);
+    let size = u32::try_from(storage.len()).ok()?;
+    if size > capacity || !ppc_memory_can_write_bytes(memory, ptr, size) {
+        return None;
+    }
+    memory.write_bytes(ptr, storage)?;
+    Some(PPC_NO_ERR)
 }
 
 /// Combine two rectangular (or empty) regions at their vertical change points.
@@ -1029,8 +1046,30 @@ pub(super) fn ppc_region_boolean_op(
     let Some(storage_b) = ppc_region_storage(memory, src_b) else {
         return PPC_PARAM_ERR;
     };
-    let bbox_a = ppc_region_storage_bbox(&storage_a);
-    let bbox_b = ppc_region_storage_bbox(&storage_b);
+    let output = match ppc_region_storage_boolean(&storage_a, &storage_b, operation) {
+        Ok(output) => output,
+        Err(error) => return error,
+    };
+    ppc_write_region_storage(
+        allocator,
+        memory,
+        heap_cursor,
+        heap_limit,
+        last_mem_error,
+        handles,
+        dst,
+        &output,
+    )
+}
+
+/// Region Boolean operation on raw region storage (see ppc_region_boolean_op).
+pub(super) fn ppc_region_storage_boolean(
+    storage_a: &[u8],
+    storage_b: &[u8],
+    operation: PpcRegionBooleanOp,
+) -> Result<Vec<u8>, i16> {
+    let bbox_a = ppc_region_storage_bbox(storage_a);
+    let bbox_b = ppc_region_storage_bbox(storage_b);
     let band = match operation {
         PpcRegionBooleanOp::Intersection => match (bbox_a, bbox_b) {
             (Some(a), Some(b)) if a.2.min(b.2) > a.0.max(b.0) => Some((a.0.max(b.0), a.2.min(b.2))),
@@ -1044,14 +1083,14 @@ pub(super) fn ppc_region_boolean_op(
             (None, None) => None,
         },
     };
-    let output = if let Some(output) = ppc_rectangular_region_boolean(&storage_a, &storage_b, operation) {
+    let output = if let Some(output) = ppc_rectangular_region_boolean(storage_a, storage_b, operation) {
         output
     } else if let Some((top, bottom)) = band {
-        let Some(rows_a) = ppc_region_rows_for_band(&storage_a, top, bottom) else {
-            return PPC_PARAM_ERR;
+        let Some(rows_a) = ppc_region_rows_for_band(storage_a, top, bottom) else {
+            return Err(PPC_PARAM_ERR);
         };
-        let Some(rows_b) = ppc_region_rows_for_band(&storage_b, top, bottom) else {
-            return PPC_PARAM_ERR;
+        let Some(rows_b) = ppc_region_rows_for_band(storage_b, top, bottom) else {
+            return Err(PPC_PARAM_ERR);
         };
         let rows = rows_a
             .iter()
@@ -1059,22 +1098,13 @@ pub(super) fn ppc_region_boolean_op(
             .map(|(lhs, rhs)| ppc_region_combine_rows(lhs, rhs, operation))
             .collect::<Vec<_>>();
         let Some(output) = ppc_region_storage_from_rows(top, &rows) else {
-            return PPC_MEM_FULL_ERR;
+            return Err(PPC_MEM_FULL_ERR);
         };
         output
     } else {
         vec![0, 10, 0, 0, 0, 0, 0, 0, 0, 0]
     };
-    ppc_write_region_storage(
-        allocator,
-        memory,
-        heap_cursor,
-        heap_limit,
-        last_mem_error,
-        handles,
-        dst,
-        &output,
-    )
+    Ok(output)
 }
 
 pub(super) fn ppc_set_rect_rgn(
@@ -1278,17 +1308,30 @@ pub(super) fn ppc_point_in_region(memory: &mut PpcSectionMem, rgn_handle: u32, v
     ppc_point_in_region_storage(&storage, v, h)
 }
 
-// Reuse decoded intervals across point queries in a QuickDraw region.
+#[derive(Clone, Copy)]
+pub(super) enum PpcRegionRowIntervals<'a> {
+    All,
+    Rect(i16, i16),
+    Intervals(&'a [i16]),
+}
+
+// Reuse decoded intervals across point and row queries in a QuickDraw region.
 pub(super) struct PpcRegionRowCache<'a> {
     storage: Option<&'a [u8]>,
-    rows: HashMap<i16, Vec<i16>>,
+    bbox: Option<(i16, i16, i16, i16)>,
+    band_top: i16,
+    band_rows: Option<Vec<Vec<i16>>>,
+    fallback_rows: Vec<(i16, Vec<i16>)>,
 }
 
 impl<'a> PpcRegionRowCache<'a> {
     pub(super) fn new(storage: Option<&'a [u8]>) -> Self {
         Self {
             storage,
-            rows: HashMap::new(),
+            bbox: storage.and_then(ppc_region_storage_bbox),
+            band_top: 0,
+            band_rows: None,
+            fallback_rows: Vec::new(),
         }
     }
 
@@ -1297,34 +1340,60 @@ impl<'a> PpcRegionRowCache<'a> {
         let Some(storage) = storage.filter(|storage| storage.len() > 10) else {
             return cache;
         };
-        if i32::from(bottom) - i32::from(top) > 4096 || bottom <= top {
+        let Some((rgn_top, _, rgn_bottom, _)) = cache.bbox else {
+            return cache;
+        };
+        let band_top = top.max(rgn_top);
+        let band_bottom = bottom.min(rgn_bottom);
+        if i32::from(band_bottom) - i32::from(band_top) > 4096 || band_bottom <= band_top {
             return cache;
         }
-        if let Some(rows) = ppc_region_rows_for_band(storage, top, bottom) {
-            for (offset, row) in rows.into_iter().enumerate() {
-                cache.rows.insert((i32::from(top) + offset as i32) as i16, row);
-            }
+        if let Some(rows) = ppc_region_rows_for_band(storage, band_top, band_bottom) {
+            cache.band_top = band_top;
+            cache.band_rows = Some(rows);
         }
         cache
     }
 
-    pub(super) fn contains(&mut self, v: i16, h: i16) -> bool {
+    pub(super) fn band_rows(&self) -> Option<(i16, &[Vec<i16>])> {
+        self.band_rows.as_deref().map(|rows| (self.band_top, rows))
+    }
+
+    pub(super) fn row_intervals(&mut self, v: i16) -> PpcRegionRowIntervals<'_> {
         let Some(storage) = self.storage else {
-            return true;
+            return PpcRegionRowIntervals::All;
         };
-        let Some((top, left, bottom, right)) = ppc_region_storage_bbox(storage) else {
-            return false;
+        let Some((top, left, bottom, right)) = self.bbox else {
+            return PpcRegionRowIntervals::Intervals(&[]);
         };
-        if v < top || v >= bottom || h < left || h >= right {
-            return false;
+        if v < top || v >= bottom || left >= right {
+            return PpcRegionRowIntervals::Intervals(&[]);
         }
         if storage.len() == 10 {
-            return true;
+            return PpcRegionRowIntervals::Rect(left, right);
         }
-        self.rows
-            .entry(v)
-            .or_insert_with(|| {
-                ppc_region_rows_for_band(storage, v, v.saturating_add(1))
+        if self.band_rows.is_none()
+            && self.fallback_rows.is_empty()
+            && i32::from(bottom) - i32::from(top) <= 4096
+        {
+            if let Some(rows) = ppc_region_rows_for_band(storage, top, bottom) {
+                self.band_top = top;
+                self.band_rows = Some(rows);
+            }
+        }
+        if let Some(offset) = self.band_rows.as_deref().and_then(|rows| {
+            usize::try_from(i32::from(v) - i32::from(self.band_top))
+                .ok()
+                .filter(|&offset| offset < rows.len())
+        }) {
+            return PpcRegionRowIntervals::Intervals(
+                &self.band_rows.as_deref().unwrap()[offset],
+            );
+        }
+        let index = match self.fallback_rows.binary_search_by_key(&v, |&(rv, _)| rv) {
+            Ok(index) => index,
+            Err(insert_at) => {
+                let decoded = ppc_region_rows_for_band(storage, v, v.saturating_add(1))
                     .and_then(|mut rows| {
                         if rows.is_empty() {
                             None
@@ -1332,10 +1401,27 @@ impl<'a> PpcRegionRowCache<'a> {
                             Some(rows.remove(0))
                         }
                     })
-                    .unwrap_or_default()
-            })
-            .chunks_exact(2)
-            .any(|interval| h >= interval[0] && h < interval[1])
+                    .unwrap_or_default();
+                self.fallback_rows.insert(insert_at, (v, decoded));
+                insert_at
+            }
+        };
+        PpcRegionRowIntervals::Intervals(&self.fallback_rows[index].1)
+    }
+
+    pub(super) fn contains(&mut self, v: i16, h: i16) -> bool {
+        if let Some((_, left, _, right)) = self.bbox {
+            if h < left || h >= right {
+                return false;
+            }
+        }
+        match self.row_intervals(v) {
+            PpcRegionRowIntervals::All => true,
+            PpcRegionRowIntervals::Rect(left, right) => h >= left && h < right,
+            PpcRegionRowIntervals::Intervals(row) => row
+                .chunks_exact(2)
+                .any(|interval| h >= interval[0] && h < interval[1]),
+        }
     }
 }
 
@@ -1838,25 +1924,54 @@ pub(super) fn ppc_frame_polygon(
     handle: u32,
     color: PpcRgbColor,
     explicit_index: Option<u8>,
+    back_color: PpcRgbColor,
 ) -> bool {
     // Inside Macintosh: Imaging With QuickDraw, pp. 3-81–3-82: FramePoly
     // plays back the polygon's line-drawing commands with the current pen.
+    // Each line combines with the destination on its own, so patXor lines
+    // cancel where they meet, as separate LineTo calls do.
     let Some(points) = ppc_polygon_points(memory, handle).filter(|points| points.len() >= 2) else {
         return false;
     };
+    // A solid pen still draws in patCopy mode.
+    let pen_mode = PpcPatternPen::for_port(
+        memory,
+        gworlds,
+        current_gworld,
+        (color, explicit_index),
+        back_color,
+    )
+    .map(|pen| pen.mode);
     let mut wrote = false;
     for i in 0..points.len() {
         let from = points[i];
         let to = points[(i + 1) % points.len()];
-        wrote |= ppc_line_to(
-            memory,
-            gworlds,
-            current_gworld,
-            from,
-            to,
-            color,
-            explicit_index,
-        );
+        // A polygon that ends where it started needs no closing line.
+        if i + 1 == points.len() && from == to {
+            break;
+        }
+        wrote |= match pen_mode {
+            Some(pen_mode) => ppc_line_to_with_pen_pattern(
+                memory,
+                gworlds,
+                current_gworld,
+                from,
+                to,
+                color,
+                explicit_index,
+                back_color,
+                pen_mode,
+            ),
+            None => ppc_line_to(
+                memory,
+                gworlds,
+                current_gworld,
+                from,
+                to,
+                color,
+                explicit_index,
+            ),
+        };
     }
     wrote
 }

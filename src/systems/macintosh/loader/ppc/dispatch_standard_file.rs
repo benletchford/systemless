@@ -43,6 +43,14 @@ pub(super) struct PpcStandardFileGetTrackingState {
     pub(super) file_types: Option<Vec<u32>>,
     filter: Option<PpcStandardFileFilter>,
     pub(super) selected: usize,
+    /// Current folder first, then each enclosing folder up to the volume.
+    pub(super) folder_chain: Vec<(u32, Vec<u8>)>,
+    pub(super) folder_popup_open: bool,
+    /// Folder menu row last drawn highlighted under the pointer.
+    folder_menu_hover: Option<usize>,
+    last_list_click: Option<(u32, usize)>,
+    /// Characters typed for type-select and the tick of the last one.
+    type_select: (Vec<u8>, u32),
     pub(super) bounds: (i16, i16, i16, i16),
     pub(super) front_buffer: PpcFrontBuffer,
     pub(super) saved_pixels: crate::memory::SavedPixels<(i32, i32, u16)>,
@@ -69,7 +77,17 @@ pub(super) struct PpcStandardFileFilteringState {
 pub(super) struct PpcStandardFilePutTrackingState {
     pub(super) call: PpcStandardFileCall,
     pub(super) vref: i16,
+    /// The folder the list shows, which receives the saved file.
     pub(super) dir_id: u32,
+    /// Every folder and file in `dir_id`. The put list shows existing files
+    /// so the user can see what a name would replace.
+    pub(super) entries: Vec<PpcStandardFileEntry>,
+    pub(super) selected: Option<usize>,
+    /// Current folder first, then each enclosing folder up to the volume.
+    pub(super) folder_chain: Vec<(u32, Vec<u8>)>,
+    pub(super) folder_popup_open: bool,
+    /// The folder menu row last drawn highlighted while the menu is open.
+    pub(super) folder_menu_hover: Option<usize>,
     pub(super) prompt: Vec<u8>,
     pub(super) name: Vec<u8>,
     pub(super) sel_start: usize,
@@ -88,7 +106,7 @@ pub(super) struct PpcStandardFileDispatchContext<'a> {
     pub(super) heap_cursor: &'a mut u32,
     pub(super) last_mem_error: &'a mut i16,
     pub(super) gworlds: &'a [PpcGWorldRecord],
-    pub(super) vfs_directories: &'a mut Vec<PpcVfsDirectory>,
+    pub(super) vfs_directories: &'a mut ProcessVfsDirectoryRecords,
     pub(super) vfs_files: &'a ProcessVfsFileRecords,
     pub(super) vfs_resource_files: &'a [PpcVfsResourceFileRecord],
     pub(super) vfs_volumes: &'a [PpcVfsVolumeRecord],
@@ -312,7 +330,7 @@ fn ppc_navigation_write_put_reply(
 pub(super) const PPC_STANDARD_FILE_GET_DIALOG_WIDTH: i16 = 356;
 pub(super) const PPC_STANDARD_FILE_GET_DIALOG_HEIGHT: i16 = 178;
 pub(super) const PPC_STANDARD_FILE_GET_VOLUME_RECT: (i16, i16, i16, i16) = (12, 90, 31, 164);
-pub(super) const PPC_STANDARD_FILE_GET_VOLUME_LABEL_RECT: (i16, i16, i16, i16) = (12, 268, 31, 352);
+pub(super) const PPC_STANDARD_FILE_GET_VOLUME_LABEL_RECT: (i16, i16, i16, i16) = (12, 258, 31, 352);
 pub(super) const PPC_STANDARD_FILE_GET_LIST_RECT: (i16, i16, i16, i16) = (35, 18, 163, 236);
 pub(super) const PPC_STANDARD_FILE_GET_SCROLL_RECT: (i16, i16, i16, i16) = (35, 235, 163, 251);
 pub(super) const PPC_STANDARD_FILE_GET_EJECT_RECT: (i16, i16, i16, i16) = (38, 258, 59, 338);
@@ -321,13 +339,27 @@ pub(super) const PPC_STANDARD_FILE_GET_SEPARATOR_RECT: (i16, i16, i16, i16) = (9
 pub(super) const PPC_STANDARD_FILE_GET_CANCEL_RECT: (i16, i16, i16, i16) = (110, 258, 131, 338);
 pub(super) const PPC_STANDARD_FILE_GET_OPEN_RECT: (i16, i16, i16, i16) = (138, 258, 159, 338);
 pub(super) const PPC_STANDARD_FILE_GET_ROW_HEIGHT: i16 = 14;
+pub(super) const PPC_STANDARD_FILE_GET_FOLDER_MENU_RECT: (i16, i16, i16, i16) = (31, 90, 175, 250);
+pub(super) const PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT: i16 = 16;
+// The System 7 put dialog (DLOG -3999), laid out as the 68K Standard File
+// package draws it. Inside Macintosh: Files (1992), pp. 3-8--3-9.
 pub(super) const PPC_STANDARD_FILE_PUT_DIALOG_WIDTH: i16 = 360;
-pub(super) const PPC_STANDARD_FILE_PUT_DIALOG_HEIGHT: i16 = 148;
-pub(super) const PPC_STANDARD_FILE_PUT_CANCEL_RECT: (i16, i16, i16, i16) = (103, 166, 125, 246);
-pub(super) const PPC_STANDARD_FILE_PUT_SAVE_RECT: (i16, i16, i16, i16) = (103, 258, 125, 338);
-pub(super) const PPC_STANDARD_FILE_PUT_NAME_RECT: (i16, i16, i16, i16) = (52, 24, 72, 330);
+pub(super) const PPC_STANDARD_FILE_PUT_DIALOG_HEIGHT: i16 = 260;
+pub(super) const PPC_STANDARD_FILE_PUT_VOLUME_RECT: (i16, i16, i16, i16) = (12, 90, 31, 164);
+pub(super) const PPC_STANDARD_FILE_PUT_VOLUME_LABEL_RECT: (i16, i16, i16, i16) =
+    (12, 258, 31, 354);
+pub(super) const PPC_STANDARD_FILE_PUT_LIST_RECT: (i16, i16, i16, i16) = (38, 18, 156, 236);
+pub(super) const PPC_STANDARD_FILE_PUT_SCROLL_RECT: (i16, i16, i16, i16) = (38, 235, 156, 251);
+pub(super) const PPC_STANDARD_FILE_PUT_EJECT_RECT: (i16, i16, i16, i16) = (38, 258, 59, 338);
+pub(super) const PPC_STANDARD_FILE_PUT_DESKTOP_RECT: (i16, i16, i16, i16) = (66, 258, 87, 338);
+pub(super) const PPC_STANDARD_FILE_PUT_PROMPT_RECT: (i16, i16, i16, i16) = (166, 24, 184, 330);
+pub(super) const PPC_STANDARD_FILE_PUT_NAME_RECT: (i16, i16, i16, i16) = (188, 24, 208, 330);
+pub(super) const PPC_STANDARD_FILE_PUT_CANCEL_RECT: (i16, i16, i16, i16) = (220, 166, 242, 246);
+pub(super) const PPC_STANDARD_FILE_PUT_SAVE_RECT: (i16, i16, i16, i16) = (220, 258, 242, 338);
+/// Both Standard File lists show eight rows.
+const PPC_STANDARD_FILE_VISIBLE_ROWS: usize = 8;
 
-fn ppc_standard_file_reply_ptr(mode: PpcStandardFileMode, cpu: &PpcCpu) -> u32 {
+pub(super) fn ppc_standard_file_reply_ptr(mode: PpcStandardFileMode, cpu: &PpcCpu) -> u32 {
     match mode {
         PpcStandardFileMode::GetModern => cpu.gpr[6],
         PpcStandardFileMode::GetLegacy => cpu.gpr[9],
@@ -350,7 +382,7 @@ fn ppc_standard_file_call(
     }
 }
 
-fn ppc_standard_file_get_type_list(
+pub(super) fn ppc_standard_file_get_type_list(
     memory: &mut PpcSectionMem,
     num_types: i16,
     type_list_ptr: u32,
@@ -378,7 +410,7 @@ fn ppc_standard_file_get_type_list(
     Some(Some(result))
 }
 
-fn ppc_standard_file_get_entries(
+pub(super) fn ppc_standard_file_get_entries(
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &[PpcVfsFileRecord],
     vfs_resource_files: &[PpcVfsResourceFileRecord],
@@ -407,6 +439,9 @@ fn ppc_standard_file_get_entries(
         });
     }
     for file in vfs_files {
+        if file.path.starts_with(PPC_OPEN_RESOURCE_FORK_PREFIX) {
+            continue;
+        }
         let Some(name) = ppc_child_name_for_parent(parent_path, &file.path) else {
             continue;
         };
@@ -463,6 +498,206 @@ fn ppc_standard_file_get_entries(
     entries
 }
 
+/// Standard File type-select: typed characters build a prefix that selects
+/// the first entry sorting at or after it; a pause longer than twice KeyThresh
+/// starts a new prefix. Inside Macintosh: Files (1992), p. 3-8.
+pub(super) fn ppc_standard_file_type_select(
+    state: &mut (Vec<u8>, u32),
+    entries: &[PpcStandardFileEntry],
+    character: u8,
+    when: u32,
+    reset_ticks: u32,
+) -> Option<usize> {
+    if when.wrapping_sub(state.1) > reset_ticks {
+        state.0.clear();
+    }
+    state.1 = when;
+    state.0.push(character.to_ascii_lowercase());
+    if entries.is_empty() {
+        return None;
+    }
+    let prefix = state.0.as_slice();
+    Some(
+        entries
+            .iter()
+            .position(|entry| entry.name.to_ascii_lowercase().as_slice() >= prefix)
+            .unwrap_or(entries.len() - 1),
+    )
+}
+
+pub(super) fn ppc_standard_file_folder_chain(
+    vfs_directories: &[PpcVfsDirectory],
+    dir_id: u32,
+) -> Vec<(u32, Vec<u8>)> {
+    let mut chain = Vec::new();
+    let mut current = dir_id;
+    while current != PPC_ROOT_DIR_ID && chain.len() < 32 {
+        let Some(directory) = vfs_directories
+            .iter()
+            .find(|directory| directory.dir_id == current)
+        else {
+            break;
+        };
+        chain.push((
+            current,
+            encode_mac_roman_lossy(ppc_vfs_basename(&directory.path))
+                .into_iter()
+                .take(63)
+                .collect(),
+        ));
+        current = directory.parent_dir_id;
+    }
+    chain.push((
+        PPC_ROOT_DIR_ID,
+        crate::trap::dispatch::BOOT_VOLUME_NAME.as_bytes().to_vec(),
+    ));
+    chain
+}
+
+/// Index into `folder_chain` of the popup row under a dialog-local point.
+/// Horizontal chrome of the folder popup around its label: the label starts
+/// 15 pixels inside the box, the arrow takes the last 19, and 8 more keep the
+/// arrow clear of the label (as the 68K Standard File package draws it).
+const PPC_STANDARD_FILE_FOLDER_POPUP_CHROME: i16 = 48;
+/// The popup's label starts after its folder or disk glyph.
+const PPC_STANDARD_FILE_FOLDER_POPUP_TEXT_INSET: i16 = 21;
+/// How far before the volume name its disk glyph starts.
+const PPC_STANDARD_FILE_VOLUME_LABEL_ICON_ADVANCE: i16 = 15;
+/// Folder menu rows start their name after the row's glyph.
+const PPC_STANDARD_FILE_FOLDER_MENU_TEXT_INSET: i16 = 20;
+
+fn ppc_standard_file_folder_label(folder_chain: &[(u32, Vec<u8>)]) -> &[u8] {
+    folder_chain
+        .first()
+        .map_or(&[][..], |(_, name)| name.as_slice())
+}
+
+/// The folder popup, sized to the folder's name and centred over the list:
+/// as wide as its name needs up to the list's width, and never narrower than
+/// the dialog's popup item, which an application can make wider than its list.
+pub(super) fn ppc_standard_file_folder_popup_rect(
+    base: (i16, i16, i16, i16),
+    list: (i16, i16, i16, i16),
+    folder_chain: &[(u32, Vec<u8>)],
+) -> (i16, i16, i16, i16) {
+    let list_width = list.3 - list.1;
+    let width = ppc_text_bytes_advance_for_font(
+        ppc_standard_file_folder_label(folder_chain),
+        PPC_QD_TEXT_FONT_DEFAULT,
+        PPC_QD_TEXT_SIZE_SYSTEM,
+    )
+    .saturating_add(PPC_STANDARD_FILE_FOLDER_POPUP_CHROME)
+    .min(list_width)
+    .max(base.3 - base.1);
+    let left = list.1.saturating_add((list_width - width) / 2);
+    (base.0, left, base.2, left.saturating_add(width))
+}
+
+/// The popup's menu drops from the popup's bottom-left corner.
+pub(super) fn ppc_standard_file_folder_menu_rect(
+    popup: (i16, i16, i16, i16),
+) -> (i16, i16, i16, i16) {
+    let menu = PPC_STANDARD_FILE_GET_FOLDER_MENU_RECT;
+    let width = (menu.3 - menu.1).max(popup.3 - popup.1);
+    (popup.2, popup.1, popup.2 + (menu.2 - menu.0), popup.1 + width)
+}
+
+pub(super) fn ppc_standard_file_folder_menu_row(
+    folder_chain: &[(u32, Vec<u8>)],
+    popup: (i16, i16, i16, i16),
+    local: (i16, i16),
+) -> Option<usize> {
+    let menu = ppc_standard_file_folder_menu_rect(popup);
+    if !ppc_standard_file_point_in_rect(local, menu) {
+        return None;
+    }
+    let row = ((local.0 - menu.0) / PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT) as usize;
+    (row < folder_chain.len()).then_some(row)
+}
+
+/// The folder popup's menu, dropped below the popup button. The get and put
+/// dialogs place that button at the same spot.
+pub(super) fn ppc_standard_file_draw_folder_menu(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    front: PpcFrontBuffer,
+    bounds: (i16, i16, i16, i16),
+    popup: (i16, i16, i16, i16),
+    folder_chain: &[(u32, Vec<u8>)],
+) {
+    let menu_rect = ppc_standard_file_folder_menu_rect(popup);
+    let hover = ppc_standard_file_folder_menu_hover(memory, bounds, folder_chain, popup);
+    // Rows past the dialog's bottom edge are not shown; the menu does not scroll.
+    let rows = (menu_rect.2 - menu_rect.0) / PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT;
+    let rows = folder_chain.len().min(rows as usize) as i16;
+    let mut menu = ppc_standard_file_global_rect(bounds, menu_rect);
+    menu.2 = menu
+        .0
+        .saturating_add(rows * PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT);
+    let _ = ppc_fill_front_rect(memory, front, menu, PPC_RGB_WHITE);
+    let _ = ppc_frame_front_rect(memory, front, menu, PPC_RGB_BLACK, 1);
+    for row in 0..rows {
+        let top = menu.0 + row * PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT;
+        // The row under the pointer is inverted while the menu tracks, as
+        // the Menu Manager's standard MDEF highlights the chosen item.
+        let highlighted = hover == Some(row as usize);
+        if highlighted {
+            let _ = ppc_fill_front_rect(
+                memory,
+                front,
+                (
+                    top.saturating_add(1),
+                    menu.1.saturating_add(1),
+                    (top + PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT).min(menu.2 - 1),
+                    menu.3.saturating_sub(1),
+                ),
+                PPC_RGB_BLACK,
+            );
+        }
+        ppc_standard_file_draw_location_icon(
+            memory,
+            front,
+            (top + (PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT - 11) / 2, menu.1 + 5),
+            row as usize + 1 == folder_chain.len(),
+            highlighted,
+        );
+        ppc_draw_dialog_text(
+            memory,
+            gworlds,
+            (
+                top.saturating_add(1),
+                menu.1.saturating_add(PPC_STANDARD_FILE_FOLDER_MENU_TEXT_INSET),
+                top + PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT,
+                menu.3.saturating_sub(3),
+            ),
+            &folder_chain[row as usize].1,
+            if highlighted {
+                PPC_RGB_WHITE
+            } else {
+                PPC_RGB_BLACK
+            },
+        );
+    }
+}
+
+/// The folder menu row under the current pointer (low-memory `Mouse`), if any.
+pub(super) fn ppc_standard_file_folder_menu_hover(
+    memory: &mut PpcSectionMem,
+    bounds: (i16, i16, i16, i16),
+    folder_chain: &[(u32, Vec<u8>)],
+    popup: (i16, i16, i16, i16),
+) -> Option<usize> {
+    let mouse_v = memory.read_u16_be(crate::memory::globals::addr::MOUSE_LOC2)? as i16;
+    let mouse_h = memory.read_u16_be(crate::memory::globals::addr::MOUSE_LOC2 + 2)? as i16;
+    let local = (
+        mouse_v.saturating_sub(bounds.0),
+        mouse_h.saturating_sub(bounds.1),
+    );
+    let menu = ppc_standard_file_folder_menu_rect(popup);
+    let rows = ((menu.2 - menu.0) / PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT) as usize;
+    ppc_standard_file_folder_menu_row(folder_chain, popup, local).filter(|row| *row < rows)
+}
+
 pub(super) fn ppc_capture_saved_detail<T>(
     memory: &PpcSectionMem,
     front: PpcFrontBuffer,
@@ -501,11 +736,22 @@ pub(super) fn ppc_restore_saved_detail<T>(
     }
 }
 
-fn ppc_standard_file_save_pixels(
+/// The frame occupies one pixel outside the dialog content on each edge.
+fn ppc_standard_file_frame_bounds(bounds: (i16, i16, i16, i16)) -> (i16, i16, i16, i16) {
+    (
+        bounds.0.saturating_sub(1),
+        bounds.1.saturating_sub(1),
+        bounds.2.saturating_add(1),
+        bounds.3.saturating_add(1),
+    )
+}
+
+pub(super) fn ppc_standard_file_save_pixels(
     memory: &mut PpcSectionMem,
     front: PpcFrontBuffer,
     bounds: (i16, i16, i16, i16),
 ) -> crate::memory::SavedPixels<(i32, i32, u16)> {
+    let bounds = ppc_standard_file_frame_bounds(bounds);
     let top = i32::from(bounds.0).max(0).min(front.height as i32);
     let left = i32::from(bounds.1).max(0).min(front.width as i32);
     let bottom = i32::from(bounds.2).max(0).min(front.height as i32);
@@ -526,7 +772,7 @@ fn ppc_standard_file_save_pixels(
     saved
 }
 
-fn ppc_standard_file_restore_pixels(
+pub(super) fn ppc_standard_file_restore_pixels(
     memory: &mut PpcSectionMem,
     pixels: &crate::memory::SavedPixels<(i32, i32, u16)>,
     front: PpcFrontBuffer,
@@ -537,11 +783,14 @@ fn ppc_standard_file_restore_pixels(
     }
 }
 
-fn ppc_standard_file_point_in_rect(point: (i16, i16), rect: (i16, i16, i16, i16)) -> bool {
+pub(super) fn ppc_standard_file_point_in_rect(
+    point: (i16, i16),
+    rect: (i16, i16, i16, i16),
+) -> bool {
     point.0 >= rect.0 && point.0 < rect.2 && point.1 >= rect.1 && point.1 < rect.3
 }
 
-fn ppc_standard_file_centered_bounds(
+pub(super) fn ppc_standard_file_centered_bounds(
     front: PpcFrontBuffer,
     width: i16,
     height: i16,
@@ -589,7 +838,7 @@ pub enum PpcStandardFileOperation {
 }
 
 impl PpcStandardFileOperation {
-    fn mode(self) -> PpcStandardFileMode {
+    pub(super) fn mode(self) -> PpcStandardFileMode {
         match self {
             Self::StandardGetFile | Self::CustomGetFile => PpcStandardFileMode::GetModern,
             Self::SfGetFile | Self::SfpGetFile => PpcStandardFileMode::GetLegacy,
@@ -601,7 +850,11 @@ impl PpcStandardFileOperation {
         }
     }
 
-    fn requested_origin(self, cpu: &PpcCpu, memory: &mut PpcSectionMem) -> Option<(i16, i16)> {
+    pub(super) fn requested_origin(
+        self,
+        cpu: &PpcCpu,
+        memory: &mut PpcSectionMem,
+    ) -> Option<(i16, i16)> {
         let point = match self {
             Self::SfPutFileCString => memory.read_u32_be(cpu.gpr[3]).unwrap_or(u32::MAX),
             Self::SfGetFile | Self::SfpGetFile | Self::SfpPutFile | Self::SfPutFile => cpu.gpr[3],
@@ -610,14 +863,15 @@ impl PpcStandardFileOperation {
             Self::StandardGetFile | Self::StandardPutFile | Self::NavPutFile => return None,
         };
         let origin = ppc_standard_file_point_from_gpr(point);
-        if origin == (-1, -1) {
+        // System 8.1 also centres a legacy Get dialog when where is zero.
+        if origin == (-1, -1) || (origin == (0, 0) && matches!(self, Self::SfGetFile | Self::SfpGetFile)) {
             None
         } else {
             Some(origin)
         }
     }
 
-    fn filter_pointer(self, cpu: &PpcCpu) -> (u32, bool) {
+    pub(super) fn filter_pointer(self, cpu: &PpcCpu) -> (u32, bool) {
         match self {
             Self::StandardGetFile => (cpu.gpr[3], false),
             Self::CustomGetFile => (cpu.gpr[3], true),
@@ -631,7 +885,7 @@ impl PpcStandardFileOperation {
         }
     }
 
-    fn prompt_pointer(self, cpu: &PpcCpu) -> u32 {
+    pub(super) fn prompt_pointer(self, cpu: &PpcCpu) -> u32 {
         match self {
             Self::CustomPutFile | Self::StandardPutFile => cpu.gpr[3],
             Self::SfpPutFile | Self::SfPutFile | Self::SfPutFileCString => cpu.gpr[4],
@@ -645,7 +899,11 @@ impl PpcStandardFileOperation {
     }
 }
 
-fn ppc_standard_file_string(memory: &mut PpcSectionMem, ptr: u32, c_string: bool) -> Vec<u8> {
+pub(super) fn ppc_standard_file_string(
+    memory: &mut PpcSectionMem,
+    ptr: u32,
+    c_string: bool,
+) -> Vec<u8> {
     if c_string {
         ppc_std_c_string(memory, ptr, 255)
     } else {
@@ -669,10 +927,10 @@ fn ppc_standard_file_prompt(
     }
 }
 
-const PPC_STANDARD_FILE_FILTER_PB_SIZE: u32 = 256;
+pub(super) const PPC_STANDARD_FILE_FILTER_PB_SIZE: u32 = 256;
 const PPC_STANDARD_FILE_FILTER_NAME_OFFSET: u32 = 128;
 
-fn ppc_standard_file_write_filter_pb(
+pub(super) fn ppc_standard_file_write_filter_pb(
     memory: &mut PpcSectionMem,
     filter_pb: u32,
     entry: &PpcStandardFileEntry,
@@ -744,7 +1002,7 @@ fn ppc_standard_file_filter_next_action(
     .into_ppc_import_action()
 }
 
-fn ppc_standard_file_dispose_filter_pb(
+pub(super) fn ppc_standard_file_dispose_filter_pb(
     process_memory_manager: &mut ProcessNativeMemoryManager,
     memory: &mut PpcSectionMem,
     heap_cursor: &mut u32,
@@ -809,6 +1067,210 @@ fn ppc_standard_file_begin_filtering(
     Err(filtering.tracking)
 }
 
+// Pixel-exact ports of the 68K Standard File package's classic (System 7
+// theme) drawing in trap/dialog.rs and trap/toolbox.rs, so a PowerPC
+// application's Standard File dialogs match its 68K twin. Other themes draw
+// controls through the shared theme provider, as the 68K side does.
+
+/// The font the Standard File package draws with: the system font, 12 point.
+const PPC_SF_FONT: i16 = 0;
+const PPC_SF_SIZE: i16 = 12;
+
+fn ppc_sf_classic(gworlds: &[PpcGWorldRecord]) -> bool {
+    ppc_ui_theme(gworlds) == UiThemeId::ClassicSystem7
+}
+
+fn ppc_sf_metrics() -> crate::quickdraw::fonts::FontMetrics {
+    crate::quickdraw::text::get_font_metrics(PPC_SF_FONT, PPC_SF_SIZE)
+}
+
+fn ppc_sf_measure(bytes: &[u8]) -> i16 {
+    ppc_text_bytes_advance_for_font(bytes, PPC_SF_FONT, PPC_SF_SIZE)
+}
+
+/// The screen's colour table on an indexed screen.
+fn ppc_sf_screen_clut(memory: &mut PpcSectionMem, front: PpcFrontBuffer) -> Option<[[u16; 3]; 256]> {
+    if front.depth != 8 || front.base_addr != PPC_MAIN_SCREEN_BASE {
+        return None;
+    }
+    let fallback = TrapDispatcher::standard_mac_8bpp_clut();
+    Some(ppc_read_ctable_clut(memory, PPC_MAIN_CTABLE_HANDLE, &fallback).unwrap_or(fallback))
+}
+
+/// The pixel the 68K package draws black or white with. On an indexed
+/// screen that is not simply the nearest colour: black is entry 1 when it
+/// is black (else 255 when black, else the darkest entry) and white is
+/// entry 0 when it is white (else the brightest), lowest index on ties.
+/// The difference shows wherever pixels are inverted.
+fn ppc_sf_ink(memory: &mut PpcSectionMem, front: PpcFrontBuffer, black: bool) -> Option<u16> {
+    let Some(clut) = ppc_sf_screen_clut(memory, front) else {
+        return ppc_front_rgb_pixel(
+            memory,
+            front,
+            if black { PPC_RGB_BLACK } else { PPC_RGB_WHITE },
+        );
+    };
+    let luma = |index: usize| clut[index].iter().map(|&value| u32::from(value)).sum::<u32>();
+    if black && luma(1) == 0 {
+        return Some(1);
+    }
+    if black && luma(255) == 0 {
+        return Some(255);
+    }
+    if !black && luma(0) == 0xffff * 3 {
+        return Some(0);
+    }
+    let best = (0..256).fold(0usize, |best, index| {
+        let better = if black {
+            luma(index) < luma(best)
+        } else {
+            luma(index) > luma(best)
+        };
+        if better { index } else { best }
+    });
+    Some(best as u16)
+}
+
+/// The entry nearest 0xAAAA gray, lowest index on ties, which the 68K
+/// package draws disabled button titles with on an indexed screen.
+fn ppc_sf_gray_index(memory: &mut PpcSectionMem, front: PpcFrontBuffer) -> Option<u8> {
+    let clut = ppc_sf_screen_clut(memory, front)?;
+    (0..256usize)
+        .min_by_key(|&index| {
+            clut[index]
+                .iter()
+                .map(|&value| (i32::from(value) - 0xaaaa).unsigned_abs())
+                .sum::<u32>()
+        })
+        .map(|index| index as u8)
+}
+
+fn ppc_sf_fill(memory: &mut PpcSectionMem, front: PpcFrontBuffer, rect: (i16, i16, i16, i16), black: bool) {
+    let top = i32::from(rect.0).max(0);
+    let left = i32::from(rect.1).max(0);
+    let bottom = i32::from(rect.2).min(front.height as i32);
+    let right = i32::from(rect.3).min(front.width as i32);
+    if top >= bottom || left >= right {
+        return;
+    }
+    let Some(pixel) = ppc_sf_ink(memory, front, black) else {
+        return;
+    };
+    for y in top..bottom {
+        for x in left..right {
+            let _ = ppc_quickdraw_write_raw_pixel(memory, front, (x, y), pixel);
+        }
+    }
+}
+
+/// A one-pixel black frame just inside `rect` (draw_rect_border).
+fn ppc_sf_border(memory: &mut PpcSectionMem, front: PpcFrontBuffer, rect: (i16, i16, i16, i16)) {
+    let (top, left, bottom, right) = rect;
+    ppc_sf_fill(memory, front, (top, left, top + 1, right - 1), true);
+    ppc_sf_fill(memory, front, (bottom - 1, left, bottom, right - 1), true);
+    ppc_sf_fill(memory, front, (top, left, bottom, left + 1), true);
+    ppc_sf_fill(memory, front, (top, right - 1, bottom, right), true);
+}
+
+/// Text in the Standard File font with its baseline at `pen`, clipped to
+/// `clip` when given.
+fn ppc_sf_text(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    pen: (i16, i16),
+    bytes: &[u8],
+    color: PpcRgbColor,
+    clip: Option<(i16, i16, i16, i16)>,
+) {
+    let explicit_index = ppc_front_buffer_for_gworld(gworlds, PPC_MAIN_GWORLD).and_then(|front| {
+        ppc_sf_screen_clut(memory, front)?;
+        if color == PPC_SF_DISABLED_GRAY {
+            ppc_sf_gray_index(memory, front)
+        } else {
+            ppc_sf_ink(memory, front, color == PPC_RGB_BLACK).map(|pixel| pixel as u8)
+        }
+    });
+    let _ = ppc_with_unclipped_screen_port(memory, |memory| {
+        ppc_draw_text_bytes_clipped(
+            memory,
+            gworlds,
+            PPC_MAIN_GWORLD,
+            pen,
+            PPC_SF_FONT,
+            PPC_SF_SIZE,
+            PPC_QD_TEXT_MODE_SRC_OR,
+            color,
+            explicit_index,
+            clip,
+            bytes,
+        )
+    });
+}
+
+const PPC_SF_DISABLED_GRAY: PpcRgbColor = PpcRgbColor {
+    red: 0xaaaa,
+    green: 0xaaaa,
+    blue: 0xaaaa,
+};
+
+/// Inverts every pixel of `rect` (InvertRect on the screen's pixel values).
+fn ppc_sf_invert(memory: &mut PpcSectionMem, front: PpcFrontBuffer, rect: (i16, i16, i16, i16)) {
+    let mask: u16 = match front.depth {
+        8 => 0x00ff,
+        16 => 0x7fff,
+        _ => return,
+    };
+    for y in i32::from(rect.0).max(0)..i32::from(rect.2).min(front.height as i32) {
+        for x in i32::from(rect.1).max(0)..i32::from(rect.3).min(front.width as i32) {
+            if let Some(pixel) = ppc_quickdraw_read_pixel(memory, front, (x, y)) {
+                let _ = ppc_quickdraw_write_raw_pixel(memory, front, (x, y), !pixel & mask);
+            }
+        }
+    }
+}
+
+/// A static text item (TextBox): wrapped to the item, drawn one pixel in,
+/// first baseline at the font's ascent, clipped to the item's bottom right.
+fn ppc_sf_static_text(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    rect: (i16, i16, i16, i16),
+    bytes: &[u8],
+) {
+    let metrics = ppc_sf_metrics();
+    let line_height = metrics.ascent + metrics.descent + metrics.leading;
+    let max_width = (rect.3 - rect.1).saturating_sub(crate::dialog_manager::DIALOG_TEXT_LEFT_INSET);
+    let mut y = rect.0 + metrics.ascent;
+    if y >= rect.2 && rect.2 > rect.0 {
+        y = rect.2 - 1;
+    }
+    for line in crate::quickdraw::text::wrap_classic_text(bytes, max_width.max(1), |_, byte| {
+        ppc_text_byte_advance_for_font(byte, PPC_SF_FONT, PPC_SF_SIZE)
+    }) {
+        let mut end = line.visible_end;
+        while end > line.start && matches!(bytes[end - 1], b' ' | b'\r' | b'\n') {
+            end -= 1;
+        }
+        if end > line.start && y <= rect.2 {
+            ppc_sf_text(
+                memory,
+                gworlds,
+                (rect.1 + crate::dialog_manager::DIALOG_TEXT_LEFT_INSET, y),
+                &bytes[line.start..end],
+                PPC_RGB_BLACK,
+                Some((i16::MIN, i16::MIN, rect.2, rect.3)),
+            );
+        }
+        y += line_height;
+        if y > rect.2 {
+            break;
+        }
+    }
+}
+
+/// A push button (draw_button_state): the classic rounded outline, the
+/// default item's three-pixel ring, and the centred title (gray when
+/// disabled).
 pub(super) fn ppc_standard_file_draw_button(
     memory: &mut PpcSectionMem,
     front: PpcFrontBuffer,
@@ -819,97 +1281,172 @@ pub(super) fn ppc_standard_file_draw_button(
     enabled: bool,
     is_default: bool,
 ) {
-    let global = (
-        bounds.0.saturating_add(rect.0),
-        bounds.1.saturating_add(rect.1),
-        bounds.0.saturating_add(rect.2),
-        bounds.1.saturating_add(rect.3),
-    );
-    if ppc_ui_theme(gworlds) == UiThemeId::ClassicSystem7 {
-        let _ = ppc_fill_front_rect(memory, front, global, PPC_RGB_WHITE);
-        let color = if enabled {
-            PPC_RGB_BLACK
-        } else {
-            PpcRgbColor {
-                red: 0xaaaa,
-                green: 0xaaaa,
-                blue: 0xaaaa,
-            }
-        };
-        if is_default {
-            let outer = (
-                global.0.saturating_sub(4),
-                global.1.saturating_sub(4),
-                global.2.saturating_add(4),
-                global.3.saturating_add(4),
-            );
-            let _ = ppc_frame_front_round_rect(memory, front, outer, 8, 3, PPC_RGB_BLACK);
-        }
-        let _ = ppc_frame_front_round_rect(memory, front, global, 7, 1, color);
-    } else {
+    let (top, left, bottom, right) = ppc_standard_file_global_rect(bounds, rect);
+    if !ppc_sf_classic(gworlds) {
         ppc_draw_retained_control_rect(
             memory,
             gworlds,
             PPC_MAIN_GWORLD,
-            global,
+            (top, left, bottom, right),
             crate::ui_theme::ControlKind::PushButton,
             enabled,
             is_default,
         );
+    } else if bottom - top < 8 || right - left < 8 {
+        ppc_sf_fill(memory, front, (top, left, bottom, right), false);
+        ppc_sf_border(memory, front, (top, left, bottom, right));
+    } else {
+        let rows: &[(i16, i16, i16, i16, bool)] = if bottom - top >= 24 {
+            &[
+                (top, left + 4, top + 1, right - 4, false),
+                (top + 1, left + 2, top + 2, right - 2, false),
+                (top + 2, left + 1, top + 4, right - 1, false),
+                (top + 4, left, bottom - 4, right, false),
+                (bottom - 4, left + 1, bottom - 2, right - 1, false),
+                (bottom - 2, left + 2, bottom - 1, right - 2, false),
+                (bottom - 1, left + 4, bottom, right - 4, false),
+                (top, left + 4, top + 1, right - 4, true),
+                (top + 1, left + 2, top + 2, left + 4, true),
+                (top + 1, right - 4, top + 2, right - 2, true),
+                (top + 2, left + 1, top + 3, left + 2, true),
+                (top + 2, right - 2, top + 3, right - 1, true),
+                (top + 3, left + 1, top + 4, left + 2, true),
+                (top + 3, right - 2, top + 4, right - 1, true),
+                (top + 4, left, bottom - 4, left + 1, true),
+                (top + 4, right - 1, bottom - 4, right, true),
+                (bottom - 4, left + 1, bottom - 3, left + 2, true),
+                (bottom - 4, right - 2, bottom - 3, right - 1, true),
+                (bottom - 3, left + 1, bottom - 2, left + 2, true),
+                (bottom - 3, right - 2, bottom - 2, right - 1, true),
+                (bottom - 2, left + 2, bottom - 1, left + 4, true),
+                (bottom - 2, right - 4, bottom - 1, right - 2, true),
+                (bottom - 1, left + 4, bottom, right - 4, true),
+            ]
+        } else {
+            &[
+                (top, left + 3, top + 1, right - 3, false),
+                (top + 1, left + 1, top + 3, right - 1, false),
+                (top + 3, left, bottom - 3, right, false),
+                (bottom - 3, left + 1, bottom - 1, right - 1, false),
+                (bottom - 1, left + 3, bottom, right - 3, false),
+                (top, left + 3, top + 1, right - 3, true),
+                (top + 1, left + 1, top + 2, left + 3, true),
+                (top + 1, right - 3, top + 2, right - 1, true),
+                (top + 2, left + 1, top + 3, left + 2, true),
+                (top + 2, right - 2, top + 3, right - 1, true),
+                (top + 3, left, bottom - 3, left + 1, true),
+                (top + 3, right - 1, bottom - 3, right, true),
+                (bottom - 3, left + 1, bottom - 2, left + 2, true),
+                (bottom - 3, right - 2, bottom - 2, right - 1, true),
+                (bottom - 2, left + 1, bottom - 1, left + 3, true),
+                (bottom - 2, right - 3, bottom - 1, right - 1, true),
+                (bottom - 1, left + 3, bottom, right - 3, true),
+            ]
+        };
+        for &(row_top, row_left, row_bottom, row_right, black) in rows {
+            ppc_sf_fill(memory, front, (row_top, row_left, row_bottom, row_right), black);
+        }
+        if is_default {
+            let outline =
+                crate::dialog_manager::evaluate_dialog_default_button_outline((top, left, bottom, right));
+            let _ = ppc_frame_front_round_rect(
+                memory,
+                front,
+                outline.outer_rect(),
+                outline.oval_width(),
+                outline.thickness(),
+                PPC_RGB_BLACK,
+            );
+        }
     }
-    let advance =
-        ppc_text_bytes_advance_for_font(label, PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM);
-    let label_left = global
-        .1
-        .saturating_add((global.3.saturating_sub(global.1).saturating_sub(advance)) / 2);
-    ppc_draw_dialog_text(
+    let metrics = ppc_sf_metrics();
+    let text_x = left + (right - left - ppc_sf_measure(label)) / 2;
+    let text_y = top + (bottom - top - (metrics.ascent + metrics.descent)) / 2 + metrics.ascent;
+    ppc_sf_text(
         memory,
         gworlds,
-        (global.0, label_left, global.2, global.3),
+        (text_x, text_y),
         label,
-        if enabled {
-            PPC_RGB_BLACK
-        } else {
-            PpcRgbColor {
-                red: 0xaaaa,
-                green: 0xaaaa,
-                blue: 0xaaaa,
-            }
-        },
+        if enabled { PPC_RGB_BLACK } else { PPC_SF_DISABLED_GRAY },
+        None,
     );
+}
+
+/// The Standard File dialog window: plainDBox, its content erased to white
+/// and a one-pixel frame just outside it.
+fn ppc_sf_dialog_frame(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    front: PpcFrontBuffer,
+    bounds: (i16, i16, i16, i16),
+) {
+    let frame = ppc_standard_file_frame_bounds(bounds);
+    if ppc_sf_classic(gworlds) || !ppc_draw_themed_dialog_frame(memory, gworlds, bounds, frame, 2) {
+        ppc_sf_fill(memory, front, bounds, false);
+        ppc_sf_border(memory, front, frame);
+    }
+}
+
+/// The first list row shown: the list scrolls just far enough to show the
+/// selection on its last row.
+fn ppc_standard_file_first_visible(selected: Option<usize>) -> usize {
+    ppc_standard_file_first_visible_row(selected, PPC_STANDARD_FILE_VISIBLE_ROWS)
+}
+
+/// The first row a list of `visible_rows` rows shows so that the selection
+/// is its last row at most.
+pub(super) fn ppc_standard_file_first_visible_row(
+    selected: Option<usize>,
+    visible_rows: usize,
+) -> usize {
+    selected
+        .unwrap_or(0)
+        .saturating_sub(visible_rows.saturating_sub(1))
 }
 
 fn ppc_standard_file_draw_scrollbar(
     memory: &mut PpcSectionMem,
-    front: PpcFrontBuffer,
     gworlds: &[PpcGWorldRecord],
-    tracking: &PpcStandardFileGetTrackingState,
+    bounds: (i16, i16, i16, i16),
+    scroll_rect: (i16, i16, i16, i16),
+    entry_count: usize,
+    selected: Option<usize>,
 ) {
-    let bounds = tracking.bounds;
-    let rect = (
-        bounds.0.saturating_add(PPC_STANDARD_FILE_GET_SCROLL_RECT.0),
-        bounds.1.saturating_add(PPC_STANDARD_FILE_GET_SCROLL_RECT.1),
-        bounds.0.saturating_add(PPC_STANDARD_FILE_GET_SCROLL_RECT.2),
-        bounds.1.saturating_add(PPC_STANDARD_FILE_GET_SCROLL_RECT.3),
+    ppc_standard_file_draw_scrollbar_rows(
+        memory,
+        gworlds,
+        bounds,
+        scroll_rect,
+        entry_count,
+        selected,
+        PPC_STANDARD_FILE_VISIBLE_ROWS,
     );
-    let visible_rows = 8usize;
-    let max = tracking.entries.len().saturating_sub(visible_rows);
-    let first_visible = tracking
-        .selected
-        .saturating_sub(visible_rows.saturating_sub(1));
-    let _ = front;
+}
+
+/// The list's scroll bar for a list of `visible_rows` rows.
+pub(super) fn ppc_standard_file_draw_scrollbar_rows(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    bounds: (i16, i16, i16, i16),
+    scroll_rect: (i16, i16, i16, i16),
+    entry_count: usize,
+    selected: Option<usize>,
+    visible_rows: usize,
+) {
+    let max = entry_count.saturating_sub(visible_rows);
+    let first_visible = ppc_standard_file_first_visible_row(selected, visible_rows);
     ppc_draw_retained_scrollbar_rect(
         memory,
         gworlds,
         PPC_MAIN_GWORLD,
-        rect,
+        ppc_standard_file_global_rect(bounds, scroll_rect),
         first_visible.min(i16::MAX as usize) as i16,
         0,
         max.min(i16::MAX as usize) as i16,
     );
 }
 
-fn ppc_standard_file_global_rect(
+pub(super) fn ppc_standard_file_global_rect(
     bounds: (i16, i16, i16, i16),
     rect: (i16, i16, i16, i16),
 ) -> (i16, i16, i16, i16) {
@@ -921,123 +1458,342 @@ fn ppc_standard_file_global_rect(
     )
 }
 
+/// Left inset of an entry name inside the Standard File list, leaving room
+/// for the small folder or document glyph drawn before it.
+const PPC_STANDARD_FILE_GET_NAME_INSET: i16 = 20;
+
+/// Draw the small monochrome folder or document glyph that precedes each
+/// Standard File list entry (the same glyphs the 68k list uses). Selected
+/// rows are inverted, so the glyph is drawn white on the black highlight;
+/// dimmed entries draw it in the disabled gray.
+fn ppc_standard_file_draw_entry_icon(
+    memory: &mut PpcSectionMem,
+    front: PpcFrontBuffer,
+    origin: (i16, i16),
+    directory: bool,
+    selected: bool,
+    dimmed: bool,
+) {
+    use crate::systems::macintosh::ui_art::{
+        STANDARD_FILE_DOCUMENT_ICON_ROWS, STANDARD_FILE_FOLDER_ICON_ROWS,
+    };
+    let rows = if directory {
+        STANDARD_FILE_FOLDER_ICON_ROWS
+    } else {
+        STANDARD_FILE_DOCUMENT_ICON_ROWS
+    };
+    ppc_standard_file_draw_glyph(memory, front, origin, rows, selected, dimmed);
+}
+
+/// The folder or, for the volume itself, hard-disk glyph Standard File puts
+/// before a folder-popup entry and the volume name (Mac OS 8.1 shows the
+/// small icon there; the 12-pixel glyph stands in for it).
+fn ppc_standard_file_draw_location_icon(
+    memory: &mut PpcSectionMem,
+    front: PpcFrontBuffer,
+    origin: (i16, i16),
+    volume: bool,
+    selected: bool,
+) {
+    use crate::systems::macintosh::ui_art::{
+        STANDARD_FILE_FOLDER_ICON_ROWS, STANDARD_FILE_VOLUME_ICON_ROWS,
+    };
+    let rows = if volume {
+        STANDARD_FILE_VOLUME_ICON_ROWS
+    } else {
+        STANDARD_FILE_FOLDER_ICON_ROWS
+    };
+    ppc_standard_file_draw_glyph(memory, front, origin, rows, selected, false);
+}
+
+fn ppc_standard_file_draw_glyph(
+    memory: &mut PpcSectionMem,
+    front: PpcFrontBuffer,
+    origin: (i16, i16),
+    rows: [u16; 11],
+    selected: bool,
+    dimmed: bool,
+) {
+    use crate::systems::macintosh::ui_art::STANDARD_FILE_ICON_WIDTH;
+    let pixel = if dimmed {
+        match front.depth {
+            1..=8 => ppc_sf_gray_index(memory, front)
+                .map(u16::from)
+                .or_else(|| ppc_front_rgb_pixel(memory, front, PPC_SF_DISABLED_GRAY)),
+            _ => ppc_front_rgb_pixel(memory, front, PPC_SF_DISABLED_GRAY),
+        }
+    } else {
+        ppc_front_rgb_pixel(memory, front, if selected { PPC_RGB_WHITE } else { PPC_RGB_BLACK })
+    };
+    let Some(pixel) = pixel else {
+        return;
+    };
+    let (top, left) = (i32::from(origin.0), i32::from(origin.1));
+    for (y, row) in rows.into_iter().enumerate() {
+        for x in 0..STANDARD_FILE_ICON_WIDTH {
+            if row & (1 << (STANDARD_FILE_ICON_WIDTH - 1 - x)) != 0 {
+                let _ = ppc_quickdraw_write_raw_pixel(
+                    memory,
+                    front,
+                    (left + i32::from(x), top + y as i32),
+                    pixel,
+                );
+            }
+        }
+    }
+}
+
+/// The Standard File list: a folder or document glyph and the name of each
+/// visible entry, with the selection inverted (draw_standard_file_get_list
+/// and draw_standard_file_put_list). With `dim_files`, as in the put dialog,
+/// documents are listed in gray and never highlighted: only folders can be
+/// chosen there.
+#[allow(clippy::too_many_arguments)]
+fn ppc_standard_file_draw_list(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    front: PpcFrontBuffer,
+    bounds: (i16, i16, i16, i16),
+    list_rect: (i16, i16, i16, i16),
+    entries: &[PpcStandardFileEntry],
+    selected: Option<usize>,
+    dim_files: bool,
+) {
+    ppc_standard_file_draw_list_rows(
+        memory,
+        gworlds,
+        front,
+        bounds,
+        list_rect,
+        entries,
+        selected,
+        dim_files,
+        PPC_STANDARD_FILE_VISIBLE_ROWS,
+    );
+}
+
+/// The Standard File list drawn with `visible_rows` rows, for a list whose
+/// height comes from a dialog item rather than the standard layout.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ppc_standard_file_draw_list_rows(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    front: PpcFrontBuffer,
+    bounds: (i16, i16, i16, i16),
+    list_rect: (i16, i16, i16, i16),
+    entries: &[PpcStandardFileEntry],
+    selected: Option<usize>,
+    dim_files: bool,
+    visible_rows: usize,
+) {
+    let (top, left, bottom, right) = ppc_standard_file_global_rect(bounds, list_rect);
+    ppc_sf_fill(memory, front, (top, left, bottom, right), false);
+    ppc_sf_fill(memory, front, (top, left, top + 1, right), true);
+    ppc_sf_fill(memory, front, (bottom - 1, left, bottom, right), true);
+    ppc_sf_fill(memory, front, (top, left, bottom, left + 1), true);
+    ppc_sf_fill(memory, front, (top, right - 1, bottom, right), true);
+    let selected = selected.filter(|_| !entries.is_empty()).map(|index| index.min(entries.len() - 1));
+    let first_visible = ppc_standard_file_first_visible_row(selected, visible_rows);
+    for row in 0..visible_rows {
+        let index = first_visible + row;
+        let Some(entry) = entries.get(index) else {
+            break;
+        };
+        let row_top = top + 2 + row as i16 * PPC_STANDARD_FILE_GET_ROW_HEIGHT;
+        let row_bottom = (row_top + PPC_STANDARD_FILE_GET_ROW_HEIGHT).min(bottom - 1);
+        let dimmed = dim_files && !entry.is_directory;
+        let is_selected = selected == Some(index) && !dimmed;
+        if is_selected {
+            ppc_sf_fill(memory, front, (row_top, left + 2, row_bottom, right - 2), true);
+        }
+        ppc_standard_file_draw_entry_icon(
+            memory,
+            front,
+            (row_top + 1, left + 4),
+            entry.is_directory,
+            is_selected,
+            dimmed,
+        );
+        // Names past 36 characters end in an ellipsis.
+        let name = if entry.name.len() > 36 {
+            [&entry.name[..36], b"..."].concat()
+        } else {
+            entry.name.clone()
+        };
+        ppc_sf_text(
+            memory,
+            gworlds,
+            (left + PPC_STANDARD_FILE_GET_NAME_INSET, row_top + 11),
+            &name,
+            if is_selected {
+                PPC_RGB_WHITE
+            } else if dimmed {
+                PPC_SF_DISABLED_GRAY
+            } else {
+                PPC_RGB_BLACK
+            },
+            Some((row_top, left + PPC_STANDARD_FILE_GET_NAME_INSET, row_bottom, right - 3)),
+        );
+    }
+}
+
+/// `title` cut with an ellipsis to fit `available_width`
+/// (popup_control_display_title).
+fn ppc_sf_popup_title(title: &[u8], available_width: i16) -> Vec<u8> {
+    if available_width <= 0 {
+        return Vec::new();
+    }
+    if ppc_sf_measure(title) <= available_width {
+        return title.to_vec();
+    }
+    let ellipsis_width = ppc_sf_measure(b"...");
+    if ellipsis_width > available_width {
+        return Vec::new();
+    }
+    let mut prefix = Vec::new();
+    let mut prefix_width = 0;
+    for &byte in title {
+        let width = ppc_sf_measure(&[byte]);
+        if prefix_width + width + ellipsis_width > available_width {
+            break;
+        }
+        prefix.push(byte);
+        prefix_width += width;
+    }
+    prefix.extend_from_slice(b"...");
+    prefix
+}
+
+/// The folder popup (draw_popup_control): a white box with a one-pixel
+/// frame, a drop shadow below and to the right, the downward triangle, and
+/// the folder name. Macintosh Toolbox Essentials (1992), pp. 5-26--5-27.
+/// The volume's name stands beside it as a static text item.
+pub(super) fn ppc_standard_file_draw_folder_popup(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    bounds: (i16, i16, i16, i16),
+    popup: (i16, i16, i16, i16),
+    label_rect: (i16, i16, i16, i16),
+    folder_chain: &[(u32, Vec<u8>)],
+) {
+    ppc_standard_file_draw_folder_popup_button(memory, gworlds, bounds, popup, folder_chain);
+    ppc_standard_file_draw_volume_label(memory, gworlds, bounds, label_rect);
+}
+
+/// The folder popup button alone: its box, glyph and the folder's name.
+pub(super) fn ppc_standard_file_draw_folder_popup_button(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    bounds: (i16, i16, i16, i16),
+    popup: (i16, i16, i16, i16),
+    folder_chain: &[(u32, Vec<u8>)],
+) {
+    let Some(front) = ppc_front_buffer_for_gworld(gworlds, PPC_MAIN_GWORLD) else {
+        return;
+    };
+    let (top, left, bottom, right) = ppc_standard_file_global_rect(bounds, popup);
+    if !ppc_sf_classic(gworlds) {
+        ppc_draw_retained_control_rect(
+            memory,
+            gworlds,
+            PPC_MAIN_GWORLD,
+            (top, left, bottom, right),
+            crate::ui_theme::ControlKind::PopupButton,
+            true,
+            false,
+        );
+    } else {
+        ppc_sf_fill(memory, front, (top, left, bottom, right + 1), false);
+        ppc_sf_fill(memory, front, (top, left, top + 1, right), true);
+        ppc_sf_fill(memory, front, (bottom - 2, left, bottom - 1, right), true);
+        ppc_sf_fill(memory, front, (top, left, bottom - 1, left + 1), true);
+        ppc_sf_fill(memory, front, (top, right - 1, bottom - 1, right), true);
+        ppc_sf_fill(memory, front, (top + 3, right, bottom - 1, right + 1), true);
+        ppc_sf_fill(memory, front, (bottom - 1, left + 3, bottom, right + 1), true);
+        let tri_x = right - 12;
+        for row in 0..6 {
+            ppc_sf_fill(
+                memory,
+                front,
+                (top + 6 + row, tri_x - 5 + row, top + 7 + row, tri_x + 6 - row),
+                true,
+            );
+        }
+    }
+    let icon_top = top + (bottom - top - 11) / 2;
+    ppc_standard_file_draw_location_icon(
+        memory,
+        front,
+        (icon_top, left + 5),
+        folder_chain.len() <= 1,
+        false,
+    );
+    let text_x = left + PPC_STANDARD_FILE_FOLDER_POPUP_TEXT_INSET;
+    let text_right = (right - 19).max(text_x);
+    let title = ppc_sf_popup_title(ppc_standard_file_folder_label(folder_chain), text_right - text_x);
+    if !title.is_empty() {
+        let metrics = ppc_sf_metrics();
+        let text_y =
+            top + (bottom - top - (metrics.ascent + metrics.descent)) / 2 + metrics.ascent - 1;
+        ppc_sf_text(
+            memory,
+            gworlds,
+            (text_x, text_y),
+            &title,
+            PPC_RGB_BLACK,
+            Some((top, text_x, bottom, text_right)),
+        );
+    }
+}
+
+/// The volume's name in `label_rect`, with the disk's small icon before it.
+pub(super) fn ppc_standard_file_draw_volume_label(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    bounds: (i16, i16, i16, i16),
+    label_rect: (i16, i16, i16, i16),
+) {
+    let Some(front) = ppc_front_buffer_for_gworld(gworlds, PPC_MAIN_GWORLD) else {
+        return;
+    };
+    // The disk's small icon stands just before the volume name.
+    let label = ppc_standard_file_global_rect(bounds, label_rect);
+    ppc_standard_file_draw_location_icon(
+        memory,
+        front,
+        (label.0 + 2, label.1 - PPC_STANDARD_FILE_VOLUME_LABEL_ICON_ADVANCE),
+        true,
+        false,
+    );
+    ppc_sf_static_text(
+        memory,
+        gworlds,
+        label,
+        crate::trap::dispatch::BOOT_VOLUME_NAME.as_bytes(),
+    );
+}
+
 fn ppc_standard_file_draw_get_dialog(
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
     tracking: &PpcStandardFileGetTrackingState,
 ) {
+    // In the 68K package's order: the window, its static text, its buttons in
+    // DrawControls order, then the default button, popup, separator and list.
     let front = tracking.front_buffer;
     let bounds = tracking.bounds;
-    ppc_draw_retained_dialog_frame(memory, gworlds, bounds, bounds, 2);
-    let list = (
-        bounds.0.saturating_add(PPC_STANDARD_FILE_GET_LIST_RECT.0),
-        bounds.1.saturating_add(PPC_STANDARD_FILE_GET_LIST_RECT.1),
-        bounds.0.saturating_add(PPC_STANDARD_FILE_GET_LIST_RECT.2),
-        bounds.1.saturating_add(PPC_STANDARD_FILE_GET_LIST_RECT.3),
-    );
-    let _ = ppc_fill_front_rect(memory, front, list, PPC_RGB_WHITE);
-    let _ = ppc_frame_front_rect(memory, front, list, PPC_RGB_BLACK, 1);
-    let visible_rows = 8usize;
-    let first_visible = tracking.selected.saturating_sub(visible_rows - 1);
-    for row in 0..visible_rows {
-        let index = first_visible + row;
-        let Some(entry) = tracking.entries.get(index) else {
-            break;
-        };
-        let row_top = list.0.saturating_add(2).saturating_add(
-            i16::try_from(row)
-                .unwrap_or(i16::MAX)
-                .saturating_mul(PPC_STANDARD_FILE_GET_ROW_HEIGHT),
-        );
-        let row_bottom = row_top
-            .saturating_add(PPC_STANDARD_FILE_GET_ROW_HEIGHT)
-            .min(list.2.saturating_sub(1));
-        let selected = index == tracking.selected;
-        let row_rect = (
-            row_top,
-            list.1.saturating_add(2),
-            row_bottom,
-            list.3.saturating_sub(2),
-        );
-        if selected {
-            let _ = ppc_fill_front_rect(memory, front, row_rect, PPC_RGB_BLACK);
-        }
-        let mut text = entry.name.clone();
-        if entry.is_directory {
-            text.extend_from_slice(b" >");
-        }
-        ppc_draw_dialog_text(
-            memory,
-            gworlds,
-            (
-                row_top.saturating_add(1),
-                list.1.saturating_add(5),
-                row_bottom,
-                list.3.saturating_sub(3),
-            ),
-            &text,
-            if selected {
-                PPC_RGB_WHITE
-            } else {
-                PPC_RGB_BLACK
-            },
-        );
-    }
-    let volume_rect = ppc_standard_file_global_rect(bounds, PPC_STANDARD_FILE_GET_VOLUME_RECT);
-    ppc_draw_retained_control_rect(
-        memory,
-        gworlds,
-        PPC_MAIN_GWORLD,
-        volume_rect,
-        crate::ui_theme::ControlKind::PopupButton,
-        true,
-        false,
-    );
-    ppc_draw_dialog_text(memory, gworlds, volume_rect, b"Maci...", PPC_RGB_BLACK);
-    ppc_draw_dialog_text(
-        memory,
-        gworlds,
-        ppc_standard_file_global_rect(bounds, PPC_STANDARD_FILE_GET_VOLUME_LABEL_RECT),
-        crate::trap::dispatch::BOOT_VOLUME_NAME.as_bytes(),
-        PPC_RGB_BLACK,
-    );
-    ppc_standard_file_draw_scrollbar(memory, front, gworlds, tracking);
-    ppc_standard_file_draw_button(
-        memory,
-        front,
-        gworlds,
-        bounds,
-        PPC_STANDARD_FILE_GET_EJECT_RECT,
-        b"Eject",
-        false,
-        false,
-    );
-    ppc_standard_file_draw_button(
-        memory,
-        front,
-        gworlds,
-        bounds,
-        PPC_STANDARD_FILE_GET_DESKTOP_RECT,
-        b"Desktop",
-        true,
-        false,
-    );
-    let separator = ppc_standard_file_global_rect(bounds, PPC_STANDARD_FILE_GET_SEPARATOR_RECT);
-    let _ = ppc_fill_front_rect(memory, front, separator, PPC_RGB_BLACK);
-    ppc_standard_file_draw_button(
-        memory,
-        front,
-        gworlds,
-        bounds,
-        PPC_STANDARD_FILE_GET_CANCEL_RECT,
-        b"Cancel",
-        true,
-        false,
-    );
+    ppc_sf_dialog_frame(memory, gworlds, front, bounds);
     let open_enabled = tracking
         .entries
         .get(tracking.selected)
         .is_some_and(|entry| entry.is_directory || entry.file_type != 0);
+    for (rect, label, enabled) in [
+        (PPC_STANDARD_FILE_GET_DESKTOP_RECT, &b"Desktop"[..], true),
+        (PPC_STANDARD_FILE_GET_EJECT_RECT, b"Eject", false),
+        (PPC_STANDARD_FILE_GET_CANCEL_RECT, b"Cancel", true),
+    ] {
+        ppc_standard_file_draw_button(memory, front, gworlds, bounds, rect, label, enabled, false);
+    }
     ppc_standard_file_draw_button(
         memory,
         front,
@@ -1048,90 +1804,92 @@ fn ppc_standard_file_draw_get_dialog(
         open_enabled,
         true,
     );
+    ppc_standard_file_draw_folder_popup(
+        memory,
+        gworlds,
+        bounds,
+        ppc_standard_file_get_popup_rect(tracking),
+        PPC_STANDARD_FILE_GET_VOLUME_LABEL_RECT,
+        &tracking.folder_chain,
+    );
+    let separator = ppc_standard_file_global_rect(bounds, PPC_STANDARD_FILE_GET_SEPARATOR_RECT);
+    ppc_sf_border(memory, front, (separator.0, separator.1, separator.2 + 1, separator.3));
+    ppc_standard_file_draw_list(
+        memory,
+        gworlds,
+        front,
+        bounds,
+        PPC_STANDARD_FILE_GET_LIST_RECT,
+        &tracking.entries,
+        Some(tracking.selected),
+        false,
+    );
+    ppc_standard_file_draw_scrollbar(
+        memory,
+        gworlds,
+        bounds,
+        PPC_STANDARD_FILE_GET_SCROLL_RECT,
+        tracking.entries.len(),
+        Some(tracking.selected),
+    );
+    if tracking.folder_popup_open {
+        ppc_standard_file_draw_folder_menu(
+            memory,
+            gworlds,
+            front,
+            bounds,
+            ppc_standard_file_get_popup_rect(tracking),
+            &tracking.folder_chain,
+        );
+    }
 }
 
-fn ppc_standard_file_draw_put_dialog(
+fn ppc_standard_file_get_popup_rect(
+    tracking: &PpcStandardFileGetTrackingState,
+) -> (i16, i16, i16, i16) {
+    ppc_standard_file_folder_popup_rect(
+        PPC_STANDARD_FILE_GET_VOLUME_RECT,
+        PPC_STANDARD_FILE_GET_LIST_RECT,
+        &tracking.folder_chain,
+    )
+}
+
+pub(super) fn ppc_standard_file_put_popup_rect(
+    tracking: &PpcStandardFilePutTrackingState,
+) -> (i16, i16, i16, i16) {
+    ppc_standard_file_folder_popup_rect(
+        PPC_STANDARD_FILE_PUT_VOLUME_RECT,
+        PPC_STANDARD_FILE_PUT_LIST_RECT,
+        &tracking.folder_chain,
+    )
+}
+
+pub(super) fn ppc_standard_file_draw_put_dialog(
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
     tracking: &PpcStandardFilePutTrackingState,
 ) {
+    // In the 68K package's order: the window, its static and edit text, its
+    // buttons in DrawControls order, then the default button, popup, list
+    // and insertion point.
     let front = tracking.front_buffer;
     let bounds = tracking.bounds;
-    if !ppc_draw_themed_dialog_frame(memory, gworlds, bounds, bounds, 2) {
-        let _ = ppc_fill_front_rect(memory, front, bounds, PPC_RGB_WHITE);
-        let _ = ppc_frame_front_rect(memory, front, bounds, PPC_RGB_BLACK, 2);
-    }
-    ppc_draw_dialog_text(
+    ppc_sf_dialog_frame(memory, gworlds, front, bounds);
+    ppc_sf_static_text(
         memory,
         gworlds,
-        (
-            bounds.0.saturating_add(14),
-            bounds.1.saturating_add(18),
-            bounds.0.saturating_add(32),
-            bounds.1.saturating_add(330),
-        ),
-        b"Save File",
-        PPC_RGB_BLACK,
-    );
-    ppc_draw_dialog_text(
-        memory,
-        gworlds,
-        (
-            bounds.0.saturating_add(32),
-            bounds.1.saturating_add(18),
-            bounds.0.saturating_add(50),
-            bounds.1.saturating_add(330),
-        ),
+        ppc_standard_file_global_rect(bounds, PPC_STANDARD_FILE_PUT_PROMPT_RECT),
         &tracking.prompt,
-        PPC_RGB_BLACK,
     );
-    let name = (
-        bounds.0.saturating_add(PPC_STANDARD_FILE_PUT_NAME_RECT.0),
-        bounds.1.saturating_add(PPC_STANDARD_FILE_PUT_NAME_RECT.1),
-        bounds.0.saturating_add(PPC_STANDARD_FILE_PUT_NAME_RECT.2),
-        bounds.1.saturating_add(PPC_STANDARD_FILE_PUT_NAME_RECT.3),
-    );
-    let _ = ppc_fill_front_rect(memory, front, name, PPC_RGB_WHITE);
-    let _ = ppc_frame_front_rect(memory, front, name, PPC_RGB_BLACK, 1);
-    let selected = tracking.sel_start < tracking.sel_end;
-    let themed = ppc_ui_theme(gworlds) != UiThemeId::ClassicSystem7;
-    if selected && !themed {
-        let _ = ppc_fill_front_rect(
-            memory,
-            front,
-            (
-                name.0,
-                name.1.saturating_add(2),
-                name.2,
-                name.3.saturating_sub(2),
-            ),
-            PPC_RGB_BLACK,
-        );
+    ppc_standard_file_draw_name_field(memory, gworlds, tracking);
+    let save_enabled = !tracking.name.is_empty();
+    for (rect, label, enabled) in [
+        (PPC_STANDARD_FILE_PUT_EJECT_RECT, &b"Eject"[..], false),
+        (PPC_STANDARD_FILE_PUT_DESKTOP_RECT, b"Desktop", true),
+        (PPC_STANDARD_FILE_PUT_CANCEL_RECT, b"Cancel", true),
+    ] {
+        ppc_standard_file_draw_button(memory, front, gworlds, bounds, rect, label, enabled, false);
     }
-    ppc_draw_dialog_text(
-        memory,
-        gworlds,
-        (name.0.saturating_add(2), name.1, name.2, name.3),
-        &tracking.name,
-        if selected && !themed {
-            PPC_RGB_WHITE
-        } else {
-            PPC_RGB_BLACK
-        },
-    );
-    if selected && themed {
-        ppc_draw_themed_selection(memory, gworlds, PPC_MAIN_GWORLD, name);
-    }
-    ppc_standard_file_draw_button(
-        memory,
-        front,
-        gworlds,
-        bounds,
-        PPC_STANDARD_FILE_PUT_CANCEL_RECT,
-        b"Cancel",
-        true,
-        false,
-    );
     ppc_standard_file_draw_button(
         memory,
         front,
@@ -1139,12 +1897,127 @@ fn ppc_standard_file_draw_put_dialog(
         bounds,
         PPC_STANDARD_FILE_PUT_SAVE_RECT,
         b"Save",
-        true,
+        save_enabled,
         true,
     );
+    ppc_standard_file_draw_folder_popup(
+        memory,
+        gworlds,
+        bounds,
+        ppc_standard_file_put_popup_rect(tracking),
+        PPC_STANDARD_FILE_PUT_VOLUME_LABEL_RECT,
+        &tracking.folder_chain,
+    );
+    ppc_standard_file_draw_list(
+        memory,
+        gworlds,
+        front,
+        bounds,
+        PPC_STANDARD_FILE_PUT_LIST_RECT,
+        &tracking.entries,
+        tracking.selected,
+        true,
+    );
+    ppc_standard_file_draw_scrollbar(
+        memory,
+        gworlds,
+        bounds,
+        PPC_STANDARD_FILE_PUT_SCROLL_RECT,
+        tracking.entries.len(),
+        tracking.selected,
+    );
+    // With nothing selected, the insertion point stands before the
+    // character at the selection.
+    if tracking.sel_start == tracking.sel_end {
+        let (top, left, bottom, right) =
+            ppc_standard_file_global_rect(bounds, PPC_STANDARD_FILE_PUT_NAME_RECT);
+        let at = tracking.sel_start.min(tracking.name.len());
+        let x = left + ppc_sf_measure(&tracking.name[..at]);
+        if x < right {
+            ppc_sf_fill(memory, front, (top, x, bottom, x + 1), true);
+        }
+    }
+    if tracking.folder_popup_open {
+        ppc_standard_file_draw_folder_menu(
+            memory,
+            gworlds,
+            front,
+            bounds,
+            ppc_standard_file_put_popup_rect(tracking),
+            &tracking.folder_chain,
+        );
+    }
 }
 
-fn ppc_standard_file_write_cancel_reply(
+/// The name field, an editText item: a white field framed three pixels
+/// outside the item, its text one pixel in, and the selection inverted
+/// (Inside Macintosh Volume I, pp. I-405, I-414, I-422).
+fn ppc_standard_file_draw_name_field(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    tracking: &PpcStandardFilePutTrackingState,
+) {
+    let front = tracking.front_buffer;
+    let item = ppc_standard_file_global_rect(tracking.bounds, PPC_STANDARD_FILE_PUT_NAME_RECT);
+    let (top, left, bottom, right) = item;
+    let frame = crate::dialog_manager::edit_text_frame_rect(item);
+    ppc_sf_fill(memory, front, frame, false);
+    ppc_sf_border(memory, front, frame);
+    let metrics = ppc_sf_metrics();
+    let line_height = metrics.ascent + metrics.descent + metrics.leading;
+    let name = &tracking.name;
+    let mut baseline = top + metrics.ascent;
+    for line in crate::quickdraw::text::wrap_classic_text(name, (right - left).max(1), |_, byte| {
+        ppc_text_byte_advance_for_font(byte, PPC_SF_FONT, PPC_SF_SIZE)
+    }) {
+        if baseline - metrics.ascent >= bottom {
+            break;
+        }
+        let mut end = line.next.min(name.len());
+        while end > line.start && matches!(name[end - 1], b'\r' | b'\n') {
+            end -= 1;
+        }
+        ppc_sf_text(
+            memory,
+            gworlds,
+            (left + 1, baseline),
+            &name[line.start..end],
+            PPC_RGB_BLACK,
+            Some(item),
+        );
+        baseline += line_height;
+    }
+    let start = tracking.sel_start.min(name.len());
+    let end = tracking.sel_end.min(name.len());
+    if name.is_empty() || start >= end {
+        return;
+    }
+    // TextEdit's selection: glyphs start one pixel in, but a selection from
+    // the first character includes that pixel; one reaching the end runs to
+    // the field's right edge.
+    let inset = crate::dialog_manager::DIALOG_TEXT_LEFT_INSET;
+    let selection_left = if start == 0 {
+        left
+    } else {
+        (left + inset + ppc_sf_measure(&name[..start])).min(right)
+    };
+    let selection_right = if end >= name.len() {
+        right
+    } else {
+        (left + inset + ppc_sf_measure(&name[..end])).min(right)
+    };
+    let selection = (top, selection_left, (top + line_height).min(bottom), selection_right);
+    if selection.1 >= selection.3 || selection.0 >= selection.2 {
+        return;
+    }
+    if ppc_sf_classic(gworlds) {
+        ppc_sf_invert(memory, front, selection);
+    } else {
+        ppc_draw_themed_selection(memory, gworlds, PPC_MAIN_GWORLD, selection);
+    }
+}
+
+pub(super) fn ppc_standard_file_write_cancel_reply(
     memory: &mut PpcSectionMem,
     mode: PpcStandardFileMode,
     reply: u32,
@@ -1158,7 +2031,7 @@ fn ppc_standard_file_write_cancel_reply(
     let _ = mode;
 }
 
-fn ppc_standard_file_working_directory_ref(
+pub(super) fn ppc_standard_file_working_directory_ref(
     vref: i16,
     dir_id: u32,
     vfs_volumes: &[PpcVfsVolumeRecord],
@@ -1199,7 +2072,7 @@ fn ppc_standard_file_working_directory_ref(
     ref_num
 }
 
-fn ppc_standard_file_write_get_reply(
+pub(super) fn ppc_standard_file_write_get_reply(
     memory: &mut PpcSectionMem,
     mode: PpcStandardFileMode,
     reply: u32,
@@ -1246,7 +2119,7 @@ fn ppc_standard_file_write_get_reply(
     }
 }
 
-fn ppc_standard_file_write_put_reply(
+pub(super) fn ppc_standard_file_write_put_reply(
     memory: &mut PpcSectionMem,
     mode: PpcStandardFileMode,
     reply: u32,
@@ -1298,6 +2171,43 @@ fn ppc_standard_file_write_put_reply(
     }
 }
 
+/// Inside Macintosh: Files (1992), p. 3-65: Standard File keeps the
+/// directory it last displayed in CurDirStore and SFSaveDisk, so the next
+/// dialog opens in the folder the user last chose from. Systemless also uses
+/// CurDirStore as the File Manager default directory, so the folder is kept
+/// on the side and used only while CurDirStore is still the value seen when
+/// the dialog closed; an application that sets CurDirStore itself wins.
+pub(super) fn ppc_standard_file_initial_dir(
+    memory: &mut PpcSectionMem,
+    startup: &PpcToolboxStartupState,
+    vfs_directories: &[PpcVfsDirectory],
+    default_dir_id: u32,
+) -> u32 {
+    let cur_dir_store = memory
+        .read_u32_be(crate::memory::globals::addr::CUR_DIR_STORE)
+        .unwrap_or(default_dir_id);
+    let remembered = startup
+        .standard_file_last_folder
+        .filter(|&(_, seen)| seen == cur_dir_store)
+        .map(|(dir_id, _)| dir_id);
+    remembered
+        .into_iter()
+        .chain([cur_dir_store, default_dir_id])
+        .find(|&dir_id| ppc_directory_path_for_id(vfs_directories, dir_id).is_some())
+        .unwrap_or(PPC_ROOT_DIR_ID)
+}
+
+pub(super) fn ppc_standard_file_remember_folder(
+    memory: &mut PpcSectionMem,
+    startup: &mut PpcToolboxStartupState,
+    dir_id: u32,
+) {
+    let cur_dir_store = memory.read_u32_be(crate::memory::globals::addr::CUR_DIR_STORE);
+    if let Some(seen) = cur_dir_store {
+        startup.standard_file_last_folder = Some((dir_id, seen));
+    }
+}
+
 fn ppc_standard_file_finish_get(
     memory: &mut PpcSectionMem,
     startup: &mut PpcToolboxStartupState,
@@ -1308,6 +2218,7 @@ fn ppc_standard_file_finish_get(
     accepted: bool,
 ) -> PpcImportAction {
     ppc_standard_file_restore_pixels(memory, &tracking.saved_pixels, tracking.front_buffer);
+    ppc_standard_file_remember_folder(memory, startup, tracking.current_dir_id);
     if accepted
         && tracking
             .entries
@@ -1358,6 +2269,7 @@ fn ppc_standard_file_finish_put(
 ) -> PpcImportAction {
     ppc_standard_file_restore_pixels(memory, &tracking.saved_pixels, tracking.front_buffer);
     startup.standard_file_put_tracking = None;
+    ppc_standard_file_remember_folder(memory, startup, tracking.dir_id);
     if tracking.call.mode == PpcStandardFileMode::PutNavigation {
         let replacing = ppc_fsspec_target_exists(
             vfs_directories,
@@ -1486,17 +2398,53 @@ fn ppc_standard_file_get_service(
     }
     let event = event_queue
         .iter()
-        .position(|event| matches!(event.what, 1 | 3 | 5))
+        .position(|event| matches!(event.what, 1 | 2 | 3 | 5))
         .and_then(|index| event_queue.remove(index));
     let previous_dir_id = tracking.current_dir_id;
     let previous_selection = tracking.selected;
+    let previous_popup_open = tracking.folder_popup_open;
     let mut open = false;
     if let Some(event) = event {
-        if event.what == 1 {
+        if tracking.folder_popup_open {
             let local = (
                 event.where_v.saturating_sub(tracking.bounds.0),
                 event.where_h.saturating_sub(tracking.bounds.1),
             );
+            let row = matches!(event.what, 1 | 2)
+                .then(|| {
+                    ppc_standard_file_folder_menu_row(
+                        &tracking.folder_chain,
+                        ppc_standard_file_get_popup_rect(&tracking),
+                        local,
+                    )
+                })
+                .flatten();
+            if let Some(row) = row {
+                tracking.folder_popup_open = false;
+                let dir_id = tracking.folder_chain[row].0;
+                if dir_id != tracking.current_dir_id {
+                    tracking.current_dir_id = dir_id;
+                    tracking.entries = ppc_standard_file_get_entries(
+                        vfs_directories,
+                        vfs_files,
+                        vfs_resource_files,
+                        dir_id,
+                        tracking.file_types.as_deref(),
+                    );
+                    tracking.selected = 0;
+                }
+            } else if !(event.what == 2
+                && ppc_standard_file_point_in_rect(local, ppc_standard_file_get_popup_rect(&tracking)))
+            {
+                // Releasing on the popup button leaves the menu open for a second click.
+                tracking.folder_popup_open = false;
+            }
+        } else if event.what == 1 {
+            let local = (
+                event.where_v.saturating_sub(tracking.bounds.0),
+                event.where_h.saturating_sub(tracking.bounds.1),
+            );
+            let last_list_click = tracking.last_list_click.take();
             if ppc_standard_file_point_in_rect(local, PPC_STANDARD_FILE_GET_CANCEL_RECT) {
                 return ppc_standard_file_finish_get(
                     memory,
@@ -1508,7 +2456,9 @@ fn ppc_standard_file_get_service(
                     false,
                 );
             }
-            if ppc_standard_file_point_in_rect(local, PPC_STANDARD_FILE_GET_DESKTOP_RECT) {
+            if ppc_standard_file_point_in_rect(local, ppc_standard_file_get_popup_rect(&tracking)) {
+                tracking.folder_popup_open = true;
+            } else if ppc_standard_file_point_in_rect(local, PPC_STANDARD_FILE_GET_DESKTOP_RECT) {
                 tracking.current_dir_id = PPC_ROOT_DIR_ID;
                 tracking.entries = ppc_standard_file_get_entries(
                     vfs_directories,
@@ -1528,8 +2478,16 @@ fn ppc_standard_file_get_service(
                     .max(0) as usize;
                 let first_visible = tracking.selected.saturating_sub(7);
                 let index = first_visible.saturating_add(row);
-                if index < tracking.entries.len() {
+                let double_time = memory
+                    .read_u32_be(crate::memory::globals::addr::DOUBLE_TIME)
+                    .unwrap_or(PPC_DEFAULT_DOUBLE_TIME_TICKS);
+                // The first click can scroll the list, so the second opens its selection.
+                open = last_list_click.is_some_and(|(when, last_row)| {
+                    last_row == row && event.when.wrapping_sub(when) <= double_time
+                });
+                if !open && index < tracking.entries.len() {
                     tracking.selected = index;
+                    tracking.last_list_click = Some((event.when, row));
                 }
             } else if ppc_standard_file_point_in_rect(local, PPC_STANDARD_FILE_GET_SCROLL_RECT)
                 && !tracking.entries.is_empty()
@@ -1547,7 +2505,8 @@ fn ppc_standard_file_get_service(
                     (tracking.selected + 8).min(tracking.entries.len() - 1)
                 };
             }
-        } else {
+        } else if event.what != 2 {
+            tracking.last_list_click = None;
             let character = event.message as u8;
             let key_code = (event.message >> 8) as u8;
             if crate::dialog_manager::is_dialog_default_key(character, key_code) {
@@ -1570,6 +2529,20 @@ fn ppc_standard_file_get_service(
                 tracking.selected = tracking.selected.saturating_sub(1);
             } else if (key_code == 0x7d || character == 0x1f) && !tracking.entries.is_empty() {
                 tracking.selected = (tracking.selected + 1).min(tracking.entries.len() - 1);
+            } else if character >= 0x20 && character != 0x7f && event.modifiers & 0x0100 == 0 {
+                let key_thresh = memory
+                    .read_u16_be(crate::memory::globals::addr::KEY_THRESH)
+                    .filter(|&ticks| ticks != 0)
+                    .unwrap_or(crate::memory::globals::DEFAULT_AUTO_KEY_THRESHOLD_TICKS);
+                if let Some(index) = ppc_standard_file_type_select(
+                    &mut tracking.type_select,
+                    &tracking.entries,
+                    character,
+                    event.when,
+                    u32::from(key_thresh) * 2,
+                ) {
+                    tracking.selected = index;
+                }
             }
         }
     }
@@ -1599,6 +2572,8 @@ fn ppc_standard_file_get_service(
         }
     }
     if tracking.current_dir_id != previous_dir_id {
+        tracking.folder_chain =
+            ppc_standard_file_folder_chain(vfs_directories, tracking.current_dir_id);
         // CustomGetFile filters each displayed folder, not just the initial
         // listing. Inside Macintosh: Files (1992), pp. 3-20--3-21.
         tracking = match ppc_standard_file_begin_filtering(
@@ -1614,7 +2589,24 @@ fn ppc_standard_file_get_service(
             Err(tracking) => tracking,
         };
     }
-    if tracking.current_dir_id != previous_dir_id || tracking.selected != previous_selection {
+    let hover = tracking
+        .folder_popup_open
+        .then(|| {
+            ppc_standard_file_folder_menu_hover(
+                memory,
+                tracking.bounds,
+                &tracking.folder_chain,
+                ppc_standard_file_get_popup_rect(&tracking),
+            )
+        })
+        .flatten();
+    let hover_changed = hover != tracking.folder_menu_hover;
+    tracking.folder_menu_hover = hover;
+    if tracking.current_dir_id != previous_dir_id
+        || tracking.selected != previous_selection
+        || tracking.folder_popup_open != previous_popup_open
+        || hover_changed
+    {
         ppc_standard_file_draw_get_dialog(memory, gworlds, &tracking);
     }
     startup.standard_file_get_tracking = Some(tracking);
@@ -1723,9 +2715,8 @@ fn ppc_standard_file_get_start(
         ppc_standard_file_write_cancel_reply(memory, mode, reply);
         return PpcImportAction::ReturnPreserve;
     };
-    let current_dir_id = ppc_directory_path_for_id(vfs_directories, default_dir_id)
-        .map(|_| default_dir_id)
-        .unwrap_or(PPC_ROOT_DIR_ID);
+    let current_dir_id =
+        ppc_standard_file_initial_dir(memory, startup, vfs_directories, default_dir_id);
     let entries = ppc_standard_file_get_entries(
         vfs_directories,
         vfs_files,
@@ -1770,6 +2761,11 @@ fn ppc_standard_file_get_start(
         file_types,
         filter,
         selected: 0,
+        folder_chain: ppc_standard_file_folder_chain(vfs_directories, current_dir_id),
+        folder_popup_open: false,
+        folder_menu_hover: None,
+        last_list_click: None,
+        type_select: (Vec::new(), 0),
         bounds,
         front_buffer,
         saved_pixels: ppc_standard_file_save_pixels(memory, front_buffer, bounds),
@@ -1796,6 +2792,9 @@ fn ppc_standard_file_put_start(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
     startup: &mut PpcToolboxStartupState,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_files: &[PpcVfsFileRecord],
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
     default_dir_id: u32,
     gworlds: &[PpcGWorldRecord],
     mode: PpcStandardFileMode,
@@ -1847,10 +2846,22 @@ fn ppc_standard_file_put_start(
         PPC_STANDARD_FILE_PUT_DIALOG_HEIGHT,
         requested_origin,
     );
+    let dir_id = ppc_standard_file_initial_dir(memory, startup, vfs_directories, default_dir_id);
     let tracking = PpcStandardFilePutTrackingState {
         call: ppc_standard_file_call(mode, cpu, c_strings),
         vref: PPC_BOOT_VOLUME_REF_NUM,
-        dir_id: default_dir_id,
+        dir_id,
+        entries: ppc_standard_file_get_entries(
+            vfs_directories,
+            vfs_files,
+            vfs_resource_files,
+            dir_id,
+            None,
+        ),
+        selected: None,
+        folder_chain: ppc_standard_file_folder_chain(vfs_directories, dir_id),
+        folder_popup_open: false,
+        folder_menu_hover: None,
         prompt: ppc_standard_file_prompt(memory, prompt_ptr, c_strings),
         name: name.clone(),
         sel_start: 0,
@@ -1859,6 +2870,244 @@ fn ppc_standard_file_put_start(
         front_buffer,
         saved_pixels: ppc_standard_file_save_pixels(memory, front_buffer, bounds),
     };
+    ppc_standard_file_draw_put_dialog(memory, gworlds, &tracking);
+    startup.standard_file_put_tracking = Some(tracking);
+    PpcImportAction::Yield(u64::MAX)
+}
+
+/// Shows `dir_id` in the put dialog's list, with nothing selected.
+fn ppc_standard_file_put_show_folder(
+    tracking: &mut PpcStandardFilePutTrackingState,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_files: &[PpcVfsFileRecord],
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
+    dir_id: u32,
+) {
+    tracking.dir_id = dir_id;
+    tracking.entries =
+        ppc_standard_file_get_entries(vfs_directories, vfs_files, vfs_resource_files, dir_id, None);
+    tracking.selected = None;
+    tracking.folder_chain = ppc_standard_file_folder_chain(vfs_directories, dir_id);
+}
+
+/// The selected entry's folder, if a folder is selected.
+fn ppc_standard_file_put_selected_folder(tracking: &PpcStandardFilePutTrackingState) -> Option<u32> {
+    tracking
+        .selected
+        .and_then(|index| tracking.entries.get(index))
+        .filter(|entry| entry.is_directory)
+        .map(|entry| entry.dir_id)
+}
+
+/// One pass of the modal put dialog: handles at most one event, then either
+/// returns the reply or yields with the dialog still up. The list, folder
+/// popup and Desktop button choose the folder that receives the file, as in
+/// the 68K Standard File package (Inside Macintosh: Files (1992),
+/// pp. 3-8--3-12).
+#[allow(clippy::too_many_arguments)]
+fn ppc_standard_file_put_service(
+    cpu: &mut PpcCpu,
+    memory: &mut PpcSectionMem,
+    startup: &mut PpcToolboxStartupState,
+    process_memory_manager: &mut ProcessNativeMemoryManager,
+    heap_cursor: &mut u32,
+    last_mem_error: &mut i16,
+    navigation: &mut PpcNavigationReplyContext<'_>,
+    mut tracking: PpcStandardFilePutTrackingState,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_files: &ProcessVfsFileRecords,
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    working_directories: &mut HashMap<i16, ProcessWorkingDirectory>,
+    next_working_directory_ref_num: &mut i16,
+    event_queue: &mut EventQueue,
+    gworlds: &[PpcGWorldRecord],
+) -> PpcImportAction {
+    let mut finish = |memory: &mut PpcSectionMem,
+                      startup: &mut PpcToolboxStartupState,
+                      tracking: PpcStandardFilePutTrackingState,
+                      accepted: bool| {
+        ppc_standard_file_finish_put(
+            memory,
+            startup,
+            process_memory_manager,
+            heap_cursor,
+            last_mem_error,
+            navigation,
+            tracking,
+            vfs_directories,
+            vfs_files,
+            vfs_resource_files,
+            vfs_volumes,
+            working_directories,
+            next_working_directory_ref_num,
+            accepted,
+        )
+    };
+    if tracking.call.return_address != cpu.lr {
+        return finish(memory, startup, tracking, false);
+    }
+    let event = event_queue
+        .iter()
+        .position(|event| matches!(event.what, 1 | 2 | 3 | 5))
+        .and_then(|index| event_queue.remove(index));
+    let Some(event) = event else {
+        // Like the 68K package's ModalDialog loop, an idle pass redraws
+        // nothing unless the open folder menu's highlighted row follows the
+        // pointer. The dialog is a retained host overlay, so nothing paints
+        // over it meanwhile; repainting the whole dialog on every pass made
+        // each tick with the dialog open hundreds of times slower.
+        if tracking.folder_popup_open {
+            let hover = ppc_standard_file_folder_menu_hover(
+                memory,
+                tracking.bounds,
+                &tracking.folder_chain,
+                ppc_standard_file_put_popup_rect(&tracking),
+            );
+            if hover != tracking.folder_menu_hover {
+                tracking.folder_menu_hover = hover;
+                ppc_standard_file_draw_put_dialog(memory, gworlds, &tracking);
+            }
+        }
+        startup.standard_file_put_tracking = Some(tracking);
+        return PpcImportAction::Yield(u64::MAX);
+    };
+    let mut accept = false;
+    let mut show_folder = None;
+    let local = (
+        event.where_v.saturating_sub(tracking.bounds.0),
+        event.where_h.saturating_sub(tracking.bounds.1),
+    );
+    if tracking.folder_popup_open {
+        let row = matches!(event.what, 1 | 2)
+            .then(|| {
+                ppc_standard_file_folder_menu_row(
+                    &tracking.folder_chain,
+                    ppc_standard_file_put_popup_rect(&tracking),
+                    local,
+                )
+            })
+            .flatten();
+        if let Some(row) = row {
+            tracking.folder_popup_open = false;
+            show_folder = Some(tracking.folder_chain[row].0);
+        } else if !(event.what == 2
+            && ppc_standard_file_point_in_rect(local, ppc_standard_file_put_popup_rect(&tracking)))
+        {
+            // Releasing on the popup button leaves the menu open for a second click.
+            tracking.folder_popup_open = false;
+        }
+    } else if event.what == 1 {
+        if ppc_standard_file_point_in_rect(local, PPC_STANDARD_FILE_PUT_CANCEL_RECT) {
+            return finish(memory, startup, tracking, false);
+        }
+        if ppc_standard_file_point_in_rect(local, PPC_STANDARD_FILE_PUT_SAVE_RECT) {
+            accept = true;
+        } else if ppc_standard_file_point_in_rect(local, ppc_standard_file_put_popup_rect(&tracking)) {
+            tracking.folder_popup_open = true;
+        } else if ppc_standard_file_point_in_rect(local, PPC_STANDARD_FILE_PUT_DESKTOP_RECT) {
+            show_folder = Some(PPC_ROOT_DIR_ID);
+        } else if ppc_standard_file_point_in_rect(local, PPC_STANDARD_FILE_PUT_LIST_RECT)
+            && !tracking.entries.is_empty()
+        {
+            let row = ((local.0 - PPC_STANDARD_FILE_PUT_LIST_RECT.0 - 2)
+                / PPC_STANDARD_FILE_GET_ROW_HEIGHT)
+                .max(0) as usize;
+            let index = ppc_standard_file_first_visible(tracking.selected).saturating_add(row);
+            // Documents are dimmed in the put list, so a click on one
+            // changes nothing.
+            if index < tracking.entries.len() && tracking.entries[index].is_directory {
+                // A click on the folder already selected opens it, as a
+                // double click does.
+                if tracking.selected == Some(index) {
+                    show_folder = Some(tracking.entries[index].dir_id);
+                } else {
+                    tracking.selected = Some(index);
+                }
+            }
+        } else if ppc_standard_file_point_in_rect(local, PPC_STANDARD_FILE_PUT_SCROLL_RECT)
+            && !tracking.entries.is_empty()
+        {
+            let relative_v = local.0 - PPC_STANDARD_FILE_PUT_SCROLL_RECT.0;
+            let height = PPC_STANDARD_FILE_PUT_SCROLL_RECT.2 - PPC_STANDARD_FILE_PUT_SCROLL_RECT.0;
+            let selected = tracking.selected.unwrap_or(0);
+            let last = tracking.entries.len() - 1;
+            tracking.selected = Some(if relative_v < 16 {
+                selected.saturating_sub(1)
+            } else if relative_v >= height - 16 {
+                (selected + 1).min(last)
+            } else if relative_v < height / 2 {
+                selected.saturating_sub(PPC_STANDARD_FILE_VISIBLE_ROWS)
+            } else {
+                (selected + PPC_STANDARD_FILE_VISIBLE_ROWS).min(last)
+            });
+        }
+    } else if event.what != 2 {
+        let character = event.message as u8;
+        let key_code = (event.message >> 8) as u8;
+        let command = event.modifiers & 0x0100 != 0;
+        if crate::dialog_manager::is_dialog_default_key(character, key_code) {
+            accept = true;
+        } else if crate::dialog_manager::is_dialog_cancel_key(character, key_code, event.modifiers) {
+            return finish(memory, startup, tracking, false);
+        } else if command && (key_code == 0x7e || character == 0x1e) {
+            // Command-Up Arrow shows the enclosing folder.
+            show_folder = vfs_directories
+                .iter()
+                .find(|directory| directory.dir_id == tracking.dir_id)
+                .map(|directory| directory.parent_dir_id)
+                .filter(|parent| *parent >= PPC_ROOT_DIR_ID);
+        } else if command && (key_code == 0x7d || character == 0x1f) {
+            // Command-Down Arrow opens the selected folder.
+            show_folder = ppc_standard_file_put_selected_folder(&tracking);
+        } else if command && character.eq_ignore_ascii_case(&b'd') {
+            show_folder = Some(PPC_ROOT_DIR_ID);
+        } else if command && character.eq_ignore_ascii_case(&b'a') {
+            tracking.sel_start = 0;
+            tracking.sel_end = tracking.name.len();
+        } else if key_code == 0x7e || character == 0x1e {
+            // The arrows step between folders; dimmed documents are skipped.
+            let end = tracking.selected.unwrap_or(0).min(tracking.entries.len());
+            if let Some(index) = tracking.entries[..end]
+                .iter()
+                .rposition(|entry| entry.is_directory)
+            {
+                tracking.selected = Some(index);
+            }
+        } else if key_code == 0x7d || character == 0x1f {
+            let start = tracking.selected.map_or(0, |selected| selected + 1);
+            if let Some(offset) = tracking
+                .entries
+                .iter()
+                .skip(start)
+                .position(|entry| entry.is_directory)
+            {
+                tracking.selected = Some(start + offset);
+            }
+        } else if character == 0x08 || key_code == 0x33 {
+            ppc_standard_file_backspace_name(&mut tracking);
+        } else if !command
+            && (0x20..=0x7e).contains(&character)
+            && !matches!(character, b'/' | b':')
+            && tracking.sel_start <= tracking.sel_end
+            && tracking.sel_end <= tracking.name.len()
+        {
+            ppc_standard_file_insert_name_character(&mut tracking, character);
+        }
+    }
+    // Save stays disabled while the name is empty.
+    if accept && !tracking.name.is_empty() {
+        return finish(memory, startup, tracking, true);
+    }
+    if let Some(dir_id) = show_folder {
+        ppc_standard_file_put_show_folder(
+            &mut tracking,
+            vfs_directories,
+            vfs_files,
+            vfs_resource_files,
+            dir_id,
+        );
+    }
     ppc_standard_file_draw_put_dialog(memory, gworlds, &tracking);
     startup.standard_file_put_tracking = Some(tracking);
     PpcImportAction::Yield(u64::MAX)
@@ -1912,127 +3161,34 @@ fn ppc_dispatch_standard_file(
         PpcStandardFileMode::PutModern
         | PpcStandardFileMode::PutLegacy
         | PpcStandardFileMode::PutNavigation => {
-            if let Some(mut tracking) = startup.standard_file_put_tracking.take() {
-                if tracking.call.return_address != cpu.lr {
-                    return ppc_standard_file_finish_put(
-                        memory,
-                        startup,
-                        process_memory_manager,
-                        heap_cursor,
-                        last_mem_error,
-                        navigation,
-                        tracking,
-                        vfs_directories,
-                        vfs_files,
-                        vfs_resource_files,
-                        vfs_volumes,
-                        working_directories,
-                        next_working_directory_ref_num,
-                        false,
-                    );
-                }
-                let event = event_queue
-                    .iter()
-                    .position(|event| matches!(event.what, 1 | 3 | 5))
-                    .and_then(|index| event_queue.remove(index));
-                let mut accept = false;
-                if let Some(event) = event {
-                    if event.what == 1 {
-                        let local = (
-                            event.where_v.saturating_sub(tracking.bounds.0),
-                            event.where_h.saturating_sub(tracking.bounds.1),
-                        );
-                        if ppc_standard_file_point_in_rect(local, PPC_STANDARD_FILE_PUT_CANCEL_RECT)
-                        {
-                            return ppc_standard_file_finish_put(
-                                memory,
-                                startup,
-                                process_memory_manager,
-                                heap_cursor,
-                                last_mem_error,
-                                navigation,
-                                tracking,
-                                vfs_directories,
-                                vfs_files,
-                                vfs_resource_files,
-                                vfs_volumes,
-                                working_directories,
-                                next_working_directory_ref_num,
-                                false,
-                            );
-                        }
-                        accept =
-                            ppc_standard_file_point_in_rect(local, PPC_STANDARD_FILE_PUT_SAVE_RECT);
-                    } else {
-                        let character = event.message as u8;
-                        let key_code = (event.message >> 8) as u8;
-                        if crate::dialog_manager::is_dialog_default_key(character, key_code) {
-                            accept = true;
-                        } else if crate::dialog_manager::is_dialog_cancel_key(
-                            character,
-                            key_code,
-                            event.modifiers,
-                        ) {
-                            return ppc_standard_file_finish_put(
-                                memory,
-                                startup,
-                                process_memory_manager,
-                                heap_cursor,
-                                last_mem_error,
-                                navigation,
-                                tracking,
-                                vfs_directories,
-                                vfs_files,
-                                vfs_resource_files,
-                                vfs_volumes,
-                                working_directories,
-                                next_working_directory_ref_num,
-                                false,
-                            );
-                        } else if character.eq_ignore_ascii_case(&b'a')
-                            && event.modifiers & 0x0100 != 0
-                        {
-                            tracking.sel_start = 0;
-                            tracking.sel_end = tracking.name.len();
-                        } else if character == 0x08 || key_code == 0x33 {
-                            ppc_standard_file_backspace_name(&mut tracking);
-                        } else if event.modifiers & 0x0100 == 0
-                            && (0x20..=0x7e).contains(&character)
-                            && !matches!(character, b'/' | b':')
-                            && tracking.sel_start <= tracking.sel_end
-                            && tracking.sel_end <= tracking.name.len()
-                        {
-                            ppc_standard_file_insert_name_character(&mut tracking, character);
-                        }
-                    }
-                }
-                if accept {
-                    return ppc_standard_file_finish_put(
-                        memory,
-                        startup,
-                        process_memory_manager,
-                        heap_cursor,
-                        last_mem_error,
-                        navigation,
-                        tracking,
-                        vfs_directories,
-                        vfs_files,
-                        vfs_resource_files,
-                        vfs_volumes,
-                        working_directories,
-                        next_working_directory_ref_num,
-                        true,
-                    );
-                }
-                ppc_standard_file_draw_put_dialog(memory, gworlds, &tracking);
-                startup.standard_file_put_tracking = Some(tracking);
-                PpcImportAction::Yield(u64::MAX)
+            if let Some(tracking) = startup.standard_file_put_tracking.take() {
+                ppc_standard_file_put_service(
+                    cpu,
+                    memory,
+                    startup,
+                    process_memory_manager,
+                    heap_cursor,
+                    last_mem_error,
+                    navigation,
+                    tracking,
+                    vfs_directories,
+                    vfs_files,
+                    vfs_resource_files,
+                    vfs_volumes,
+                    working_directories,
+                    next_working_directory_ref_num,
+                    event_queue,
+                    gworlds,
+                )
             } else {
                 let prompt_ptr = operation.prompt_pointer(cpu);
                 ppc_standard_file_put_start(
                     cpu,
                     memory,
                     startup,
+                    vfs_directories,
+                    vfs_files,
+                    vfs_resource_files,
                     default_dir_id,
                     gworlds,
                     mode,

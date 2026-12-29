@@ -144,6 +144,9 @@ pub(crate) fn import_data_address_for(library_name: &str, symbol_name: &str) -> 
             Some(PPC_IMPORT_CF_ALLOCATOR_DEFAULT)
         }
         ("MathLib", "_FE_DFL_ENV") => Some(PPC_IMPORT_MATH_FE_DFL_ENV),
+        // Components.h declares CallComponentUPP as a data export holding the
+        // UPP that component glue hands to CallUniversalProc.
+        ("InterfaceLib", "CallComponentUPP") => Some(PPC_IMPORT_CALL_COMPONENT_UPP),
         _ => None,
     }
 }
@@ -172,6 +175,8 @@ pub(crate) fn ppc_seed_import_data(memory: &mut PpcSectionMem) {
     let _ = memory.write_u32_be(PPC_IMPORT_STD_ERRNO, 0);
     let _ = memory.write_u16_be(PPC_IMPORT_STD_MAC_OS_ERR, 0);
     let _ = memory.write_u32_be(PPC_IMPORT_CF_ALLOCATOR_DEFAULT, 0);
+    let _ = memory.write_u32_be(PPC_IMPORT_CALL_COMPONENT_UPP, PPC_CALL_COMPONENT_ROUTINE);
+    let _ = memory.write_u64_be(PPC_CALL_COMPONENT_ROUTINE, 0);
     let _ = memory.write_bytes(
         PPC_STDIO_IOB_ADDR,
         &vec![0; (3 * PPC_STDIO_FILE_SIZE) as usize],

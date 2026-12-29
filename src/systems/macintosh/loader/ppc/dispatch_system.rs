@@ -5,7 +5,6 @@ use super::*;
 pub enum PpcSystemCompatibilityOperation {
     BuildDdPwds,
     CtbGetCtbVersion,
-    CallComponentUpp,
     Char2Pixel,
     CharByte,
     CharType,
@@ -33,6 +32,7 @@ pub enum PpcSystemCompatibilityOperation {
     CursorDeviceFlush,
     GetComponentRefcon,
     GetComponentVersion,
+    TunePlayerCall,
     SetComponentRefcon,
     FindScriptRun,
     FindWord,
@@ -56,12 +56,17 @@ pub enum PpcSystemCompatibilityOperation {
     GetScriptManagerVariable,
     GetScriptVariable,
     GetSysBeepVolume,
+    GetSysPPtr,
     GetSysDirection,
     HiliteText,
     IuCompString,
+    IuDateStringC,
+    IuDatePStringC,
     IuDateString,
     IuDatePString,
     IuLDateString,
+    IuTimeStringC,
+    IuTimePStringC,
     IuTimeString,
     IuTimePString,
     IuLTimeString,
@@ -72,8 +77,6 @@ pub enum PpcSystemCompatibilityOperation {
     KeyTranslate,
     LaunchApplication,
     LmGetCurApName,
-    LmGetSysFontFam,
-    LmGetSysFontSize,
     MeasureJust,
     MidiAddPort,
     MidiRemovePort,
@@ -432,6 +435,42 @@ fn ppc_write_offset_table(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Text settings of the current graphics port, used by Script Manager calls
+/// that measure text the way QuickDraw draws it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PpcPortTextMetrics {
+    pub(crate) font: i16,
+    pub(crate) size: i16,
+    pub(crate) face: u8,
+    pub(crate) extra: PpcTextExtra,
+}
+
+impl PpcPortTextMetrics {
+    /// Returns a function giving the advance QuickDraw gives the byte at an
+    /// offset in the run of `text` that starts at `start`. The port's
+    /// fractional spacing accumulates over the run, as it does when the run is
+    /// drawn, so advances are measured in order and kept.
+    pub(crate) fn run_advances(self, text: &[u8], start: usize) -> impl FnMut(usize) -> i32 + '_ {
+        let mut advances = Vec::new();
+        let (mut spaces, mut nonspaces, mut extra) = (0, 0, 0);
+        move |offset| {
+            while advances.len() <= offset - start {
+                let byte = text[start + advances.len()];
+                if byte == b' ' {
+                    spaces += 1;
+                } else {
+                    nonspaces += 1;
+                }
+                let run_extra = self.extra.pixels(self.size, spaces, nonspaces);
+                let width = ppc_text_width_bytes(self.font, self.size, self.face, &[byte]);
+                advances.push(i32::from(width) + run_extra - extra);
+                extra = run_extra;
+            }
+            advances[offset - start]
+        }
+    }
+}
+
 pub(crate) fn ppc_dispatch_system_compatibility(
     operation: PpcSystemCompatibilityOperation,
     cpu: &mut PpcCpu,
@@ -443,6 +482,7 @@ pub(crate) fn ppc_dispatch_system_compatibility(
     handles: &mut Vec<PpcHandleRecord>,
     launched_app_path: Option<&str>,
     kchr_cache_ptr: &mut u32,
+    port_text: PpcPortTextMetrics,
 ) -> PpcImportAction {
     match operation {
         PpcSystemCompatibilityOperation::Munger => {
@@ -675,13 +715,16 @@ pub(crate) fn ppc_dispatch_system_compatibility(
                 Vec::new()
             };
 
+            // Inside Macintosh: Text (1993), pp. 5-37 and 5-80: StyledLineBreak
+            // measures each style run with the font, size and style of the
+            // current graphics port, which the caller sets for that run.
             let eval = crate::text_utils::evaluate_styled_line_break(
                 &bytes,
                 text_start,
                 text_end,
                 available_pixels,
                 first_style_run_on_line,
-                crate::text_utils::default_char_advance_measure,
+                port_text.run_advances(&bytes, text_start as usize),
             );
 
             if offset_ptr != 0 {
@@ -700,7 +743,9 @@ pub(crate) fn ppc_dispatch_system_compatibility(
                 memory.read_u32_be(psn).unwrap_or(u32::MAX),
                 memory.read_u32_be(psn + 4).unwrap_or(u32::MAX),
             );
-            match current.next_single_process() {
+            // Inside Macintosh: Processes (1994), p. 2-22: the list holds
+            // every open process, so the Finder follows the application.
+            match current.next_process_with_finder() {
                 SingleProcessEnumeration::Current(current) => {
                     let _ = memory.write_u32_be(psn, current.high);
                     let _ = memory.write_u32_be(psn + 4, current.low);
@@ -727,8 +772,15 @@ pub(crate) fn ppc_dispatch_system_compatibility(
             let _ = ppc_write_pstring_bytes(memory, PPC_IMPORT_CUR_AP_NAME, &encoded);
             PpcImportAction::Return(PPC_IMPORT_CUR_AP_NAME)
         }
-        PpcSystemCompatibilityOperation::LmGetSysFontFam => PpcImportAction::Return(0),
-        PpcSystemCompatibilityOperation::LmGetSysFontSize => PpcImportAction::Return(12),
+        PpcSystemCompatibilityOperation::GetSysPPtr => {
+            // FUNCTION GetSysPPtr: SysPPtr;
+            // Returns the address of the 20-byte copy of parameter RAM (SysParam).
+            // The first byte, SPValid, is $A8 when the copy is valid. As on the
+            // 68K InitUtil path, only that stamp is set; the settings stay zero.
+            // Inside Macintosh: Operating System Utilities (1994), pp. 7-8 to 7-10.
+            let _ = memory.write_u8(PPC_IMPORT_SYS_PARAM, 0xA8);
+            PpcImportAction::Return(PPC_IMPORT_SYS_PARAM)
+        }
         PpcSystemCompatibilityOperation::GetSysBeepVolume => {
             let result = if memory.write_u32_be(cpu.gpr[3], 0x0100_0100).is_some() {
                 PPC_NO_ERR
@@ -737,9 +789,15 @@ pub(crate) fn ppc_dispatch_system_compatibility(
             };
             PpcImportAction::Return(ppc_i16_result(result))
         }
-        PpcSystemCompatibilityOperation::IuDateString
+        PpcSystemCompatibilityOperation::IuDateStringC
+        | PpcSystemCompatibilityOperation::IuDatePStringC
+        | PpcSystemCompatibilityOperation::IuDateString
         | PpcSystemCompatibilityOperation::IuDatePString => {
-            let intl_handle = if operation == PpcSystemCompatibilityOperation::IuDatePString {
+            let intl_handle = if matches!(
+                operation,
+                PpcSystemCompatibilityOperation::IuDatePString
+                    | PpcSystemCompatibilityOperation::IuDatePStringC
+            ) {
                 cpu.gpr[6]
             } else {
                 0
@@ -750,12 +808,23 @@ pub(crate) fn ppc_dispatch_system_compatibility(
                 cpu.gpr[4] as i16,
                 cpu.gpr[5],
                 intl_handle,
+                matches!(
+                    operation,
+                    PpcSystemCompatibilityOperation::IuDateStringC
+                        | PpcSystemCompatibilityOperation::IuDatePStringC
+                ),
             );
             PpcImportAction::ReturnPreserve
         }
-        PpcSystemCompatibilityOperation::IuTimeString
+        PpcSystemCompatibilityOperation::IuTimeStringC
+        | PpcSystemCompatibilityOperation::IuTimePStringC
+        | PpcSystemCompatibilityOperation::IuTimeString
         | PpcSystemCompatibilityOperation::IuTimePString => {
-            let intl_handle = if operation == PpcSystemCompatibilityOperation::IuTimePString {
+            let intl_handle = if matches!(
+                operation,
+                PpcSystemCompatibilityOperation::IuTimePString
+                    | PpcSystemCompatibilityOperation::IuTimePStringC
+            ) {
                 cpu.gpr[6]
             } else {
                 0
@@ -766,6 +835,11 @@ pub(crate) fn ppc_dispatch_system_compatibility(
                 cpu.gpr[4] != 0,
                 cpu.gpr[5],
                 intl_handle,
+                matches!(
+                    operation,
+                    PpcSystemCompatibilityOperation::IuTimeStringC
+                        | PpcSystemCompatibilityOperation::IuTimePStringC
+                ),
             );
             PpcImportAction::ReturnPreserve
         }
@@ -932,6 +1006,11 @@ pub(crate) fn ppc_dispatch_system_compatibility(
             // long GetComponentVersion(ComponentInstance). No component
             // instance can be open here (OpenDefaultComponent returns nil), so
             // the call reports badComponentInstance (Components.h).
+            PpcImportAction::Return(0x8000_8001)
+        }
+        PpcSystemCompatibilityOperation::TunePlayerCall => {
+            // ComponentResult Tune*(TunePlayer, ...). OpenDefaultComponent cannot
+            // produce a tune player, so every instance is invalid (Components.h).
             PpcImportAction::Return(0x8000_8001)
         }
         PpcSystemCompatibilityOperation::SetComponentRefcon => {
@@ -1203,7 +1282,6 @@ pub(crate) fn ppc_dispatch_system_compatibility(
             let result = crate::text_utils::evaluate_script_variable(script, selector);
             PpcImportAction::Return(result)
         }
-        PpcSystemCompatibilityOperation::CallComponentUpp => PpcImportAction::Return(0),
         PpcSystemCompatibilityOperation::LaunchApplication => {
             PpcImportAction::Return(ppc_i16_result(PPC_PROC_NOT_FOUND_ERR))
         }
@@ -1259,8 +1337,10 @@ pub(crate) fn ppc_dispatch_system_compatibility(
         }
         PpcSystemCompatibilityOperation::DiLoad
         | PpcSystemCompatibilityOperation::DiUnload
-        | PpcSystemCompatibilityOperation::Debugger
-        | PpcSystemCompatibilityOperation::InitCrm
-        | PpcSystemCompatibilityOperation::InitCtbUtilities => PpcImportAction::ReturnPreserve,
+        | PpcSystemCompatibilityOperation::Debugger => PpcImportAction::ReturnPreserve,
+        // InitCRM and InitCTBUtilities return CRMErr/CTBUErr; noErr means the
+        // Communications Toolbox managers are ready.
+        PpcSystemCompatibilityOperation::InitCrm
+        | PpcSystemCompatibilityOperation::InitCtbUtilities => PpcImportAction::Return(0),
     }
 }

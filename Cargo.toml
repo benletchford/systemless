@@ -1,6 +1,6 @@
 [package]
 name = "systemless"
-version = "0.110.1"
+version = "0.150.0"
 edition = "2021"
 rust-version = "1.93"
 # Emulator code is GPL-3.0-or-later.
@@ -21,6 +21,7 @@ autobins = false
 include = [
     "/Cargo.toml",
     "/Cargo.lock",
+    "/build.rs",
     "/src/**",
     "/*.md",
     "/LICENSE",
@@ -29,15 +30,15 @@ include = [
 ]
 
 [workspace]
-members = ["www/tools/catalogue", "www"]
+members = ["www/tools/catalogue", "www", "www/api"]
 exclude = ["tests/toolbox-showcase/packer", ".agents/tools/play-oracle"]
 default-members = ["."]
 resolver = "2"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
-m68k = { version = "0.14.7" }
-ppc = "0.8.0"
+m68k = { version = "0.20.0" }
+ppc = "0.10.0"
 thiserror = "2"
 tracing = "0.1"
 serde = { version = "1", features = ["derive"] }
@@ -52,7 +53,7 @@ winit = { version = "0.30", optional = true }
 softbuffer = { version = "0.4", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "gif", "tga", "jpeg", "tiff"] }
 cpal = { version = "0.15", optional = true }
-stuffit = "0.3.0"
+stuffit = "0.4.2"
 hfsplus = "0.2.4"
 # Pure-Rust backend also supports browser archive loading.
 bzip2 = "0.6.1"
@@ -99,6 +100,10 @@ wgpu-compute = ["dep:wgpu", "dep:futures-channel"]
 # by executable-memory policy can omit this feature and use m68k's portable trace
 # executor and ppc's interpreter.
 jit = ["m68k/jit", "ppc/jit"]
+# Opt-in WebAssembly region JIT for 68K apps in browser workers.
+m68k-jit-wasm = ["m68k/jit-wasm"]
+# Opt-in WebAssembly region JIT for PowerPC apps in browser workers.
+ppc-jit-wasm = ["ppc/jit-wasm"]
 # Exposes `scripted_traces`, deterministic trap-replay test scaffolding.
 # Off by default so it stays out of the published public API and docs.
 test-support = ["wgpu?/counters"]
@@ -107,6 +112,9 @@ test-support = ["wgpu?/counters"]
 debug = []
 # Debugger socket transport (Unix-domain sockets). Implies `debug`.
 debug-server = ["debug"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+memmap2 = "0.9"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.54", optional = true, features = [
@@ -121,6 +129,7 @@ objc2 = { version = "0.5.2", optional = true }
 objc2-app-kit = { version = "0.2.2", optional = true, features = ["NSApplication", "NSBitmapImageRep", "NSCursor", "NSCell", "NSGraphics", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem"] }
 objc2-foundation = { version = "0.2.2", optional = true, features = ["NSDate", "NSGeometry", "NSObject", "NSProcessInfo", "NSRunLoop", "NSString", "NSTimer"] }
 objc2-metal = { version = "0.2.2", optional = true, features = [
+    "MTLBlitCommandEncoder",
     "MTLBuffer",
     "MTLCommandBuffer",
     "MTLCommandEncoder",

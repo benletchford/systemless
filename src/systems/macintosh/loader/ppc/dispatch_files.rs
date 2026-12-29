@@ -1,4 +1,5 @@
 use super::*;
+use crate::process_context::{process_hfs_dir_id, process_volume_dir_id};
 
 pub(super) struct PpcFileDispatchContext<'a> {
     pub(super) binding: &'a PpcImportBinding,
@@ -12,12 +13,13 @@ pub(super) struct PpcFileDispatchContext<'a> {
     pub(super) files: &'a mut Vec<PpcFileRecord>,
     pub(super) writable_refnums: &'a mut HashSet<u16>,
     pub(super) vfs_files: &'a mut ProcessVfsFileRecords,
-    pub(super) vfs_directories: &'a mut Vec<PpcVfsDirectory>,
+    pub(super) vfs_metadata: crate::process_context::NativeCatalogMetadata<'a>,
+    pub(super) vfs_directories: &'a mut ProcessVfsDirectoryRecords,
     pub(super) next_vfs_dir_id: &'a mut u32,
     pub(super) deleted_vfs_file_paths: &'a mut Vec<String>,
     pub(super) vfs_resource_files: &'a mut ProcessVfsResourceFileRecords,
     pub(super) resource_files: &'a mut Vec<PpcResourceFileRecord>,
-    pub(super) vfs_resources: &'a mut Vec<PpcVfsResourceRecord>,
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) next_file_ref_num: &'a mut i16,
     pub(super) current_resource_refnum: &'a mut i16,
     pub(super) last_resource_error: &'a mut i16,
@@ -42,6 +44,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
         files,
         writable_refnums,
         vfs_files,
+        vfs_metadata,
         vfs_directories,
         next_vfs_dir_id,
         deleted_vfs_file_paths,
@@ -63,6 +66,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
         PpcImportDispatcherTarget::FSClose => {
             Some(PpcImportAction::Return(ppc_i16_result(ppc_fs_close(
                 cpu,
+                memory,
                 files,
                 writable_refnums,
                 vfs_files,
@@ -107,10 +111,10 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             Some(PpcImportAction::Return(ppc_i16_result(result)))
         }
         PpcImportDispatcherTarget::FSWrite => Some(PpcImportAction::Return(ppc_i16_result(
-            ppc_fs_write(cpu, memory, files, writable_refnums, vfs_files),
+            ppc_fs_write(cpu, memory, files, writable_refnums, vfs_files, vfs_directories, vfs_volumes),
         ))),
         PpcImportDispatcherTarget::PBWrite => Some(PpcImportAction::Return(ppc_i16_result(
-            ppc_pb_write(cpu, memory, files, writable_refnums, vfs_files),
+            ppc_pb_write(cpu, memory, files, writable_refnums, vfs_files, vfs_directories, vfs_volumes),
         ))),
         PpcImportDispatcherTarget::GetEOF => Some(PpcImportAction::Return(ppc_i16_result(
             ppc_get_eof(cpu, memory, files, vfs_files),
@@ -119,13 +123,13 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             ppc_pb_get_eof(cpu, memory, files, vfs_files),
         ))),
         PpcImportDispatcherTarget::SetEOF => Some(PpcImportAction::Return(ppc_i16_result(
-            ppc_set_eof(cpu, files, writable_refnums, vfs_files),
+            ppc_set_eof(cpu, files, writable_refnums, vfs_files, vfs_directories, vfs_volumes),
         ))),
         PpcImportDispatcherTarget::AllocContig => Some(PpcImportAction::Return(ppc_i16_result(
-            ppc_alloc_contig(cpu, memory, files, writable_refnums),
+            ppc_alloc_contig(cpu, memory, files, writable_refnums, vfs_directories, vfs_volumes),
         ))),
         PpcImportDispatcherTarget::PBSetEOF => Some(PpcImportAction::Return(ppc_i16_result(
-            ppc_pb_set_eof(cpu, memory, files, writable_refnums, vfs_files),
+            ppc_pb_set_eof(cpu, memory, files, writable_refnums, vfs_files, vfs_directories, vfs_volumes),
         ))),
         PpcImportDispatcherTarget::GetFPos => Some(PpcImportAction::Return(ppc_i16_result(
             ppc_get_fpos(cpu, memory, files),
@@ -143,16 +147,25 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 memory,
                 vfs_directories,
                 vfs_files,
+                vfs_resource_files,
                 default_dir_id,
+                working_directories,
+                vfs_volumes,
             ))))
         }
         PpcImportDispatcherTarget::FSpCreate => Some(PpcImportAction::Return(ppc_i16_result(
-            ppc_fsp_create(cpu, memory, vfs_directories, vfs_files),
+            ppc_fsp_create(cpu, memory, vfs_directories, vfs_files, vfs_volumes),
         ))),
         PpcImportDispatcherTarget::HCreate => Some(PpcImportAction::Return(ppc_i16_result(
             ppc_h_create(
-                cpu, memory, vfs_directories, vfs_files, default_dir_id,
+                cpu,
+                memory,
+                vfs_directories,
+                vfs_files,
+                vfs_resource_files,
+                default_dir_id,
                 working_directories,
+                vfs_volumes,
             ),
         ))),
         PpcImportDispatcherTarget::HRename => {
@@ -167,6 +180,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 resource_files,
                 vfs_resources,
                 default_dir_id,
+                working_directories,
+                vfs_volumes,
             ))))
         }
         PpcImportDispatcherTarget::Rename => {
@@ -181,6 +196,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 resource_files,
                 vfs_resources,
                 default_dir_id,
+                working_directories,
+                vfs_volumes,
             ))))
         }
         PpcImportDispatcherTarget::FSpRename => {
@@ -203,6 +220,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 resource_files,
                 vfs_resources,
                 default_dir_id,
+                working_directories,
+                vfs_volumes,
             ))))
         }
         PpcImportDispatcherTarget::PBHRenameSync | PpcImportDispatcherTarget::PBRenameSync => {
@@ -218,11 +237,22 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 resource_files,
                 vfs_resources,
                 default_dir_id,
+                working_directories,
+                vfs_volumes,
             ))))
         }
-        PpcImportDispatcherTarget::Create => Some(PpcImportAction::Return(ppc_i16_result(
-            ppc_create(cpu, memory, vfs_directories, vfs_files, default_dir_id),
-        ))),
+        PpcImportDispatcherTarget::Create => {
+            Some(PpcImportAction::Return(ppc_i16_result(ppc_create(
+                cpu,
+                memory,
+                vfs_directories,
+                vfs_files,
+                vfs_resource_files,
+                default_dir_id,
+                working_directories,
+                vfs_volumes,
+            ))))
+        }
         PpcImportDispatcherTarget::FSpDelete => {
             Some(PpcImportAction::Return(ppc_i16_result(ppc_fsp_delete(
                 cpu,
@@ -234,6 +264,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_resource_files,
                 resource_files,
                 vfs_resources,
+                vfs_volumes,
             ))))
         }
         PpcImportDispatcherTarget::DeleteByName(operation) => {
@@ -249,6 +280,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 resource_files,
                 vfs_resources,
                 default_dir_id,
+                working_directories,
+                vfs_volumes,
             );
             Some(PpcImportAction::Return(ppc_i16_result(result)))
         }
@@ -257,11 +290,13 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 cpu,
                 memory,
                 vfs_directories,
+                vfs_volumes,
                 vfs_files,
                 files,
                 writable_refnums,
                 next_file_ref_num,
                 default_dir_id,
+                working_directories,
             ))))
         }
         PpcImportDispatcherTarget::FSpCreateResFile => {
@@ -272,6 +307,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_files,
                 vfs_resource_files,
                 last_resource_error,
+                vfs_volumes,
             );
             Some(PpcImportAction::ReturnPreserve)
         }
@@ -283,7 +319,10 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_files,
                 vfs_resource_files,
                 default_dir_id,
+                working_directories,
                 last_resource_error,
+                vfs_volumes,
+                false,
             );
             Some(PpcImportAction::ReturnPreserve)
         }
@@ -299,6 +338,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 next_file_ref_num,
                 current_resource_refnum,
                 last_resource_error,
+                vfs_volumes,
             ),
         ))),
         PpcImportDispatcherTarget::FSpOpenDF => {
@@ -310,6 +350,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 files,
                 writable_refnums,
                 next_file_ref_num,
+                vfs_volumes,
             ))))
         }
         PpcImportDispatcherTarget::FSpOpenRF => {
@@ -323,6 +364,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 files,
                 writable_refnums,
                 next_file_ref_num,
+                vfs_volumes,
             ))))
         }
         PpcImportDispatcherTarget::PBOpen => {
@@ -345,6 +387,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 cpu,
                 memory,
                 vfs_directories,
+                vfs_volumes,
                 vfs_files,
                 files,
                 writable_refnums,
@@ -359,16 +402,37 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 cpu,
                 memory,
                 vfs_directories,
+                vfs_volumes,
                 vfs_files,
                 files,
                 writable_refnums,
                 next_file_ref_num,
+                default_dir_id,
+                working_directories,
                 matches!(binding.dispatcher_target, PpcImportDispatcherTarget::PBHOpenDeny),
             ))))
+        }
+        PpcImportDispatcherTarget::InitResources => {
+            Some(PpcImportAction::Return(ppc_i16_result(-1)))
         }
         PpcImportDispatcherTarget::CurResFile => Some(PpcImportAction::Return(ppc_i16_result(
             ppc_guest_resource_refnum(memory, *current_resource_refnum),
         ))),
+        PpcImportDispatcherTarget::LMGetCurMap => Some(PpcImportAction::Return(ppc_i16_result(
+            memory.read_u16_be(PPC_CUR_RES_FILE_ADDR).unwrap_or(0) as i16,
+        ))),
+        PpcImportDispatcherTarget::LMSetCurMap => {
+            let guest_refnum = cpu.gpr[3] as u16 as i16;
+            *current_resource_refnum = if guest_refnum == 0 {
+                0
+            } else {
+                ppc_internal_resource_refnum(memory, guest_refnum)
+            };
+            // Raw low-memory accessors preserve the caller's word, including
+            // zero, rather than expanding the internal application alias.
+            let _ = memory.write_u16_be(PPC_CUR_RES_FILE_ADDR, guest_refnum as u16);
+            Some(PpcImportAction::ReturnPreserve)
+        }
         PpcImportDispatcherTarget::UseResFile => {
             let refnum = ppc_internal_resource_refnum(memory, cpu.gpr[3] as u16 as i16);
             ppc_set_current_resource_refnum(
@@ -386,6 +450,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             let refnum = ppc_open_res_file(
                 cpu,
                 memory,
+                vfs_directories,
+                vfs_volumes,
                 vfs_files,
                 vfs_resource_files,
                 resource_files,
@@ -393,7 +459,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 next_file_ref_num,
                 current_resource_refnum,
                 last_resource_error,
-                launched_app_path,
+                working_directories,
+                default_dir_id,
             );
             ppc_p2cstr(cpu, memory);
             Some(PpcImportAction::Return(refnum as u16 as u32))
@@ -401,6 +468,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
         PpcImportDispatcherTarget::OpenResFile => Some(PpcImportAction::Return(ppc_open_res_file(
             cpu,
             memory,
+            vfs_directories,
+            vfs_volumes,
             vfs_files,
             vfs_resource_files,
             resource_files,
@@ -408,7 +477,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             next_file_ref_num,
             current_resource_refnum,
             last_resource_error,
-            launched_app_path,
+            working_directories,
+            default_dir_id,
         ) as u16
             as u32)),
         PpcImportDispatcherTarget::OpenRFPerm => {
@@ -442,11 +512,20 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 current_resource_refnum,
                 last_resource_error,
                 default_dir_id,
+                *application_working_directory_ref_num,
+                working_directories,
+                vfs_volumes,
             ) as u16 as u32))
         }
         PpcImportDispatcherTarget::ResError => Some(PpcImportAction::Return(ppc_i16_result(
             *last_resource_error,
         ))),
+        PpcImportDispatcherTarget::LMSetResErr => {
+            // LowMem.h declares a signed word setter. The import boundary
+            // publishes this value to the shared process ResErr word.
+            *last_resource_error = cpu.gpr[3] as i16;
+            Some(PpcImportAction::ReturnPreserve)
+        }
         PpcImportDispatcherTarget::GetVol => {
             Some(PpcImportAction::Return(ppc_i16_result(ppc_get_vol(
                 cpu,
@@ -529,7 +608,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
         PpcImportDispatcherTarget::PBFlushVol => Some(PpcImportAction::Return(ppc_i16_result(
             ppc_complete_pb(memory, cpu.gpr[3], PPC_NO_ERR),
         ))),
-        PpcImportDispatcherTarget::PBHGetVInfo => {
+        PpcImportDispatcherTarget::PBGetVInfo | PpcImportDispatcherTarget::PBHGetVInfo => {
             Some(PpcImportAction::Return(ppc_i16_result(ppc_pbh_get_v_info(
                 cpu,
                 memory,
@@ -539,6 +618,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_resource_files,
                 default_dir_id,
                 working_directories,
+                binding.dispatcher_target == PpcImportDispatcherTarget::PBHGetVInfo,
             ))))
         }
         PpcImportDispatcherTarget::PBGetVolumeInfo => {
@@ -659,8 +739,12 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             Some(PpcImportAction::Return(ppc_i16_result(ppc_pb_get_finfo(
                 cpu,
                 memory,
+                files,
+                resource_files,
                 vfs_directories,
+                vfs_volumes,
                 vfs_files,
+                vfs_metadata.entries,
                 vfs_resource_files,
                 vfs_resources,
                 default_dir_id,
@@ -671,8 +755,12 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             Some(PpcImportAction::Return(ppc_i16_result(ppc_pb_get_finfo(
                 cpu,
                 memory,
+                files,
+                resource_files,
                 vfs_directories,
+                vfs_volumes,
                 vfs_files,
+                vfs_metadata.entries,
                 vfs_resource_files,
                 vfs_resources,
                 default_dir_id,
@@ -684,6 +772,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 cpu,
                 memory,
                 vfs_directories,
+                vfs_volumes,
                 vfs_files,
                 vfs_resource_files,
                 default_dir_id,
@@ -695,15 +784,24 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 cpu,
                 memory,
                 vfs_directories,
+                vfs_volumes,
                 vfs_files,
                 vfs_resource_files,
                 default_dir_id,
                 true,
             ))))
         }
-        PpcImportDispatcherTarget::FSpGetFInfo => Some(PpcImportAction::Return(ppc_i16_result(
-            ppc_fsp_get_finfo(cpu, memory, vfs_directories, vfs_files, vfs_resource_files),
-        ))),
+        PpcImportDispatcherTarget::FSpGetFInfo => {
+            Some(PpcImportAction::Return(ppc_i16_result(ppc_fsp_get_finfo(
+                cpu,
+                memory,
+                vfs_directories,
+                vfs_files,
+                vfs_resource_files,
+                vfs_volumes,
+                vfs_metadata.entries,
+            ))))
+        }
         PpcImportDispatcherTarget::GetFInfo => {
             Some(PpcImportAction::Return(ppc_i16_result(ppc_get_finfo(
                 cpu,
@@ -712,6 +810,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_files,
                 vfs_resource_files,
                 default_dir_id,
+                vfs_volumes,
             ))))
         }
         PpcImportDispatcherTarget::GetFInfoCString => {
@@ -725,6 +824,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_files,
                 vfs_resource_files,
                 default_dir_id,
+                vfs_volumes,
             );
             ppc_p2cstr(cpu, memory);
             Some(PpcImportAction::Return(ppc_i16_result(result)))
@@ -747,6 +847,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_files,
                 vfs_resource_files,
                 default_dir_id,
+                vfs_volumes,
             );
             if c_string {
                 ppc_p2cstr(cpu, memory);
@@ -761,11 +862,20 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_files,
                 vfs_resource_files,
                 default_dir_id,
+                vfs_volumes,
             ))))
         }
-        PpcImportDispatcherTarget::FSpSetFInfo => Some(PpcImportAction::Return(ppc_i16_result(
-            ppc_fsp_set_finfo(cpu, memory, vfs_directories, vfs_files, vfs_resource_files),
-        ))),
+        PpcImportDispatcherTarget::FSpSetFInfo => {
+            Some(PpcImportAction::Return(ppc_i16_result(ppc_fsp_set_finfo(
+                cpu,
+                memory,
+                vfs_directories,
+                vfs_files,
+                vfs_resource_files,
+                vfs_volumes,
+                &vfs_metadata,
+            ))))
+        }
         PpcImportDispatcherTarget::HSetFInfo => {
             Some(PpcImportAction::Return(ppc_i16_result(ppc_h_set_finfo(
                 cpu,
@@ -774,6 +884,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_files,
                 vfs_resource_files,
                 default_dir_id,
+                vfs_volumes,
             ))))
         }
         PpcImportDispatcherTarget::PBResolveFileIDRef => Some(PpcImportAction::Return(ppc_i16_result(
@@ -794,9 +905,11 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_volumes,
                 vfs_directories,
                 vfs_files,
+                vfs_metadata.entries,
                 vfs_resource_files,
                 vfs_resources,
                 default_dir_id,
+                working_directories,
             ),
         ))),
         PpcImportDispatcherTarget::PBSetCatInfo => Some(PpcImportAction::Return(ppc_i16_result(
@@ -804,9 +917,11 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 cpu,
                 memory,
                 vfs_directories,
+                &vfs_metadata,
                 vfs_files,
                 vfs_resource_files,
                 default_dir_id,
+                vfs_volumes,
             ),
         ))),
         PpcImportDispatcherTarget::DirCreate => {
@@ -816,6 +931,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_directories,
                 next_vfs_dir_id,
                 default_dir_id,
+                vfs_volumes,
             ))))
         }
         PpcImportDispatcherTarget::FSpDirCreate => {
@@ -825,16 +941,19 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_directories,
                 next_vfs_dir_id,
                 default_dir_id,
+                vfs_volumes,
             ))))
         }
         PpcImportDispatcherTarget::FSMakeFSSpec => {
             Some(PpcImportAction::Return(ppc_i16_result(ppc_fs_make_fsspec(
                 cpu,
                 memory,
+                vfs_volumes,
                 vfs_directories,
                 vfs_files,
                 vfs_resource_files,
                 default_dir_id,
+                working_directories,
             ))))
         }
         PpcImportDispatcherTarget::PBGetFCBInfo => Some(PpcImportAction::Return(ppc_i16_result(
@@ -848,6 +967,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_resource_files,
                 vfs_resources,
                 launched_app_path,
+                vfs_volumes,
             ),
         ))),
         PpcImportDispatcherTarget::FindFolder => {
@@ -877,16 +997,35 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             } else {
                 0
             };
-            Some(PpcImportAction::Return(ppc_i16_result(ppc_resolve_alias_file(
-                cpu,
+            Some(PpcImportAction::Return(ppc_i16_result(
+                ppc_resolve_alias_file(
+                    cpu,
+                    memory,
+                    vfs_directories,
+                    vfs_files,
+                    vfs_resource_files,
+                    vfs_resources,
+                    mount_flags,
+                    vfs_volumes,
+                ),
+            )))
+        }
+        PpcImportDispatcherTarget::FileCompatibility(
+            PpcFileCompatibilityOperation::PbDirCreateSync,
+        ) => Some(PpcImportAction::Return(ppc_i16_result(
+            dispatch_file_manager::ppc_pb_dir_create(
+                cpu.gpr[3],
                 memory,
                 vfs_directories,
+                next_vfs_dir_id,
                 vfs_files,
                 vfs_resource_files,
-                vfs_resources,
-                mount_flags,
-            ))))
-        }
+                vfs_volumes,
+                default_dir_id,
+                *application_working_directory_ref_num,
+                working_directories,
+            ),
+        ))),
         PpcImportDispatcherTarget::FileCompatibility(operation) => {
             Some(ppc_dispatch_file_compatibility(
                 operation,
@@ -954,6 +1093,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_resource_files,
                 handles,
                 aliases,
+                vfs_volumes,
             ))))
         }
         PpcImportDispatcherTarget::FollowFinderAlias => {
@@ -971,8 +1111,12 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_resource_files,
                 handles,
                 aliases,
+                vfs_volumes,
             ))))
         }
+        PpcImportDispatcherTarget::GetAliasInfo => Some(PpcImportAction::Return(ppc_i16_result(
+            ppc_get_alias_info(cpu, memory, vfs_directories, handles, aliases),
+        ))),
         PpcImportDispatcherTarget::MatchAlias => Some(PpcImportAction::Return(ppc_i16_result(
             ppc_match_alias(cpu, memory, vfs_directories, handles, aliases),
         ))),
@@ -1164,13 +1308,16 @@ pub enum PpcFileCompatibilityOperation {
     OpenRf,
     PbCatSearchSync,
     PbCloseWdSync,
+    PbCreateFileIdRefSync,
     PbDirCreateSync,
     PbGetFPosSync,
     PbGetWdInfoSync,
     PbHGetVolParmsSync,
     PbHGetVolSync,
     PbHSetVolSync,
+    PbLockRangeSync,
     PbSetVolSync,
+    PbUnlockRangeSync,
     PbOpenWdSync,
 }
 
@@ -1212,6 +1359,9 @@ fn ppc_open_working_directory(
     } else {
         requested_dir_id
     };
+    // fsRtDirID on a mounted volume selects that volume's root.
+    // Inside Macintosh: Files (1992), pp. 1-27 and 2-85.
+    let effective_dir_id = process_volume_dir_id(vfs_volumes, volume_ref_num, effective_dir_id);
     if ppc_directory_path_for_id(vfs_directories, effective_dir_id).is_none() {
         return Err(PPC_FNF_ERR);
     }
@@ -1320,14 +1470,86 @@ pub(super) fn ppc_dispatch_file_compatibility(
             let _ = memory.write_u16_be(pb + 22, working_directory.ref_num as u16);
             let _ = memory.write_u32_be(pb + 28, working_directory.proc_id);
             let _ = memory.write_u16_be(pb + 32, working_directory.volume_ref_num as u16);
-            let _ = memory.write_u32_be(pb + 48, working_directory.dir_id);
+            let _ = memory.write_u32_be(
+                pb + 48,
+                process_hfs_dir_id(
+                    vfs_volumes,
+                    working_directory.volume_ref_num,
+                    working_directory.dir_id,
+                ),
+            );
             PpcImportAction::Return(ppc_i16_result(ppc_complete_pb(memory, pb, PPC_NO_ERR)))
         }
         PpcFileCompatibilityOperation::PbOpenWdSync => {
             let pb = cpu.gpr[3];
             let requested_vref = memory.read_u16_be(pb + 22).unwrap_or(0) as i16;
             let requested_dir_id = memory.read_u32_be(pb + 48).unwrap_or(0);
+            // A zero ioVRefNum names the default volume, and a zero
+            // ioWDDirID with it names the default directory last selected by
+            // SetVol or HSetVol, not the application's launch folder.
+            // Inside Macintosh: Files (1992), pp. 2-135--2-137, PBOpenWD.
+            let (requested_vref, requested_dir_id) = match (requested_vref == 0)
+                .then(|| {
+                    ppc_working_directory_info(
+                        0,
+                        *application_working_directory_ref_num,
+                        default_dir_id,
+                        working_directories,
+                        vfs_volumes,
+                    )
+                })
+                .flatten()
+            {
+                Some(default) if requested_dir_id == 0 => (default.volume_ref_num, default.dir_id),
+                Some(default) => (default.volume_ref_num, requested_dir_id),
+                None => (requested_vref, requested_dir_id),
+            };
             let proc_id = memory.read_u32_be(pb + 28).unwrap_or(0);
+            // ioNamePtr names the directory relative to the volume and dirID.
+            // Inside Macintosh: Files (1992), PBOpenWD.
+            let name_bytes = memory
+                .read_u32_be(pb + 18)
+                .filter(|name_ptr| *name_ptr != 0)
+                .and_then(|name_ptr| ppc_read_pstring_bytes(memory, name_ptr))
+                .unwrap_or_default();
+            let requested_dir_id = if name_bytes.is_empty() {
+                requested_dir_id
+            } else {
+                let parent_dir_id = working_directories.get(&requested_vref).map_or_else(
+                    || ppc_resolve_directory_id(requested_vref, requested_dir_id, default_dir_id),
+                    |record| {
+                        if requested_dir_id == 0 {
+                            record.dir_id
+                        } else {
+                            requested_dir_id
+                        }
+                    },
+                );
+                let name = decode_mac_roman(&name_bytes);
+                let normalized = crate::trap::TrapDispatcher::normalize_hfs_lookup_path(&name);
+                let named_path = if !name.starts_with(':') && name.contains(':') {
+                    Some(normalized)
+                } else {
+                    // A partial pathname of ":" names the directory itself.
+                    ppc_directory_path_for_id(vfs_directories, parent_dir_id).map(|parent| {
+                        if normalized.is_empty() {
+                            parent.to_string()
+                        } else {
+                            ppc_join_vfs_path(parent, &normalized)
+                        }
+                    })
+                };
+                let named_dir_id = named_path
+                    .and_then(|path| ppc_directory_id_for_path(vfs_directories, &path));
+                let Some(named_dir_id) = named_dir_id else {
+                    return PpcImportAction::Return(ppc_i16_result(ppc_complete_pb(
+                        memory,
+                        pb,
+                        PPC_DIR_NF_ERR,
+                    )));
+                };
+                named_dir_id
+            };
             let result = match ppc_open_working_directory(
                 requested_vref,
                 requested_dir_id,
@@ -1341,7 +1563,10 @@ pub(super) fn ppc_dispatch_file_compatibility(
                 Ok((wd_ref_num, volume_ref_num, effective_dir_id)) => {
                     let _ = memory.write_u16_be(pb + 22, wd_ref_num as u16);
                     let _ = memory.write_u16_be(pb + 32, volume_ref_num as u16);
-                    let _ = memory.write_u32_be(pb + 48, effective_dir_id);
+                    let _ = memory.write_u32_be(
+                        pb + 48,
+                        process_hfs_dir_id(vfs_volumes, volume_ref_num, effective_dir_id),
+                    );
                     PPC_NO_ERR
                 }
                 Err(error) => error,
@@ -1386,7 +1611,10 @@ pub(super) fn ppc_dispatch_file_compatibility(
                 let _ = memory.write_u16_be(pb + 22, returned_ref_num as u16);
                 let _ = memory.write_u32_be(pb + 28, record.proc_id);
                 let _ = memory.write_u16_be(pb + 32, record.volume_ref_num as u16);
-                let _ = memory.write_u32_be(pb + 48, record.dir_id);
+                let _ = memory.write_u32_be(
+                    pb + 48,
+                    process_hfs_dir_id(vfs_volumes, record.volume_ref_num, record.dir_id),
+                );
                 PPC_NO_ERR
             } else {
                 PPC_RF_NUM_ERR
@@ -1440,6 +1668,10 @@ pub(super) fn ppc_dispatch_file_compatibility(
             } else {
                 requested_dir_id
             };
+            // fsRtDirID on a mounted volume selects that volume's root.
+            // Inside Macintosh: Files (1992), pp. 1-27 and 2-85.
+            let effective_dir_id =
+                process_volume_dir_id(vfs_volumes, volume_ref_num, effective_dir_id);
             let result = if ppc_directory_path_for_id(vfs_directories, effective_dir_id).is_none() {
                 PPC_FNF_ERR
             } else {
@@ -1485,12 +1717,51 @@ pub(super) fn ppc_dispatch_file_compatibility(
             };
             PpcImportAction::Return(ppc_i16_result(ppc_complete_pb(memory, pb, result)))
         }
-        PpcFileCompatibilityOperation::PbHGetVolParmsSync => PpcImportAction::Return(
+        PpcFileCompatibilityOperation::PbHGetVolParmsSync => {
+            // PBHGetVolParms copies the volume attributes buffer and returns
+            // its length in ioActCount. Inside Macintosh: Files (1992),
+            // pp. 2-147 and following.
+            let pb = cpu.gpr[3];
+            if pb == 0 || !ppc_memory_can_write_bytes(memory, pb, 44) {
+                return PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR));
+            }
+            let vref = memory.read_u16_be(pb + 22).unwrap_or(0) as i16;
+            let known_volume = matches!(vref, 0 | PPC_BOOT_VOLUME_REF_NUM)
+                || working_directories.contains_key(&vref)
+                || vfs_volumes.iter().any(|volume| volume.ref_num == vref);
+            let result = if !known_volume {
+                PPC_NSV_ERR
+            } else {
+                let buffer = memory.read_u32_be(pb + 32).unwrap_or(0);
+                let count = memory.read_u32_be(pb + 36).unwrap_or(0);
+                let reply = crate::systems::macintosh::file_manager::vol_parms_reply(count);
+                if (count as i32) < 0 || (!reply.is_empty()
+                    && (buffer == 0 || !ppc_memory_can_write_bytes(memory, buffer, reply.len() as u32)))
+                {
+                    PPC_PARAM_ERR
+                } else {
+                    for (offset, byte) in reply.iter().enumerate() {
+                        let _ = memory.write_u8(buffer + offset as u32, *byte);
+                    }
+                    let _ = memory.write_u32_be(pb + 40, reply.len() as u32);
+                    PPC_NO_ERR
+                }
+            };
+            PpcImportAction::Return(ppc_i16_result(ppc_complete_pb(memory, pb, result)))
+        }
+        // Directory creation is dispatched above with the mutable catalog.
+        PpcFileCompatibilityOperation::PbDirCreateSync => unreachable!("directory creation dispatch"),
+        PpcFileCompatibilityOperation::PbCatSearchSync => PpcImportAction::Return(
+            ppc_i16_result(ppc_complete_pb(memory, cpu.gpr[3], PPC_FNF_ERR)),
+        ),
+        // A single process holds every byte range, so locks always succeed.
+        PpcFileCompatibilityOperation::PbLockRangeSync
+        | PpcFileCompatibilityOperation::PbUnlockRangeSync => PpcImportAction::Return(
             ppc_i16_result(ppc_complete_pb(memory, cpu.gpr[3], PPC_NO_ERR)),
         ),
-        PpcFileCompatibilityOperation::PbCatSearchSync
-        | PpcFileCompatibilityOperation::PbDirCreateSync => PpcImportAction::Return(
-            ppc_i16_result(ppc_complete_pb(memory, cpu.gpr[3], PPC_FNF_ERR)),
+        // File ID references are not modelled.
+        PpcFileCompatibilityOperation::PbCreateFileIdRefSync => PpcImportAction::Return(
+            ppc_i16_result(ppc_complete_pb(memory, cpu.gpr[3], PPC_PARAM_ERR)),
         ),
         PpcFileCompatibilityOperation::OpenDf
         | PpcFileCompatibilityOperation::OpenRf
@@ -1592,7 +1863,14 @@ pub(super) fn ppc_hget_vol(
         let _ = memory.write_u16_be(vref_ptr, working_directory.ref_num as u16);
     }
     if dir_id_ptr != 0 {
-        let _ = memory.write_u32_be(dir_id_ptr, working_directory.dir_id);
+        let _ = memory.write_u32_be(
+            dir_id_ptr,
+            process_hfs_dir_id(
+                vfs_volumes,
+                working_directory.volume_ref_num,
+                working_directory.dir_id,
+            ),
+        );
     }
     PPC_NO_ERR
 }
@@ -1702,6 +1980,9 @@ pub(super) fn ppc_hset_vol(
     } else {
         requested_dir_id
     };
+    // fsRtDirID on a mounted volume selects that volume's root.
+    // Inside Macintosh: Files (1992), pp. 1-27 and 2-85.
+    let base_dir_id = process_volume_dir_id(vfs_volumes, volume_ref_num, base_dir_id);
     let target_dir_id = if name.is_empty() {
         base_dir_id
     } else {
@@ -1828,7 +2109,14 @@ pub(super) fn ppc_get_wd_info(
         return PPC_RF_NUM_ERR;
     };
     let _ = memory.write_u16_be(vref_ptr, working_directory.volume_ref_num as u16);
-    let _ = memory.write_u32_be(dir_id_ptr, working_directory.dir_id);
+    let _ = memory.write_u32_be(
+        dir_id_ptr,
+        process_hfs_dir_id(
+            vfs_volumes,
+            working_directory.volume_ref_num,
+            working_directory.dir_id,
+        ),
+    );
     let _ = memory.write_u32_be(proc_id_ptr, working_directory.proc_id);
     PPC_NO_ERR
 }

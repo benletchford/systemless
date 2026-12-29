@@ -61,6 +61,7 @@ fn ppc_imports_are_recorded_in_oracle_events_when_enabled() {
         q3_error_state: Default::default(),
         q3_lifecycle: Default::default(),
         q3_memory_storages: Vec::new(),
+        q3_gpu_texture_cache: Default::default(),
         q3_files: Vec::new(),
         q3_group_memberships: Vec::new(),
         q3_file_groups: Vec::new(),
@@ -87,6 +88,7 @@ fn ppc_imports_are_recorded_in_oracle_events_when_enabled() {
         q3_styles: Vec::new(),
         q3_cameras: Vec::new(),
         q3_lights: Vec::new(),
+        q3_present_pacing: Default::default(),
         input_sprocket: Default::default(),
         input_sprocket_virtual_elements: Vec::new(),
         toolbox_startup: Default::default(),
@@ -135,6 +137,7 @@ fn ppc_imports_are_recorded_in_oracle_events_when_enabled() {
             trap_pc: PPC_IMPORT_TRAP_BASE,
             dispatcher_target: PpcImportDispatcherTarget::GetKeys,
         }],
+        import_indices_cache: Default::default(),
         section_bases: Vec::new(),
         input: PpcInputSnapshot::default(),
         process_input: Default::default(),
@@ -143,6 +146,8 @@ fn ppc_imports_are_recorded_in_oracle_events_when_enabled() {
         process_memory_manager: PpcProcessMemoryManager::with_heap(PPC_HEAP_BASE, PPC_STACK_BASE),
         glm_mode: None,
         glm_error: 0,
+        #[cfg(feature = "ppc-jit-wasm")]
+        wasm_jit: Default::default(),
         draw_sprocket: PpcDrawSprocketState::default(),
     });
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());

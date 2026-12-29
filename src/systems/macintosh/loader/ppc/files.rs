@@ -42,10 +42,12 @@ pub(crate) const PPC_CLASSIC_ALIAS_RECORD_SIZE: usize =
 pub(super) fn ppc_fs_make_fsspec(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &[PpcVfsFileRecord],
     vfs_resource_files: &[PpcVfsResourceFileRecord],
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
 ) -> i16 {
     let requested_vref = cpu.gpr[3] as u16 as i16;
     let requested_dir_id = cpu.gpr[4];
@@ -55,9 +57,6 @@ pub(super) fn ppc_fs_make_fsspec(
         return PPC_PARAM_ERR;
     }
 
-    let effective_vref = ppc_resolve_volume_ref_num(requested_vref);
-    let effective_dir_id =
-        ppc_resolve_directory_id(requested_vref, requested_dir_id, default_dir_id);
     let name_bytes = if name_ptr == 0 {
         Vec::new()
     } else {
@@ -66,10 +65,74 @@ pub(super) fn ppc_fs_make_fsspec(
         };
         bytes
     };
+    // Files, table 2-10: a full pathname overrides both input identifiers.
+    let absolute_boot_name = ppc_absolute_boot_volume_name(&name_bytes);
+    let working_directory = working_directories.get(&requested_vref);
+    let effective_vref = if absolute_boot_name.is_some() {
+        PPC_BOOT_VOLUME_REF_NUM
+    } else {
+        working_directory.map_or_else(
+            || ppc_resolve_volume_ref_num(requested_vref),
+            |record| record.volume_ref_num,
+        )
+    };
+    let effective_dir_id = if absolute_boot_name.is_some() {
+        PPC_ROOT_DIR_ID
+    } else if requested_dir_id == 0 && working_directory.is_some() {
+        working_directory.unwrap().dir_id
+    } else {
+        ppc_resolve_volume_directory_id(
+            vfs_volumes,
+            Some(working_directories),
+            requested_vref,
+            requested_dir_id,
+            default_dir_id,
+        )
+    };
+    // A full pathname that names a mounted volume selects that volume.
+    // Inside Macintosh: Files (1992), pp. 2-27 to 2-30.
+    let mounted_full_path = (absolute_boot_name.is_none())
+        .then(|| {
+            ppc_full_pathname_vfs_path(vfs_directories, vfs_volumes, &decode_mac_roman(&name_bytes))
+                .ok()
+                .flatten()
+        })
+        .flatten()
+        .filter(|(_, vref)| *vref != PPC_BOOT_VOLUME_REF_NUM);
 
+    let mut output_vref = effective_vref;
     let mut output_dir_id = effective_dir_id;
     let mut output_name_bytes = name_bytes.clone();
-    let result = if effective_dir_id > 1
+    let result = if let Some((path, vref)) = mounted_full_path {
+        let path = path.trim_end_matches('/');
+        output_vref = vref;
+        let target_path = ppc_vfs_target_path(vfs_directories, vfs_files, vfs_resource_files, path);
+        let parent_path = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        if let Some(volume) = target_path
+            .as_deref()
+            .and_then(|path| ppc_mounted_volume_with_root_path(vfs_volumes, vfs_directories, path))
+        {
+            output_dir_id = HFS_ROOT_PARENT_DIR_ID;
+            output_name_bytes = encode_mac_roman_lossy(&volume.name);
+            PPC_NO_ERR
+        } else if let Some(target_path) = target_path {
+            output_dir_id = ppc_hfs_parent_dir_id_for_path(
+                vfs_volumes,
+                vfs_directories,
+                output_vref,
+                &target_path,
+            );
+            output_name_bytes = ppc_vfs_basename_bytes(&target_path);
+            PPC_NO_ERR
+        } else if let Some(parent_dir_id) = ppc_directory_id_for_path(vfs_directories, parent_path)
+        {
+            output_dir_id = process_hfs_dir_id(vfs_volumes, output_vref, parent_dir_id);
+            output_name_bytes = ppc_vfs_basename_bytes(path);
+            PPC_FNF_ERR
+        } else {
+            PPC_DIR_NF_ERR
+        }
+    } else if effective_dir_id > 1
         && ppc_directory_path_for_id(vfs_directories, effective_dir_id).is_none()
     {
         PPC_DIR_NF_ERR
@@ -80,8 +143,33 @@ pub(super) fn ppc_fs_make_fsspec(
         effective_dir_id,
         &name_bytes,
     ) {
-        if !name_bytes.is_empty() {
-            output_dir_id = ppc_parent_dir_id_for_path(vfs_directories, &target_path);
+        // Empty/NIL input names identify the directory itself (Files,
+        // table 2-10), but the returned FSSpec still names its parent/leaf.
+        if let Some(volume) =
+            ppc_mounted_volume_with_root_path(vfs_volumes, vfs_directories, &target_path)
+        {
+            // A mounted volume's root is named by its volume inside fsRtParID.
+            output_vref = volume.ref_num;
+            output_dir_id = HFS_ROOT_PARENT_DIR_ID;
+            output_name_bytes = encode_mac_roman_lossy(&volume.name);
+        } else if target_path.is_empty() {
+            // The root directory is named by its volume inside fsRtParID.
+            output_dir_id = 1;
+            output_name_bytes = encode_mac_roman_lossy(
+                crate::trap::TrapDispatcher::boot_volume_name(),
+            );
+        } else {
+            if let Some(volume) =
+                process_volume_for_vfs_path(vfs_volumes, vfs_directories, &target_path)
+            {
+                output_vref = volume.ref_num;
+            }
+            output_dir_id = ppc_hfs_parent_dir_id_for_path(
+                vfs_volumes,
+                vfs_directories,
+                output_vref,
+                &target_path,
+            );
             output_name_bytes = ppc_vfs_basename_bytes(&target_path);
         }
         PPC_NO_ERR
@@ -89,9 +177,16 @@ pub(super) fn ppc_fs_make_fsspec(
         // Inside Macintosh: Files (1992), pp. 2-28 and 2-35, 1-54:
         // a partial pathname names a leaf relative to the supplied directory;
         // fnfErr still returns a valid spec only when its parent exists.
-        match ppc_missing_partial_fsspec_leaf(vfs_directories, effective_dir_id, &name_bytes) {
+        let missing_name = if let Some(relative_name) = absolute_boot_name {
+            let mut partial_name = vec![b':'];
+            partial_name.extend_from_slice(relative_name);
+            partial_name
+        } else {
+            name_bytes.clone()
+        };
+        match ppc_missing_partial_fsspec_leaf(vfs_directories, effective_dir_id, &missing_name) {
             Ok((parent_dir_id, leaf_name)) => {
-                output_dir_id = parent_dir_id;
+                output_dir_id = process_hfs_dir_id(vfs_volumes, output_vref, parent_dir_id);
                 output_name_bytes = leaf_name;
                 PPC_FNF_ERR
             }
@@ -102,7 +197,7 @@ pub(super) fn ppc_fs_make_fsspec(
         ppc_write_fsspec(
             memory,
             spec_ptr,
-            effective_vref,
+            output_vref,
             output_dir_id,
             &output_name_bytes,
         )
@@ -125,6 +220,15 @@ pub(super) fn ppc_fs_make_fsspec(
         );
     }
     result
+}
+
+/// The boot-volume-relative suffix of an HFS full pathname, including the
+/// empty suffix that identifies the root directory itself.
+fn ppc_absolute_boot_volume_name(name: &[u8]) -> Option<&[u8]> {
+    let colon = name.iter().position(|&byte| byte == b':')?;
+    decode_mac_roman(&name[..colon])
+        .eq_ignore_ascii_case(crate::trap::TrapDispatcher::boot_volume_name())
+        .then_some(&name[colon + 1..])
 }
 
 fn ppc_missing_partial_fsspec_leaf(
@@ -170,11 +274,13 @@ pub(super) fn ppc_pb_get_cat_info(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
     vfs_volumes: &[PpcVfsVolumeRecord],
-    vfs_directories: &[PpcVfsDirectory],
+    vfs_directories: &ProcessVfsDirectoryRecords,
     vfs_files: &[PpcVfsFileRecord],
+    vfs_metadata: &HashMap<String, ProcessVfsMetadata>,
     vfs_resource_files: &[PpcVfsResourceFileRecord],
     vfs_resources: &[PpcVfsResourceRecord],
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
 ) -> i16 {
     let pb = cpu.gpr[3];
     if pb == 0 {
@@ -197,7 +303,30 @@ pub(super) fn ppc_pb_get_cat_info(
     let Some(requested_dir_id) = memory.read_u32_be(pb + 48) else {
         return PPC_PARAM_ERR;
     };
-    let effective_dir_id = ppc_resolve_directory_id(vref, requested_dir_id, default_dir_id);
+    // Files, table 2-10: a working-directory reference with dirID zero
+    // selects that directory, rather than the containing volume's root.
+    let working_directory = working_directories.get(&vref);
+    let effective_dir_id = if requested_dir_id == 0 {
+        working_directory
+            .map(|record| record.dir_id)
+            .unwrap_or_else(|| {
+                ppc_resolve_volume_directory_id(
+                    vfs_volumes,
+                    Some(working_directories),
+                    vref,
+                    requested_dir_id,
+                    default_dir_id,
+                )
+            })
+    } else {
+        ppc_resolve_volume_directory_id(
+            vfs_volumes,
+            Some(working_directories),
+            vref,
+            requested_dir_id,
+            default_dir_id,
+        )
+    };
     // A negative index selects the directory by ID. ioNamePtr is output-only,
     // including when its buffer does not yet contain a valid Pascal string.
     // Inside Macintosh: Files (1992), pp. 2-191 and 3-36.
@@ -220,7 +349,13 @@ pub(super) fn ppc_pb_get_cat_info(
                 .find(|volume| volume.name.eq_ignore_ascii_case(name))
         });
     let resolved_vref =
-        pathname_volume.map_or_else(|| ppc_resolve_volume_ref_num(vref), |volume| volume.ref_num);
+        pathname_volume.map_or_else(
+            || working_directory.map_or_else(
+                || ppc_resolve_volume_ref_num(vref),
+                |record| record.volume_ref_num,
+            ),
+            |volume| volume.ref_num,
+        );
     if !absolute_pathname
         && effective_dir_id > 1
         && ppc_directory_path_for_id(vfs_directories, effective_dir_id).is_none()
@@ -268,6 +403,7 @@ pub(super) fn ppc_pb_get_cat_info(
             pb,
             vfs_directories,
             vfs_files,
+            vfs_metadata,
             vfs_resource_files,
             vfs_resources,
             &entry.path,
@@ -276,10 +412,53 @@ pub(super) fn ppc_pb_get_cat_info(
     if filled.is_none() {
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
     }
+    // Directory IDs are scoped by volume: on the volume the request names, a
+    // mounted volume's root is fsRtDirID with parent fsRtParID. A full
+    // pathname names its own volume. Inside Macintosh: Files (1992),
+    // pp. 1-27, 2-27 and 2-85.
+    let id_vref = if absolute_pathname {
+        pathname_volume.map_or(PPC_BOOT_VOLUME_REF_NUM, |volume| volume.ref_num)
+    } else {
+        resolved_vref
+    };
+    let directory = entry
+        .is_directory
+        .then(|| {
+            vfs_directories
+                .iter()
+                .find(|directory| directory.path.eq_ignore_ascii_case(&entry.path))
+        })
+        .flatten();
+    let (dir_id, parent_dir_id) = match directory {
+        Some(directory) => (
+            Some(process_hfs_dir_id(vfs_volumes, id_vref, directory.dir_id)),
+            process_hfs_directory_parent_id(
+                vfs_volumes,
+                id_vref,
+                directory.dir_id,
+                directory.parent_dir_id,
+            ),
+        ),
+        None => (
+            None,
+            ppc_hfs_parent_dir_id_for_path(vfs_volumes, vfs_directories, id_vref, &entry.path),
+        ),
+    };
+    if dir_id.is_some_and(|dir_id| memory.write_u32_be(pb + 48, dir_id).is_none())
+        || memory.write_u32_be(pb + 100, parent_dir_id).is_none()
+    {
+        return PPC_PARAM_ERR;
+    }
     // Inside Macintosh: Files (1992), p. 2-191: the root directory's name is
     // the volume name. Path builders that walk parent IDs up to fsRtDirID
     // rely on it to form full pathnames.
-    let output_name = if entry.is_directory && entry.path.is_empty() {
+    let mounted_root = entry
+        .is_directory
+        .then(|| ppc_mounted_volume_with_root_path(vfs_volumes, vfs_directories, &entry.path))
+        .flatten();
+    let output_name = if let Some(volume) = mounted_root {
+        encode_mac_roman_lossy(&volume.name)
+    } else if entry.is_directory && entry.path.is_empty() {
         let volume_name = vfs_volumes
             .iter()
             .find(|volume| volume.ref_num == resolved_vref)
@@ -291,10 +470,15 @@ pub(super) fn ppc_pb_get_cat_info(
     } else {
         entry.name.clone()
     };
-    if name_ptr != 0 && !ppc_write_pstring_bytes(memory, name_ptr, &output_name) {
+    if crate::systems::macintosh::file_manager::catalog_lookup_returns_name(fdir_index)
+        && name_ptr != 0
+        && !ppc_write_pstring_bytes(memory, name_ptr, &output_name)
+    {
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
     }
-    if memory.write_u16_be(pb + 22, resolved_vref as u16).is_none() {
+    // ioVRefNum is input-only here: callers enumerating by index reuse the block
+    // with vRefNum 0 meaning the default directory.
+    if pathname_volume.is_some() && memory.write_u16_be(pb + 22, resolved_vref as u16).is_none() {
         return PPC_PARAM_ERR;
     }
     if ppc_hle_trace_enabled() {
@@ -312,10 +496,12 @@ pub(super) fn ppc_pb_get_cat_info(
 pub(super) fn ppc_pb_set_cat_info(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
-    vfs_directories: &mut [PpcVfsDirectory],
+    vfs_directories: &mut ProcessVfsDirectoryRecords,
+    vfs_metadata: &crate::process_context::NativeCatalogMetadata<'_>,
     vfs_files: &mut [PpcVfsFileRecord],
     vfs_resource_files: &mut [PpcVfsResourceFileRecord],
     default_dir_id: u32,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let pb = cpu.gpr[3];
     if pb == 0 {
@@ -333,7 +519,8 @@ pub(super) fn ppc_pb_set_cat_info(
     let Some(requested_dir_id) = memory.read_u32_be(pb + 48) else {
         return PPC_PARAM_ERR;
     };
-    let effective_dir_id = ppc_resolve_directory_id(vref, requested_dir_id, default_dir_id);
+    let effective_dir_id =
+        ppc_resolve_volume_directory_id(vfs_volumes, None, vref, requested_dir_id, default_dir_id);
     let name_bytes = if name_ptr == 0 {
         Vec::new()
     } else {
@@ -360,17 +547,31 @@ pub(super) fn ppc_pb_set_cat_info(
     ) else {
         return ppc_complete_pb(memory, pb, PPC_FNF_ERR);
     };
+    let mut location = [0; 6];
+    if memory.read_bytes_into(pb + 42, &mut location).is_none() {
+        return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
+    }
     if entry.is_directory {
+        let mut layout = crate::process_context::DirectoryFinderLayout {
+            bounds: [0; 8],
+            location_and_view: location,
+            extended: [0; 16],
+        };
+        if memory.read_bytes_into(pb + 32, &mut layout.bounds).is_none()
+            || memory.read_bytes_into(pb + 84, &mut layout.extended).is_none()
+        {
+            return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
+        }
         let Some(directory) = vfs_directories
             .iter_mut()
             .find(|directory| directory.path.eq_ignore_ascii_case(&entry.path))
         else {
             return ppc_complete_pb(memory, pb, PPC_FNF_ERR);
         };
-        directory.file_type = file_type;
-        directory.creator = creator;
         directory.finder_flags = finder_flags;
         directory.dirty = true;
+        let id = directory.dir_id;
+        vfs_directories.set_finder_layout(id, layout);
     } else {
         let mut found = false;
         for file in vfs_files
@@ -396,6 +597,10 @@ pub(super) fn ppc_pb_set_cat_info(
         if !found {
             return ppc_complete_pb(memory, pb, PPC_FNF_ERR);
         }
+        vfs_metadata.set_file_finder_info(
+            &entry.path, ppc_parent_dir_id_for_path(vfs_directories, &entry.path),
+            file_type, creator, finder_flags, location,
+        );
     }
     let resolved_vref = ppc_resolve_volume_ref_num(vref);
     if memory.write_u16_be(pb + 22, resolved_vref as u16).is_none() {
@@ -407,8 +612,12 @@ pub(super) fn ppc_pb_set_cat_info(
 pub(super) fn ppc_pb_get_finfo(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
+    files: &[PpcFileRecord],
+    resource_files: &[PpcResourceFileRecord],
     vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &[PpcVfsFileRecord],
+    vfs_metadata: &HashMap<String, ProcessVfsMetadata>,
     vfs_resource_files: &[PpcVfsResourceFileRecord],
     vfs_resources: &[PpcVfsResourceRecord],
     default_dir_id: u32,
@@ -440,8 +649,9 @@ pub(super) fn ppc_pb_get_finfo(
     } else {
         0
     };
-    let resolved_vref = ppc_resolve_volume_ref_num(vref);
-    let effective_dir_id = ppc_resolve_directory_id(vref, requested_dir_id, default_dir_id);
+    let mut resolved_vref = ppc_resolve_volume_ref_num(vref);
+    let effective_dir_id =
+        ppc_resolve_volume_directory_id(vfs_volumes, None, vref, requested_dir_id, default_dir_id);
     let name_bytes = if name_ptr == 0 {
         Vec::new()
     } else {
@@ -450,48 +660,113 @@ pub(super) fn ppc_pb_get_finfo(
             None => return ppc_complete_pb(memory, pb, PPC_PARAM_ERR),
         }
     };
-    if effective_dir_id > 1
+    let absolute_path = if fdir_index <= 0 {
+        match ppc_full_pathname_vfs_path(
+            vfs_directories,
+            vfs_volumes,
+            &decode_mac_roman(&name_bytes),
+        ) {
+            Ok(Some((path, vref))) => {
+                resolved_vref = vref;
+                Some(path)
+            }
+            Ok(None) => None,
+            Err(error) => return ppc_complete_pb(memory, pb, error),
+        }
+    } else {
+        None
+    };
+    if absolute_path.is_none()
+        && effective_dir_id > 1
         && ppc_directory_path_for_id(vfs_directories, effective_dir_id).is_none()
     {
         return ppc_complete_pb(memory, pb, PPC_DIR_NF_ERR);
     }
-    let Some(path) = ppc_pb_finfo_path_for_lookup(
-        vfs_directories,
-        vfs_files,
-        vfs_resource_files,
-        effective_dir_id,
-        &name_bytes,
-        fdir_index,
-    ) else {
+    let path = if let Some(path) = absolute_path {
+        ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &path)
+    } else {
+        ppc_pb_finfo_path_for_lookup(
+            vfs_directories,
+            vfs_files,
+            vfs_resource_files,
+            effective_dir_id,
+            &name_bytes,
+            fdir_index,
+        )
+    };
+    let Some(path) = path else {
         return ppc_complete_pb(memory, pb, PPC_FNF_ERR);
     };
     if ppc_fill_file_finfo_pb(
         memory,
         pb,
-        vfs_directories,
         vfs_files,
+        vfs_metadata,
         vfs_resource_files,
         vfs_resources,
         &path,
-        hfs,
     )
     .is_none()
     {
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
     }
-    if name_ptr != 0 && !ppc_write_pstring_bytes(memory, name_ptr, &ppc_vfs_basename_bytes(&path)) {
+    // Inside Macintosh Volume IV (1986), IV-148--IV-149 (PBGetFInfo), and
+    // Inside Macintosh: Files (1992), 2-194--2-195 (PBHGetFInfo), on a
+    // lookup by name: "If the file is open, the reference number of the
+    // first access path found is returned in ioFRefNum, and the name of the
+    // file is returned in ioNamePtr (unless ioNamePtr is NIL)." Otherwise the
+    // name is input only, and callers go on using the same string. An
+    // indexed lookup returns the name it found, as before. ioFRefNum is
+    // cleared when the file is not open, so a block reused across calls
+    // cannot report a stale access path. A pathname is never replaced by
+    // the file's name: a caller that built the path and has the file open
+    // goes on passing the same string to later calls.
+    let open_ref_num = ppc_open_fork_ref_num_for_path(files, resource_files, &path);
+    let named_by_path = name_bytes.contains(&b':');
+    if (fdir_index > 0 || (open_ref_num != 0 && !named_by_path))
+        && name_ptr != 0
+        && !ppc_write_pstring_bytes(memory, name_ptr, &ppc_vfs_basename_bytes(&path))
+    {
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
     }
-    if memory.write_u16_be(pb + 22, resolved_vref as u16).is_none() {
+    if memory.write_u16_be(pb + 22, resolved_vref as u16).is_none()
+        || memory.write_u16_be(pb + 24, open_ref_num as u16).is_none()
+    {
         return PPC_PARAM_ERR;
     }
     ppc_complete_pb(memory, pb, PPC_NO_ERR)
+}
+
+/// Reference number of the first open fork of `path`, or zero when neither
+/// fork is open.
+fn ppc_open_fork_ref_num_for_path(
+    files: &[PpcFileRecord],
+    resource_files: &[PpcResourceFileRecord],
+    path: &str,
+) -> i16 {
+    files
+        .iter()
+        .find(|file| {
+            file.path
+                .strip_prefix(PPC_OPEN_RESOURCE_FORK_PREFIX)
+                .unwrap_or(&file.path)
+                .eq_ignore_ascii_case(path)
+        })
+        .map(|file| file.ref_num)
+        .or_else(|| {
+            resource_files
+                .iter()
+                .find(|file| file.path.eq_ignore_ascii_case(path))
+                .map(|file| file.ref_num)
+        })
+        .unwrap_or(0)
 }
 
 pub(super) fn ppc_pb_set_finfo(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
     vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &mut [PpcVfsFileRecord],
     vfs_resource_files: &mut [PpcVfsResourceFileRecord],
     default_dir_id: u32,
@@ -523,8 +798,9 @@ pub(super) fn ppc_pb_set_finfo(
     } else {
         0
     };
-    let resolved_vref = ppc_resolve_volume_ref_num(vref);
-    let effective_dir_id = ppc_resolve_directory_id(vref, requested_dir_id, default_dir_id);
+    let mut resolved_vref = ppc_resolve_volume_ref_num(vref);
+    let effective_dir_id =
+        ppc_resolve_volume_directory_id(vfs_volumes, None, vref, requested_dir_id, default_dir_id);
     let name_bytes = if name_ptr == 0 {
         Vec::new()
     } else {
@@ -533,7 +809,24 @@ pub(super) fn ppc_pb_set_finfo(
             None => return ppc_complete_pb(memory, pb, PPC_PARAM_ERR),
         }
     };
-    if effective_dir_id > 1
+    let absolute_path = if fdir_index <= 0 {
+        match ppc_full_pathname_vfs_path(
+            vfs_directories,
+            vfs_volumes,
+            &decode_mac_roman(&name_bytes),
+        ) {
+            Ok(Some((path, vref))) => {
+                resolved_vref = vref;
+                Some(path)
+            }
+            Ok(None) => None,
+            Err(error) => return ppc_complete_pb(memory, pb, error),
+        }
+    } else {
+        None
+    };
+    if absolute_path.is_none()
+        && effective_dir_id > 1
         && ppc_directory_path_for_id(vfs_directories, effective_dir_id).is_none()
     {
         return ppc_complete_pb(memory, pb, PPC_DIR_NF_ERR);
@@ -541,14 +834,19 @@ pub(super) fn ppc_pb_set_finfo(
     let Some((file_type, creator, finder_flags)) = ppc_read_finfo(memory, pb + 32) else {
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
     };
-    let Some(path) = ppc_pb_finfo_path_for_lookup(
-        vfs_directories,
-        vfs_files,
-        vfs_resource_files,
-        effective_dir_id,
-        &name_bytes,
-        fdir_index,
-    ) else {
+    let path = if let Some(path) = absolute_path {
+        ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &path)
+    } else {
+        ppc_pb_finfo_path_for_lookup(
+            vfs_directories,
+            vfs_files,
+            vfs_resource_files,
+            effective_dir_id,
+            &name_bytes,
+            fdir_index,
+        )
+    };
+    let Some(path) = path else {
         return ppc_complete_pb(memory, pb, PPC_FNF_ERR);
     };
     if !ppc_set_finfo_for_path(
@@ -588,25 +886,73 @@ pub(super) fn ppc_pb_finfo_path_for_lookup(
     if name_bytes.is_empty() {
         return None;
     }
-    let normalized_name = ppc_normalize_vfs_path(&decode_mac_roman(name_bytes));
+    let normalized_name =
+        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(name_bytes));
     if normalized_name.is_empty() {
         return None;
     }
-    if let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, dir_id) {
-        let candidate = ppc_join_vfs_path(parent_path, &normalized_name);
-        if let Some(path) = ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &candidate)
-        {
-            return Some(path);
+    // The resolver both CPU sides share: the named file in `dir_id` (an
+    // internal directory, kept as given with the boot vRefNum), whether it
+    // has a data fork or only a resource fork.
+    use crate::systems::macintosh::file_manager::Lookup;
+    let name = decode_mac_roman(name_bytes);
+    let find = |lookup| {
+        ppc_resolve_name(
+            vfs_directories,
+            vfs_files,
+            vfs_resource_files,
+            &[],
+            PPC_BOOT_VOLUME_REF_NUM,
+            dir_id,
+            &name,
+            Some(lookup),
+        )
+        .ok()
+    };
+    find(Lookup::DataFork).or_else(|| find(Lookup::ResourceFork))
+}
+
+/// Resolve an absolute HFS pathname against its named mounted volume.
+/// A full pathname is authoritative: callers must not fall back to leaf lookup.
+fn ppc_full_pathname_vfs_path(
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    name: &str,
+) -> Result<Option<(String, i16)>, i16> {
+    if name.starts_with(':') {
+        return Ok(None);
+    }
+    let Some((volume, rest)) = name.split_once(':') else {
+        return Ok(None);
+    };
+    let (root, vref) = if volume
+        .eq_ignore_ascii_case(crate::trap::TrapDispatcher::boot_volume_name())
+    {
+        ("", PPC_BOOT_VOLUME_REF_NUM)
+    } else {
+        let volume = vfs_volumes
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case(volume))
+            .ok_or(PPC_NSV_ERR)?;
+        (
+            ppc_directory_path_for_id(vfs_directories, volume.root_dir_id).ok_or(PPC_DIR_NF_ERR)?,
+            volume.ref_num,
+        )
+    };
+    let mut components = Vec::new();
+    let parts: Vec<_> = rest.split(':').collect();
+    for (index, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            if index + 1 != parts.len() && components.pop().is_none() {
+                return Err(PPC_DIR_NF_ERR);
+            }
+        } else {
+            components.push(crate::trap::TrapDispatcher::encode_hfs_component_for_vfs(
+                part,
+            ));
         }
     }
-    if normalized_name.contains('/') {
-        if let Some(path) =
-            ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &normalized_name)
-        {
-            return Some(path);
-        }
-    }
-    ppc_vfs_file_or_resource_path_by_basename(vfs_files, vfs_resource_files, &normalized_name)
+    Ok(Some((ppc_join_vfs_path(root, &components.join("/")), vref)))
 }
 
 pub(super) fn ppc_vfs_file_or_resource_path(
@@ -626,31 +972,6 @@ pub(super) fn ppc_vfs_file_or_resource_path(
         })
 }
 
-pub(super) fn ppc_vfs_file_or_resource_path_by_basename(
-    vfs_files: &[PpcVfsFileRecord],
-    vfs_resource_files: &[PpcVfsResourceFileRecord],
-    name: &str,
-) -> Option<String> {
-    let basename = name.rsplit('/').next().unwrap_or(name);
-    let mut data_paths = vfs_files.iter().map(|file| &file.path).collect::<Vec<_>>();
-    data_paths.sort_by_key(|path| path.to_ascii_lowercase());
-    if let Some(path) = data_paths
-        .into_iter()
-        .find(|path| ppc_vfs_basename(path).eq_ignore_ascii_case(basename))
-    {
-        return Some(path.clone());
-    }
-    let mut resource_paths = vfs_resource_files
-        .iter()
-        .map(|file| &file.path)
-        .collect::<Vec<_>>();
-    resource_paths.sort_by_key(|path| path.to_ascii_lowercase());
-    resource_paths
-        .into_iter()
-        .find(|path| ppc_vfs_basename(path).eq_ignore_ascii_case(basename))
-        .cloned()
-}
-
 pub(super) fn ppc_vfs_basename(path: &str) -> &str {
     path.rsplit('/')
         .next()
@@ -661,12 +982,11 @@ pub(super) fn ppc_vfs_basename(path: &str) -> &str {
 pub(super) fn ppc_fill_file_finfo_pb(
     memory: &mut PpcSectionMem,
     pb: u32,
-    vfs_directories: &[PpcVfsDirectory],
     vfs_files: &[PpcVfsFileRecord],
+    vfs_metadata: &HashMap<String, ProcessVfsMetadata>,
     vfs_resource_files: &[PpcVfsResourceFileRecord],
     vfs_resources: &[PpcVfsResourceRecord],
     path: &str,
-    include_parent_dir_id: bool,
 ) -> Option<()> {
     let data_len = vfs_files
         .iter()
@@ -683,11 +1003,12 @@ pub(super) fn ppc_fill_file_finfo_pb(
     memory.write_u32_be(pb + 58, data_len)?;
     memory.write_u32_be(pb + 64, resource_len)?;
     memory.write_u32_be(pb + 68, resource_len)?;
-    memory.write_u32_be(pb + 72, 0)?;
-    memory.write_u32_be(pb + 76, 0)?;
-    if include_parent_dir_id {
-        memory.write_u32_be(pb + 100, ppc_parent_dir_id_for_path(vfs_directories, path))?;
-    }
+    let (created_date, modified_date) = ppc_file_dates_for_path(vfs_metadata, path);
+    memory.write_u32_be(pb + 72, created_date)?;
+    memory.write_u32_be(pb + 76, modified_date)?;
+    // PBGetFInfo and PBHGetFInfo use the 80-byte basic parameter block.
+    // The parent ID at offset 100 belongs to PBGetCatInfo (Inside Macintosh
+    // Volume IV, pp. IV-149–IV-150).
     Some(())
 }
 
@@ -732,9 +1053,15 @@ pub(super) fn ppc_pbh_get_v_info(
     vfs_resource_files: &[PpcVfsResourceFileRecord],
     default_dir_id: u32,
     working_directories: &HashMap<i16, ProcessWorkingDirectory>,
+    hfs: bool,
 ) -> i16 {
+    // Inside Macintosh Volume IV (1986), IV-129--IV-130: PBGetVInfo's
+    // parameter block ends with ioVFrBlk at offset 62, 64 bytes in all, and
+    // PBHGetVInfo "returns a larger parameter block" that runs to 122 bytes.
+    // Callers of the former allocate only the shorter block.
     let pb = cpu.gpr[3];
-    if pb == 0 || !ppc_memory_can_write_bytes(memory, pb, 122) {
+    let pb_len = if hfs { 122 } else { 64 };
+    if pb == 0 || !ppc_memory_can_write_bytes(memory, pb, pb_len) {
         return PPC_PARAM_ERR;
     }
     let Some(name_ptr) = memory.read_u32_be(pb + 18) else {
@@ -851,8 +1178,12 @@ pub(super) fn ppc_pbh_get_v_info(
         })
         .unwrap_or(volume.file_count);
 
-    // Inside Macintosh: Files (1992), p. 2-238: HVolumeParam layout.
-    let writes = [
+    // The two layouts have the same field sizes through offset 63, and both
+    // calls receive the same values there, as before. Offset 34 is named
+    // ioVLsBkUp in the shorter block and ioVLsMod in the longer, and holds
+    // the last modification date in both (Inside Macintosh Volume IV,
+    // IV-123--IV-124).
+    let common = [
         memory.write_u16_be(pb + 22, volume.ref_num as u16),
         memory.write_u32_be(pb + 30, volume.created_date),
         memory.write_u32_be(pb + 34, volume.modified_date),
@@ -866,6 +1197,14 @@ pub(super) fn ppc_pbh_get_v_info(
         memory.write_u16_be(pb + 56, volume.allocation_start),
         memory.write_u32_be(pb + 58, volume.next_catalog_id),
         memory.write_u16_be(pb + 62, volume.free_blocks),
+    ];
+    if common.iter().any(Option::is_none) {
+        return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
+    }
+    if !hfs {
+        return ppc_complete_pb(memory, pb, PPC_NO_ERR);
+    }
+    let writes = [
         memory.write_u16_be(pb + 64, 0x4244),
         memory.write_u16_be(pb + 66, 1),
         memory.write_u16_be(pb + 68, (-33i16) as u16),
@@ -1058,6 +1397,7 @@ pub(super) fn ppc_pb_get_fcb_info(
     vfs_resource_files: &[PpcVfsResourceFileRecord],
     vfs_resources: &[PpcVfsResourceRecord],
     launched_app_path: Option<&str>,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     // Inside Macintosh: Files (1992), pp. 2-237--2-238: FCBPBRec selects an
     // open fork by ioRefNum when ioFCBIndx is zero, or enumerates open FCBs
@@ -1142,8 +1482,9 @@ pub(super) fn ppc_pb_get_fcb_info(
     let mut name = ppc_vfs_basename_bytes(&path);
     name.truncate(31);
     let flags = if is_resource_fork { 0x0200 } else { 0x0100 };
+    let volume_ref_num = ppc_volume_ref_num_for_path(vfs_volumes, vfs_directories, &path);
     let writes = [
-        memory.write_u16_be(pb + 22, PPC_BOOT_VOLUME_REF_NUM as u16),
+        memory.write_u16_be(pb + 22, volume_ref_num as u16),
         memory.write_u16_be(pb + 24, ref_num as u16),
         memory.write_u16_be(pb + 30, 0),
         memory.write_u32_be(pb + 32, ppc_synthetic_file_id(&path)),
@@ -1152,9 +1493,12 @@ pub(super) fn ppc_pb_get_fcb_info(
         memory.write_u32_be(pb + 40, logical_eof),
         memory.write_u32_be(pb + 44, logical_eof),
         memory.write_u32_be(pb + 48, position.min(logical_eof)),
-        memory.write_u16_be(pb + 52, PPC_BOOT_VOLUME_REF_NUM as u16),
+        memory.write_u16_be(pb + 52, volume_ref_num as u16),
         memory.write_u32_be(pb + 54, 0),
-        memory.write_u32_be(pb + 58, ppc_parent_dir_id_for_path(vfs_directories, &path)),
+        memory.write_u32_be(
+            pb + 58,
+            ppc_hfs_parent_dir_id_for_path(vfs_volumes, vfs_directories, volume_ref_num, &path),
+        ),
     ];
     if writes.iter().any(Option::is_none)
         || (name_ptr != 0 && !ppc_write_pstring_bytes(memory, name_ptr, &name))
@@ -1369,6 +1713,7 @@ pub(super) fn ppc_fill_file_catalog_info(
     pb: u32,
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &[PpcVfsFileRecord],
+    vfs_metadata: &HashMap<String, ProcessVfsMetadata>,
     vfs_resource_files: &[PpcVfsResourceFileRecord],
     vfs_resources: &[PpcVfsResourceRecord],
     path: &str,
@@ -1383,15 +1728,37 @@ pub(super) fn ppc_fill_file_catalog_info(
     memory.write_u8(pb + 30, 0)?;
     memory.write_u8(pb + 31, 0)?;
     ppc_write_finfo(memory, pb + 32, file_type, creator, finder_flags)?;
+    if let Some(metadata) = vfs_metadata.get(path) {
+        memory.write_bytes(pb + 42, &metadata.finder_location_and_folder)?;
+    }
     memory.write_u32_be(pb + 48, ppc_synthetic_file_id(path))?;
     memory.write_u32_be(pb + 54, data_len)?;
     memory.write_u32_be(pb + 58, data_len)?;
     memory.write_u32_be(pb + 64, resource_len)?;
     memory.write_u32_be(pb + 68, resource_len)?;
-    memory.write_u32_be(pb + 72, 0)?;
-    memory.write_u32_be(pb + 76, 0)?;
+    let (created_date, modified_date) = ppc_file_dates_for_path(vfs_metadata, path);
+    memory.write_u32_be(pb + 72, created_date)?;
+    memory.write_u32_be(pb + 76, modified_date)?;
     memory.write_u32_be(pb + 100, ppc_parent_dir_id_for_path(vfs_directories, path))?;
     Some(())
+}
+
+/// The File Manager reports a file's ioFlCrDat and ioFlMdDat from its
+/// catalog record (Inside Macintosh: Files (1992), pp. 2-194 and 2-212).
+/// Paths without catalog metadata report zero, as before.
+pub(super) fn ppc_file_dates_for_path(
+    vfs_metadata: &HashMap<String, ProcessVfsMetadata>,
+    path: &str,
+) -> (u32, u32) {
+    vfs_metadata
+        .get(path)
+        .or_else(|| {
+            vfs_metadata
+                .iter()
+                .find(|(candidate, _)| candidate.eq_ignore_ascii_case(path))
+                .map(|(_, metadata)| metadata)
+        })
+        .map_or((0, 0), |metadata| (metadata.created_date, metadata.modified_date))
 }
 
 pub(super) fn ppc_resource_fork_len_for_path(
@@ -1437,19 +1804,17 @@ pub(super) fn ppc_fill_directory_catalog_info(
     memory: &mut PpcSectionMem,
     pb: u32,
     directory: &PpcVfsDirectory,
-    vfs_directories: &[PpcVfsDirectory],
+    vfs_directories: &ProcessVfsDirectoryRecords,
     vfs_files: &[PpcVfsFileRecord],
     vfs_resource_files: &[PpcVfsResourceFileRecord],
 ) -> Option<()> {
     memory.write_u8(pb + 30, 0x10)?;
     memory.write_u8(pb + 31, 0)?;
-    ppc_write_finfo(
-        memory,
-        pb + 32,
-        directory.file_type,
-        directory.creator,
-        directory.finder_flags,
-    )?;
+    let layout = vfs_directories.finder_layout(directory.dir_id);
+    memory.write_bytes(pb + 32, &layout.bounds)?;
+    memory.write_u16_be(pb + 40, directory.finder_flags)?;
+    memory.write_bytes(pb + 42, &layout.location_and_view)?;
+    memory.write_bytes(pb + 84, &layout.extended)?;
     memory.write_u32_be(pb + 48, directory.dir_id)?;
     let mut entry_count = 0usize;
     while ppc_catalog_child_by_index(
@@ -1573,8 +1938,186 @@ pub(super) fn ppc_pb_resolve_file_id_ref(
     if name_ptr != 0 {
         let _ = ppc_write_pstring_bytes(memory, name_ptr, &name);
     }
-    let _ = memory.write_u32_be(pb + 48, ppc_parent_dir_id_for_path(vfs_directories, path));
+    let _ = memory.write_u32_be(
+        pb + 48,
+        ppc_hfs_parent_dir_id_for_path(vfs_volumes, vfs_directories, volume_ref, path),
+    );
     ppc_complete_pb(memory, pb, PPC_NO_ERR)
+}
+
+/// What an open puts in the file control block of its access path.
+pub(super) struct PpcFcbOpen<'a> {
+    pub(super) path: &'a str,
+    pub(super) resource_fork: bool,
+    pub(super) writable: bool,
+    pub(super) eof: u32,
+    pub(super) file_type: u32,
+    pub(super) dir_id: u32,
+    pub(super) volume_ref: i16,
+}
+
+impl<'a> PpcFcbOpen<'a> {
+    /// The FCB fields for an access path to `path`, with its parent
+    /// directory and volume found in the catalogue.
+    pub(super) fn new(
+        path: &'a str,
+        resource_fork: bool,
+        writable: bool,
+        eof: usize,
+        file_type: u32,
+        vfs_directories: &[PpcVfsDirectory],
+        vfs_volumes: &[PpcVfsVolumeRecord],
+    ) -> Self {
+        Self {
+            path,
+            resource_fork,
+            writable,
+            eof: u32::try_from(eof).unwrap_or(u32::MAX),
+            file_type,
+            dir_id: ppc_parent_dir_id_for_path(vfs_directories, path),
+            volume_ref: crate::process_context::process_volume_for_vfs_path(
+                vfs_volumes,
+                vfs_directories,
+                path,
+            )
+            .map_or(PPC_BOOT_VOLUME_REF_NUM, |volume| volume.ref_num),
+        }
+    }
+}
+
+/// The volume control block for `volume_ref`: the VCB queue's entry with
+/// that vcbVRefNum (byte 78), or the default volume's.
+fn ppc_volume_control_block(memory: &mut PpcSectionMem, volume_ref: i16) -> u32 {
+    use crate::memory::globals::addr;
+    let mut vcb = memory.read_u32_be(addr::VCB_Q_HDR + 2).unwrap_or(0);
+    let mut steps = 0;
+    while vcb != 0 && steps < 64 {
+        if memory.read_u16_be(vcb + 78) == Some(volume_ref as u16) {
+            return vcb;
+        }
+        vcb = memory.read_u32_be(vcb).unwrap_or(0);
+        steps += 1;
+    }
+    memory.read_u32_be(addr::DEF_VCB_PTR).unwrap_or(0)
+}
+
+/// A file reference number for a new access path. In a process with an FCB
+/// buffer, it is the offset of a free FCB, which is filled in for the path
+/// (Inside Macintosh: Files (1992), pp. 2-81--2-82); a full buffer is
+/// tmfoErr. Without an FCB buffer, the next unused number is returned.
+pub(super) fn ppc_allocate_file_ref_num(
+    memory: &mut PpcSectionMem,
+    next_file_ref_num: &mut i16,
+    in_use: impl Fn(i16) -> bool,
+    open: &PpcFcbOpen<'_>,
+) -> Result<i16, i16> {
+    use crate::systems::macintosh::file_manager::{fcb_ref_nums, FileControlBlock};
+    const TMFO_ERR: i16 = -42;
+    let buffer = memory
+        .read_u32_be(crate::memory::globals::addr::FCB_S_PTR)
+        .unwrap_or(0);
+    if buffer != 0 {
+        let len = memory.read_u16_be(buffer).unwrap_or(0);
+        let ref_num = fcb_ref_nums(len)
+            .find(|ref_num| {
+                !in_use(*ref_num as i16)
+                    && memory.read_u32_be(buffer + u32::from(*ref_num)) == Some(0)
+            })
+            .ok_or(TMFO_ERR)?;
+        let name = crate::trap::TrapDispatcher::hfs_name_from_vfs_component(
+            open.path.rsplit('/').next().unwrap_or(open.path),
+        );
+        let fcb = FileControlBlock {
+            file_id: ppc_synthetic_file_id(open.path),
+            resource_fork: open.resource_fork,
+            writable: open.writable,
+            eof: open.eof,
+            vcb: ppc_volume_control_block(memory, open.volume_ref),
+            file_type: open.file_type,
+            dir_id: open.dir_id,
+            name: &name,
+        };
+        if memory
+            .write_bytes(buffer + u32::from(ref_num), &fcb.to_bytes())
+            .is_none()
+        {
+            return Err(PPC_PARAM_ERR);
+        }
+        return Ok(ref_num as i16);
+    }
+    let mut ref_num = *next_file_ref_num;
+    while in_use(ref_num) {
+        ref_num = ref_num.checked_add(1).ok_or(TMFO_ERR)?;
+    }
+    *next_file_ref_num = ref_num.checked_add(1).ok_or(TMFO_ERR)?;
+    Ok(ref_num)
+}
+
+/// A reference number for a resource file the Resource Manager opens, with
+/// its resource fork's FCB.
+#[allow(clippy::too_many_arguments)]
+fn ppc_allocate_resource_file_ref_num(
+    memory: &mut PpcSectionMem,
+    next_file_ref_num: &mut i16,
+    resource_files: &[PpcResourceFileRecord],
+    vfs_files: &[PpcVfsFileRecord],
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    path: &str,
+) -> Result<i16, i16> {
+    let record = ppc_vfs_resource_file_index(vfs_resource_files, path)
+        .map(|index| &vfs_resource_files[index]);
+    let file_type = record
+        .map(|record| record.file_type)
+        .or_else(|| ppc_vfs_file_index(vfs_files, path).map(|index| vfs_files[index].file_type))
+        .unwrap_or(0);
+    let fcb = PpcFcbOpen::new(
+        path,
+        true,
+        false,
+        record.map_or(0, |record| record.resource_len as usize),
+        file_type,
+        vfs_directories,
+        vfs_volumes,
+    );
+    ppc_allocate_file_ref_num(
+        memory,
+        next_file_ref_num,
+        |ref_num| resource_files.iter().any(|file| file.ref_num == ref_num),
+        &fcb,
+    )
+}
+
+/// Removes the open access path `ref_num`, clearing its FCB. Only a path
+/// this side opened is released, so closing an unknown reference number
+/// leaves other FCBs alone.
+pub(super) fn ppc_close_access_path(
+    memory: &mut PpcSectionMem,
+    files: &mut Vec<PpcFileRecord>,
+    ref_num: i16,
+) {
+    let before = files.len();
+    files.retain(|file| file.ref_num != ref_num);
+    if files.len() != before {
+        ppc_release_file_ref_num(memory, ref_num);
+    }
+}
+
+/// Clears the FCB of a closed access path: "When you close a file ... the
+/// FCB for that file is cleared" (Files, p. 2-82).
+pub(super) fn ppc_release_file_ref_num(memory: &mut PpcSectionMem, ref_num: i16) {
+    use crate::systems::macintosh::file_manager::{fcb_ref_nums, FCB_SIZE};
+    let buffer = memory
+        .read_u32_be(crate::memory::globals::addr::FCB_S_PTR)
+        .unwrap_or(0);
+    if buffer == 0 || ref_num <= 0 {
+        return;
+    }
+    let len = memory.read_u16_be(buffer).unwrap_or(0);
+    if fcb_ref_nums(len).any(|slot| slot == ref_num as u16) {
+        let _ = memory.write_bytes(buffer + ref_num as u32, &[0u8; FCB_SIZE as usize]);
+    }
 }
 
 pub(super) fn ppc_synthetic_file_id(path: &str) -> u32 {
@@ -1591,6 +2134,70 @@ pub(super) fn ppc_parent_dir_id_for_path(vfs_directories: &[PpcVfsDirectory], pa
     ppc_directory_id_for_path(vfs_directories, parent_path).unwrap_or(PPC_ROOT_DIR_ID)
 }
 
+/// The caller-visible parent ID of a VFS path: fsRtParID for a mounted
+/// volume's root, and fsRtDirID for an item at that root.
+/// Inside Macintosh: Files (1992), pp. 1-27 and 2-85.
+pub(super) fn ppc_hfs_parent_dir_id_for_path(
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    vfs_directories: &[PpcVfsDirectory],
+    vref: i16,
+    path: &str,
+) -> u32 {
+    let parent_dir_id = ppc_parent_dir_id_for_path(vfs_directories, path);
+    match ppc_directory_id_for_path(vfs_directories, path) {
+        Some(dir_id) => process_hfs_directory_parent_id(vfs_volumes, vref, dir_id, parent_dir_id),
+        None => process_hfs_dir_id(vfs_volumes, vref, parent_dir_id),
+    }
+}
+
+/// The reference number of the volume that holds a VFS path.
+pub(super) fn ppc_volume_ref_num_for_path(
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    vfs_directories: &[PpcVfsDirectory],
+    path: &str,
+) -> i16 {
+    process_volume_for_vfs_path(vfs_volumes, vfs_directories, path)
+        .map_or(PPC_BOOT_VOLUME_REF_NUM, |volume| volume.ref_num)
+}
+
+/// The mounted volume whose root is a VFS path, if any.
+pub(super) fn ppc_mounted_volume_with_root_path<'a>(
+    vfs_volumes: &'a [PpcVfsVolumeRecord],
+    vfs_directories: &[PpcVfsDirectory],
+    path: &str,
+) -> Option<&'a PpcVfsVolumeRecord> {
+    let dir_id = ppc_directory_id_for_path(vfs_directories, path)?;
+    vfs_volumes
+        .iter()
+        .find(|volume| volume.root_dir_id == dir_id && dir_id != PPC_ROOT_DIR_ID)
+}
+
+/// Resolve a caller's (vRefNum, dirID) to an internal directory ID. Directory
+/// IDs are scoped by volume, so fsRtDirID on a mounted volume, or on a working
+/// directory of one, selects that volume's root.
+/// Inside Macintosh: Files (1992), pp. 1-27, 2-85 and table 2-10.
+pub(super) fn ppc_resolve_volume_directory_id(
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    working_directories: Option<&HashMap<i16, ProcessWorkingDirectory>>,
+    vref: i16,
+    dir_id: u32,
+    default_dir_id: u32,
+) -> u32 {
+    let resolved_dir_id = ppc_resolve_directory_id(vref, dir_id, default_dir_id);
+    if resolved_dir_id != PPC_ROOT_DIR_ID {
+        return resolved_dir_id;
+    }
+    if vfs_volumes.iter().any(|volume| volume.ref_num == vref) {
+        return process_volume_dir_id(vfs_volumes, vref, resolved_dir_id);
+    }
+    match working_directories.and_then(|directories| directories.get(&vref)) {
+        Some(directory) if dir_id == PPC_ROOT_DIR_ID => {
+            process_volume_dir_id(vfs_volumes, directory.volume_ref_num, resolved_dir_id)
+        }
+        _ => resolved_dir_id,
+    }
+}
+
 pub(super) fn ppc_get_finfo(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
@@ -1598,6 +2205,7 @@ pub(super) fn ppc_get_finfo(
     vfs_files: &[PpcVfsFileRecord],
     vfs_resource_files: &[PpcVfsResourceFileRecord],
     default_dir_id: u32,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let file_name_ptr = cpu.gpr[3];
     let vref_num = cpu.gpr[4] as u16 as i16;
@@ -1611,22 +2219,46 @@ pub(super) fn ppc_get_finfo(
     let Some(name_bytes) = ppc_read_pstring_bytes(memory, file_name_ptr) else {
         return PPC_PARAM_ERR;
     };
-    let path = ppc_resolved_fsspec_target_path(
+    // Inside Macintosh: Files (1992), pp. 2-27--2-30: a full pathname names
+    // its volume, so an unmounted volume is nsvErr and a missing file is
+    // fnfErr. Skull Cracker probes "SkullCracker:Data:imain.Mov" to detect
+    // its CD; a leaf-name fallback reported the hard-disk movie instead.
+    let full_path = match ppc_full_pathname_vfs_path(
         vfs_directories,
-        vfs_files,
-        vfs_resource_files,
-        default_dir_id,
-        &name_bytes,
-    )
-    .or_else(|| {
+        vfs_volumes,
+        &decode_mac_roman(&name_bytes),
+    ) {
+        Ok(full_path) => full_path,
+        Err(err) => {
+            let _ = ppc_write_finfo(memory, finfo_ptr, 0, 0, 0);
+            return err;
+        }
+    };
+    let path = if let Some((full_path, _)) = full_path {
+        ppc_vfs_target_path(
+            vfs_directories,
+            vfs_files,
+            vfs_resource_files,
+            full_path.trim_end_matches('/'),
+        )
+    } else {
         ppc_resolved_fsspec_target_path(
             vfs_directories,
             vfs_files,
             vfs_resource_files,
-            PPC_ROOT_DIR_ID,
+            default_dir_id,
             &name_bytes,
         )
-    });
+        .or_else(|| {
+            ppc_resolved_fsspec_target_path(
+                vfs_directories,
+                vfs_files,
+                vfs_resource_files,
+                PPC_ROOT_DIR_ID,
+                &name_bytes,
+            )
+        })
+    };
     let Some(path) = path else {
         let _ = ppc_write_finfo(memory, finfo_ptr, 0, 0, 0);
         return PPC_FNF_ERR;
@@ -1651,16 +2283,24 @@ pub(super) fn ppc_h_finfo_path(
     requested_dir_id: u32,
     file_name_ptr: u32,
     default_dir_id: u32,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> Result<String, i16> {
     if !matches!(vref_num, 0 | PPC_BOOT_VOLUME_REF_NUM) {
         return Err(PPC_NSV_ERR);
     }
     let name_bytes = ppc_read_pstring_bytes(memory, file_name_ptr).ok_or(PPC_PARAM_ERR)?;
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
+    let name =
+        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(&name_bytes));
     if name.is_empty() || name.contains('/') {
         return Err(PPC_BD_NAM_ERR);
     }
-    let dir_id = ppc_resolve_directory_id(vref_num, requested_dir_id, default_dir_id);
+    let dir_id = ppc_resolve_volume_directory_id(
+        vfs_volumes,
+        None,
+        vref_num,
+        requested_dir_id,
+        default_dir_id,
+    );
     let parent = ppc_directory_path_for_id(vfs_directories, dir_id).ok_or(PPC_DIR_NF_ERR)?;
     let requested_path = ppc_join_vfs_path(parent, &name);
     ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &requested_path).ok_or(PPC_FNF_ERR)
@@ -1673,6 +2313,7 @@ pub(super) fn ppc_h_get_finfo(
     vfs_files: &[PpcVfsFileRecord],
     vfs_resource_files: &[PpcVfsResourceFileRecord],
     default_dir_id: u32,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let finfo_ptr = cpu.gpr[6];
     if finfo_ptr == 0 || !ppc_memory_can_write_bytes(memory, finfo_ptr, 16) {
@@ -1687,6 +2328,7 @@ pub(super) fn ppc_h_get_finfo(
         cpu.gpr[4],
         cpu.gpr[5],
         default_dir_id,
+        vfs_volumes,
     ) {
         Ok(path) => path,
         Err(err) => return err,
@@ -1709,6 +2351,7 @@ pub(super) fn ppc_h_set_finfo(
     vfs_files: &mut [PpcVfsFileRecord],
     vfs_resource_files: &mut [PpcVfsResourceFileRecord],
     default_dir_id: u32,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let finfo_ptr = cpu.gpr[6];
     let Some((file_type, creator, finder_flags)) = ppc_read_finfo(memory, finfo_ptr) else {
@@ -1723,6 +2366,7 @@ pub(super) fn ppc_h_set_finfo(
         cpu.gpr[4],
         cpu.gpr[5],
         default_dir_id,
+        vfs_volumes,
     ) {
         Ok(path) => path,
         Err(err) => return err,
@@ -1747,13 +2391,15 @@ pub(super) fn ppc_fsp_get_finfo(
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &[PpcVfsFileRecord],
     vfs_resource_files: &[PpcVfsResourceFileRecord],
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    vfs_metadata: &HashMap<String, ProcessVfsMetadata>,
 ) -> i16 {
     let spec_ptr = cpu.gpr[3];
     let finfo_ptr = cpu.gpr[4];
     if finfo_ptr == 0 {
         return PPC_PARAM_ERR;
     }
-    let path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr) {
+    let path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr, vfs_volumes) {
         Ok(path) => path,
         Err(err) => return err,
     };
@@ -1775,41 +2421,20 @@ pub(super) fn ppc_fsp_get_finfo(
             PPC_PARAM_ERR
         };
     }
-    if let Some(file) = vfs_files
-        .iter()
-        .find(|record| record.path.eq_ignore_ascii_case(&path))
-    {
-        return if ppc_write_finfo(
-            memory,
-            finfo_ptr,
-            file.file_type,
-            file.creator,
-            file.finder_flags,
-        )
-        .is_some()
-        {
-            PPC_NO_ERR
-        } else {
-            PPC_PARAM_ERR
-        };
-    }
-    if let Some(file) = vfs_resource_files
-        .iter()
-        .find(|record| record.path.eq_ignore_ascii_case(&path))
-    {
-        return if ppc_write_finfo(
-            memory,
-            finfo_ptr,
-            file.file_type,
-            file.creator,
-            file.finder_flags,
-        )
-        .is_some()
-        {
-            PPC_NO_ERR
-        } else {
-            PPC_PARAM_ERR
-        };
+    let file = vfs_files.iter().find(|record| record.path.eq_ignore_ascii_case(&path))
+        .map(|record| (&record.path, record.file_type, record.creator, record.finder_flags))
+        .or_else(|| vfs_resource_files.iter().find(|record| record.path.eq_ignore_ascii_case(&path))
+            .map(|record| (&record.path, record.file_type, record.creator, record.finder_flags)));
+    if let Some((path, file_type, creator, flags)) = file {
+        if ppc_write_finfo(memory, finfo_ptr, file_type, creator, flags).is_none() {
+            return PPC_PARAM_ERR;
+        }
+        if let Some(metadata) = vfs_metadata.get(path) {
+            if memory.write_bytes(finfo_ptr + 10, &metadata.finder_location_and_folder).is_none() {
+                return PPC_PARAM_ERR;
+            }
+        }
+        return PPC_NO_ERR;
     }
     let _ = ppc_write_finfo(memory, finfo_ptr, 0, 0, 0);
     PPC_FNF_ERR
@@ -1821,20 +2446,26 @@ pub(super) fn ppc_fsp_set_finfo(
     vfs_directories: &mut [PpcVfsDirectory],
     vfs_files: &mut [PpcVfsFileRecord],
     vfs_resource_files: &mut [PpcVfsResourceFileRecord],
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    vfs_metadata: &crate::process_context::NativeCatalogMetadata<'_>,
 ) -> i16 {
     let spec_ptr = cpu.gpr[3];
     let finfo_ptr = cpu.gpr[4];
     if finfo_ptr == 0 {
         return PPC_PARAM_ERR;
     }
-    let path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr) {
+    let path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr, vfs_volumes) {
         Ok(path) => path,
         Err(err) => return err,
     };
     let Some((file_type, creator, finder_flags)) = ppc_read_finfo(memory, finfo_ptr) else {
         return PPC_PARAM_ERR;
     };
-    let mut found = false;
+    let mut location = [0; 6];
+    if memory.read_bytes_into(finfo_ptr + 10, &mut location).is_none() {
+        return PPC_PARAM_ERR;
+    }
+    let mut found = None;
     for file in vfs_files
         .iter_mut()
         .filter(|record| record.path.eq_ignore_ascii_case(&path))
@@ -1843,7 +2474,7 @@ pub(super) fn ppc_fsp_set_finfo(
         file.creator = creator;
         file.finder_flags = finder_flags;
         file.dirty = true;
-        found = true;
+        found = Some(&file.path);
     }
     for file in vfs_resource_files
         .iter_mut()
@@ -1853,9 +2484,13 @@ pub(super) fn ppc_fsp_set_finfo(
         file.creator = creator;
         file.finder_flags = finder_flags;
         file.dirty = true;
-        found = true;
+        found = Some(&file.path);
     }
-    if found {
+    if let Some(path) = found {
+        vfs_metadata.set_file_finder_info(
+            path, ppc_parent_dir_id_for_path(vfs_directories, path),
+            file_type, creator, finder_flags, location,
+        );
         PPC_NO_ERR
     } else if let Some(directory) = vfs_directories
         .iter_mut()
@@ -1911,6 +2546,92 @@ pub(super) fn ppc_write_fsspec(
     Some(())
 }
 
+/// The resolver both CPU sides share, over PowerPC's catalog. FSSpec
+/// routines take the same volume, directory and name as the HFS routines
+/// (Inside Macintosh: Files (1992), pp. 2-28 and 2-34). `lookup` of `None`
+/// asks only where the name points.
+#[allow(clippy::too_many_arguments)]
+fn ppc_resolve_name(
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_files: &[PpcVfsFileRecord],
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    vref: i16,
+    dir_id: u32,
+    name: &str,
+    lookup: Option<crate::systems::macintosh::file_manager::Lookup>,
+) -> Result<String, i16> {
+    // Without the process's working-directory table, a positive vRefNum that
+    // is not a mounted volume's drive is a working directory (HGetVol hands
+    // applications one; Systemless numbers them from 32). With a nonzero
+    // dirID the directory ID alone names the directory, as the File Manager
+    // resolves a working directory's volume before the dirID (Inside
+    // Macintosh: Files (1992), pp. 2-27 to 2-29). Powerball builds FSSpecs
+    // this way for ResolveAliasFile while finding its data folder.
+    let vref = if vref > 0
+        && dir_id != 0
+        && !vfs_volumes.iter().any(|volume| volume.ref_num == -vref)
+    {
+        0
+    } else {
+        vref
+    };
+    ppc_resolve_name_from(
+        vfs_directories,
+        vfs_files,
+        vfs_resource_files,
+        vfs_volumes,
+        &HashMap::new(),
+        PPC_ROOT_DIR_ID,
+        &NameLocation { vref, dir_id, name },
+        lookup,
+    )
+}
+
+/// A by-name request's volume or working-directory reference, directory ID
+/// and name.
+struct NameLocation<'n> {
+    vref: i16,
+    dir_id: u32,
+    name: &'n str,
+}
+
+/// [`ppc_resolve_name`] with the process's working directories and default
+/// directory, for calls whose vRefNum may be 0 or a working directory.
+#[allow(clippy::too_many_arguments)]
+fn ppc_resolve_name_from(
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_files: &[PpcVfsFileRecord],
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
+    default_dir_id: u32,
+    location: &NameLocation<'_>,
+    lookup: Option<crate::systems::macintosh::file_manager::Lookup>,
+) -> Result<String, i16> {
+    use crate::systems::macintosh::file_manager::{
+        lookup_location, resolve_location_in, Catalog, NameRequest,
+    };
+    let NameLocation { vref, dir_id, name } = *location;
+    let catalog = Catalog {
+        files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
+        resource_files: vfs_resource_files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect(),
+        directories: vfs_directories,
+        volumes: vfs_volumes,
+        working_directories,
+        default_dir_id,
+    };
+    let request = NameRequest { vref, dir_id, name };
+    let path = resolve_location_in(&catalog, &request, false)?;
+    match lookup {
+        Some(lookup) => lookup_location(&catalog, path, lookup),
+        None => Ok(path),
+    }
+}
+
 pub(super) fn ppc_fsspec_target_exists(
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &[PpcVfsFileRecord],
@@ -1938,62 +2659,56 @@ pub(super) fn ppc_resolved_fsspec_target_path(
     if name_bytes.is_empty() {
         return ppc_directory_path_for_id(vfs_directories, dir_id).map(str::to_string);
     }
-    let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, dir_id) else {
-        return None;
-    };
-    let name = decode_mac_roman(name_bytes);
-    let normalized_name = crate::trap::TrapDispatcher::normalize_hfs_path(&name);
-    if normalized_name.is_empty() {
-        return None;
-    }
-    let path = ppc_join_vfs_path(parent_path, &normalized_name);
-    if let Some(path) = ppc_vfs_target_path(vfs_directories, vfs_files, vfs_resource_files, &path) {
-        return Some(path);
-    }
-    if normalized_name.contains('/') {
-        if let Some(path) = ppc_vfs_target_path(
-            vfs_directories,
-            vfs_files,
-            vfs_resource_files,
-            &normalized_name,
-        ) {
-            return Some(path);
-        }
-    }
-    if dir_id != PPC_ROOT_DIR_ID {
-        return None;
-    }
-    ppc_vfs_target_path_by_suffix_or_unique_basename(
+    // `dir_id` is already an internal directory, so the boot vRefNum keeps
+    // it as given.
+    ppc_resolve_name(
         vfs_directories,
         vfs_files,
         vfs_resource_files,
-        &normalized_name,
+        &[],
+        PPC_BOOT_VOLUME_REF_NUM,
+        dir_id,
+        &decode_mac_roman(name_bytes),
+        Some(crate::systems::macintosh::file_manager::Lookup::Item),
     )
+    .ok()
 }
 
 pub(super) fn ppc_path_for_fsspec(
     memory: &mut PpcSectionMem,
     vfs_directories: &[PpcVfsDirectory],
     spec_ptr: u32,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> Result<String, i16> {
+    let (vref, dir_id, name_bytes) = ppc_read_fsspec(memory, spec_ptr)?;
+    if name_bytes.is_empty() {
+        return Err(PPC_PARAM_ERR);
+    }
+    let path = ppc_resolve_name(
+        vfs_directories,
+        &[],
+        &[],
+        vfs_volumes,
+        vref,
+        dir_id,
+        &decode_mac_roman(&name_bytes),
+        None,
+    )?;
+    if path.is_empty() {
+        return Err(PPC_PARAM_ERR);
+    }
+    Ok(path)
+}
+
+/// An FSSpec's vRefNum, parent directory ID and name (Files, p. 2-85).
+fn ppc_read_fsspec(memory: &mut PpcSectionMem, spec_ptr: u32) -> Result<(i16, u32, Vec<u8>), i16> {
     if spec_ptr == 0 {
         return Err(PPC_PARAM_ERR);
     }
-    let Some(dir_id) = memory.read_u32_be(spec_ptr + 2) else {
-        return Err(PPC_PARAM_ERR);
-    };
-    let Some(name_bytes) = ppc_read_pstring_bytes(memory, spec_ptr + 6) else {
-        return Err(PPC_PARAM_ERR);
-    };
-    let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, dir_id) else {
-        return Err(PPC_DIR_NF_ERR);
-    };
-    let name = decode_mac_roman(&name_bytes);
-    let normalized_name = crate::trap::TrapDispatcher::normalize_hfs_path(&name);
-    if normalized_name.is_empty() {
-        return Err(PPC_PARAM_ERR);
-    }
-    Ok(ppc_join_vfs_path(parent_path, &normalized_name))
+    let vref = memory.read_u16_be(spec_ptr).ok_or(PPC_PARAM_ERR)? as i16;
+    let dir_id = memory.read_u32_be(spec_ptr + 2).ok_or(PPC_PARAM_ERR)?;
+    let name = ppc_read_pstring_bytes(memory, spec_ptr + 6).ok_or(PPC_PARAM_ERR)?;
+    Ok((vref, dir_id, name))
 }
 
 pub(super) fn ppc_existing_path_for_fsspec(
@@ -2002,45 +2717,34 @@ pub(super) fn ppc_existing_path_for_fsspec(
     vfs_files: &[PpcVfsFileRecord],
     vfs_resource_files: &[PpcVfsResourceFileRecord],
     spec_ptr: u32,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> Result<String, i16> {
-    if spec_ptr == 0 {
-        return Err(PPC_PARAM_ERR);
-    }
-    let Some(dir_id) = memory.read_u32_be(spec_ptr + 2) else {
-        return Err(PPC_PARAM_ERR);
-    };
-    let Some(name_bytes) = ppc_read_pstring_bytes(memory, spec_ptr + 6) else {
-        return Err(PPC_PARAM_ERR);
-    };
+    let (vref, dir_id, name_bytes) = ppc_read_fsspec(memory, spec_ptr)?;
     if name_bytes.is_empty() {
+        let dir_id = process_volume_dir_id(vfs_volumes, vref, dir_id);
         return ppc_directory_path_for_id(vfs_directories, dir_id)
             .map(str::to_string)
             .ok_or(PPC_DIR_NF_ERR);
     }
     let name = decode_mac_roman(&name_bytes);
-    let normalized_name = crate::trap::TrapDispatcher::normalize_hfs_path(&name);
-    if normalized_name.is_empty() {
-        return Err(PPC_PARAM_ERR);
+    let resolve = |lookup| {
+        ppc_resolve_name(
+            vfs_directories,
+            vfs_files,
+            vfs_resource_files,
+            vfs_volumes,
+            vref,
+            dir_id,
+            &name,
+            lookup,
+        )
+    };
+    match resolve(Some(crate::systems::macintosh::file_manager::Lookup::Item)) {
+        // Callers check for the item themselves; where it would be is
+        // still the answer.
+        Err(PPC_FNF_ERR) => resolve(None),
+        result => result,
     }
-    let mut fallback_path = None;
-    if let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, dir_id) {
-        let path = ppc_join_vfs_path(parent_path, &normalized_name);
-        if ppc_directory_id_for_path(vfs_directories, &path).is_some() {
-            return Ok(path);
-        }
-        if let Some(path) = ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &path) {
-            return Ok(path);
-        }
-        fallback_path = Some(path);
-    }
-    if let Some(path) = ppc_vfs_file_or_resource_path_by_suffix_or_unique_basename(
-        vfs_files,
-        vfs_resource_files,
-        &normalized_name,
-    ) {
-        return Ok(path);
-    }
-    fallback_path.ok_or(PPC_DIR_NF_ERR)
 }
 
 pub(super) fn ppc_existing_data_path_for_fsspec(
@@ -2048,64 +2752,22 @@ pub(super) fn ppc_existing_data_path_for_fsspec(
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &[PpcVfsFileRecord],
     spec_ptr: u32,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> Result<String, i16> {
-    if spec_ptr == 0 {
-        return Err(PPC_PARAM_ERR);
-    }
-    let Some(dir_id) = memory.read_u32_be(spec_ptr + 2) else {
-        return Err(PPC_PARAM_ERR);
-    };
-    let Some(name_bytes) = ppc_read_pstring_bytes(memory, spec_ptr + 6) else {
-        return Err(PPC_PARAM_ERR);
-    };
+    let (vref, dir_id, name_bytes) = ppc_read_fsspec(memory, spec_ptr)?;
     if name_bytes.is_empty() {
         return Err(PPC_PARAM_ERR);
     }
-    let name = decode_mac_roman(&name_bytes);
-    let normalized_name = crate::trap::TrapDispatcher::normalize_hfs_path(&name);
-    if normalized_name.is_empty() {
-        return Err(PPC_PARAM_ERR);
-    }
-    if let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, dir_id) {
-        let path = ppc_join_vfs_path(parent_path, &normalized_name);
-        if let Some(index) = ppc_vfs_file_index(vfs_files, &path) {
-            if vfs_files[index].data.is_empty() {
-                if let Some(non_empty_path) =
-                    ppc_unique_non_empty_vfs_file_path_by_basename(vfs_files, &normalized_name)
-                {
-                    return Ok(non_empty_path);
-                }
-            }
-            return Ok(vfs_files[index].path.clone());
-        }
-        if dir_id == PPC_ROOT_DIR_ID {
-            if let Some(path) = ppc_vfs_file_path_by_suffix_or_unique_basename(vfs_files, &path) {
-                return Ok(path);
-            }
-        }
-    }
-    if dir_id == PPC_ROOT_DIR_ID {
-        if let Some(path) =
-            ppc_vfs_file_path_by_suffix_or_unique_basename(vfs_files, &normalized_name)
-        {
-            return Ok(path);
-        }
-    }
-    Err(PPC_FNF_ERR)
-}
-
-pub(super) fn ppc_unique_non_empty_vfs_file_path_by_basename(
-    vfs_files: &[PpcVfsFileRecord],
-    path: &str,
-) -> Option<String> {
-    let basename = ppc_vfs_basename(path);
-    let matches = vfs_files
-        .iter()
-        .filter(|file| !file.data.is_empty())
-        .filter(|file| ppc_vfs_basename(&file.path).eq_ignore_ascii_case(basename))
-        .map(|file| file.path.as_str())
-        .collect::<Vec<_>>();
-    ppc_unique_case_insensitive_path(matches)
+    ppc_resolve_name(
+        vfs_directories,
+        vfs_files,
+        &[],
+        vfs_volumes,
+        vref,
+        dir_id,
+        &decode_mac_roman(&name_bytes),
+        Some(crate::systems::macintosh::file_manager::Lookup::DataFork),
+    )
 }
 
 pub(super) fn ppc_vfs_target_path(
@@ -2121,214 +2783,6 @@ pub(super) fn ppc_vfs_target_path(
         return Some(directory.path.clone());
     }
     ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, path)
-}
-
-pub(super) fn ppc_vfs_target_path_by_suffix_or_unique_basename(
-    vfs_directories: &[PpcVfsDirectory],
-    vfs_files: &[PpcVfsFileRecord],
-    vfs_resource_files: &[PpcVfsResourceFileRecord],
-    path: &str,
-) -> Option<String> {
-    let normalized_path = ppc_normalize_vfs_path(path);
-    if normalized_path.is_empty() {
-        return None;
-    }
-    let suffix = format!("/{}", normalized_path.to_ascii_lowercase());
-    let all_paths = vfs_directories
-        .iter()
-        .map(|directory| directory.path.as_str())
-        .chain(vfs_files.iter().map(|file| file.path.as_str()))
-        .chain(vfs_resource_files.iter().map(|file| file.path.as_str()))
-        .collect::<Vec<_>>();
-    let suffix_matches = all_paths
-        .iter()
-        .copied()
-        .filter(|candidate| candidate.to_ascii_lowercase().ends_with(&suffix))
-        .collect::<Vec<_>>();
-    if let Some(path) = ppc_unique_case_insensitive_path(suffix_matches) {
-        return Some(path);
-    }
-
-    let basename = ppc_vfs_basename(&normalized_path);
-    let basename_matches = all_paths
-        .iter()
-        .copied()
-        .filter(|candidate| ppc_vfs_basename(candidate).eq_ignore_ascii_case(basename))
-        .collect::<Vec<_>>();
-    ppc_unique_case_insensitive_path(basename_matches)
-}
-
-pub(super) fn ppc_vfs_file_path_by_suffix_or_unique_basename(
-    vfs_files: &[PpcVfsFileRecord],
-    path: &str,
-) -> Option<String> {
-    let normalized_path = ppc_normalize_vfs_path(path);
-    if normalized_path.is_empty() {
-        return None;
-    }
-    let suffix = format!("/{}", normalized_path.to_ascii_lowercase());
-    let all_paths = vfs_files
-        .iter()
-        .map(|file| file.path.as_str())
-        .collect::<Vec<_>>();
-    let suffix_matches = all_paths
-        .iter()
-        .copied()
-        .filter(|candidate| candidate.to_ascii_lowercase().ends_with(&suffix))
-        .collect::<Vec<_>>();
-    if let Some(path) = ppc_unique_case_insensitive_path(suffix_matches) {
-        return Some(path);
-    }
-
-    let basename = ppc_vfs_basename(&normalized_path);
-    let basename_matches = all_paths
-        .iter()
-        .copied()
-        .filter(|candidate| ppc_vfs_basename(candidate).eq_ignore_ascii_case(basename))
-        .collect::<Vec<_>>();
-    ppc_unique_case_insensitive_path(basename_matches)
-}
-
-pub(super) fn ppc_vfs_file_or_resource_path_by_suffix_or_unique_basename(
-    vfs_files: &[PpcVfsFileRecord],
-    vfs_resource_files: &[PpcVfsResourceFileRecord],
-    path: &str,
-) -> Option<String> {
-    let normalized_path = ppc_normalize_vfs_path(path);
-    if normalized_path.is_empty() {
-        return None;
-    }
-    let suffix = format!("/{}", normalized_path.to_ascii_lowercase());
-    let all_paths = vfs_files
-        .iter()
-        .map(|file| file.path.as_str())
-        .chain(vfs_resource_files.iter().map(|file| file.path.as_str()))
-        .collect::<Vec<_>>();
-    let suffix_matches = all_paths
-        .iter()
-        .copied()
-        .filter(|candidate| candidate.to_ascii_lowercase().ends_with(&suffix))
-        .collect::<Vec<_>>();
-    if let Some(path) = ppc_unique_case_insensitive_path(suffix_matches) {
-        return Some(path);
-    }
-
-    let basename = ppc_vfs_basename(&normalized_path);
-    let basename_matches = all_paths
-        .iter()
-        .copied()
-        .filter(|candidate| ppc_vfs_basename(candidate).eq_ignore_ascii_case(basename))
-        .collect::<Vec<_>>();
-    ppc_unique_case_insensitive_path(basename_matches)
-}
-
-pub(super) fn ppc_vfs_file_or_resource_path_by_nearest_basename(
-    vfs_files: &[PpcVfsFileRecord],
-    vfs_resource_files: &[PpcVfsResourceFileRecord],
-    path: &str,
-    context_path: Option<&str>,
-) -> Option<String> {
-    let context_path = context_path?;
-    let normalized_path = ppc_normalize_vfs_path(path);
-    let basename = ppc_vfs_basename(&normalized_path);
-    if basename.is_empty() {
-        return None;
-    }
-    let mut matches = vfs_files
-        .iter()
-        .map(|file| file.path.as_str())
-        .chain(vfs_resource_files.iter().map(|file| file.path.as_str()))
-        .filter(|candidate| ppc_vfs_basename(candidate).eq_ignore_ascii_case(basename))
-        .collect::<Vec<_>>();
-    matches.sort_by_key(|candidate| candidate.to_ascii_lowercase());
-    matches.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
-
-    let common_prefix_len = |candidate: &str| {
-        candidate
-            .split('/')
-            .zip(context_path.split('/'))
-            .take_while(|(left, right)| left.eq_ignore_ascii_case(right))
-            .count()
-    };
-    let best_prefix_len = matches
-        .iter()
-        .map(|candidate| common_prefix_len(candidate))
-        .max()?;
-    if best_prefix_len == 0 {
-        return None;
-    }
-    let mut best = matches
-        .into_iter()
-        .filter(|candidate| common_prefix_len(candidate) == best_prefix_len);
-    let selected = best.next()?;
-    best.next().is_none().then(|| selected.to_string())
-}
-
-pub(super) fn ppc_vfs_file_or_resource_path_by_suffix(
-    vfs_files: &[PpcVfsFileRecord],
-    vfs_resource_files: &[PpcVfsResourceFileRecord],
-    path: &str,
-) -> Option<String> {
-    let normalized_path = ppc_normalize_vfs_path(path);
-    if normalized_path.is_empty() {
-        return None;
-    }
-    let suffix = format!("/{}", normalized_path.to_ascii_lowercase());
-    let all_paths = vfs_files
-        .iter()
-        .map(|file| file.path.as_str())
-        .chain(vfs_resource_files.iter().map(|file| file.path.as_str()))
-        .collect::<Vec<_>>();
-    let suffix_matches = all_paths
-        .iter()
-        .copied()
-        .filter(|candidate| candidate.to_ascii_lowercase().ends_with(&suffix))
-        .collect::<Vec<_>>();
-    ppc_unique_case_insensitive_path(suffix_matches)
-}
-
-pub(super) fn ppc_vfs_file_or_resource_path_by_parent_basename(
-    vfs_files: &[PpcVfsFileRecord],
-    vfs_resource_files: &[PpcVfsResourceFileRecord],
-    path: &str,
-) -> Option<String> {
-    let normalized_path = ppc_normalize_vfs_path(path);
-    let (parent, basename) = normalized_path.rsplit_once('/')?;
-    let parent_basename = ppc_vfs_basename(parent);
-    if parent_basename.is_empty() || basename.is_empty() {
-        return None;
-    }
-    let all_paths = vfs_files
-        .iter()
-        .map(|file| file.path.as_str())
-        .chain(vfs_resource_files.iter().map(|file| file.path.as_str()))
-        .collect::<Vec<_>>();
-    let matches = all_paths
-        .iter()
-        .copied()
-        .filter(|candidate| {
-            let Some((candidate_parent, candidate_basename)) = candidate.rsplit_once('/') else {
-                return false;
-            };
-            candidate_basename.eq_ignore_ascii_case(basename)
-                && ppc_vfs_basename(candidate_parent).eq_ignore_ascii_case(parent_basename)
-        })
-        .collect::<Vec<_>>();
-    ppc_unique_case_insensitive_path(matches)
-}
-
-pub(super) fn ppc_unique_case_insensitive_path(mut paths: Vec<&str>) -> Option<String> {
-    paths.sort_by_key(|path| path.to_ascii_lowercase());
-    let mut unique = Vec::new();
-    for path in paths {
-        if !unique
-            .iter()
-            .any(|candidate: &&str| candidate.eq_ignore_ascii_case(path))
-        {
-            unique.push(path);
-        }
-    }
-    (unique.len() == 1).then(|| unique[0].to_string())
 }
 
 pub(super) fn ppc_vfs_file_index(vfs_files: &[PpcVfsFileRecord], path: &str) -> Option<usize> {
@@ -2355,12 +2809,6 @@ pub(super) fn ppc_vfs_resource_file_index(
         .position(|record| record.path.eq_ignore_ascii_case(path))
     {
         return Some(index);
-    }
-    if !path.contains('/') {
-        let basename = ppc_vfs_basename(path);
-        return vfs_resource_files
-            .iter()
-            .position(|record| ppc_vfs_basename(&record.path).eq_ignore_ascii_case(basename));
     }
     None
 }
@@ -2402,85 +2850,155 @@ pub(super) fn ppc_rebind_resources_for_path(
     }
 }
 
-pub(super) fn ppc_register_vfs_resource_fonts(resources: &[PpcVfsResourceRecord]) {
+/// The bitmap and outline fonts in `resources`, each with a family and point
+/// size it supplies the plain face of. `FOND` resources associate fonts in their
+/// own file.
+fn ppc_vfs_font_faces<'a>(
+    resources: impl Iterator<Item = &'a PpcVfsResourceRecord>,
+) -> Vec<(&'a PpcVfsResourceRecord, i16, i16)> {
     let fond_type = u32::from_be_bytes(*b"FOND");
     let font_type = u32::from_be_bytes(*b"FONT");
     let nfnt_type = u32::from_be_bytes(*b"NFNT");
     let sfnt_type = u32::from_be_bytes(*b"sfnt");
+    let (fonds, fonts): (Vec<_>, Vec<_>) = resources
+        .filter(|resource| {
+            [fond_type, font_type, nfnt_type, sfnt_type].contains(&resource.res_type)
+        })
+        .partition(|resource| resource.res_type == fond_type);
 
-    for font in resources.iter().filter(|resource| {
-        resource.res_type == font_type
-            || resource.res_type == nfnt_type
-            || resource.res_type == sfnt_type
-    }) {
-        let associations = resources
+    let mut faces = Vec::new();
+    for font in fonts {
+        let associations = fonds
             .iter()
-            .filter(|resource| {
-                resource.path.eq_ignore_ascii_case(&font.path) && resource.res_type == fond_type
-            })
+            .filter(|fond| fond.path.eq_ignore_ascii_case(&font.path))
             .filter_map(|fond| {
                 crate::quickdraw::fonts::parse_fond_associations(fond.res_id, &fond.data)
             })
             .flatten()
             .filter(|association| association.font_resource_id == font.res_id)
             .collect::<Vec<_>>();
-
-        if associations.is_empty() {
-            if font.res_type == font_type {
-                let _ =
-                    crate::quickdraw::fonts::register_resource_font_strike(font.res_id, &font.data);
-            }
-            continue;
+        if associations.is_empty() && font.res_type == font_type {
+            let (family, size) =
+                crate::quickdraw::fonts::font_resource_family_and_size(font.res_id);
+            faces.push((font, family, size));
         }
+        faces.extend(
+            associations
+                .iter()
+                .filter(|association| association.style & 0x00ff == 0)
+                .map(|association| (font, association.family_id, association.size)),
+        );
+    }
+    faces
+}
 
-        for association in associations {
-            if association.style & 0x00ff != 0 {
-                continue;
-            }
-            let registered = if font.res_type == sfnt_type {
-                crate::quickdraw::fonts::register_resource_outline_font(
-                    association.family_id,
-                    &font.data,
-                )
-            } else {
-                crate::quickdraw::fonts::register_resource_font_strike_for_family(
-                    association.family_id,
-                    association.size,
-                    &font.data,
-                )
-            };
-            if registered && std::env::var_os("SYSTEMLESS_TRACE_FONT_TRAPS").is_some() {
-                eprintln!(
-                    "[FONT] PPC FOND {} maps {}pt style ${:04X} to bitmap resource {}",
-                    association.family_id,
-                    association.size,
-                    association.style,
-                    association.font_resource_id,
-                );
-            }
+pub(super) fn ppc_register_vfs_resource_fonts<'a>(
+    resources: impl Iterator<Item = &'a PpcVfsResourceRecord>,
+) {
+    for (font, family, size) in ppc_vfs_font_faces(resources) {
+        let registered = if font.res_type == u32::from_be_bytes(*b"sfnt") {
+            crate::quickdraw::fonts::register_resource_outline_font(family, &font.data)
+        } else {
+            crate::quickdraw::fonts::register_resource_font_strike_for_family(
+                family, size, &font.data,
+            )
+        };
+        if registered && std::env::var_os("SYSTEMLESS_TRACE_FONT_TRAPS").is_some() {
+            eprintln!(
+                "[FONT] PPC family {} at {}pt uses font resource {}",
+                family, size, font.res_id
+            );
         }
     }
 }
 
-pub(super) fn ppc_vfs_font_id_for_name(resources: &[PpcVfsResourceRecord], name: &str) -> Option<i16> {
-    let fond_type = u32::from_be_bytes(*b"FOND");
-    resources
-        .iter()
-        .filter(|resource| resource.res_type == fond_type)
-        .find(|resource| {
+/// The Font Manager finds fonts through the Resource Manager, so those of the
+/// file opened as `ref_num` take precedence over the fonts already in use.
+pub(super) fn ppc_register_opened_file_fonts(resources: &[PpcVfsResourceRecord], ref_num: i16) {
+    ppc_register_vfs_resource_fonts(
+        resources
+            .iter()
+            .filter(|resource| resource.ref_num == ref_num),
+    );
+}
+
+/// Withdraw the fonts of the file bound to `ref_num`, then use those of the open
+/// files again in the order they were opened. `ref_num` is the closing file, or
+/// the map that survives the closing of another map of the same file.
+pub(super) fn ppc_restore_fonts_on_close(
+    resources: &[PpcVfsResourceRecord],
+    remaining_files: &[PpcResourceFileRecord],
+    ref_num: i16,
+) {
+    let closing = ppc_vfs_font_faces(
+        resources
+            .iter()
+            .filter(|resource| resource.ref_num == ref_num),
+    );
+    if closing.is_empty() {
+        return;
+    }
+    for (font, family, size) in closing {
+        if font.res_type == u32::from_be_bytes(*b"sfnt") {
+            crate::quickdraw::fonts::unregister_resource_outline_font(family);
+        } else {
+            crate::quickdraw::fonts::unregister_resource_font_strike(family, size);
+        }
+    }
+    // Resources seeded at launch need not belong to a file in the list.
+    ppc_register_vfs_resource_fonts(resources.iter().filter(|resource| {
+        resource.ref_num != ref_num
+            && resource.ref_num != PPC_CLOSED_RESOURCE_REF_NUM
+            && !remaining_files
+                .iter()
+                .any(|file| file.ref_num == resource.ref_num)
+    }));
+    for file in remaining_files {
+        ppc_register_opened_file_fonts(resources, file.ref_num);
+    }
+}
+
+/// The font number and resource of each available font family: `FOND` resources, then the
+/// `FONT` resources that name a family without one.
+fn ppc_vfs_font_families(
+    resources: &[PpcVfsResourceRecord],
+) -> impl Iterator<Item = (i16, &PpcVfsResourceRecord)> {
+    let of_type = move |res_type: [u8; 4]| {
+        resources.iter().filter(move |resource| {
+            resource.res_type == u32::from_be_bytes(res_type)
+                && resource.ref_num != PPC_CLOSED_RESOURCE_REF_NUM
+        })
+    };
+    let old_style = of_type(*b"FONT").filter_map(|resource| {
+        let (family, size) =
+            crate::quickdraw::fonts::font_resource_family_and_size(resource.res_id);
+        (size == 0 && !resource.name.is_empty()).then_some((family, resource))
+    });
+    of_type(*b"FOND")
+        .map(|resource| (resource.res_id, resource))
+        .chain(old_style)
+}
+
+pub(super) fn ppc_vfs_font_id_for_name(
+    resources: &[PpcVfsResourceRecord],
+    name: &str,
+) -> Option<i16> {
+    ppc_vfs_font_families(resources)
+        .find(|(_, resource)| {
             decode_mac_roman(&resource.name)
                 .trim()
                 .eq_ignore_ascii_case(name.trim())
         })
-        .map(|resource| resource.res_id)
+        .map(|(family, _)| family)
 }
 
-pub(super) fn ppc_vfs_font_name_for_id(resources: &[PpcVfsResourceRecord], font_id: i16) -> Option<String> {
-    let fond_type = u32::from_be_bytes(*b"FOND");
-    resources
-        .iter()
-        .find(|resource| resource.res_type == fond_type && resource.res_id == font_id)
-        .map(|resource| decode_mac_roman(&resource.name))
+pub(super) fn ppc_vfs_font_name_for_id(
+    resources: &[PpcVfsResourceRecord],
+    font_id: i16,
+) -> Option<String> {
+    ppc_vfs_font_families(resources)
+        .find(|(family, _)| *family == font_id)
+        .map(|(_, resource)| decode_mac_roman(&resource.name))
 }
 
 pub(super) fn ppc_materialize_resource_records_for_path(
@@ -3051,12 +3569,6 @@ pub(super) fn ppc_wrap_quilt_raw_pict_frames(resources: &mut [PpcVfsResourceReco
     }
 }
 
-pub(super) fn ppc_file_permission_allows_writing(permission: u8) -> bool {
-    // Inside Macintosh: Files (1992), pp. 2-7--2-8: fsCurPerm grants
-    // read/write when available, and fsWrPerm is synonymous with fsRdWrPerm.
-    matches!(permission, 0 | 2 | 3 | 4)
-}
-
 pub(super) fn ppc_fsp_open_df(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
@@ -3065,6 +3577,7 @@ pub(super) fn ppc_fsp_open_df(
     files: &mut Vec<PpcFileRecord>,
     writable_refnums: &mut HashSet<u16>,
     next_file_ref_num: &mut i16,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let spec_ptr = cpu.gpr[3];
     let permission = cpu.gpr[4] as u8;
@@ -3072,19 +3585,46 @@ pub(super) fn ppc_fsp_open_df(
     if ref_num_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, ref_num_out_ptr, 2) {
         return PPC_PARAM_ERR;
     }
-    let path = match ppc_existing_data_path_for_fsspec(memory, vfs_directories, vfs_files, spec_ptr)
-    {
+    let path = match ppc_existing_data_path_for_fsspec(
+        memory,
+        vfs_directories,
+        vfs_files,
+        spec_ptr,
+        vfs_volumes,
+    ) {
         Ok(path) => path,
         Err(err) => return err,
     };
-    let ref_num = *next_file_ref_num;
-    let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
-        return PPC_PARAM_ERR;
-    };
+    // A path can be opened for writing on a locked volume; the error waits
+    // for PBWrite, PBSetEOF or PBAllocate (Inside Macintosh Volume II (1985),
+    // p. II-108).
+    let writable = crate::systems::macintosh::file_manager::open_grants_write(
+        i16::from(permission),
+        ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
+        files.iter().any(|file| file.path.eq_ignore_ascii_case(&path)),
+    );
     let Some(existing_index) = ppc_vfs_file_index(vfs_files, &path) else {
         return PPC_FNF_ERR;
     };
     let opened_data_len = vfs_files[existing_index].data.len();
+    let fcb = PpcFcbOpen::new(
+        &path,
+        false,
+        writable,
+        opened_data_len,
+        vfs_files[existing_index].file_type,
+        vfs_directories,
+        vfs_volumes,
+    );
+    let ref_num = match ppc_allocate_file_ref_num(
+        memory,
+        next_file_ref_num,
+        |ref_num| files.iter().any(|file| file.ref_num == ref_num),
+        &fcb,
+    ) {
+        Ok(ref_num) => ref_num,
+        Err(error) => return error,
+    };
     if ppc_hle_trace_enabled() {
         eprintln!(
             "[PPC-TRACE] FSpOpenDF path=\"{}\" permission={} data_len={} result={}",
@@ -3097,10 +3637,9 @@ pub(super) fn ppc_fsp_open_df(
         path,
         position: 0,
     });
-    if ppc_file_permission_allows_writing(permission) {
+    if writable {
         writable_refnums.insert(ref_num as u16);
     }
-    *next_file_ref_num = next_ref_num;
     PPC_NO_ERR
 }
 
@@ -3115,6 +3654,7 @@ pub(super) fn ppc_fsp_open_rf(
     files: &mut Vec<PpcFileRecord>,
     writable_refnums: &mut HashSet<u16>,
     next_file_ref_num: &mut i16,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let spec_ptr = cpu.gpr[3];
     let permission = cpu.gpr[4] as u8;
@@ -3122,7 +3662,7 @@ pub(super) fn ppc_fsp_open_rf(
     if ref_num_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, ref_num_out_ptr, 2) {
         return PPC_PARAM_ERR;
     }
-    let path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr) {
+    let path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr, vfs_volumes) {
         Ok(path) => path,
         Err(err) => return err,
     };
@@ -3130,7 +3670,10 @@ pub(super) fn ppc_fsp_open_rf(
         memory,
         &path,
         permission,
+        ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
         ref_num_out_ptr,
+        vfs_directories,
+        vfs_volumes,
         vfs_files,
         vfs_resource_files,
         vfs_resources,
@@ -3148,7 +3691,10 @@ pub(super) fn ppc_open_resource_fork_path(
     memory: &mut PpcSectionMem,
     path: &str,
     permission: u8,
+    volume_locked: bool,
     ref_num_out_ptr: u32,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &mut ProcessVfsFileRecords,
     vfs_resource_files: &mut ProcessVfsResourceFileRecords,
     vfs_resources: &[PpcVfsResourceRecord],
@@ -3160,8 +3706,10 @@ pub(super) fn ppc_open_resource_fork_path(
         return PPC_PARAM_ERR;
     }
     match ppc_open_resource_fork_access(
+        Some((&mut *memory, vfs_directories, vfs_volumes)),
         path,
         permission,
+        volume_locked,
         vfs_files,
         vfs_resource_files,
         vfs_resources,
@@ -3180,9 +3728,19 @@ pub(super) fn ppc_open_resource_fork_path(
 /// Opens the canonical resource-fork byte stream without requiring guest
 /// scratch memory. Toolbox calls and StdCLib descriptors share this access path.
 #[allow(clippy::too_many_arguments)]
+/// The process memory and catalogue an open uses to fill in its FCB.
+pub(super) type PpcFcbTarget<'m> = (
+    &'m mut PpcSectionMem,
+    &'m [PpcVfsDirectory],
+    &'m [PpcVfsVolumeRecord],
+);
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_open_resource_fork_access(
+    fcb_target: Option<PpcFcbTarget<'_>>,
     path: &str,
     permission: u8,
+    volume_locked: bool,
     vfs_files: &mut ProcessVfsFileRecords,
     vfs_resource_files: &mut ProcessVfsResourceFileRecords,
     vfs_resources: &[PpcVfsResourceRecord],
@@ -3190,19 +3748,72 @@ pub(super) fn ppc_open_resource_fork_access(
     writable_refnums: &mut HashSet<u16>,
     next_file_ref_num: &mut i16,
 ) -> Result<i16, i16> {
-    let ref_num = *next_file_ref_num;
-    let next_ref_num = next_file_ref_num.checked_add(1).ok_or(PPC_PARAM_ERR)?;
-    let Some(resource_index) = ppc_vfs_resource_file_index(vfs_resource_files, path) else {
-        return Err(PPC_FNF_ERR);
-    };
-    let path = vfs_resource_files[resource_index].path.clone();
     let open_path = format!("{PPC_OPEN_RESOURCE_FORK_PREFIX}{path}");
-    if ppc_vfs_file_index(vfs_files, &open_path).is_none() {
-        let bytes = vfs_resource_files
-            .fork(&path)
-            .cloned()
-            .or_else(|| ppc_serialized_resource_fork(&vfs_resource_files[resource_index], vfs_resources))
-            .unwrap_or_default();
+    let writable = crate::systems::macintosh::file_manager::open_grants_write(
+        i16::from(permission),
+        volume_locked,
+        files.iter().any(|file| file.path.eq_ignore_ascii_case(&open_path)),
+    );
+    let resource_index = ppc_vfs_resource_file_index(vfs_resource_files, path);
+    let data_index = ppc_vfs_file_index(vfs_files, path);
+    let path = match (resource_index, data_index) {
+        (Some(index), _) => vfs_resource_files[index].path.clone(),
+        (None, Some(index)) => vfs_files[index].path.clone(),
+        (None, None) => return Err(PPC_FNF_ERR),
+    };
+    let open_path = format!("{PPC_OPEN_RESOURCE_FORK_PREFIX}{path}");
+    let backing_index = ppc_vfs_file_index(vfs_files, &open_path);
+    let new_bytes = backing_index.is_none().then(|| {
+        let stored = resource_index.map(|index| {
+            vfs_resource_files
+                .fork(&path)
+                .map(<[u8]>::to_vec)
+                .or_else(|| ppc_serialized_resource_fork(&vfs_resource_files[index], vfs_resources))
+                .unwrap_or_default()
+        });
+        crate::systems::macintosh::file_manager::resource_fork_to_open(
+            stored.as_deref(),
+            data_index.is_some(),
+        )
+        .map(<[u8]>::to_vec)
+        .unwrap_or_default()
+    });
+    let ref_num = match fcb_target {
+        Some((memory, vfs_directories, vfs_volumes)) => {
+            let eof = match backing_index {
+                Some(index) => vfs_files[index].data.len(),
+                None => new_bytes.as_ref().map_or(0, Vec::len),
+            };
+            let file_type = match (resource_index, data_index) {
+                (Some(index), _) => vfs_resource_files[index].file_type,
+                (None, Some(index)) => vfs_files[index].file_type,
+                (None, None) => 0,
+            };
+            let fcb = PpcFcbOpen::new(
+                &path,
+                true,
+                writable,
+                eof,
+                file_type,
+                vfs_directories,
+                vfs_volumes,
+            );
+            ppc_allocate_file_ref_num(
+                memory,
+                next_file_ref_num,
+                |ref_num| files.iter().any(|file| file.ref_num == ref_num),
+                &fcb,
+            )?
+        }
+        // The application's own resource fork keeps the reference number
+        // the runner gave it.
+        None => {
+            let ref_num = *next_file_ref_num;
+            *next_file_ref_num = ref_num.checked_add(1).ok_or(PPC_PARAM_ERR)?;
+            ref_num
+        }
+    };
+    if let Some(bytes) = new_bytes {
         vfs_files.push(PpcVfsFileRecord {
             path: open_path.clone(),
             data: bytes.into(),
@@ -3217,10 +3828,9 @@ pub(super) fn ppc_open_resource_fork_access(
         path: open_path,
         position: 0,
     });
-    if ppc_file_permission_allows_writing(permission) {
+    if writable {
         writable_refnums.insert(ref_num as u16);
     }
-    *next_file_ref_num = next_ref_num;
     if ppc_hle_trace_enabled() {
         eprintln!(
             "[PPC-TRACE] OpenRF path=\"{}\" permission={} -> ref={}",
@@ -3234,6 +3844,7 @@ pub(super) fn ppc_h_open(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
     vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &[PpcVfsFileRecord],
     files: &mut Vec<PpcFileRecord>,
     writable_refnums: &mut HashSet<u16>,
@@ -3241,61 +3852,81 @@ pub(super) fn ppc_h_open(
     default_dir_id: u32,
     working_directories: &HashMap<i16, ProcessWorkingDirectory>,
 ) -> i16 {
-    // Inside Macintosh: Files (1992), 2-181: HOpen takes vRefNum, dirID,
-    // fileName, permission, and a returned file reference number. A working
-    // directory reference can stand in for the volume reference; when dirID
-    // is zero it also supplies the directory to search.
-    let vref = cpu.gpr[3] as u16 as i16;
-    let dir_id = cpu.gpr[4];
-    let (volume_ref_num, effective_dir_id) = working_directories
-        .get(&vref)
-        .map(|record| {
-            (
-                record.volume_ref_num,
-                if dir_id == 0 { record.dir_id } else { dir_id },
-            )
-        })
-        .unwrap_or((vref, dir_id));
+    // Inside Macintosh: Files (1992), p. 2-171: HOpen takes vRefNum, dirID,
+    // fileName, permission, and a returned file reference number. The shared
+    // resolver handles a working-directory vRefNum.
     ppc_open_data_fork_by_name(
         memory,
         vfs_directories,
+        vfs_volumes,
         vfs_files,
         files,
         writable_refnums,
         next_file_ref_num,
         default_dir_id,
-        volume_ref_num,
-        effective_dir_id,
+        working_directories,
+        cpu.gpr[3] as u16 as i16,
+        cpu.gpr[4],
         cpu.gpr[5],
         cpu.gpr[6] as u8,
         cpu.gpr[7],
     )
 }
 
+/// The error a write, SetEOF or Allocate through an access path returns when
+/// its file's volume is locked (Inside Macintosh Volume II (1985),
+/// pp. II-110--II-113).
+pub(super) fn ppc_access_path_lock_error(
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    path: &str,
+) -> Option<i16> {
+    let path = path.strip_prefix(PPC_OPEN_RESOURCE_FORK_PREFIX).unwrap_or(path);
+    process_volume_for_vfs_path(vfs_volumes, vfs_directories, path).and_then(|volume| {
+        crate::systems::macintosh::file_manager::volume_lock_error(volume.attributes)
+    })
+}
+
+/// Whether a VFS path lies on a mounted volume that is locked by hardware or
+/// software.
+pub(super) fn ppc_vfs_path_is_on_locked_volume(
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    path: &str,
+) -> bool {
+    process_volume_for_vfs_path(vfs_volumes, vfs_directories, path).is_some_and(|volume| {
+        crate::systems::macintosh::file_manager::volume_is_locked(volume.attributes)
+    })
+}
+
 pub(super) fn ppc_fs_open(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
     vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &[PpcVfsFileRecord],
     files: &mut Vec<PpcFileRecord>,
     writable_refnums: &mut HashSet<u16>,
     next_file_ref_num: &mut i16,
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
 ) -> i16 {
-    // Inside Macintosh: Files (1992), 2-179: FSOpen resolves its file name
-    // relative to the current volume/directory and returns a refnum.
+    // FSOpen(fileName, vRefNum, VAR refNum) opens on the volume vRefNum
+    // specifies (Inside Macintosh Volume II (1985), p. II-91).
     ppc_open_data_fork_by_name(
         memory,
         vfs_directories,
+        vfs_volumes,
         vfs_files,
         files,
         writable_refnums,
         next_file_ref_num,
         default_dir_id,
-        0,
+        working_directories,
+        cpu.gpr[4] as u16 as i16,
         0,
         cpu.gpr[3],
-        cpu.gpr[4] as u8,
+        crate::systems::macintosh::file_manager::FS_CUR_PERM,
         cpu.gpr[5],
     )
 }
@@ -3304,49 +3935,80 @@ pub(super) fn ppc_fs_open(
 pub(super) fn ppc_open_data_fork_by_name(
     memory: &mut PpcSectionMem,
     vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &[PpcVfsFileRecord],
     files: &mut Vec<PpcFileRecord>,
     writable_refnums: &mut HashSet<u16>,
     next_file_ref_num: &mut i16,
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     vref: i16,
     dir_id: u32,
     name_ptr: u32,
     permission: u8,
     ref_num_out_ptr: u32,
 ) -> i16 {
-    if !matches!(vref, 0 | PPC_BOOT_VOLUME_REF_NUM)
-        || ref_num_out_ptr == 0
-        || !ppc_memory_can_write_bytes(memory, ref_num_out_ptr, 2)
-    {
+    use crate::systems::macintosh::file_manager::{resolve_data_fork, Catalog, NameRequest};
+    if ref_num_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, ref_num_out_ptr, 2) {
         return PPC_PARAM_ERR;
     }
     let Some(name_bytes) = ppc_read_pstring_bytes(memory, name_ptr) else {
         return PPC_PARAM_ERR;
     };
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
-    if name.is_empty() {
-        return PPC_PARAM_ERR;
-    }
-    let effective_dir_id = ppc_resolve_directory_id(vref, dir_id, default_dir_id);
-    let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, effective_dir_id) else {
-        return PPC_DIR_NF_ERR;
+    // The resolver both CPU sides share; vref and dir_id are the caller's,
+    // including a working-directory reference.
+    let catalog = Catalog {
+        files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
+        resource_files: Vec::new(),
+        directories: vfs_directories,
+        volumes: vfs_volumes,
+        working_directories,
+        default_dir_id,
     };
-    let requested_path = ppc_join_vfs_path(parent_path, &name);
-    let path = ppc_vfs_file_index(vfs_files, &requested_path)
-        .map(|index| vfs_files[index].path.clone())
-        .or_else(|| ppc_vfs_file_path_by_suffix_or_unique_basename(vfs_files, &name));
-    let Some(path) = path else {
-        return PPC_FNF_ERR;
+    let name = decode_mac_roman(&name_bytes);
+    let path = match resolve_data_fork(
+        &catalog,
+        &NameRequest {
+            vref,
+            dir_id,
+            name: &name,
+        },
+    ) {
+        Ok(path) => path,
+        Err(error) => return error,
     };
-    let ref_num = *next_file_ref_num;
-    let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
-        return PPC_PARAM_ERR;
+    // A path can be opened for writing on a locked volume; the error waits
+    // for PBWrite, PBSetEOF or PBAllocate (Inside Macintosh Volume II (1985),
+    // p. II-108).
+    let writable = crate::systems::macintosh::file_manager::open_grants_write(
+        i16::from(permission),
+        ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
+        files.iter().any(|file| file.path.eq_ignore_ascii_case(&path)),
+    );
+    let fcb_file = ppc_vfs_file_index(vfs_files, &path).map(|index| &vfs_files[index]);
+    let fcb = PpcFcbOpen::new(
+        &path,
+        false,
+        writable,
+        fcb_file.map_or(0, |file| file.data.len()),
+        fcb_file.map_or(0, |file| file.file_type),
+        vfs_directories,
+        vfs_volumes,
+    );
+    let ref_num = match ppc_allocate_file_ref_num(
+        memory,
+        next_file_ref_num,
+        |ref_num| files.iter().any(|file| file.ref_num == ref_num),
+        &fcb,
+    ) {
+        Ok(ref_num) => ref_num,
+        Err(error) => return error,
     };
     if memory
         .write_u16_be(ref_num_out_ptr, ref_num as u16)
         .is_none()
     {
+        ppc_release_file_ref_num(memory, ref_num);
         return PPC_PARAM_ERR;
     }
     files.push(PpcFileRecord {
@@ -3354,10 +4016,9 @@ pub(super) fn ppc_open_data_fork_by_name(
         path,
         position: 0,
     });
-    if ppc_file_permission_allows_writing(permission) {
+    if writable {
         writable_refnums.insert(ref_num as u16);
     }
-    *next_file_ref_num = next_ref_num;
     PPC_NO_ERR
 }
 
@@ -3365,12 +4026,16 @@ pub(super) fn ppc_pbh_open_df(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
     vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &mut [PpcVfsFileRecord],
     files: &mut Vec<PpcFileRecord>,
     writable_refnums: &mut HashSet<u16>,
     next_file_ref_num: &mut i16,
+    default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     deny_modes: bool,
 ) -> i16 {
+    use crate::systems::macintosh::file_manager::{resolve_data_fork, Catalog, NameRequest};
     let pb = cpu.gpr[3];
     if pb == 0 || !ppc_memory_can_write_bytes(memory, pb, 52) {
         return PPC_PARAM_ERR;
@@ -3382,6 +4047,9 @@ pub(super) fn ppc_pbh_open_df(
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
     };
     let Some(dir_id) = memory.read_u32_be(pb + 48) else {
+        return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
+    };
+    let Some(vref) = memory.read_u16_be(pb + 22).map(|value| value as i16) else {
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
     };
     let Some(raw_permission) = memory.read_u8(pb + 27) else {
@@ -3400,30 +4068,61 @@ pub(super) fn ppc_pbh_open_df(
     } else {
         raw_permission
     };
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
-    if name.is_empty() {
-        return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
-    }
-    let exact_path = ppc_directory_path_for_id(vfs_directories, dir_id)
-        .map(|parent| ppc_join_vfs_path(parent, &name));
-    let path = exact_path
-        .as_deref()
-        .and_then(|path| {
-            ppc_vfs_file_index(vfs_files, path).map(|index| vfs_files[index].path.clone())
-        })
-        .or_else(|| ppc_vfs_file_path_by_suffix_or_unique_basename(vfs_files, &name));
-    let Some(path) = path else {
-        return ppc_complete_pb(memory, pb, PPC_FNF_ERR);
+    // The resolver both CPU sides share (Files (1992), pp. 2-183--2-184:
+    // ioNamePtr, ioVRefNum and ioDirID name the file).
+    let catalog = Catalog {
+        files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
+        resource_files: Vec::new(),
+        directories: vfs_directories,
+        volumes: vfs_volumes,
+        working_directories,
+        default_dir_id,
     };
-    let ref_num = *next_file_ref_num;
-    let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
-        return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
+    let name = decode_mac_roman(&name_bytes);
+    let path = match resolve_data_fork(
+        &catalog,
+        &NameRequest {
+            vref,
+            dir_id,
+            name: &name,
+        },
+    ) {
+        Ok(path) => path,
+        Err(error) => return ppc_complete_pb(memory, pb, error),
+    };
+    // A path can be opened for writing on a locked volume; the error waits
+    // for PBWrite, PBSetEOF or PBAllocate (Inside Macintosh Volume II (1985),
+    // p. II-108).
+    let writable = crate::systems::macintosh::file_manager::open_grants_write(
+        i16::from(permission),
+        ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
+        files.iter().any(|file| file.path.eq_ignore_ascii_case(&path)),
+    );
+    let fcb_file = ppc_vfs_file_index(vfs_files, &path).map(|index| &vfs_files[index]);
+    let fcb = PpcFcbOpen::new(
+        &path,
+        false,
+        writable,
+        fcb_file.map_or(0, |file| file.data.len()),
+        fcb_file.map_or(0, |file| file.file_type),
+        vfs_directories,
+        vfs_volumes,
+    );
+    let ref_num = match ppc_allocate_file_ref_num(
+        memory,
+        next_file_ref_num,
+        |ref_num| files.iter().any(|file| file.ref_num == ref_num),
+        &fcb,
+    ) {
+        Ok(ref_num) => ref_num,
+        Err(error) => return ppc_complete_pb(memory, pb, error),
     };
 
     // Inside Macintosh: Files (1992), 2-183 through 2-184: PBHOpenDF uses
     // ioNamePtr/ioVRefNum/ioDirID to open a data fork and returns the access
     // path's file reference number in ioRefNum at offset 24.
     if memory.write_u16_be(pb + 24, ref_num as u16).is_none() {
+        ppc_release_file_ref_num(memory, ref_num);
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
     }
     files.push(PpcFileRecord {
@@ -3431,10 +4130,9 @@ pub(super) fn ppc_pbh_open_df(
         path,
         position: 0,
     });
-    if ppc_file_permission_allows_writing(permission) {
+    if writable {
         writable_refnums.insert(ref_num as u16);
     }
-    *next_file_ref_num = next_ref_num;
     ppc_complete_pb(memory, pb, PPC_NO_ERR)
 }
 
@@ -3464,25 +4162,20 @@ pub(super) fn ppc_pb_open(
     let Some(permission) = memory.read_u8(pb + 27) else {
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
     };
-    let Some(working_directory) = dispatch_files::ppc_working_directory_info(
-        requested_vref,
-        application_working_directory_ref_num,
-        default_dir_id,
-        working_directories,
-        vfs_volumes,
-    ) else {
-        return ppc_complete_pb(memory, pb, PPC_NSV_ERR);
-    };
+    let _ = application_working_directory_ref_num;
+    // PBOpen names a file relative to ioVRefNum (Files, pp. 2-185--2-186).
     let result = ppc_open_data_fork_by_name(
         memory,
         vfs_directories,
+        vfs_volumes,
         vfs_files,
         files,
         writable_refnums,
         next_file_ref_num,
         default_dir_id,
-        working_directory.volume_ref_num,
-        working_directory.dir_id,
+        working_directories,
+        requested_vref,
+        0,
         name_ptr,
         permission,
         pb + 24,
@@ -3526,6 +4219,18 @@ pub(super) fn ppc_sync_open_resource_fork(
             resource_file.raw_data = Some(data.clone().into());
             resource_file.resource_len = u32::try_from(data.len()).unwrap_or(u32::MAX);
             resource_file.dirty = true;
+        } else if let Some(index) = ppc_vfs_file_index(vfs_files, path) {
+            let file = &vfs_files[index];
+            vfs_resource_files.push(PpcVfsResourceFileRecord {
+                path: file.path.clone(),
+                creator: file.creator,
+                file_type: file.file_type,
+                finder_flags: file.finder_flags,
+                resource_len: u32::try_from(data.len()).unwrap_or(u32::MAX),
+                raw_data: Some(data.into()),
+                map_attrs: 0,
+                dirty: true,
+            });
         }
         vfs_resources.retain(|resource| !resource.path.eq_ignore_ascii_case(path));
     }
@@ -3534,6 +4239,7 @@ pub(super) fn ppc_sync_open_resource_fork(
 
 pub(super) fn ppc_fs_close(
     cpu: &mut PpcCpu,
+    memory: &mut PpcSectionMem,
     files: &mut Vec<PpcFileRecord>,
     writable_refnums: &mut HashSet<u16>,
     vfs_files: &mut ProcessVfsFileRecords,
@@ -3545,7 +4251,7 @@ pub(super) fn ppc_fs_close(
         eprintln!("[PPC-FILE-TRACE] FSClose ref={} path={:?}", ref_num, files.iter().find(|file| file.ref_num == ref_num).map(|file| &file.path));
     }
     ppc_sync_open_resource_fork(ref_num, files, vfs_files, vfs_resource_files, vfs_resources);
-    files.retain(|file| file.ref_num != ref_num);
+    ppc_close_access_path(memory, files, ref_num);
     writable_refnums.remove(&(ref_num as u16));
     PPC_NO_ERR
 }
@@ -3570,7 +4276,7 @@ pub(super) fn ppc_pb_close(
         eprintln!("[PPC-FILE-TRACE] PBClose ref={} path={:?}", ref_num, files.iter().find(|file| file.ref_num == ref_num).map(|file| &file.path));
     }
     ppc_sync_open_resource_fork(ref_num, files, vfs_files, vfs_resource_files, vfs_resources);
-    files.retain(|file| file.ref_num != ref_num);
+    ppc_close_access_path(memory, files, ref_num);
     writable_refnums.remove(&(ref_num as u16));
     ppc_complete_pb(memory, pb, PPC_NO_ERR)
 }
@@ -3652,7 +4358,9 @@ pub(super) fn ppc_pb_read(
         return ppc_complete_pb(memory, pb, PPC_POS_ERR);
     }
     let requested_len = usize::try_from(requested_count).unwrap_or(usize::MAX);
-    let read_len = requested_len.min(vfs_file.data.len().saturating_sub(start));
+    let extent =
+        crate::file_manager::read_extent(&vfs_file.data[start..], requested_len, position_mode);
+    let read_len = extent.len;
     if read_len != 0
         && (buffer_ptr == 0 || !ppc_memory_can_write_bytes(memory, buffer_ptr, read_len as u32))
     {
@@ -3671,11 +4379,7 @@ pub(super) fn ppc_pb_read(
     files[file_index].position = new_position;
     let _ = memory.write_u32_be(pb + 40, read_len as u32);
     let _ = memory.write_u32_be(pb + 46, new_position);
-    let result = if read_len < requested_len {
-        PPC_EOF_ERR
-    } else {
-        PPC_NO_ERR
-    };
+    let result = if extent.eof { PPC_EOF_ERR } else { PPC_NO_ERR };
     if std::env::var_os("SYSTEMLESS_PPC_FILE_TRACE").is_some() {
         eprintln!("[PPC-FILE-TRACE] PBRead path=\"{}\" start={} requested={} read={} result={}", vfs_file.path, start, requested_len, read_len, result);
     }
@@ -3688,6 +4392,8 @@ pub(super) fn ppc_pb_write(
     files: &mut [PpcFileRecord],
     writable_refnums: &HashSet<u16>,
     vfs_files: &mut [PpcVfsFileRecord],
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let pb = cpu.gpr[3];
     if pb == 0 || !ppc_memory_can_write_bytes(memory, pb, 50) {
@@ -3718,6 +4424,12 @@ pub(super) fn ppc_pb_write(
     };
     if !writable_refnums.contains(&(ref_num as u16)) {
         return ppc_complete_pb(memory, pb, PPC_WR_PERM_ERR);
+    }
+    if let Some(lock_error) =
+        ppc_access_path_lock_error(vfs_directories, vfs_volumes, &files[file_index].path)
+    {
+        let _ = memory.write_u32_be(pb + 40, 0); // ioActCount
+        return ppc_complete_pb(memory, pb, lock_error);
     }
     let Some(vfs_file_index) = vfs_files
         .iter()
@@ -3794,6 +4506,8 @@ pub(super) fn ppc_pb_set_eof(
     files: &mut [PpcFileRecord],
     writable_refnums: &HashSet<u16>,
     vfs_files: &mut [PpcVfsFileRecord],
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let pb = cpu.gpr[3];
     let Some(ref_num) = memory.read_u16_be(pb + 24).map(|value| value as i16) else {
@@ -3807,6 +4521,11 @@ pub(super) fn ppc_pb_set_eof(
     };
     if !writable_refnums.contains(&(ref_num as u16)) {
         return ppc_complete_pb(memory, pb, PPC_WR_PERM_ERR);
+    }
+    if let Some(lock_error) =
+        ppc_access_path_lock_error(vfs_directories, vfs_volumes, &files[file_index].path)
+    {
+        return ppc_complete_pb(memory, pb, lock_error);
     }
     let Some(vfs_file) = vfs_files
         .iter_mut()
@@ -3876,11 +4595,12 @@ pub(super) fn ppc_fsp_create_res_file(
     vfs_files: &mut ProcessVfsFileRecords,
     vfs_resource_files: &mut ProcessVfsResourceFileRecords,
     last_resource_error: &mut i16,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) {
     let spec_ptr = cpu.gpr[3];
     let creator = cpu.gpr[4];
     let file_type = cpu.gpr[5];
-    let path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr) {
+    let path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr, vfs_volumes) {
         Ok(path) => path,
         Err(err) => {
             *last_resource_error = err;
@@ -3914,6 +4634,7 @@ pub(super) fn ppc_fsp_create_res_file(
     *last_resource_error = PPC_NO_ERR;
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_h_create_res_file(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
@@ -3921,28 +4642,57 @@ pub(super) fn ppc_h_create_res_file(
     vfs_files: &mut ProcessVfsFileRecords,
     vfs_resource_files: &mut ProcessVfsResourceFileRecords,
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     last_resource_error: &mut i16,
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    search_path: bool,
 ) {
-    let vref = cpu.gpr[3] as u16 as i16;
-    if !matches!(vref, 0 | PPC_BOOT_VOLUME_REF_NUM) {
-        *last_resource_error = PPC_NSV_ERR;
-        return;
-    }
+    use crate::systems::macintosh::file_manager::{create_res_file_target, Catalog, NameRequest};
     let Some(name_bytes) = ppc_read_pstring_bytes(memory, cpu.gpr[5]) else {
         *last_resource_error = PPC_PARAM_ERR;
         return;
     };
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
+    let name = decode_mac_roman(&name_bytes);
     if name.is_empty() {
         *last_resource_error = PPC_BD_NAM_ERR;
         return;
     }
-    let dir_id = ppc_resolve_directory_id(vref, cpu.gpr[4], default_dir_id);
-    let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, dir_id) else {
-        *last_resource_error = PPC_DIR_NF_ERR;
-        return;
+    // The rule both CPU sides share: HCreateResFile looks where its vRefNum,
+    // dirID and name point; CreateResFile (`search_path`) also looks along
+    // PBOpenRF's search path, and creates in the default directory.
+    let target = {
+        let catalog = Catalog {
+            files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
+            resource_files: vfs_resource_files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect(),
+            directories: vfs_directories,
+            volumes: vfs_volumes,
+            working_directories,
+            default_dir_id,
+        };
+        create_res_file_target(
+            &catalog,
+            &NameRequest {
+                vref: cpu.gpr[3] as u16 as i16,
+                dir_id: cpu.gpr[4],
+                name: &name,
+            },
+            search_path,
+        )
     };
-    let path = ppc_join_vfs_path(parent_path, &name);
+    let path = match target {
+        Ok(path) => path,
+        Err(error) => {
+            *last_resource_error = error;
+            return;
+        }
+    };
+    if let Some(error) = ppc_access_path_lock_error(vfs_directories, vfs_volumes, &path) {
+        *last_resource_error = error;
+        return;
+    }
     if ppc_vfs_resource_file_index(vfs_resource_files, &path).is_some() {
         *last_resource_error = PPC_DUP_FN_ERR;
         return;
@@ -3978,6 +4728,9 @@ pub(super) fn ppc_h_create_res_file(
     *last_resource_error = PPC_NO_ERR;
 }
 
+/// File Manager permission constant fsRdPerm (Inside Macintosh: Files).
+const PPC_FS_RD_PERM: u8 = 1;
+
 pub(super) fn ppc_fsp_open_res_file(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
@@ -3989,10 +4742,11 @@ pub(super) fn ppc_fsp_open_res_file(
     next_file_ref_num: &mut i16,
     current_resource_refnum: &mut i16,
     last_resource_error: &mut i16,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let spec_ptr = cpu.gpr[3];
     let _permission = cpu.gpr[4] as u8;
-    let path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr) {
+    let path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr, vfs_volumes) {
         Ok(path) => path,
         Err(err) => {
             *last_resource_error = err;
@@ -4023,9 +4777,17 @@ pub(super) fn ppc_fsp_open_res_file(
         }
         return -1;
     }
+    // Technote 1120 (FSpOpenResFile Explained): reopening a resource fork
+    // already open in the same process with fsRdPerm is a complete success:
+    // a new read-only resource map goes on top of the chain with its own
+    // refnum, which the caller may safely close. Only requests for write
+    // access return the existing map's refnum. Blizzard's Storm library
+    // reopens the application this way and closes the refnum afterwards.
+    let read_only_reopen = _permission == PPC_FS_RD_PERM;
     if let Some(existing) = resource_files
         .iter()
         .find(|record| record.path.eq_ignore_ascii_case(&path))
+        .filter(|_| !read_only_reopen)
     {
         ppc_set_current_resource_refnum(memory, current_resource_refnum, existing.ref_num);
         ppc_rebind_resources_for_path(vfs_resources, &path, existing.ref_num);
@@ -4058,18 +4820,33 @@ pub(super) fn ppc_fsp_open_res_file(
         vfs_resources,
         &path,
     );
-    let ref_num = *next_file_ref_num;
-    let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
-        *last_resource_error = PPC_PARAM_ERR;
-        return -1;
+    let ref_num = match ppc_allocate_resource_file_ref_num(
+        memory,
+        next_file_ref_num,
+        resource_files,
+        vfs_files,
+        vfs_resource_files,
+        vfs_directories,
+        vfs_volumes,
+        &path,
+    ) {
+        Ok(ref_num) => ref_num,
+        Err(error) => {
+            *last_resource_error = error;
+            return -1;
+        }
     };
     resource_files.push(PpcResourceFileRecord {
-        writable: None,
+        writable: (read_only_reopen
+            && resource_files
+                .iter()
+                .any(|record| record.path.eq_ignore_ascii_case(&path)))
+        .then_some(false),
         ref_num,
         path: path.clone(),
     });
     ppc_rebind_resources_for_path(vfs_resources, &path, ref_num);
-    *next_file_ref_num = next_ref_num;
+    ppc_register_opened_file_fonts(vfs_resources, ref_num);
     ppc_set_current_resource_refnum(memory, current_resource_refnum, ref_num);
     *last_resource_error = PPC_NO_ERR;
     if ppc_hle_trace_enabled() {
@@ -4101,6 +4878,8 @@ pub(super) fn ppc_fsp_open_res_file(
 pub(super) fn ppc_open_res_file(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &mut ProcessVfsFileRecords,
     vfs_resource_files: &mut ProcessVfsResourceFileRecords,
     resource_files: &mut Vec<PpcResourceFileRecord>,
@@ -4108,48 +4887,57 @@ pub(super) fn ppc_open_res_file(
     next_file_ref_num: &mut i16,
     current_resource_refnum: &mut i16,
     last_resource_error: &mut i16,
-    launched_app_path: Option<&str>,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
+    default_dir_id: u32,
 ) -> i16 {
     let name_ptr = cpu.gpr[3];
     let Some(name_bytes) = ppc_read_pstring_bytes(memory, name_ptr) else {
         *last_resource_error = PPC_PARAM_ERR;
         return -1;
     };
-    let normalized_name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
-    if normalized_name.is_empty() {
-        *last_resource_error = PPC_PARAM_ERR;
-        return -1;
-    }
-    let path = if normalized_name.contains('/') {
-        ppc_vfs_file_or_resource_path_by_suffix(vfs_files, vfs_resource_files, &normalized_name)
-            .or_else(|| {
-                ppc_vfs_file_or_resource_path_by_parent_basename(
-                    vfs_files,
-                    vfs_resource_files,
-                    &normalized_name,
-                )
-            })
-            .unwrap_or(normalized_name)
-    } else {
-        ppc_vfs_file_or_resource_path_by_suffix_or_unique_basename(
+    // OpenResFile looks in the default volume and directory (Inside
+    // Macintosh Volume I, p. I-115), through the resolver both CPU sides
+    // share.
+    let name = decode_mac_roman(&name_bytes);
+    let resolve = |lookup| {
+        ppc_resolve_name_from(
+            vfs_directories,
             vfs_files,
             vfs_resource_files,
-            &normalized_name,
+            vfs_volumes,
+            working_directories,
+            default_dir_id,
+            &NameLocation {
+                vref: 0,
+                dir_id: 0,
+                name: &name,
+            },
+            lookup,
         )
-        .or_else(|| {
-            ppc_vfs_file_or_resource_path_by_nearest_basename(
-                vfs_files,
-                vfs_resource_files,
-                &normalized_name,
-                launched_app_path,
-            )
-        })
-        .unwrap_or(normalized_name)
+    };
+    let path = match resolve(Some(
+        crate::systems::macintosh::file_manager::Lookup::ResourceFork,
+    )) {
+        Ok(path) => path,
+        // Where the file would be; the open below reports what is missing.
+        Err(PPC_FNF_ERR) => match resolve(None) {
+            Ok(path) => path,
+            Err(error) => {
+                *last_resource_error = error;
+                return -1;
+            }
+        },
+        Err(error) => {
+            *last_resource_error = error;
+            return -1;
+        }
     };
     // Inside Macintosh Volume I, I-110: reopening an already open resource
     // file returns its reference without changing the current resource file.
     ppc_open_resource_path(
         memory,
+        vfs_directories,
+        vfs_volumes,
         vfs_files,
         vfs_resource_files,
         resource_files,
@@ -4202,7 +4990,8 @@ pub(super) fn ppc_open_rf_perm(
         *last_resource_error = PPC_PARAM_ERR;
         return -1;
     };
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
+    let name =
+        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(&name_bytes));
     if name.is_empty() {
         *last_resource_error = PPC_PARAM_ERR;
         return -1;
@@ -4249,6 +5038,8 @@ pub(super) fn ppc_open_rf_perm(
     }
     let reference = ppc_open_resource_path(
         memory,
+        vfs_directories,
+        vfs_volumes,
         vfs_files,
         vfs_resource_files,
         resource_files,
@@ -4284,25 +5075,41 @@ pub(super) fn ppc_h_open_res_file(
     current_resource_refnum: &mut i16,
     last_resource_error: &mut i16,
     default_dir_id: u32,
+    application_working_directory_ref_num: i16,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     // Inside Macintosh: More Macintosh Toolbox (1993), pp. 1-62--1-64:
     // HOpenResFile identifies the resource fork by volume, directory ID, and
     // Pascal file name, returning -1 with the error available via ResError.
     let vref = cpu.gpr[3] as u16 as i16;
-    if !matches!(vref, 0 | PPC_BOOT_VOLUME_REF_NUM) {
+    let Some(directory) = dispatch_files::ppc_working_directory_info(
+        vref,
+        application_working_directory_ref_num,
+        default_dir_id,
+        working_directories,
+        vfs_volumes,
+    ) else {
         *last_resource_error = PPC_NSV_ERR;
         return -1;
-    }
+    };
     let Some(name_bytes) = ppc_read_pstring_bytes(memory, cpu.gpr[5]) else {
         *last_resource_error = PPC_PARAM_ERR;
         return -1;
     };
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
+    let name =
+        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(&name_bytes));
     if name.is_empty() {
         *last_resource_error = PPC_PARAM_ERR;
         return -1;
     }
-    let dir_id = ppc_resolve_directory_id(vref, cpu.gpr[4], default_dir_id);
+    // Inside Macintosh: Files (1992), p. 2-26: an explicit directory ID
+    // overrides the directory encoded by a working-directory reference.
+    let dir_id = if cpu.gpr[4] == 0 {
+        directory.dir_id
+    } else {
+        cpu.gpr[4]
+    };
     let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, dir_id) else {
         *last_resource_error = PPC_DIR_NF_ERR;
         return -1;
@@ -4312,6 +5119,8 @@ pub(super) fn ppc_h_open_res_file(
         .unwrap_or(requested_path);
     ppc_open_resource_path(
         memory,
+        vfs_directories,
+        vfs_volumes,
         vfs_files,
         vfs_resource_files,
         resource_files,
@@ -4328,6 +5137,8 @@ pub(super) fn ppc_h_open_res_file(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_open_resource_path(
     memory: &mut PpcSectionMem,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &mut ProcessVfsFileRecords,
     vfs_resource_files: &mut ProcessVfsResourceFileRecords,
     resource_files: &mut Vec<PpcResourceFileRecord>,
@@ -4403,10 +5214,21 @@ pub(super) fn ppc_open_resource_path(
         vfs_resources,
         &path,
     );
-    let ref_num = *next_file_ref_num;
-    let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
-        *last_resource_error = PPC_PARAM_ERR;
-        return -1;
+    let ref_num = match ppc_allocate_resource_file_ref_num(
+        memory,
+        next_file_ref_num,
+        resource_files,
+        vfs_files,
+        vfs_resource_files,
+        vfs_directories,
+        vfs_volumes,
+        &path,
+    ) {
+        Ok(ref_num) => ref_num,
+        Err(error) => {
+            *last_resource_error = error;
+            return -1;
+        }
     };
     resource_files.push(PpcResourceFileRecord {
         writable: None,
@@ -4414,7 +5236,7 @@ pub(super) fn ppc_open_resource_path(
         path: path.clone(),
     });
     ppc_rebind_resources_for_path(vfs_resources, &path, ref_num);
-    *next_file_ref_num = next_ref_num;
+    ppc_register_opened_file_fonts(vfs_resources, ref_num);
     ppc_set_current_resource_refnum(memory, current_resource_refnum, ref_num);
     *last_resource_error = PPC_NO_ERR;
     if ppc_hle_trace_enabled() {
@@ -4465,37 +5287,75 @@ pub(super) fn ppc_close_res_file(
     if *last_resource_error != PPC_NO_ERR {
         return;
     }
-    // Inside Macintosh, Volume I (1985), p. I-115: CloseResFile updates the
-    // file, then calls ReleaseResource for every resource in that file.
-    // Detached resources have no associated record handle and remain owned by
-    // the application.
-    let resource_handles: Vec<u32> = vfs_resources
+    let closed_path = resource_files
         .iter()
-        .filter(|resource| resource.ref_num == ref_num && resource.handle != 0)
-        .map(|resource| resource.handle)
-        .collect();
-    for handle in resource_handles {
-        let _ = ppc_dispose_process_native_handle(
-            process_memory_manager,
-            memory,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            handle,
-        );
-    }
+        .find(|file| file.ref_num == ref_num)
+        .map(|file| file.path.clone());
+    let before = resource_files.len();
     resource_files.retain(|file| file.ref_num != ref_num);
-    for resource in vfs_resources
-        .iter_mut()
-        .filter(|resource| resource.ref_num == ref_num)
-    {
-        resource.handle = 0;
-        resource.ref_num = PPC_CLOSED_RESOURCE_REF_NUM;
+    if resource_files.len() != before {
+        ppc_release_file_ref_num(memory, ref_num);
+    }
+    // Closing a second read-only map of a fork (Technote 1120, FSpOpenResFile
+    // Explained) leaves the other map open. Resource records are shared per
+    // fork, so hand them back to the surviving map with their handles intact.
+    if let Some(surviving_ref_num) = closed_path.and_then(|path| {
+        resource_files
+            .iter()
+            .rev()
+            .find(|file| file.path.eq_ignore_ascii_case(&path))
+            .map(|file| file.ref_num)
+    }) {
+        for resource in vfs_resources
+            .iter_mut()
+            .filter(|resource| resource.ref_num == ref_num)
+        {
+            resource.ref_num = surviving_ref_num;
+        }
+        ppc_restore_fonts_on_close(vfs_resources, resource_files, surviving_ref_num);
+    } else {
+        ppc_restore_fonts_on_close(vfs_resources, resource_files, ref_num);
+        // Inside Macintosh, Volume I (1985), p. I-115: CloseResFile updates
+        // the file, then calls ReleaseResource for every resource in that
+        // file. Detached resources have no associated record handle and
+        // remain owned by the application.
+        let resource_handles: Vec<u32> = vfs_resources
+            .iter()
+            .filter(|resource| resource.ref_num == ref_num && resource.handle != 0)
+            .map(|resource| resource.handle)
+            .collect();
+        for handle in resource_handles {
+            let _ = ppc_dispose_process_native_handle(
+                process_memory_manager,
+                memory,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                handle,
+            );
+        }
+        for resource in vfs_resources
+            .iter_mut()
+            .filter(|resource| resource.ref_num == ref_num)
+        {
+            resource.handle = 0;
+            resource.ref_num = PPC_CLOSED_RESOURCE_REF_NUM;
+        }
     }
     if ref_num == *current_resource_refnum {
+        // Closing the current file makes the top of the resource chain current
+        // (Inside Macintosh: More Macintosh Toolbox, "CloseResFile"). The System
+        // file is always the bottom of the chain, even when its record was added
+        // to this list after the application's.
+        let system_ref = memory
+            .read_u16_be(crate::memory::globals::addr::SYS_MAP)
+            .unwrap_or(0) as i16;
         let replacement = resource_files
-            .last()
+            .iter()
+            .rev()
+            .find(|file| system_ref == 0 || file.ref_num != system_ref)
+            .or_else(|| resource_files.last())
             .map(|file| file.ref_num)
             .unwrap_or_default();
         ppc_set_current_resource_refnum(memory, current_resource_refnum, replacement);
@@ -4532,17 +5392,25 @@ pub(super) fn ppc_alloc_contig(
     memory: &mut PpcSectionMem,
     files: &[PpcFileRecord],
     writable_refnums: &HashSet<u16>,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     // Files (1992), pp. 2-119--2-120: AllocContig reserves physical file
     // blocks without changing logical EOF. The virtual filesystem has no
     // physical allocation map, so a valid open fork can satisfy the request.
     let ref_num = ppc_ref_num_from_gpr(cpu.gpr[3]);
     let count_ptr = cpu.gpr[4];
-    if !files.iter().any(|file| file.ref_num == ref_num) {
+    let Some(file) = files.iter().find(|file| file.ref_num == ref_num) else {
         return PPC_RF_NUM_ERR;
-    }
+    };
     if !writable_refnums.contains(&(ref_num as u16)) {
         return PPC_WR_PERM_ERR;
+    }
+    if let Some(lock_error) = ppc_access_path_lock_error(vfs_directories, vfs_volumes, &file.path) {
+        if count_ptr != 0 && ppc_memory_can_write_bytes(memory, count_ptr, 4) {
+            let _ = memory.write_u32_be(count_ptr, 0);
+        }
+        return lock_error;
     }
     if count_ptr == 0 || !ppc_memory_can_write_bytes(memory, count_ptr, 4) {
         return PPC_PARAM_ERR;
@@ -4555,6 +5423,8 @@ pub(super) fn ppc_set_eof(
     files: &mut [PpcFileRecord],
     writable_refnums: &HashSet<u16>,
     vfs_files: &mut [PpcVfsFileRecord],
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let ref_num = ppc_ref_num_from_gpr(cpu.gpr[3]);
     let new_eof = cpu.gpr[4];
@@ -4567,6 +5437,9 @@ pub(super) fn ppc_set_eof(
     };
     if !writable_refnums.contains(&(ref_num as u16)) {
         return PPC_WR_PERM_ERR;
+    }
+    if let Some(lock_error) = ppc_access_path_lock_error(vfs_directories, vfs_volumes, &path) {
+        return lock_error;
     }
     let Some(vfs_file) = vfs_files
         .iter_mut()
@@ -4709,6 +5582,8 @@ pub(super) fn ppc_fs_write(
     files: &mut [PpcFileRecord],
     writable_refnums: &HashSet<u16>,
     vfs_files: &mut Vec<PpcVfsFileRecord>,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let ref_num = ppc_ref_num_from_gpr(cpu.gpr[3]);
     let count_ptr = cpu.gpr[4];
@@ -4730,6 +5605,10 @@ pub(super) fn ppc_fs_write(
     }
     if !writable_refnums.contains(&(ref_num as u16)) {
         return PPC_WR_PERM_ERR;
+    }
+    if let Some(lock_error) = ppc_access_path_lock_error(vfs_directories, vfs_volumes, &file.path) {
+        let _ = memory.write_u32_be(count_ptr, 0);
+        return lock_error;
     }
     let Some(vfs_file) = ppc_vfs_file_mut(vfs_files, &file.path) else {
         return PPC_FNF_ERR;
@@ -4764,11 +5643,12 @@ pub(super) fn ppc_fsp_create(
     memory: &mut PpcSectionMem,
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &mut ProcessVfsFileRecords,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let spec_ptr = cpu.gpr[3];
     let creator = cpu.gpr[4];
     let file_type = cpu.gpr[5];
-    let path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr) {
+    let path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr, vfs_volumes) {
         Ok(path) => path,
         Err(err) => return err,
     };
@@ -4786,22 +5666,16 @@ pub(super) fn ppc_fsp_create(
     PPC_NO_ERR
 }
 
-pub(super) fn ppc_h_create(
-    cpu: &PpcCpu,
-    memory: &mut PpcSectionMem,
-    vfs_directories: &[PpcVfsDirectory],
-    vfs_files: &mut ProcessVfsFileRecords,
-    default_dir_id: u32,
+/// Resolves a working-directory reference number to the volume and
+/// directory it names. Inside Macintosh: Files (1992), 2-27: wherever a
+/// volume reference number is accepted, a working directory reference number
+/// may be used instead; its directory applies when the caller's dirID is 0.
+pub(super) fn ppc_working_directory_location(
     working_directories: &HashMap<i16, ProcessWorkingDirectory>,
-) -> i16 {
-    // Inside Macintosh: Files (1992), 2-169: HCreate identifies the parent
-    // with a volume reference and directory ID, then supplies creator/type.
-    // A registered working-directory reference may identify the volume.
-    // Its directory applies only when the caller leaves dirID at zero,
-    // matching HOpen's existing hierarchical reference resolution.
-    let vref = cpu.gpr[3] as u16 as i16;
-    let dir_id = cpu.gpr[4];
-    let (volume_ref_num, effective_dir_id) = working_directories
+    vref: i16,
+    dir_id: u32,
+) -> (i16, u32) {
+    working_directories
         .get(&vref)
         .map(|record| {
             (
@@ -4809,17 +5683,37 @@ pub(super) fn ppc_h_create(
                 if dir_id == 0 { record.dir_id } else { dir_id },
             )
         })
-        .unwrap_or((vref, dir_id));
+        .unwrap_or((vref, dir_id))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ppc_h_create(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_files: &mut ProcessVfsFileRecords,
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
+    default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
+    vfs_volumes: &[PpcVfsVolumeRecord],
+) -> i16 {
+    // Inside Macintosh: Files (1992), 2-169: HCreate identifies the parent
+    // with a volume reference and directory ID, then supplies creator/type.
+    // A working-directory reference supplies its directory when the caller
+    // leaves dirID at zero.
     ppc_create_data_fork_by_name(
         memory,
         vfs_directories,
         vfs_files,
+        vfs_resource_files,
         default_dir_id,
-        volume_ref_num,
-        effective_dir_id,
+        working_directories,
+        cpu.gpr[3] as u16 as i16,
+        cpu.gpr[4],
         cpu.gpr[5],
         cpu.gpr[6],
         cpu.gpr[7],
+        vfs_volumes,
     )
 }
 
@@ -4845,6 +5739,8 @@ pub(super) fn ppc_h_rename(
     resource_files: &mut Vec<PpcResourceFileRecord>,
     vfs_resources: &mut Vec<PpcVfsResourceRecord>,
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     ppc_rename_by_name(
         memory,
@@ -4856,11 +5752,13 @@ pub(super) fn ppc_h_rename(
         resource_files,
         vfs_resources,
         default_dir_id,
+        working_directories,
         cpu.gpr[3] as u16 as i16,
         cpu.gpr[4],
         cpu.gpr[5],
         cpu.gpr[6],
         false,
+        vfs_volumes,
     )
 }
 
@@ -4878,6 +5776,8 @@ pub(super) fn ppc_rename(
     resource_files: &mut Vec<PpcResourceFileRecord>,
     vfs_resources: &mut Vec<PpcVfsResourceRecord>,
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     ppc_rename_by_name(
         memory,
@@ -4889,11 +5789,13 @@ pub(super) fn ppc_rename(
         resource_files,
         vfs_resources,
         default_dir_id,
+        working_directories,
         cpu.gpr[4] as u16 as i16,
         0,
         cpu.gpr[3],
         cpu.gpr[5],
         true,
+        vfs_volumes,
     )
 }
 
@@ -4910,6 +5812,8 @@ pub(super) fn ppc_pb_rename_sync(
     resource_files: &mut Vec<PpcResourceFileRecord>,
     vfs_resources: &mut Vec<PpcVfsResourceRecord>,
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     // Inside Macintosh Volume IV (1986), p. IV-154; Files (1992),
     // pp. 2-198--2-199. The common fields are ioNamePtr, ioVRefNum and
@@ -4945,11 +5849,13 @@ pub(super) fn ppc_pb_rename_sync(
         resource_files,
         vfs_resources,
         default_dir_id,
+        working_directories,
         vref as i16,
         dir_id,
         old_ptr,
         new_ptr,
         !hierarchical,
+        vfs_volumes,
     );
     ppc_complete_pb(memory, pb, result)
 }
@@ -4965,82 +5871,57 @@ fn ppc_rename_by_name(
     resource_files: &mut Vec<PpcResourceFileRecord>,
     vfs_resources: &mut Vec<PpcVfsResourceRecord>,
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     vref: i16,
     requested_dir_id: u32,
     old_ptr: u32,
     new_ptr: u32,
     basic_pathnames: bool,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
-    // Basic and hierarchical file renames share fork and open-path updates.
-    if !matches!(vref, 0 | PPC_BOOT_VOLUME_REF_NUM) {
-        return PPC_NSV_ERR;
-    }
+    use crate::systems::macintosh::file_manager::{rename_target, Catalog, NameRequest};
+    // Basic and hierarchical renames share fork and open-path updates.
     let (Some(old_bytes), Some(new_bytes)) = (
         ppc_read_pstring_bytes(memory, old_ptr),
         ppc_read_pstring_bytes(memory, new_ptr),
     ) else {
         return PPC_PARAM_ERR;
     };
-    let old_raw_name = decode_mac_roman(&old_bytes);
-    let old_name = ppc_normalize_vfs_path(&old_raw_name);
-    let mut new_name = decode_mac_roman(&new_bytes);
-    // PBRename requires both names to be pathnames when either uses colons.
-    // The parent must remain unchanged: this operation cannot move a file.
-    // Inside Macintosh Volume IV (1986), p. IV-154.
-    if basic_pathnames && (old_raw_name.ends_with(':') || new_name.ends_with(':')) {
-        return PPC_BD_NAM_ERR;
-    }
-    if basic_pathnames && (old_raw_name.contains(':') || new_name.contains(':')) {
-        if !old_raw_name.contains(':') || !new_name.contains(':') {
-            return PPC_BD_NAM_ERR;
-        }
-        let normalized_new = ppc_normalize_vfs_path(&new_name);
-        let old_parent = old_name.rsplit_once('/').map(|(parent, _)| parent);
-        let Some((new_parent, leaf)) = normalized_new.rsplit_once('/') else {
-            return PPC_BD_NAM_ERR;
-        };
-        if !old_parent.is_some_and(|parent| parent.eq_ignore_ascii_case(new_parent))
-            || leaf.is_empty()
-        {
-            return PPC_BD_NAM_ERR;
-        }
-        new_name = leaf.to_string();
-    }
+    let old_name = decode_mac_roman(&old_bytes);
+    let new_name = decode_mac_roman(&new_bytes);
     if old_name.is_empty() || new_name.is_empty() {
         return PPC_PARAM_ERR;
     }
-    if new_name.contains([':', '/']) || matches!(new_name.as_str(), "." | "..") {
-        return PPC_BD_NAM_ERR;
-    }
-    let dir_id = ppc_resolve_directory_id(vref, requested_dir_id, default_dir_id);
-    let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, dir_id) else {
-        return PPC_DIR_NF_ERR;
-    };
-    let requested_path = ppc_join_vfs_path(parent_path, &old_name);
-    let old_path = ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &requested_path)
-        .or_else(|| {
-            if basic_pathnames {
-                return None;
-            }
-            vfs_directories
+    // The rule both CPU sides share.
+    let target = {
+        let catalog = Catalog {
+            files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
+            resource_files: vfs_resource_files
                 .iter()
-                .find(|directory| directory.path.eq_ignore_ascii_case(&requested_path))
-                .map(|directory| directory.path.clone())
-        });
-    let Some(old_path) = old_path else {
-        return PPC_FNF_ERR;
+                .map(|file| file.path.as_str())
+                .collect(),
+            directories: vfs_directories,
+            volumes: vfs_volumes,
+            working_directories,
+            default_dir_id,
+        };
+        rename_target(
+            &catalog,
+            &NameRequest {
+                vref,
+                dir_id: requested_dir_id,
+                name: &old_name,
+            },
+            &new_name,
+            basic_pathnames,
+        )
     };
-    let parent = old_path.rsplit_once('/').map_or("", |(parent, _)| parent);
-    let new_path = ppc_join_vfs_path(parent, &new_name);
+    let (old_path, new_path) = match target {
+        Ok(target) => (target.old, target.new),
+        Err(error) => return error,
+    };
     if old_path.eq_ignore_ascii_case(&new_path) {
         return PPC_NO_ERR;
-    }
-    if ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &new_path).is_some()
-        || vfs_directories
-            .iter()
-            .any(|directory| directory.path.eq_ignore_ascii_case(&new_path))
-    {
-        return PPC_DUP_FN_ERR;
     }
     ppc_move_vfs_path(
         &old_path,
@@ -5134,13 +6015,17 @@ pub enum PpcDeleteByNameOperation {
     HierarchicalParameterBlock,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_pb_create(
     operation: PpcParameterBlockCreateOperation,
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &mut ProcessVfsFileRecords,
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let pb = cpu.gpr[3];
     if pb == 0 || !ppc_memory_can_write_bytes(memory, pb, 24) {
@@ -5167,34 +6052,46 @@ pub(super) fn ppc_pb_create(
         memory,
         vfs_directories,
         vfs_files,
+        vfs_resource_files,
         default_dir_id,
+        working_directories,
         vref,
         dir_id,
         name_ptr,
         0,
         0,
+        vfs_volumes,
     );
     ppc_complete_pb(memory, pb, result)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_create(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &mut ProcessVfsFileRecords,
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
-    // The non-hierarchical Create call resolves against the current directory.
+    // The non-hierarchical Create call resolves against the current
+    // directory, or against the working directory its vRefNum names (the
+    // form SFPutFile returns in SFReply.vRefNum).
     ppc_create_data_fork_by_name(
         memory,
         vfs_directories,
         vfs_files,
+        vfs_resource_files,
         default_dir_id,
+        working_directories,
         cpu.gpr[4] as u16 as i16,
         0,
         cpu.gpr[3],
         cpu.gpr[5],
         cpu.gpr[6],
+        vfs_volumes,
     )
 }
 
@@ -5203,31 +6100,48 @@ pub(super) fn ppc_create_data_fork_by_name(
     memory: &mut PpcSectionMem,
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &mut ProcessVfsFileRecords,
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     vref: i16,
     dir_id: u32,
     name_ptr: u32,
     creator: u32,
     file_type: u32,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
-    if !matches!(vref, 0 | PPC_BOOT_VOLUME_REF_NUM) {
-        return PPC_NSV_ERR;
-    }
+    use crate::systems::macintosh::file_manager::{create_target, Catalog, NameRequest};
     let Some(name_bytes) = ppc_read_pstring_bytes(memory, name_ptr) else {
         return PPC_PARAM_ERR;
     };
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
+    let name = decode_mac_roman(&name_bytes);
     if name.is_empty() {
         return PPC_PARAM_ERR;
     }
-    let effective_dir_id = ppc_resolve_directory_id(vref, dir_id, default_dir_id);
-    let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, effective_dir_id) else {
-        return PPC_DIR_NF_ERR;
+    // The rule both CPU sides share: the parent must exist, the volume must
+    // be unlocked, and the name must be free.
+    let catalog = Catalog {
+        files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
+        resource_files: vfs_resource_files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect(),
+        directories: vfs_directories,
+        volumes: vfs_volumes,
+        working_directories,
+        default_dir_id,
     };
-    let path = ppc_join_vfs_path(parent_path, &name);
-    if ppc_vfs_file_index(vfs_files, &path).is_some() {
-        return PPC_DUP_FN_ERR;
-    }
+    let path = match create_target(
+        &catalog,
+        &NameRequest {
+            vref,
+            dir_id,
+            name: &name,
+        },
+    ) {
+        Ok(path) => path,
+        Err(error) => return error,
+    };
     vfs_files.push(PpcVfsFileRecord {
         path,
         data: Vec::new().into(),
@@ -5249,13 +6163,15 @@ pub(super) fn ppc_fsp_delete(
     vfs_resource_files: &mut ProcessVfsResourceFileRecords,
     resource_files: &mut Vec<PpcResourceFileRecord>,
     vfs_resources: &mut Vec<PpcVfsResourceRecord>,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let spec_ptr = cpu.gpr[3];
-    let path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr) {
+    let path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr, vfs_volumes) {
         Ok(path) => path,
         Err(err) => return err,
     };
     ppc_delete_vfs_path(
+        memory,
         &path,
         vfs_files,
         deleted_vfs_file_paths,
@@ -5279,6 +6195,8 @@ pub(super) fn ppc_delete_by_name(
     resource_files: &mut Vec<PpcResourceFileRecord>,
     vfs_resources: &mut Vec<PpcVfsResourceRecord>,
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let (vref, dir_id, name_ptr, pb) = if matches!(
         operation,
@@ -5313,53 +6231,61 @@ pub(super) fn ppc_delete_by_name(
     } else {
         (cpu.gpr[4] as u16 as i16, 0, cpu.gpr[3], None)
     };
-
     // Inside Macintosh: Files (1992), 2-102 and 2-189: PBDelete/PBHDelete
-    // identify both forks by name; HDelete's high-level ABI is on 2-173.
-    let result = if !matches!(vref, 0 | PPC_BOOT_VOLUME_REF_NUM) {
-        PPC_NSV_ERR
-    } else if let Some(name_bytes) = ppc_read_pstring_bytes(memory, name_ptr) {
-        let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
-        if name.is_empty() {
-            PPC_PARAM_ERR
-        } else {
-            let effective_dir_id = ppc_resolve_directory_id(vref, dir_id, default_dir_id);
-            if let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, effective_dir_id)
-            {
-                let requested_path = ppc_join_vfs_path(parent_path, &name);
-                let path =
-                    ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &requested_path)
-                        .or_else(|| {
-                            ppc_vfs_file_or_resource_path_by_basename(
-                                vfs_files,
-                                vfs_resource_files,
-                                &name,
-                            )
-                        });
-                if let Some(path) = path {
-                    ppc_delete_vfs_path(
-                        &path,
-                        vfs_files,
-                        deleted_vfs_file_paths,
-                        files,
-                        vfs_resource_files,
-                        resource_files,
-                        vfs_resources,
-                    )
-                } else {
-                    PPC_FNF_ERR
-                }
-            } else {
-                PPC_DIR_NF_ERR
+    // identify both forks by name; HDelete's high-level ABI is on 2-173. The
+    // name may be a full pathname ("Volume:Folder:File"), which names its
+    // volume itself (2-27--2-30), so resolve it the way 68K Delete does.
+    let result = match ppc_read_pstring_bytes(memory, name_ptr) {
+        None => PPC_PARAM_ERR,
+        Some(name_bytes) if name_bytes.is_empty() => PPC_PARAM_ERR,
+        Some(name_bytes) => {
+            use crate::systems::macintosh::file_manager::{
+                lookup_location, resolve_location_in, Catalog, Lookup, NameRequest,
+            };
+            let name = decode_mac_roman(&name_bytes);
+            let catalog = Catalog {
+                files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
+                resource_files: vfs_resource_files
+                    .iter()
+                    .map(|file| file.path.as_str())
+                    .collect(),
+                directories: vfs_directories,
+                volumes: vfs_volumes,
+                working_directories,
+                default_dir_id,
+            };
+            // A delete must stay in the directory the caller named.
+            let target = resolve_location_in(
+                &catalog,
+                &NameRequest {
+                    vref,
+                    dir_id,
+                    name: &name,
+                },
+                false,
+            )
+            .and_then(|path| lookup_location(&catalog, path, Lookup::File));
+            match target {
+                Ok(path) => ppc_delete_vfs_path(
+                    memory,
+                    &path,
+                    vfs_files,
+                    deleted_vfs_file_paths,
+                    files,
+                    vfs_resource_files,
+                    resource_files,
+                    vfs_resources,
+                ),
+                Err(error) => error,
             }
         }
-    } else {
-        PPC_PARAM_ERR
     };
     pb.map_or(result, |pb| ppc_complete_pb(memory, pb, result))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_delete_vfs_path(
+    memory: &mut PpcSectionMem,
     path: &str,
     vfs_files: &mut ProcessVfsFileRecords,
     deleted_vfs_file_paths: &mut Vec<String>,
@@ -5394,9 +6320,24 @@ pub(super) fn ppc_delete_vfs_path(
     {
         deleted_vfs_file_paths.push(path.to_string());
     }
-    files.retain(|file| !file.path.eq_ignore_ascii_case(&path));
+    let closed: Vec<i16> = files
+        .iter()
+        .filter(|file| file.path.eq_ignore_ascii_case(&path))
+        .map(|file| file.ref_num)
+        .collect();
+    for ref_num in closed {
+        ppc_close_access_path(memory, files, ref_num);
+    }
     vfs_resource_files.retain(|file| !file.path.eq_ignore_ascii_case(&path));
+    let closed: Vec<i16> = resource_files
+        .iter()
+        .filter(|file| file.path.eq_ignore_ascii_case(&path))
+        .map(|file| file.ref_num)
+        .collect();
     resource_files.retain(|file| !file.path.eq_ignore_ascii_case(&path));
+    for ref_num in closed {
+        ppc_release_file_ref_num(memory, ref_num);
+    }
     vfs_resources.retain(|resource| !resource.path.eq_ignore_ascii_case(&path));
     PPC_NO_ERR
 }
@@ -5452,9 +6393,11 @@ pub(super) fn ppc_dir_create(
     vfs_directories: &mut Vec<PpcVfsDirectory>,
     next_vfs_dir_id: &mut u32,
     default_dir_id: u32,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let vref = cpu.gpr[3] as u16 as i16;
-    let parent_dir_id = ppc_resolve_directory_id(vref, cpu.gpr[4], default_dir_id);
+    let parent_dir_id =
+        ppc_resolve_volume_directory_id(vfs_volumes, None, vref, cpu.gpr[4], default_dir_id);
     let directory_name_ptr = cpu.gpr[5];
     let created_dir_id_ptr = cpu.gpr[6];
     if directory_name_ptr == 0 || created_dir_id_ptr == 0 {
@@ -5502,6 +6445,7 @@ pub(super) fn ppc_fsp_dir_create(
     vfs_directories: &mut Vec<PpcVfsDirectory>,
     next_vfs_dir_id: &mut u32,
     default_dir_id: u32,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let spec_ptr = cpu.gpr[3];
     let created_dir_id_ptr = cpu.gpr[5];
@@ -5515,8 +6459,11 @@ pub(super) fn ppc_fsp_dir_create(
     if directory_name.is_empty() {
         return PPC_PARAM_ERR;
     }
-    let parent_dir_id = ppc_resolve_directory_id(vref, requested_dir_id, default_dir_id);
-    let normalized_name = ppc_normalize_vfs_path(&decode_mac_roman(&directory_name));
+    let parent_dir_id =
+        ppc_resolve_volume_directory_id(vfs_volumes, None, vref, requested_dir_id, default_dir_id);
+    let normalized_name = crate::systems::macintosh::file_manager::normalize_hfs_path(
+        &decode_mac_roman(&directory_name),
+    );
     if normalized_name.is_empty() {
         return PPC_PARAM_ERR;
     }
@@ -6189,6 +7136,7 @@ pub(super) fn ppc_resolve_alias(
     vfs_resource_files: &[PpcVfsResourceFileRecord],
     handles: &[PpcHandleRecord],
     aliases: &[PpcAliasRecord],
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let from_file_ptr = cpu.gpr[3];
     let alias_handle = cpu.gpr[4];
@@ -6210,6 +7158,7 @@ pub(super) fn ppc_resolve_alias(
         vfs_resource_files,
         from_file_ptr,
         alias_handle,
+        vfs_volumes,
     )
     .or_else(|| {
         aliases
@@ -6234,12 +7183,52 @@ pub(super) fn ppc_resolve_alias(
         memory,
         target_ptr,
         alias.target_vref,
-        alias.target_dir_id,
+        process_hfs_dir_id(vfs_volumes, alias.target_vref, alias.target_dir_id),
         &alias.target_name,
     ) || memory.write_u8(was_changed_ptr, 0).is_none()
     {
         return PPC_PARAM_ERR;
     }
+    PPC_NO_ERR
+}
+
+/// GetAliasInfo: index 0 is the target's name, -1 its volume, -2 and -3 the
+/// AppleShare server and zone, and N > 0 the Nth folder above the target.
+pub(super) fn ppc_get_alias_info(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    vfs_directories: &[PpcVfsDirectory],
+    handles: &[PpcHandleRecord],
+    aliases: &[PpcAliasRecord],
+) -> i16 {
+    let alias_handle = cpu.gpr[3];
+    let index = cpu.gpr[4] as i16;
+    let out = cpu.gpr[5];
+    let Some(alias) = aliases
+        .iter()
+        .find(|record| record.handle == alias_handle)
+        .cloned()
+        .or_else(|| {
+            ppc_alias_record_from_handle(memory, handles, alias_handle, Some(vfs_directories))
+        })
+    else {
+        return PPC_PARAM_ERR;
+    };
+    let name = match index {
+        0 => alias.target_name,
+        -1 => encode_mac_roman_lossy(crate::trap::TrapDispatcher::boot_volume_name()),
+        n if n > 0 => vfs_directories
+            .iter()
+            .find(|directory| directory.dir_id == alias.target_dir_id)
+            .and_then(|directory| {
+                directory.path.rsplit('/').filter(|part| !part.is_empty()).nth(n as usize - 1)
+            })
+            .map(encode_mac_roman_lossy)
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    // theString is a Str63.
+    ppc_write_pstring_bytes(memory, out, &name[..name.len().min(63)]);
     PPC_NO_ERR
 }
 
@@ -6354,6 +7343,7 @@ pub(super) fn ppc_resolve_alias_file(
     vfs_resource_files: &[PpcVfsResourceFileRecord],
     vfs_resources: &[PpcVfsResourceRecord],
     mount_flags: u32,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let spec_ptr = cpu.gpr[3];
     let resolve_alias_chains = cpu.gpr[4] != 0;
@@ -6368,7 +7358,7 @@ pub(super) fn ppc_resolve_alias_file(
     if target_is_folder_ptr == 0 || was_aliased_ptr == 0 {
         return PPC_PARAM_ERR;
     }
-    let path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr) {
+    let path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr, vfs_volumes) {
         Ok(path) => path,
         Err(err) => return err,
     };
@@ -6408,13 +7398,16 @@ pub(super) fn ppc_resolve_alias_file(
             alias.target_dir_id,
             &alias.target_name,
         );
-        target_is_folder =
-            ppc_fsspec_target_is_folder(vfs_directories, alias.target_dir_id, &alias.target_name);
+        target_is_folder = ppc_fsspec_target_is_folder(
+            vfs_directories,
+            process_volume_dir_id(vfs_volumes, alias.target_vref, alias.target_dir_id),
+            &alias.target_name,
+        );
         if !ppc_write_fsspec_parts(
             memory,
             spec_ptr,
             alias.target_vref,
-            alias.target_dir_id,
+            process_hfs_dir_id(vfs_volumes, alias.target_vref, alias.target_dir_id),
             &alias.target_name,
         ) {
             return PPC_PARAM_ERR;
@@ -6428,7 +7421,7 @@ pub(super) fn ppc_resolve_alias_file(
         if !resolve_alias_chains {
             break;
         }
-        current_path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr) {
+        current_path = match ppc_path_for_fsspec(memory, vfs_directories, spec_ptr, vfs_volumes) {
             Ok(path) => path,
             Err(err) => return err,
         };
@@ -6468,7 +7461,8 @@ pub(super) fn ppc_fsspec_target_is_folder(
     let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, dir_id) else {
         return false;
     };
-    let normalized_name = ppc_normalize_vfs_path(&decode_mac_roman(name_bytes));
+    let normalized_name =
+        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(name_bytes));
     if normalized_name.is_empty() {
         return false;
     }
@@ -6498,11 +7492,7 @@ pub(super) fn ppc_resolve_volume_ref_num(vref: i16) -> i16 {
 }
 
 pub(super) fn ppc_normalize_vfs_path(name: &str) -> String {
-    name.replace(':', "/")
-        .split('/')
-        .filter(|part| !part.is_empty() && *part != ".")
-        .collect::<Vec<_>>()
-        .join("/")
+    crate::systems::macintosh::file_manager::normalize_vfs_path(name)
 }
 
 pub(super) fn ppc_join_vfs_path(parent_path: &str, child_name: &str) -> String {
@@ -6537,13 +7527,21 @@ fn ppc_relative_alias_target(
     resource_files: &[PpcVfsResourceFileRecord],
     from_file: u32,
     alias_handle: u32,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> Option<PpcAliasRecord> {
     let (vref, from_dir, _) = ppc_read_fsspec_parts(memory, from_file)?;
     if vref != PPC_BOOT_VOLUME_REF_NUM && vref != 0 {
         return None;
     }
-    let source =
-        ppc_existing_path_for_fsspec(memory, directories, files, resource_files, from_file).ok()?;
+    let source = ppc_existing_path_for_fsspec(
+        memory,
+        directories,
+        files,
+        resource_files,
+        from_file,
+        vfs_volumes,
+    )
+    .ok()?;
     let source_parent = ppc_directory_path_for_id(directories, from_dir)?;
     if !ppc_join_vfs_path(source_parent, ppc_vfs_basename(&source)).eq_ignore_ascii_case(&source) {
         return None;

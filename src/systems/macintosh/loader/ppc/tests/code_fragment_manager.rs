@@ -145,7 +145,7 @@ fn cfm_load_resumes_after_initialization_and_failed_loads_can_retry() {
         memory.add_region(0x9000, fragment.clone());
         let mut libraries = vec![PpcCfmLibraryFragment {
             name: "test".to_string(),
-            bytes: synthetic_pef_with_initializer(),
+            bytes: synthetic_pef_with_initializer().into(),
         }];
         let mut connections = Vec::new();
         let mut next_connection = PPC_FIRST_CFM_CONNECTION_ID;
@@ -187,6 +187,7 @@ fn cfm_load_resumes_after_initialization_and_failed_loads_can_retry() {
                         PPC_HEAP_BASE + 0x10000,
                         PPC_STACK_BASE,
                         &mut connections,
+                        &[],
                         &mut next_connection,
                         &mut import_run_state,
                         None,
@@ -230,7 +231,7 @@ fn cfm_load_resumes_after_initialization_and_failed_loads_can_retry() {
         memory.add_region(0x5100, b"\x05inner".to_vec());
         libraries.push(PpcCfmLibraryFragment {
             name: "inner".to_string(),
-            bytes: fragment.clone(),
+            bytes: fragment.clone().into(),
         });
         let mut inner = request.clone();
         inner.gpr[if use_memory { 5 } else { 3 }] = 0x5100;
@@ -382,7 +383,7 @@ fn get_shared_library_keeps_disk_fragment_code_out_of_the_partition() {
         memory.add_region(0x8000, vec![0; 128]);
         let mut libraries = vec![PpcCfmLibraryFragment {
             name: "test".to_string(),
-            bytes: pef.clone(),
+            bytes: pef.clone().into(),
         }];
         let mut connections = Vec::new();
         let mut next_connection = PPC_FIRST_CFM_CONNECTION_ID;
@@ -464,7 +465,7 @@ fn cfm_initializer_storage_is_released_when_load_outputs_become_readonly() {
         memory.add_region(0x5000, b"\x06nested".to_vec());
         let mut libraries = vec![PpcCfmLibraryFragment {
             name: "nested".to_string(),
-            bytes: fragment,
+            bytes: fragment.into(),
         }];
         memory.add_region(0x6000, vec![0; 64]);
         memory.add_region(0x7000, vec![0; 4]);
@@ -859,7 +860,7 @@ fn initial_application_imports_bind_bundled_library_data_and_tvectors() {
             None,
             vec![PpcCfmLibraryFragment {
                 name: "BundledLibrary".to_string(),
-                bytes: library.clone(),
+                bytes: library.clone().into(),
             }],
             None,
         )
@@ -901,11 +902,11 @@ fn initial_bundled_libraries_bind_dependencies_in_deterministic_order() {
     let application = synthetic_pef_with_library_import(b"RootLibrary", b"Missing");
     let root = PpcCfmLibraryFragment {
         name: "RootLibrary".to_string(),
-        bytes: synthetic_pef_with_library_import(b"DependencyLibrary", b"SharedRoutine"),
+        bytes: synthetic_pef_with_library_import(b"DependencyLibrary", b"SharedRoutine").into(),
     };
     let dependency = PpcCfmLibraryFragment {
         name: "DependencyLibrary".to_string(),
-        bytes: synthetic_pef_with_single_export(b"SharedRoutine", 2, 0, 1),
+        bytes: synthetic_pef_with_single_export(b"SharedRoutine", 2, 0, 1).into(),
     };
 
     for fragments in [
@@ -956,6 +957,85 @@ fn initial_bundled_libraries_bind_dependencies_in_deterministic_order() {
 }
 
 #[test]
+fn get_shared_library_binds_bundled_dependencies_before_relocation() {
+    let application = synthetic_pef_with_import(b"GetSharedLibrary");
+    let library = synthetic_pef_with_reloc_chunks(
+        b"RuntimeLibrary",
+        b"RegisterFragment",
+        &[sm_index_reloc(0x30, 0)],
+    );
+    let runtime = synthetic_pef_with_single_export(b"RegisterFragment", 2, 0, 1);
+    let mut loaded = load_pef_application_with_config_and_optional_system_reservation(
+        &application,
+        PpcLoadConfig::default(),
+        None,
+        vec![
+            PpcCfmLibraryFragment {
+                name: "GameLibrary".into(),
+                bytes: library.into(),
+            },
+            PpcCfmLibraryFragment {
+                name: "RuntimeLibrary".into(),
+                bytes: runtime.into(),
+            },
+        ],
+        None,
+    )
+    .unwrap();
+    let scratch = PPC_HEAP_BASE - 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 128]);
+    write_ppc_pstring(&mut loaded.memory, scratch, b"GameLibrary");
+    loaded.cpu.gpr[3..=8].copy_from_slice(&[
+        scratch,
+        PPC_CFM_POWERPC_ARCH,
+        PPC_CFM_LOAD_LIB,
+        scratch + 32,
+        0,
+        0,
+    ]);
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    let connections = &loaded.cfm.as_ref().unwrap().connections;
+    let [runtime, library] = connections.as_slice() else {
+        panic!("expected the runtime and the requested library to be connected");
+    };
+    assert_eq!(runtime.library_name, "RuntimeLibrary");
+    assert_eq!(library.library_name, "GameLibrary");
+    assert_eq!(loaded.memory.read_u32_be(scratch + 32), Some(library.id));
+    assert_eq!(
+        loaded.memory.read_u32_be(library.sections[1].address),
+        Some(runtime.exports[0].address),
+    );
+}
+
+#[test]
+fn get_shared_library_connects_drag_lib_to_the_runtime_drag_manager() {
+    let pef = synthetic_pef_with_import(b"GetSharedLibrary");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_HEAP_BASE;
+    loaded.memory.add_region(scratch, vec![0; 128]);
+    write_ppc_pstring(&mut loaded.memory, scratch, b"DragLib");
+    loaded.cpu.gpr[3] = scratch;
+    loaded.cpu.gpr[4] = u32::from_be_bytes(*b"pwpc");
+    loaded.cpu.gpr[5] = 1; // kLoadLib
+    loaded.cpu.gpr[6] = scratch + 32;
+    loaded.cpu.gpr[7] = scratch + 36;
+    loaded.cpu.gpr[8] = scratch + 40;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(
+        loaded.memory.read_u32_be(scratch + 32),
+        Some(PPC_FIRST_CFM_CONNECTION_ID)
+    );
+}
+
+#[test]
 fn bundled_gamesprockets_use_native_system_bindings() {
     for (library_name, symbol_name) in [
         ("DrawSprocketLib", "DSpStartup"),
@@ -969,7 +1049,7 @@ fn bundled_gamesprockets_use_native_system_bindings() {
             None,
             vec![PpcCfmLibraryFragment {
                 name: library_name.to_string(),
-                bytes: vec![0; 40],
+                bytes: vec![0; 40].into(),
             }],
             None,
         )
@@ -1000,7 +1080,7 @@ fn initial_bundled_library_initializer_runs_before_application_main() {
         None,
         vec![PpcCfmLibraryFragment {
             name: "BundledInitializer".to_string(),
-            bytes: library,
+            bytes: library.into(),
         }],
         None,
     )
@@ -1029,7 +1109,7 @@ fn disk_backed_bundled_library_initializer_receives_file_locator() {
         bus.synthetic_reservation_range().unwrap(),
         vec![PpcCfmLibraryFragment {
             name: "BundledInitializer".to_string(),
-            bytes: library.clone(),
+            bytes: library.clone().into(),
         }],
         None,
         PpcDiskFragment {
@@ -1126,6 +1206,28 @@ fn cfm_reifies_real_pef_exports_with_section_absolute_and_reexported_addresses()
 }
 
 #[test]
+fn cfm_resolves_section_exports_past_the_section_end_like_cfm() {
+    // You Don't Know Jack Demo (PowerPC) exports "._ptrgl" at an offset
+    // beyond its data section; CFM still loads the application.
+    let fragment = synthetic_pef_with_exports();
+    let mapped = vec![MappedSection {
+        index: 1,
+        section_kind: SECTION_KIND_UNPACKED_DATA,
+        base: 0x0310_0000,
+        bytes: Vec::new(),
+    }];
+    let exports = crate::cfm::fragment::resolve_fragment_exports(
+        &fragment,
+        &mapped,
+        &[0xcafe_babe, 0xdead_beef],
+    )
+    .unwrap();
+
+    assert_eq!(exports[0].name, "tvector");
+    assert_eq!(exports[0].address, 0x0310_0000);
+}
+
+#[test]
 fn get_shared_library_does_not_fabricate_unknown_connections() {
     let pef = synthetic_pef_with_import(b"GetSharedLibrary");
     let mut loaded = load_pef_application(&pef).unwrap();
@@ -1201,7 +1303,7 @@ fn get_shared_library_find_only_does_not_prepare_seeded_fragment() {
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded.seed_cfm_library_fragments(vec![PpcCfmLibraryFragment {
         name: "SeededLibrary".to_string(),
-        bytes: synthetic_pef_with_exports(),
+        bytes: synthetic_pef_with_exports().into(),
     }]);
     let scratch = PPC_HEAP_BASE;
     loaded.memory.add_region(scratch, vec![0; 128]);
@@ -1758,6 +1860,70 @@ fn bundled_imports_bind_by_name_when_symbol_classes_differ() {
 }
 
 #[test]
+fn get_shared_library_accepts_null_main_address() {
+    let pef = synthetic_pef_with_import(b"GetSharedLibrary");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_HEAP_BASE;
+    loaded.memory.add_region(scratch, vec![0xAA; 128]);
+    write_ppc_pstring(&mut loaded.memory, scratch, b"InterfaceLib");
+    loaded.cpu.gpr[3] = scratch;
+    loaded.cpu.gpr[4] = u32::from_be_bytes(*b"pwpc");
+    loaded.cpu.gpr[5] = PPC_CFM_LOAD_LIB;
+    loaded.cpu.gpr[6] = scratch + 32;
+    loaded.cpu.gpr[7] = 0;
+    loaded.cpu.gpr[8] = 0;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(
+        loaded.memory.read_u32_be(scratch + 32),
+        Some(PPC_FIRST_CFM_CONNECTION_ID)
+    );
+    assert_eq!(loaded.memory.read_u32_be(scratch + 36), Some(0xAAAA_AAAA));
+}
+
+#[test]
+fn get_mem_fragment_accepts_null_main_address_and_error_name() {
+    let pef = synthetic_pef_with_import(b"GetMemFragment");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let loader = synthetic_loader_with_chunks(b"InterfaceLib", b"TickCount", &[]);
+    let fragment = synthetic_pef_with_loader_and_data(loader, &[0; 12]);
+    let fragment_addr = ppc_heap_alloc(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        fragment.len() as u32,
+        false,
+    );
+    loaded.memory.write_bytes(fragment_addr, &fragment).unwrap();
+    let conn_id_ptr = ppc_heap_alloc(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        4,
+        true,
+    );
+
+    loaded.cpu.gpr[3] = fragment_addr;
+    loaded.cpu.gpr[4] = fragment.len() as u32;
+    loaded.cpu.gpr[5] = 0;
+    loaded.cpu.gpr[6] = PPC_CFM_LOAD_NEW_COPY;
+    loaded.cpu.gpr[7] = conn_id_ptr;
+    loaded.cpu.gpr[8] = 0;
+    loaded.cpu.gpr[9] = 0;
+    let probe = loaded.run_with_hle_imports(128);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(
+        loaded.memory.read_u32_be(conn_id_ptr),
+        Some(PPC_FIRST_CFM_CONNECTION_ID)
+    );
+}
+
+#[test]
 fn hle_import_runner_loads_and_runs_a_memory_fragment_with_dynamic_imports() {
     let pef = synthetic_pef_with_import(b"GetMemFragment");
     let mut loaded = load_pef_application(&pef).unwrap();
@@ -1918,6 +2084,7 @@ fn nameless_disk_find_uses_container_name_to_find_loaded_fragment() {
             PPC_HEAP_BASE + 0x10000,
             PPC_STACK_BASE,
             &mut connections,
+            &[],
             &mut next_connection,
             &mut import_run_state,
             Some(fragment.len() as u32),
@@ -1931,6 +2098,346 @@ fn nameless_disk_find_uses_container_name_to_find_loaded_fragment() {
     );
     assert_eq!(memory.read_u32_be(0x6004), Some(0x1234));
     assert_eq!(connections.len(), 1);
+}
+
+#[test]
+fn failed_mem_fragment_load_removes_dependencies_it_connected() {
+    let fragment = synthetic_pef_with_library_import(b"DepLib", b"DepSymbol");
+    let library = PpcCfmLibraryFragment {
+        name: "DepLib".to_string(),
+        bytes: synthetic_pef_with_exports().into(),
+    };
+    let calls = SharedGuestCallStack::default();
+    let owner = PpcProcessMemoryManager::with_heap(PPC_HEAP_BASE, PPC_HEAP_BASE + 0x100000);
+    let mut manager = owner.0.borrow_mut();
+    let mut memory = PpcSectionMem::new();
+    memory.add_region(0x5000, fragment.clone());
+    memory.add_region(0x6000, vec![0; 0x200]);
+    memory.add_region(PPC_HEAP_BASE, vec![0; 0x100000]);
+    let mut cpu = PpcCpu::new();
+    cpu.gpr[3] = 0x5000;
+    cpu.gpr[4] = fragment.len() as u32;
+    cpu.gpr[6] = PPC_CFM_LOAD_NEW_COPY;
+    cpu.gpr[7] = 0x6000;
+    cpu.gpr[8] = 0x6004;
+    cpu.gpr[9] = 0x6010;
+    let mut connections = Vec::new();
+    let mut next_connection = PPC_FIRST_CFM_CONNECTION_ID;
+    let mut import_run_state = PpcImportRunState::from_parts(Vec::new(), 0, ppc_import_layout());
+    let mut cursor = PPC_HEAP_BASE;
+
+    let action = ppc_get_mem_fragment(
+        &mut cpu,
+        &calls,
+        &mut manager,
+        &mut memory,
+        &mut cursor,
+        PPC_HEAP_BASE + 0x100000,
+        PPC_STACK_BASE,
+        &mut connections,
+        &[library],
+        &mut next_connection,
+        &mut import_run_state,
+        None,
+        None,
+    );
+
+    assert!(!matches!(
+        action,
+        PpcImportAction::Continue | PpcImportAction::Return(0)
+    ));
+    assert!(connections.is_empty());
+    assert_eq!(next_connection, PPC_FIRST_CFM_CONNECTION_ID);
+}
+
+#[test]
+fn dependency_and_fragment_initializer_blocks_share_one_released_scratch() {
+    use crate::execution_kernel::ExecutionTaskState;
+    let fragment = synthetic_pef_with_initializer();
+    // The fragment imports InterfaceLib; a bundled library of that name makes
+    // it a dependency with its own initializer.
+    let library = PpcCfmLibraryFragment {
+        name: "InterfaceLib".to_string(),
+        bytes: synthetic_pef_with_initializer().into(),
+    };
+    let calls = SharedGuestCallStack::default();
+    let worker = calls.create_task().unwrap();
+    assert!(calls.set_scheduling_state(worker, ExecutionTaskState::Ready));
+    assert!(calls.switch_to_task(worker));
+    let owner = PpcProcessMemoryManager::with_heap(PPC_HEAP_BASE, PPC_HEAP_BASE + 0x100000);
+    let mut manager = owner.0.borrow_mut();
+    let mut memory = PpcSectionMem::new();
+    memory.add_region(0x5000, fragment.clone());
+    memory.add_region(0x6000, vec![0; 0x200]);
+    memory.add_region(0x8000, vec![0; 128]);
+    memory.add_region(PPC_HEAP_BASE, vec![0; 0x100000]);
+    let mut cpu = PpcCpu::new();
+    cpu.gpr[1] = 0x8000;
+    cpu.gpr[3] = 0x5000;
+    cpu.gpr[4] = fragment.len() as u32;
+    cpu.gpr[6] = PPC_CFM_LOAD_NEW_COPY;
+    cpu.gpr[7] = 0x6000;
+    cpu.gpr[8] = 0x6004;
+    cpu.gpr[9] = 0x6010;
+    let mut connections = Vec::new();
+    let mut next_connection = PPC_FIRST_CFM_CONNECTION_ID;
+    let mut import_run_state = PpcImportRunState::from_parts(Vec::new(), 0, ppc_import_layout());
+    let mut cursor = PPC_HEAP_BASE;
+
+    let request = cpu.clone();
+    let action = ppc_get_mem_fragment(
+        &mut cpu,
+        &calls,
+        &mut manager,
+        &mut memory,
+        &mut cursor,
+        PPC_HEAP_BASE + 0x100000,
+        PPC_STACK_BASE,
+        &mut connections,
+        &[library],
+        &mut next_connection,
+        &mut import_run_state,
+        None,
+        None,
+    );
+
+    assert_eq!(action, PpcImportAction::Continue);
+    assert_eq!(connections.len(), 2);
+    assert_eq!(manager.native_ptr_records().len(), 1);
+    let ids = connections
+        .iter()
+        .map(|connection| connection.id)
+        .collect::<Vec<_>>();
+    assert!(ids
+        .iter()
+        .all(|id| calls.is_cfm_load_pending(CfmLoadId(*id))));
+    // A nested load importing the pending dependency must not bind to it.
+    let mut nested = request.clone();
+    assert_eq!(
+        ppc_get_mem_fragment(
+            &mut nested,
+            &calls,
+            &mut manager,
+            &mut memory,
+            &mut cursor,
+            PPC_HEAP_BASE + 0x100000,
+            PPC_STACK_BASE,
+            &mut connections,
+            &[],
+            &mut next_connection,
+            &mut import_run_state,
+            None,
+            None,
+        ),
+        PpcImportAction::Return(ppc_i16_result(PPC_FRAG_INIT_LOOP))
+    );
+    assert_eq!(connections.len(), 2);
+    cpu.pc = PPC_GUEST_CALL_RETURN_PC;
+    cpu.gpr[3] = 0;
+    assert!(
+        calls.complete_powerpc_resuming_load(&mut cpu, &mut manager, |operation, result| {
+            ppc_complete_cfm_load(operation, result, &mut memory, &mut connections)
+        })
+    );
+    assert_eq!(cpu.gpr[3], 0);
+    assert!(manager.native_ptr_records().is_empty());
+    assert!(!ids
+        .iter()
+        .any(|id| calls.is_cfm_load_pending(CfmLoadId(*id))));
+}
+
+#[test]
+fn fragment_after_an_exempted_dependency_uses_the_raised_allocation_limit() {
+    // Returns the load result and the heap cursor it left behind.
+    let load = |application_limit: Option<u32>, stack_base: u32| {
+        let fragment = synthetic_pef();
+        let library = PpcCfmLibraryFragment {
+            name: "InterfaceLib".to_string(),
+            bytes: synthetic_pef().into(),
+        };
+        let calls = SharedGuestCallStack::default();
+        let owner = PpcProcessMemoryManager::with_heap(PPC_HEAP_BASE, PPC_HEAP_BASE + 0x100000);
+        let mut manager = owner.0.borrow_mut();
+        if let Some(limit) = application_limit {
+            manager.set_application_heap_limit(limit);
+        }
+        let mut memory = PpcSectionMem::new();
+        memory.add_region(0x5000, fragment.clone());
+        memory.add_region(0x6000, vec![0; 0x200]);
+        memory.add_region(PPC_HEAP_BASE, vec![0; 0x100000]);
+        let mut cpu = PpcCpu::new();
+        cpu.gpr[3] = 0x5000;
+        cpu.gpr[4] = fragment.len() as u32;
+        cpu.gpr[6] = PPC_CFM_LOAD_NEW_COPY;
+        cpu.gpr[7] = 0x6000;
+        cpu.gpr[8] = 0x6004;
+        cpu.gpr[9] = 0x6010;
+        let mut cursor = PPC_HEAP_BASE;
+        let mut next_connection = PPC_FIRST_CFM_CONNECTION_ID;
+        let action = ppc_get_mem_fragment(
+            &mut cpu,
+            &calls,
+            &mut manager,
+            &mut memory,
+            &mut cursor,
+            application_limit.unwrap_or(PPC_HEAP_BASE + 0x100000),
+            stack_base,
+            &mut Vec::new(),
+            &[library],
+            &mut next_connection,
+            &mut PpcImportRunState::from_parts(Vec::new(), 0, ppc_import_layout()),
+            None,
+            None,
+        );
+        (action, manager.native_heap_state().unwrap().heap_cursor)
+    };
+    // Without exemption, the load needs the heap up to `end`.
+    let (action, end) = load(None, u32::MAX);
+    assert_eq!(action, PpcImportAction::Return(0));
+    // With the partition ending just short of `end`, only the dependency's
+    // exemption leaves room for the fragment.
+    let (action, _) = load(Some(end - PPC_HEAP_ALIGNMENT), PPC_HEAP_BASE);
+    assert_eq!(action, PpcImportAction::Return(0));
+}
+
+#[test]
+fn chained_dependency_initializer_runs_before_the_fragment_and_stops_on_failure() {
+    const MARK: u32 = 0x4800_0000;
+    for dependency_result in [0u16, 0xffff] {
+        // DepLib's initializer stores 1 at MARK; the fragment's copies MARK
+        // to MARK + 4, so the copy shows which ran first.
+        let mut library = synthetic_pef_with_initializer();
+        let code = parse_pef_sections(&library).unwrap()[0].container_offset as usize;
+        for (index, word) in [
+            d_form_u(15, 5, 0, (MARK >> 16) as u16), // lis r5, MARK@h
+            d_form_u(14, 6, 0, 1),                   // li r6, 1
+            d_form_u(36, 6, 5, 0),                   // stw r6, 0(r5)
+            d_form_u(14, 3, 0, dependency_result),   // li r3, result
+            BLR,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            write_u32(&mut library, code + index * 4, word);
+        }
+        let mut fragment = synthetic_pef_with_library_import(b"DepLib", b"TestImport");
+        write_i32(&mut fragment, 0x80 + 8, 1);
+        write_u32(&mut fragment, 0x80 + 12, 0);
+        let code = parse_pef_sections(&fragment).unwrap()[0].container_offset as usize;
+        for (index, word) in [
+            d_form_u(15, 5, 0, (MARK >> 16) as u16), // lis r5, MARK@h
+            d_form_u(32, 6, 5, 0),                   // lwz r6, 0(r5)
+            d_form_u(36, 6, 5, 4),                   // stw r6, 4(r5)
+            d_form_u(14, 3, 0, 0),                   // li r3, 0
+            BLR,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            write_u32(&mut fragment, code + index * 4, word);
+        }
+
+        let pef = synthetic_pef_with_import(b"GetMemFragment");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        loaded.seed_cfm_library_fragments(vec![PpcCfmLibraryFragment {
+            name: "DepLib".to_string(),
+            bytes: library.into(),
+        }]);
+        loaded.memory.add_region(MARK, vec![0; 8]);
+        let fragment_addr = ppc_heap_alloc(
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            fragment.len() as u32,
+            false,
+        );
+        loaded.memory.write_bytes(fragment_addr, &fragment).unwrap();
+        let outputs = ppc_heap_alloc(
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            16,
+            true,
+        );
+        loaded.cpu.gpr[3] = fragment_addr;
+        loaded.cpu.gpr[4] = fragment.len() as u32;
+        loaded.cpu.gpr[5] = 0;
+        loaded.cpu.gpr[6] = PPC_CFM_LOAD_NEW_COPY;
+        loaded.cpu.gpr[7] = outputs;
+        loaded.cpu.gpr[8] = outputs + 4;
+        loaded.cpu.gpr[9] = outputs + 8;
+
+        let probe = loaded.run_with_hle_imports(512);
+
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(loaded.memory.read_u32_be(MARK), Some(1));
+        let connections = &loaded.cfm.as_ref().unwrap().connections;
+        if dependency_result == 0 {
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+            assert_eq!(loaded.memory.read_u32_be(MARK + 4), Some(1));
+            assert_eq!(connections.len(), 2);
+            assert!(connections.iter().any(|item| item.library_name == "DepLib"));
+        } else {
+            assert_ne!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+            assert_eq!(loaded.memory.read_u32_be(MARK + 4), Some(0));
+            assert!(connections.is_empty());
+        }
+    }
+}
+
+#[test]
+fn bundled_gamesprockets_stay_native_for_runtime_loaded_fragments() {
+    for (library_name, symbol_name) in [
+        ("DrawSprocketLib", "DSpStartup"),
+        ("InputSprocketLib", "ISpGetVersion"),
+    ] {
+        let fragment =
+            synthetic_pef_with_library_import(library_name.as_bytes(), symbol_name.as_bytes());
+        // Not a loadable PEF: connecting it would fail the load.
+        let library = PpcCfmLibraryFragment {
+            name: library_name.to_string(),
+            bytes: vec![0; 40].into(),
+        };
+        let calls = SharedGuestCallStack::default();
+        let owner = PpcProcessMemoryManager::with_heap(PPC_HEAP_BASE, PPC_HEAP_BASE + 0x100000);
+        let mut manager = owner.0.borrow_mut();
+        let mut memory = PpcSectionMem::new();
+        memory.add_region(0x5000, fragment.clone());
+        memory.add_region(0x6000, vec![0; 0x200]);
+        memory.add_region(PPC_HEAP_BASE, vec![0; 0x100000]);
+        let mut cpu = PpcCpu::new();
+        cpu.gpr[3] = 0x5000;
+        cpu.gpr[4] = fragment.len() as u32;
+        cpu.gpr[6] = PPC_CFM_LOAD_NEW_COPY;
+        cpu.gpr[7] = 0x6000;
+        cpu.gpr[8] = 0x6004;
+        cpu.gpr[9] = 0x6010;
+        let mut connections = Vec::new();
+        let mut next_connection = PPC_FIRST_CFM_CONNECTION_ID;
+        let mut cursor = PPC_HEAP_BASE;
+
+        let action = ppc_get_mem_fragment(
+            &mut cpu,
+            &calls,
+            &mut manager,
+            &mut memory,
+            &mut cursor,
+            PPC_HEAP_BASE + 0x100000,
+            PPC_STACK_BASE,
+            &mut connections,
+            &[library],
+            &mut next_connection,
+            &mut PpcImportRunState::from_parts(Vec::new(), 0, ppc_import_layout()),
+            None,
+            None,
+        );
+
+        assert_eq!(action, PpcImportAction::Return(0));
+        assert_eq!(connections.len(), 1);
+        assert!(connections
+            .iter()
+            .all(|connection| connection.library_name != library_name));
+    }
 }
 
 #[test]
@@ -2188,5 +2695,88 @@ fn cfm_private_connection_query_enumerates_connections() {
         );
         assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(result));
         assert_eq!(loaded.memory.read_u32_be(OUTPUT), Some(selected));
+    }
+}
+
+#[test]
+fn driver_services_time_base_info_is_dynamically_callable_and_coherent() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"FindSymbol")).unwrap();
+    let scratch = PPC_HEAP_BASE + 0x100;
+    loaded.memory.add_region(scratch, vec![0xa5; 256]);
+    write_ppc_pstring(&mut loaded.memory, scratch + 32, b"GetTimeBaseInfo");
+    loaded
+        .cfm
+        .as_mut()
+        .unwrap()
+        .connections
+        .push(PpcCfmConnection {
+            references: 1,
+            container: None,
+            sections: Vec::new(),
+            id: 7,
+            library_name: "DriverServicesLib".into(),
+            main_addr: 0,
+            init_addr: 0,
+            term_addr: 0,
+            exports: Vec::new(),
+        });
+    loaded.cpu.gpr[3] = 7;
+    loaded.cpu.gpr[4] = scratch + 32;
+    loaded.cpu.gpr[5] = scratch;
+    loaded.cpu.gpr[6] = scratch + 8;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    let vector = loaded.memory.read_u32_be(scratch).unwrap();
+    assert_ne!(vector, 0);
+    assert_eq!(loaded.memory.read_u8(scratch + 8), Some(2));
+
+    loaded.cpu.pc = loaded.memory.read_u32_be(vector).unwrap();
+    loaded.cpu.gpr[2] = loaded.memory.read_u32_be(vector + 4).unwrap();
+    loaded.cpu.lr = PPC_HALT_PC;
+    let outputs = [64, 72, 80, 88, 96].map(|offset| scratch + offset);
+    for (register, output) in (3..8).zip(outputs) {
+        loaded.cpu.gpr[register] = output;
+    }
+    loaded.set_clock_cycle_timing(25 * PPC_MICROSECONDS_PER_TICK as u32, 0);
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], outputs[0], "void ABI must preserve r3");
+    let values = outputs.map(|p| loaded.memory.read_u32_be(p).unwrap());
+    assert_eq!(values, [1, 1_000, 1, 1, 25]);
+    for p in outputs {
+        assert_eq!(loaded.memory.read_u32_be(p + 4), Some(0xa5a5_a5a5));
+    }
+    let absolute_delta = ppc_virtual_microseconds(0, 415_625, 0, 415_625);
+    assert_eq!(
+        absolute_delta,
+        415_625 * u64::from(values[3]) / u64::from(values[4])
+    );
+    assert_eq!(
+        absolute_delta * u64::from(values[1]) / u64::from(values[2]),
+        16_625_000
+    );
+}
+
+#[test]
+fn driver_services_time_base_info_does_not_partially_write_invalid_outputs() {
+    for invalid in 0..5 {
+        let mut loaded = load_pef_application(&synthetic_pef_with_library_import(
+            b"DriverServicesLib",
+            b"GetTimeBaseInfo",
+        ))
+        .unwrap();
+        let scratch = PPC_HEAP_BASE + 0x100;
+        loaded.memory.add_region(scratch, vec![0xa5; 64]);
+        for i in 0..5 {
+            loaded.cpu.gpr[3 + i] = scratch + i as u32 * 8;
+        }
+        loaded.cpu.gpr[3 + invalid] = u32::MAX - 1;
+        let probe = loaded.run_with_hle_imports(64);
+        assert_eq!(probe.unsupported_import_index, None);
+        for i in 0..64 {
+            assert_eq!(loaded.memory.read_u8(scratch + i), Some(0xa5));
+        }
     }
 }

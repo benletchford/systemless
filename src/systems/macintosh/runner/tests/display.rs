@@ -161,6 +161,78 @@ fn ppc_host_sync_excludes_scanline_padding_from_visible_rows() {
 }
 
 #[test]
+fn paused_draw_sprocket_pointer_coordinates_preserve_context_display() {
+    let app = halted_ppc_app_with_sound(PpcSoundState::default());
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&app);
+    let native = runner.native.application_mut().unwrap();
+    native.gworlds.push(PpcGWorldRecord {
+        ui_theme: UiThemeId::ClassicSystem7,
+        port: PPC_MAIN_GWORLD,
+        pixmap_handle: 0,
+        pixmap: 0,
+        base_addr: 0,
+        gdevice: PPC_MAIN_GDEVICE,
+        width: 640,
+        height: 480,
+        depth: 8,
+        row_bytes: 640,
+        pixels_locked: false,
+        pixels_no_purge: false,
+        private_gdevice: false,
+    });
+    for state in [PpcDspContextPlayState::Active, PpcDspContextPlayState::Paused] {
+        let native = runner.native.application_mut().unwrap();
+        native.draw_sprocket.context_state = state;
+        native.draw_sprocket.active_context =
+            (state == PpcDspContextPlayState::Active).then_some(PPC_DSP_CONTEXT);
+        assert_eq!(runner.ppc_viewport_offset(), (0, 0));
+        assert_eq!(runner.canonical_mouse_position(10, 45), (10, 45));
+    }
+    let native = runner.native.application_mut().unwrap();
+    native.draw_sprocket.context_state = PpcDspContextPlayState::Inactive;
+    native.draw_sprocket.active_context = None;
+    let (v, h) = runner.ppc_viewport_offset();
+    assert!(v > 0 && h > 0, "ordinary desktop buffers still use a matte");
+}
+
+#[test]
+fn ppc_pointer_outside_screen_is_pinned_to_screen_edge() {
+    // A pointer below or beside a 640x480 DrawSprocket display reports the
+    // nearest screen pixel, as the cursor task pins Mouse to CrsrPin. Star
+    // Wars DroidWorks restores its software cursor at the raw position but
+    // draws it clamped, so unpinned points left cursor trails.
+    let app = halted_ppc_app_with_sound(PpcSoundState::default());
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&app);
+    let native = runner.native.application_mut().unwrap();
+    native.gworlds.push(PpcGWorldRecord {
+        ui_theme: UiThemeId::ClassicSystem7,
+        port: PPC_MAIN_GWORLD,
+        pixmap_handle: 0,
+        pixmap: 0,
+        base_addr: 0,
+        gdevice: PPC_MAIN_GDEVICE,
+        width: 640,
+        height: 480,
+        depth: 8,
+        row_bytes: 640,
+        pixels_locked: false,
+        pixels_no_purge: false,
+        private_gdevice: false,
+    });
+    native.draw_sprocket.context_state = PpcDspContextPlayState::Active;
+    native.draw_sprocket.active_context = Some(PPC_DSP_CONTEXT);
+    assert_eq!(runner.canonical_mouse_position(240, 320), (240, 320));
+    assert_eq!(runner.canonical_mouse_position(505, 405), (479, 405));
+    assert_eq!(runner.canonical_mouse_position(300, 775), (300, 639));
+    assert_eq!(runner.canonical_mouse_position(-12, -3), (0, 0));
+
+    runner.set_mouse_position(560, 700);
+    assert_eq!(runner.dispatcher.input_state.mouse_position(), (479, 639));
+}
+
+#[test]
 fn ppc_host_canvas_presents_draw_sprocket_context_without_matte() {
     let context_buffer = PpcFrontBuffer {
         base_addr: 0x1000,
@@ -321,6 +393,7 @@ fn ppc_host_sync_restores_indexed_pm_table_across_direct_color_transitions() {
         row_bytes: 16,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     });
 
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
@@ -438,6 +511,7 @@ fn ppc_packed_front_buffers_sync_centered_pixels_with_process_color_state() {
             row_bytes,
             pixels_locked: false,
             pixels_no_purge: false,
+            private_gdevice: false,
         });
         let config = FixtureRunnerConfig::default()
             .with_screen_depth(depth)
@@ -511,7 +585,7 @@ fn ppc_packed_front_buffers_sync_centered_pixels_with_process_color_state() {
 }
 
 #[test]
-fn ppc_host_sync_paints_the_matte_only_when_its_geometry_changes() {
+fn ppc_host_sync_repaints_a_changed_or_overwritten_matte() {
     const WIDTH: u32 = 640;
     const HEIGHT: u32 = 480;
     const ROW_BYTES: u32 = WIDTH * 2;
@@ -535,6 +609,7 @@ fn ppc_host_sync_paints_the_matte_only_when_its_geometry_changes() {
         row_bytes: ROW_BYTES,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     });
     let mut runner = FixtureRunner::new(16 * 1024 * 1024, FixtureRunnerConfig::default());
     runner.dispatcher.ensure_main_gdevice(&mut runner.bus);
@@ -547,11 +622,16 @@ fn ppc_host_sync_paints_the_matte_only_when_its_geometry_changes() {
     );
     assert_eq!(runner.bus.read_byte(base), 0, "matte painted on first sync");
 
-    // Nothing else writes the host mirror, so an unchanged matte is left
-    // alone rather than repainted on every sync.
+    // Classic drawing at the host geometry shares this screen memory. A
+    // matte overwritten behind the guest's back (Meteor Storm's desktop and
+    // red block after Window > Minimize and restore) is painted again even
+    // though its geometry is unchanged; the guest never redraws it.
     runner.bus.write_byte(base, 0xab);
+    let far_corner = base + u32::from(canvas_width) * 2 * u32::from(runner.dispatcher.screen_mode.3) - 1;
+    runner.bus.write_byte(far_corner, 0xcd);
     runner.sync_ppc_front_buffer_to_host(&mut ppc_app);
-    assert_eq!(runner.bus.read_byte(base), 0xab);
+    assert_eq!(runner.bus.read_byte(base), 0, "clobbered matte repainted");
+    assert_eq!(runner.bus.read_byte(far_corner), 0);
 
     // An image the size of the canvas covers the whole mirror, so returning
     // to the smaller image must paint its matte again.
@@ -576,4 +656,79 @@ fn ppc_host_sync_paints_the_matte_only_when_its_geometry_changes() {
     runner.sync_ppc_front_buffer_to_host(&mut ppc_app);
     assert_eq!(runner.dispatcher.screen_mode.2, canvas_width);
     assert_eq!(runner.bus.read_byte(runner.dispatcher.screen_mode.0), 0);
+}
+
+#[test]
+fn ppc_rgb32_front_buffer_reaches_host_pixels_and_fades_without_mutating_guest() {
+    let source = vec![
+        0x7f, 0x12, 0x34, 0x56, 0x80, 0xab, 0xcd, 0xef, 0xee, 0xee, 0xee, 0xee, 0xff, 0xff, 0, 0,
+        0x33, 0, 0x80, 0xff, 0xdd, 0xdd, 0xdd, 0xdd,
+    ];
+    let mut app = halted_ppc_app_with_sound(PpcSoundState::default());
+    let mut ppc_app = app.ppc.take().unwrap();
+    ppc_app.memory.add_region(PPC_HEAP_BASE, source.clone());
+    ppc_app.set_heap_cursor(PPC_HEAP_BASE + source.len() as u32);
+    ppc_app.gworlds.push(PpcGWorldRecord {
+        ui_theme: crate::ui_theme::UiThemeId::ClassicSystem7,
+        port: PPC_MAIN_GWORLD,
+        pixmap_handle: 0,
+        pixmap: 0,
+        base_addr: PPC_HEAP_BASE,
+        gdevice: PPC_MAIN_GDEVICE,
+        width: 2,
+        height: 2,
+        depth: 32,
+        row_bytes: 12,
+        pixels_locked: false,
+        pixels_no_purge: false,
+        private_gdevice: false,
+    });
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    ppc_app.attach_unconverted_process_services(&mut runner.process_context);
+    for percent in [100, 50, 0] {
+        ppc_app.draw_sprocket.last_fade_percent = Some(percent);
+        ppc_app.draw_sprocket.last_fade_zero_color = Some(PpcRgbColor {
+            red: 0x4040,
+            green: 0x8080,
+            blue: 0xc0c0,
+        });
+        runner.sync_ppc_front_buffer_to_host(&mut ppc_app);
+        let mode = runner.dispatcher.screen_mode;
+        assert_eq!((mode.1, mode.2, mode.3, mode.4), (8, 2, 2, 32));
+        let device_handle = runner.dispatcher.ensure_main_gdevice(&mut runner.bus);
+        let device = runner.bus.read_long(device_handle);
+        let map_handle = runner.bus.read_long(device + 22);
+        let map = runner.bus.read_long(map_handle);
+        assert_eq!(runner.bus.read_word(map + 30), 16);
+        assert_eq!(runner.bus.read_word(map + 32), 32);
+        assert_eq!(runner.bus.read_word(map + 34), 3);
+        assert_eq!(runner.bus.read_word(map + 36), 8);
+        let mut rgba = Vec::new();
+        crate::display::render_screen_into(&runner.bus, mode, &[[0; 3]; 256], &mut rgba);
+        let mut expected = Vec::new();
+        for color in [
+            [0x12u32, 0x34, 0x56],
+            [0xab, 0xcd, 0xef],
+            [0xff, 0, 0],
+            [0, 0x80, 0xff],
+        ] {
+            for (channel, zero) in color.into_iter().zip([0x40u32, 0x80, 0xc0]) {
+                expected.push(
+                    ((channel * percent as u32 + zero * (100 - percent as u32) + 50) / 100) as u8,
+                );
+            }
+            expected.push(255);
+        }
+        assert_eq!(rgba, expected);
+        assert_eq!(
+            crate::display::screen_pixel_rgb(&runner.bus, mode, &[[0; 3]; 256], 1, 1),
+            Some(expected[12..15].try_into().unwrap())
+        );
+        let mut unchanged = vec![0; source.len()];
+        assert!(ppc_app
+            .memory
+            .read_bytes_into(PPC_HEAP_BASE, &mut unchanged)
+            .is_some());
+        assert_eq!(unchanged, source);
+    }
 }

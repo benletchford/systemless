@@ -32,7 +32,7 @@ pub struct ClipVertex {
 }
 
 impl ClipVertex {
-    fn lerp(&self, other: &Self, t: f32) -> Self {
+    pub(super) fn lerp(&self, other: &Self, t: f32) -> Self {
         let l4 = |a: [f32; 4], b: [f32; 4]| {
             [
                 a[0] + (b[0] - a[0]) * t,

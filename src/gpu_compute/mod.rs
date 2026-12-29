@@ -10,6 +10,8 @@
 #[cfg(feature = "wgpu-compute")]
 mod buffers;
 #[cfg(feature = "wgpu-compute")]
+mod classic_gl;
+#[cfg(feature = "wgpu-compute")]
 mod qd3d;
 #[cfg(feature = "wgpu-compute")]
 mod quickdraw;
@@ -24,6 +26,7 @@ pub use routing::{
 #[cfg(feature = "wgpu-compute")]
 pub use {
     buffers::{little_endian_word_bytes, word_bytes, BindingRole, ScratchBuffers},
+    classic_gl::ClassicGlCompute,
     qd3d::Qd3dCompute,
     quickdraw::QuickDrawCompute,
 };

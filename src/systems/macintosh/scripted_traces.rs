@@ -693,6 +693,7 @@ pub fn scripted_modaldialog_preferences_checkbox_input_trace() -> Result<String,
         return Err("scripted ModalDialog preferences replay did not enter tracking".to_string());
     }
 
+    let pending_hit = bus.read_word(item_hit_ptr);
     dispatcher.push_mouse_down(174, 180);
     scripted_call_dialog_trap(
         &mut dispatcher,
@@ -701,6 +702,13 @@ pub fn scripted_modaldialog_preferences_checkbox_input_trace() -> Result<String,
         0x191,
         "ModalDialog preferences checkbox mouseDown",
     )?;
+    if dispatcher.dialog_tracking.is_none() || bus.read_word(item_hit_ptr) != pending_hit {
+        return Err("scripted ModalDialog returned the checkbox while held".into());
+    }
+    dispatcher.push_mouse_up(174, 180);
+    for step in ["checkbox release", "checkbox completion"] {
+        scripted_call_dialog_trap(&mut dispatcher, &mut cpu, &mut bus, 0x191, step)?;
+    }
     if dispatcher.dialog_tracking.is_some() {
         return Err(
             "scripted ModalDialog preferences replay did not return after checkbox hit".to_string(),
@@ -728,8 +736,6 @@ pub fn scripted_modaldialog_preferences_checkbox_input_trace() -> Result<String,
         );
     }
 
-    dispatcher.push_mouse_up(174, 180);
-    dispatcher.event_queue.pop_back_event();
     scripted_set_control_value(
         &mut dispatcher,
         &mut cpu,
@@ -1060,7 +1066,7 @@ fn scripted_install_modal_preferences_checkbox_dialog(
     bus.write_byte(checkbox_ptr + 40, title_len as u8);
     bus.write_bytes(checkbox_ptr + 41, &checkbox_title.as_bytes()[..title_len]);
 
-    let checkbox_handle = bus.alloc(4);
+    let checkbox_handle = bus.alloc_master_pointer();
     bus.write_long(checkbox_handle, checkbox_ptr);
 
     dispatcher.front_window = dialog_ptr;
@@ -1121,12 +1127,12 @@ fn scripted_install_modal_edit_text_dialog(
 
     let edit_bytes = edit_text.as_bytes();
     let edit_data_len = edit_bytes.len();
-    let edit_handle = bus.alloc(4);
+    let edit_handle = bus.alloc_master_pointer();
     let edit_ptr = bus.alloc(edit_data_len as u32);
     bus.write_bytes(edit_ptr, edit_bytes);
     bus.write_long(edit_handle, edit_ptr);
 
-    let items_handle = bus.alloc(4);
+    let items_handle = bus.alloc_master_pointer();
     let button_data_len = 2usize;
     let button_padded_len = (button_data_len + 1) & !1;
     let edit_padded_len = (edit_data_len + 1) & !1;

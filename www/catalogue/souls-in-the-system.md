@@ -26,6 +26,9 @@ compatibility:
       and audio remained stable at about 60 host frames per second.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/2975
+runtime:
+  screen_size: [640, 480]
+  screen_depth: 8
 artifacts:
 - id: archive
   role: archive

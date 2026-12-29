@@ -220,6 +220,526 @@ fn screen_depth_is_validated_and_reaches_generated_settings() {
 }
 
 #[test]
+fn flight_unlimited_starts_at_640_by_480_with_256_colors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let flight = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "flight-unlimited")
+        .unwrap();
+
+    assert_eq!(flight.runtime.screen_depth, Some(8));
+    assert_eq!(flight.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn terminal_velocity_starts_with_256_colors_and_the_game_menu() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let terminal_velocity = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "terminal-velocity-demo")
+        .unwrap();
+
+    assert_eq!(terminal_velocity.runtime.screen_depth, Some(8));
+    assert!(terminal_velocity.runtime.show_menu_bar);
+}
+
+#[test]
+fn shadow_warrior_starts_with_256_colors_and_the_game_menu() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let shadow_warrior = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "shadow-warrior-demo")
+        .unwrap();
+
+    assert_eq!(shadow_warrior.runtime.screen_depth, Some(8));
+    assert!(shadow_warrior.runtime.show_menu_bar);
+}
+
+#[test]
+fn king_of_dragon_pass_demo_uses_the_full_640_by_480_display() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let demo = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "king-of-dragon-pass-demo")
+        .unwrap();
+
+    assert_eq!(demo.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn x_wing_demo_uses_the_full_640_by_480_display() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let demo = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "star-wars-x-wing-demo")
+        .unwrap();
+
+    assert_eq!(demo.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn hoyle_board_games_fits_the_framed_board_and_game_menu() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let demo = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "hoyle-board-games-demo")
+        .unwrap();
+
+    // The fixed 640x480 board starts at (4, 42), below the menu and title bar.
+    assert_eq!(demo.runtime.screen_size, Some((648, 524)));
+    assert!(demo.runtime.show_menu_bar);
+}
+
+#[test]
+fn seismic_duck_fits_the_framed_simulation_and_file_menu() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let duck = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "seismic-duck")
+        .unwrap();
+
+    // The 640x460 content also needs its title bar, borders and bottom shadow.
+    assert_eq!(duck.runtime.screen_size, Some((648, 504)));
+    assert!(duck.runtime.show_menu_bar);
+}
+
+#[test]
+fn chaos_overlords_demo_fits_the_city_and_menu_bar() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let demo = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "chaos-overlords-demo")
+        .unwrap();
+
+    assert_eq!(demo.runtime.screen_size, Some((640, 500)));
+}
+
+#[test]
+fn the_dig_demo_starts_at_640_by_480() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let demo = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "the-dig-demo")
+        .unwrap();
+
+    assert_eq!(demo.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn freddi_fish_demo_starts_at_640_by_480_in_256_colors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let freddi = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "freddi-fish-demo")
+        .unwrap();
+
+    assert_eq!(freddi.runtime.screen_size, Some((640, 480)));
+    assert_eq!(freddi.runtime.screen_depth, Some(8));
+}
+
+#[test]
+fn putt_putt_saves_the_zoo_demo_starts_at_640_by_480_in_256_colors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let putt_putt = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "putt-putt-saves-the-zoo-demo")
+        .unwrap();
+
+    assert_eq!(putt_putt.runtime.screen_size, Some((640, 480)));
+    assert_eq!(putt_putt.runtime.screen_depth, Some(8));
+}
+
+#[test]
+fn shadowwraith_alias_preserves_68k_support_and_256_colors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let shadowwraith = games
+        .entries
+        .iter()
+        .find(|entry| {
+            entry
+                .aliases
+                .iter()
+                .any(|route| route == "/shadowwraith-demo")
+        })
+        .unwrap();
+
+    assert_eq!(shadowwraith.id, "shadow-wraith-demo");
+    assert!(shadowwraith.architectures.contains(&Architecture::M68k));
+    assert_eq!(shadowwraith.runtime.screen_depth, Some(8));
+}
+
+#[test]
+fn shadow_wraith_ppc_starts_at_640_by_480_in_256_colors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let shadowwraith = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "shadow-wraith-demo")
+        .unwrap();
+
+    assert_eq!(shadowwraith.runtime.screen_size, Some((640, 480)));
+    assert_eq!(shadowwraith.runtime.screen_depth, Some(8));
+}
+
+#[test]
+fn oids_starts_at_native_playfield_size_in_sixteen_colors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let oids = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "oids")
+        .unwrap();
+
+    assert_eq!(oids.runtime.screen_size, Some((640, 480)));
+    assert_eq!(oids.runtime.screen_depth, Some(4));
+}
+
+#[test]
+fn souls_in_the_system_starts_with_its_recommended_display() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let souls = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "souls-in-the-system")
+        .unwrap();
+
+    assert_eq!(souls.runtime.screen_size, Some((640, 480)));
+    assert_eq!(souls.runtime.screen_depth, Some(8));
+}
+
+#[test]
+fn age_of_empires_demo_explains_the_macintosh_move_order() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let demo = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "age-of-empires-demo")
+        .unwrap();
+
+    assert!(demo
+        .content_html
+        .contains("Hold <strong>Command</strong> and click"));
+}
+
+#[test]
+fn stunt_copter_fits_the_playfield_and_menu_bar() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let stunt_copter = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "stunt-copter")
+        .unwrap();
+
+    assert_eq!(stunt_copter.runtime.screen_size, Some((512, 345)));
+}
+
+#[test]
+fn icebreaker_demo_fits_the_playfield_and_menu_bar() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let icebreaker = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "icebreaker-demo")
+        .unwrap();
+
+    assert_eq!(icebreaker.runtime.screen_size, Some((640, 540)));
+}
+
+#[test]
+fn lode_runner_2_demo_fits_its_playfield_below_the_menu_bar() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let lode_runner = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "lode-runner-2-demo")
+        .unwrap();
+
+    assert!(lode_runner.runtime.show_menu_bar);
+    assert_eq!(lode_runner.runtime.screen_size, Some((640, 500)));
+}
+
+#[test]
+fn quake_demo_fits_its_doubled_playfield_on_a_640_by_480_display() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let quake = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "quake-demo")
+        .unwrap();
+
+    assert!(quake.runtime.show_menu_bar);
+    assert_eq!(quake.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn shadow_warrior_demo_fits_its_playfield_and_menu_bar() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let shadow_warrior = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "shadow-warrior-demo")
+        .unwrap();
+
+    assert_eq!(shadow_warrior.runtime.screen_size, Some((640, 520)));
+    assert_eq!(shadow_warrior.runtime.screen_depth, Some(8));
+    assert!(shadow_warrior.runtime.show_menu_bar);
+}
+
+#[test]
+fn duke_nukem_3d_demo_uses_the_original_640_by_480_video_mode() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let duke_nukem = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "duke-nukem-3d-demo")
+        .unwrap();
+
+    assert_eq!(duke_nukem.runtime.screen_size, Some((640, 480)));
+    assert_eq!(duke_nukem.runtime.screen_depth, Some(8));
+}
+
+#[test]
+fn postal_demo_uses_the_original_640_by_480_video_mode() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let postal = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "postal-demo")
+        .unwrap();
+
+    assert_eq!(postal.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn gorilla_warfare_demo_fills_a_640_by_480_display() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let gorilla_warfare = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "monkey-shines-2-gorilla-warfare")
+        .unwrap();
+
+    assert_eq!(gorilla_warfare.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn prime_target_demo_fills_a_640_by_480_display() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let prime_target = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "prime-target-demo")
+        .unwrap();
+
+    assert_eq!(prime_target.runtime.screen_size, Some((640, 480)));
+    assert!(prime_target.runtime.show_menu_bar);
+}
+
+#[test]
+fn terminal_velocity_demo_fits_its_playfield_below_the_menu_bar() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let terminal_velocity = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "terminal-velocity-demo")
+        .unwrap();
+
+    assert_eq!(terminal_velocity.runtime.screen_size, Some((640, 520)));
+    assert_eq!(terminal_velocity.runtime.screen_depth, Some(8));
+    assert!(terminal_velocity.runtime.show_menu_bar);
+}
+
+#[test]
+fn myth_ii_demo_starts_at_its_native_display_size() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let myth = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "myth-ii-demo")
+        .unwrap();
+
+    assert_eq!(myth.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn alley_19_bowling_demo_starts_at_native_scene_size() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let alley = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "alley-19-bowling-demo")
+        .unwrap();
+
+    assert_eq!(alley.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn absolute_zero_demo_starts_at_full_cockpit_resolution() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let absolute_zero = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "absolute-zero-demo")
+        .unwrap();
+
+    assert_eq!(absolute_zero.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn meteor_storm_starts_at_its_recommended_resolution() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let meteor_storm = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "meteor-storm")
+        .unwrap();
+
+    assert_eq!(meteor_storm.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn bubble_trouble_starts_at_full_maze_resolution() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let bubble_trouble = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "bubble-trouble")
+        .unwrap();
+
+    assert_eq!(bubble_trouble.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn descent_starts_at_full_game_resolution() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let descent = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "descent")
+        .unwrap();
+
+    assert_eq!(descent.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn ferazels_wand_starts_at_its_recommended_resolution() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let ferazels_wand = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "ferazels-wand-demo")
+        .unwrap();
+
+    assert_eq!(ferazels_wand.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn gridz_starts_with_256_colors_and_accessible_controls_menu() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let gridz = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "gridz")
+        .unwrap();
+
+    assert_eq!(gridz.runtime.screen_depth, Some(8));
+    assert!(gridz.runtime.show_menu_bar);
+}
+
+#[test]
+fn please_shoot_me_starts_with_256_colors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let game = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "please-shoot-me")
+        .unwrap();
+
+    assert_eq!(game.runtime.screen_depth, Some(8));
+}
+
+#[test]
 fn empty_directory_marker_cannot_hide_content_or_missing_entries() {
     let root = repo();
     let marker = root.path().join("catalogue/.gitkeep");
@@ -390,7 +910,7 @@ fn compiled_contract_resolves_assets_without_publishing_ingestion_or_storage_sta
     c.documents[0].markdown = "# Details\n".into();
     let json = serde_json::to_value(compiled(&c)).unwrap();
     assert_eq!(json.as_object().unwrap().len(), 4);
-    assert_eq!(json["schema_version"], 3);
+    assert_eq!(json["schema_version"], 4);
     let e = &json["entries"][0];
     assert_eq!(e["id"], "one");
     assert_eq!(e["path"], "/one");
@@ -1601,6 +2121,16 @@ fn runtime_defaults_to_workers_without_overriding_explicit_compatibility() {
     assert!(!compatibility.worker);
     assert_eq!(omitted.runtime_pacing, RuntimePacing::default());
     assert!(!omitted.show_menu_bar);
+    assert!(!omitted.present_settled_frames);
+}
+
+#[test]
+fn runtime_present_settled_frames_is_an_opt_in_per_title_setting() {
+    let enabled: Runtime = serde_saphyr::from_str("present_settled_frames: true").unwrap();
+    assert!(enabled.present_settled_frames);
+    // Off by default, and omitted from serialized entries when off.
+    let serialized = serde_json::to_value(Runtime::default()).unwrap();
+    assert!(serialized.get("present_settled_frames").is_none());
 }
 
 #[test]
@@ -1683,13 +2213,165 @@ fn architecture_archives_survive_compilation_and_select_default_port() {
     entry
         .architecture_archives
         .insert(Architecture::Ppc, "powerpc".into());
+    let mut port = Runtime {
+        executable_path: Some("../invalid".into()),
+        ..Default::default()
+    };
+    entry
+        .architecture_runtime
+        .insert(Architecture::M68k, port.clone());
+    assert!(validate::entry(entry).is_err());
+    port.executable_path = Some("Classic/Game".into());
+    entry
+        .architecture_runtime
+        .insert(Architecture::M68k, port.clone());
+    validate::entry(entry).unwrap();
     let expected = entry.architecture_archives.clone();
     let resolved = catalogue::build(&source).unwrap();
     assert_eq!(resolved.entries[0].architecture_archives, expected);
+    assert_eq!(
+        resolved.entries[0].architecture_runtime[&Architecture::M68k],
+        port
+    );
     let generated = site::rust_games(&resolved).unwrap();
     let classic_url = &resolved.entries[0].assets[0].url;
     let ppc_url = &resolved.entries[0].assets[1].url;
     assert!(generated.contains(&format!("archive_path: {ppc_url:?}")));
     assert!(generated.contains(&format!("GameArchitecture::M68k, {classic_url:?}")));
     assert!(generated.contains(&format!("GameArchitecture::PowerPc, {ppc_url:?}")));
+}
+
+#[test]
+fn compute_default_survives_catalogue_serialization_and_images_use_cors() {
+    let c = common::catalogue();
+    let mut entry = c.documents[0].entry.clone();
+    assert!(!entry.runtime.gpu_compute);
+    entry.runtime.gpu_compute = true;
+    let text = catalogue::serialize_document(&entry, "").unwrap();
+    let (roundtrip, _) = catalogue::parse_document(&text).unwrap();
+    assert!(roundtrip.runtime.gpu_compute);
+    entry.runtime.worker = false;
+    assert!(validate::entry(&entry)
+        .unwrap_err()
+        .to_string()
+        .contains("requires worker"));
+    let html = catalogue::render_markdown(
+        &c.config,
+        &entry,
+        "![sample](https://example.org/image.png)\n\n`<img src=x>`",
+    );
+    assert!(html.contains("<img crossorigin=\"anonymous\" src="));
+    assert!(html.contains("&lt;img src=x&gt;"));
+}
+
+#[test]
+fn native_availability_is_opt_in_and_survives_compilation() {
+    let mut source = common::catalogue();
+    assert!(catalogue::build(&source)
+        .unwrap()
+        .entries
+        .iter()
+        .all(|e| e.native.is_none()));
+    let native = serde_json::from_value(serde_json::json!({
+        "enabled": true, "edition": "Demo", "limits": "Original unchanged package"
+    }))
+    .unwrap();
+    let id = source.documents[0].entry.id.clone();
+    source.documents[0].entry.native = Some(native);
+    let compiled = catalogue::build(&source).unwrap();
+    let entry = compiled.entries.iter().find(|e| e.id == id).unwrap();
+    assert!(entry.native.as_ref().unwrap().enabled);
+    let json = serde_json::to_value(entry).unwrap();
+    assert_eq!(json["native"]["edition"], "Demo");
+    source.documents[0].entry.native.as_mut().unwrap().enabled = false;
+    assert!(
+        !catalogue::build(&source)
+            .unwrap()
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap()
+            .native
+            .as_ref()
+            .unwrap()
+            .enabled
+    );
+}
+
+#[test]
+fn catalogue_does_not_list_the_same_release_twice() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let mut archives: BTreeMap<_, Vec<&Entry>> = BTreeMap::new();
+    let mut titles = BTreeMap::new();
+    let mut repeated = Vec::new();
+    for document in &source.documents {
+        let entry = &document.entry;
+        let title: String = entry
+            .title
+            .to_lowercase()
+            .chars()
+            .filter(|ch| ch.is_alphanumeric())
+            .collect();
+        if let Some(first) = titles.insert(title, &entry.id) {
+            repeated.push(format!("same title: {first} and {}", entry.id));
+        }
+        for artifact in &entry.artifacts {
+            if artifact.role != ArtifactRole::Archive {
+                continue;
+            }
+            let hash = match &artifact.source {
+                AssetSource::Sha256 { sha256, .. }
+                | AssetSource::Url {
+                    expected_sha256: Some(sha256),
+                    ..
+                } => sha256,
+                _ => continue,
+            };
+            let previous = archives.entry(hash).or_default();
+            for first in previous.iter() {
+                // Collections may legitimately launch different executables.
+                if first.id != entry.id
+                    && !matches!((&first.runtime.executable_path, &entry.runtime.executable_path),
+                        (Some(a), Some(b)) if a != b)
+                {
+                    repeated.push(format!("same archive: {} and {}", first.id, entry.id));
+                }
+            }
+            previous.push(entry);
+        }
+    }
+    assert!(repeated.is_empty(), "{}", repeated.join("\n"));
+}
+
+#[test]
+fn restricted_archives_stay_out_of_managed_distribution() {
+    // #5633 and #5683 document the original Read Me restrictions.
+    // Check both pre-promotion pins and promoted objects, even under new IDs.
+    let held = [
+        "4b170e7ad7799ce668b2758ac2a4c8ef4a8247923651a07207e8e4cd8ac59833",
+        "d3b31205262846fab6359347b18a830eb42b6237220d5c71f243395d86ec660e",
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let mut conflicts = Vec::new();
+    for document in &source.documents {
+        for artifact in &document.entry.artifacts {
+            let digest = match &artifact.source {
+                AssetSource::Url {
+                    expected_sha256: Some(hash),
+                    ..
+                }
+                | AssetSource::Sha256 { sha256: hash, .. } => hash,
+                _ => continue,
+            };
+            if held.iter().any(|hash| hash.eq_ignore_ascii_case(digest)) {
+                conflicts.push(&document.entry.id);
+            }
+        }
+    }
+    assert!(
+        conflicts.is_empty(),
+        "Redistribution on hold for {conflicts:?}"
+    );
 }

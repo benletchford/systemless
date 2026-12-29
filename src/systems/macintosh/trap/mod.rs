@@ -17,6 +17,7 @@ mod cinepak;
 mod collection;
 mod control;
 mod dialog;
+mod drag;
 pub mod dispatch;
 mod event;
 pub(crate) mod extended80;
@@ -25,12 +26,12 @@ pub(crate) mod gateways;
 pub(crate) mod manager;
 mod memory;
 pub(crate) mod menu;
-mod movie_media;
+pub(crate) mod movie_media;
 pub(crate) mod pict;
 mod pict_image;
 pub(crate) mod qtrle;
 mod picture_stream;
-mod picture_callbacks;
+pub(crate) mod picture_callbacks;
 mod quickdraw;
 mod resource;
 mod sane;
@@ -43,6 +44,13 @@ pub(crate) mod types;
 mod window;
 
 pub use dispatch::TrapDispatcher;
+
+/// The operation the guest requested from the Macintosh Shutdown Manager.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShutdownRequest {
+    PowerOff,
+    Restart,
+}
 pub(crate) use sound::{
     decode_interleaved_stereo_samples, decode_mace3_mono_to_u8, decode_mace6_mono_to_u8,
     parse_aiff_samples,

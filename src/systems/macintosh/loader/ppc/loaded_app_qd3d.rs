@@ -82,6 +82,7 @@ fn q3_gpu_nonfilled_draw(
 
 fn q3_cached_gpu_texture(
     memory: &mut PpcSectionMem,
+    decoded: &mut PpcQ3GpuTextureCache,
     textures: &mut Vec<PpcQ3GpuTexture>,
     cache: &mut Vec<(PpcQ3SoftwareTexture, Option<PpcQ3ShaderBoundaryRecord>, usize)>,
     texture: PpcQ3SoftwareTexture,
@@ -93,7 +94,7 @@ fn q3_cached_gpu_texture(
     {
         return Some(*index);
     }
-    let decoded = ppc_q3_gpu_texture_from_software(memory, texture, boundary)?;
+    let decoded = decoded.texture(memory, texture, boundary)?;
     let index = textures.len();
     textures.push(decoded);
     cache.push((texture, boundary, index));
@@ -373,12 +374,7 @@ impl PpcLoadedApp {
         background.try_reserve_exact(count).ok()?;
         // Tag all background cells, including RGB555 targets. The shader
         // clears bit 15 only where it paints; untouched cells cause no stores.
-        for y in 0..front.height {
-            for x in 0..front.width {
-                background
-                    .push(surface.read_pixel(&mut self.memory, (x as i32, y as i32))? | 0x8000);
-            }
-        }
+        q3_read_tagged_background(&mut self.memory, &surface, &mut background)?;
         let rendered = match indexed_clut.as_ref() {
             Some(clut) => renderer.render_indexed(&packet, &background, clut),
             None => renderer.render_native(&packet, &background),
@@ -461,9 +457,11 @@ impl PpcLoadedApp {
             .viewport
             .unwrap_or_else(|| PpcQ3ViewportRect::full(front_buffer));
         let viewport_bounds = viewport.inclusive_bounds()?;
+        self.q3_gpu_texture_cache.begin_frame();
         let mut textures = Vec::new();
-        // Reuse decoded texels only within this packet. Guest writes between
-        // frames must always be observed by a fresh preparation.
+        // Within this packet a texture is decoded once. Across packets a
+        // decoding is reused only while its source bytes compare equal, so
+        // guest writes between frames are always observed.
         let mut texture_cache = Vec::new();
         let mut draws = Vec::new();
 
@@ -471,6 +469,7 @@ impl PpcLoadedApp {
             let PpcQ3SceneCommand::TriMesh(command) = command else {
                 continue;
             };
+            let normal_matrix = ppc_q3_software_normal_matrix(command.local_to_world);
             let fill_style = ppc_q3_software_fill_style(&command.material);
             if !extended && fill_style != PPC_Q3_FILL_STYLE_FILLED {
                 return None;
@@ -516,12 +515,11 @@ impl PpcLoadedApp {
             if points.is_empty() {
                 continue;
             }
-            let vertex_uvs = if material.texture.is_some() {
-                self.q3_software_trimesh_vertex_uvs(&command, points.len())
-            } else {
-                Some(vec![(0.0, 0.0); points.len()])
-            };
-            if !extended && vertex_uvs.is_none() {
+            let vertex_uvs = material
+                .texture
+                .and_then(|_| self.q3_software_trimesh_vertex_uvs(&command, points.len()));
+            let missing_texture_uvs = material.texture.is_some() && vertex_uvs.is_none();
+            if !extended && missing_texture_uvs {
                 return None;
             }
             // Software samples raw pixel (0, 0) when UVs are absent or unreadable.
@@ -529,7 +527,7 @@ impl PpcLoadedApp {
             // the shader transform/boundaries. Every draw, including expanded
             // degenerate edges, samples a 1x1 texture holding that pixel.
             let mut gpu_material = material;
-            if vertex_uvs.is_none() {
+            if missing_texture_uvs {
                 gpu_material.uv_transform = None;
             }
             let vertex_diffuse =
@@ -551,10 +549,14 @@ impl PpcLoadedApp {
             let triangle_diffuse = self.q3_software_trimesh_triangle_diffuse_colors(&command);
             let triangle_alpha = self.q3_software_trimesh_triangle_alphas(&command);
             let triangle_normals = self.q3_software_trimesh_triangle_normals(&command);
+            let uses_specular =
+                extended && ppc_q3_software_uses_specular_attributes(&material, &command.lights);
+            let projector =
+                PpcQ3SoftwarePointProjector::new(&command, front_buffer, viewport, uses_specular);
             let mut projected = points
                 .iter()
                 .copied()
-                .map(|point| ppc_q3_software_project_point(&command, front_buffer, viewport, point))
+                .map(|point| projector.project(point))
                 .collect::<Vec<_>>();
             for (index, projected) in projected.iter_mut().enumerate() {
                 let Some(projected) = projected else {
@@ -567,7 +569,7 @@ impl PpcLoadedApp {
                     .as_ref()
                     .and_then(|values| values.get(index).copied())
                     .and_then(|normal| {
-                        ppc_q3_software_transform_normal(normal, command.local_to_world)
+                        ppc_q3_software_transform_normal_by(normal, normal_matrix)
                     });
                 projected.specular_color = vertex_specular
                     .as_ref()
@@ -588,7 +590,7 @@ impl PpcLoadedApp {
             }
 
             let texture_index = match material.texture {
-                Some(texture) if vertex_uvs.is_none() => {
+                Some(texture) if missing_texture_uvs => {
                     // If even the first texel is unreadable, software leaves
                     // the material unmodulated. Retain the original material
                     // for transparency classification.
@@ -612,6 +614,7 @@ impl PpcLoadedApp {
                 }
                 Some(texture) => Some(q3_cached_gpu_texture(
                     &mut self.memory,
+                    &mut self.q3_gpu_texture_cache,
                     &mut textures,
                     &mut texture_cache,
                     texture,
@@ -674,7 +677,7 @@ impl PpcLoadedApp {
                             normals
                                 .into_iter()
                                 .map(|normal| {
-                                    ppc_q3_software_transform_normal(normal, command.local_to_world)
+                                    ppc_q3_software_transform_normal_by(normal, normal_matrix)
                                 })
                                 .collect::<Option<Vec<_>>>()
                         }),
@@ -744,14 +747,14 @@ impl PpcLoadedApp {
                     .as_ref()
                     .and_then(|values| values.get(triangle.index).copied().flatten())
                     .and_then(|normal| {
-                        ppc_q3_software_transform_normal(normal, command.local_to_world)
+                        ppc_q3_software_transform_normal_by(normal, normal_matrix)
                     });
                 let geometric_normal = ppc_q3_software_geometric_normal(
                     triangle.points.map(|index| points[index]),
                     orientation_style,
                 )
                 .and_then(|normal| {
-                    ppc_q3_software_transform_normal(normal, command.local_to_world)
+                    ppc_q3_software_transform_normal_by(normal, normal_matrix)
                 });
                 for vertex in &mut triangle_vertices {
                     vertex.normal = vertex.normal.or(normal).or(geometric_normal);
@@ -788,7 +791,7 @@ impl PpcLoadedApp {
                     && ppc_q3_software_triangle_is_backfacing(
                         orientation_style,
                         command.camera,
-                        command.local_to_world,
+                        normal_matrix,
                         triangle_normals
                             .as_ref()
                             .and_then(|normals| normals.get(triangle.index))
@@ -1005,11 +1008,15 @@ impl PpcLoadedApp {
         if let (Some(clear_color), Some((left, top, right, bottom))) =
             (target.clear_color, viewport.inclusive_bounds())
         {
+            // Nothing observes guest memory between the pixels of the clear.
+            let mut run = PpcQ3UnreportedRun::default();
             for y in top..=bottom {
                 for x in left..=right {
-                    let _ = surface.write_pixel(&mut self.memory, (x, y), clear_color);
+                    let _ =
+                        surface.write_pixel_in_run(&mut self.memory, (x, y), clear_color, &mut run);
                 }
             }
+            run.finish(&mut self.memory, surface);
         }
         let mut deferred_primitives = Vec::new();
         for command in commands {
@@ -1017,6 +1024,7 @@ impl PpcLoadedApp {
                 PpcQ3SceneCommand::TriMesh(command) => command,
                 PpcQ3SceneCommand::Submission(_) => continue,
             };
+            let normal_matrix = ppc_q3_software_normal_matrix(command.local_to_world);
             let Some(points) = self.q3_software_trimesh_points(&command) else {
                 continue;
             };
@@ -1065,10 +1073,16 @@ impl PpcLoadedApp {
             } else {
                 None
             };
+            let projector = PpcQ3SoftwarePointProjector::new(
+                &command,
+                front_buffer,
+                viewport,
+                uses_specular_attributes,
+            );
             let mut projected: Vec<Option<PpcQ3SoftwareProjectedVertex>> = points
                 .iter()
                 .copied()
-                .map(|point| ppc_q3_software_project_point(&command, front_buffer, viewport, point))
+                .map(|point| projector.project(point))
                 .collect();
             if let Some(vertex_uvs) = vertex_uvs {
                 for (projected, uv) in projected.iter_mut().zip(vertex_uvs) {
@@ -1123,7 +1137,7 @@ impl PpcLoadedApp {
                 for (projected, normal) in projected.iter_mut().zip(vertex_normals) {
                     if let Some(projected) = projected {
                         projected.normal =
-                            ppc_q3_software_transform_normal(normal, command.local_to_world);
+                            ppc_q3_software_transform_normal_by(normal, normal_matrix);
                     }
                 }
             }
@@ -1232,10 +1246,7 @@ impl PpcLoadedApp {
                                     normals
                                         .into_iter()
                                         .map(|normal| {
-                                            ppc_q3_software_transform_normal(
-                                                normal,
-                                                command.local_to_world,
-                                            )
+                                            ppc_q3_software_transform_normal_by(normal, normal_matrix)
                                         })
                                         .collect::<Option<Vec<_>>>()
                                 })
@@ -1292,7 +1303,7 @@ impl PpcLoadedApp {
                         .as_ref()
                         .and_then(|normals| normals.get(triangle.index).copied().flatten())
                         .and_then(|normal| {
-                            ppc_q3_software_transform_normal(normal, command.local_to_world)
+                            ppc_q3_software_transform_normal_by(normal, normal_matrix)
                         })
                     {
                         for vertex in &mut vertices {
@@ -1340,7 +1351,7 @@ impl PpcLoadedApp {
                             ppc_q3_software_orientation_style(&command.material),
                         )
                         .and_then(|normal| {
-                            ppc_q3_software_transform_normal(normal, command.local_to_world)
+                            ppc_q3_software_transform_normal_by(normal, normal_matrix)
                         });
                         for vertex in &mut vertices {
                             if vertex.normal.is_none() {
@@ -1366,7 +1377,7 @@ impl PpcLoadedApp {
                     && ppc_q3_software_triangle_is_backfacing(
                         orientation_style,
                         command.camera,
-                        command.local_to_world,
+                        normal_matrix,
                         triangle_normals.as_ref().and_then(|normals| normals.get(triangle.index)).copied().flatten(),
                         &clipped_points,
                     );
@@ -2032,82 +2043,128 @@ impl PpcLoadedApp {
         edges
     }
 
-    fn q3_software_trimesh_triangle_diffuse_colors(
-        &mut self,
+    fn q3_software_trimesh_attribute_table(
         command: &PpcQ3SceneTriMeshCommand,
-    ) -> Option<Vec<(f32, f32, f32)>> {
-        let regions = &command.geometry.memory_regions;
-        let triangle_count =
-            ppc_q3_trimesh_header_u32(&command.geometry.data, PPC_Q3_TRIMESH_NUM_TRIANGLES_OFFSET)?;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_TRIANGLE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_TRIANGLE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if triangle_count == 0
-            || triangle_count > PPC_Q3_SOFTWARE_RENDER_MAX_TRIANGLES
-            || attr_count == 0
+        domain: Q3TriMeshAttributeDomain,
+    ) -> Option<(usize, u32, u32)> {
+        let data = &command.geometry.data;
+        let (element_count, attr_count_offset, attr_ptr_offset) = match domain {
+            Q3TriMeshAttributeDomain::Triangle => {
+                let count = ppc_q3_trimesh_header_u32(data, PPC_Q3_TRIMESH_NUM_TRIANGLES_OFFSET)?;
+                if count == 0 || count > PPC_Q3_SOFTWARE_RENDER_MAX_TRIANGLES {
+                    return None;
+                }
+                (
+                    usize::try_from(count).ok()?,
+                    PPC_Q3_TRIMESH_NUM_TRIANGLE_ATTRIBUTE_TYPES_OFFSET,
+                    PPC_Q3_TRIMESH_TRIANGLE_ATTRIBUTE_TYPES_OFFSET,
+                )
+            }
+            Q3TriMeshAttributeDomain::Edge => {
+                let count = ppc_q3_trimesh_header_u32(data, PPC_Q3_TRIMESH_NUM_EDGES_OFFSET)?;
+                if count == 0 || count > PPC_Q3_SOFTWARE_RENDER_MAX_EDGES {
+                    return None;
+                }
+                (
+                    usize::try_from(count).ok()?,
+                    PPC_Q3_TRIMESH_NUM_EDGE_ATTRIBUTE_TYPES_OFFSET,
+                    PPC_Q3_TRIMESH_EDGE_ATTRIBUTE_TYPES_OFFSET,
+                )
+            }
+            Q3TriMeshAttributeDomain::Vertex(point_count) => (
+                point_count,
+                PPC_Q3_TRIMESH_NUM_VERTEX_ATTRIBUTE_TYPES_OFFSET,
+                PPC_Q3_TRIMESH_VERTEX_ATTRIBUTE_TYPES_OFFSET,
+            ),
+        };
+        let attr_count = ppc_q3_trimesh_header_u32(data, attr_count_offset)?;
+        let attr_ptr = ppc_q3_trimesh_header_u32(data, attr_ptr_offset)?;
+        if attr_count == 0
             || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
             || attr_ptr == 0
         {
             return None;
         }
+        Some((element_count, attr_count, attr_ptr))
+    }
 
+    fn q3_software_trimesh_find_attribute_entry(
+        &mut self,
+        command: &PpcQ3SceneTriMeshCommand,
+        domain: Q3TriMeshAttributeDomain,
+        target_attr_type: u32,
+    ) -> Option<(usize, u32, u32)> {
+        let regions = &command.geometry.memory_regions;
+        let (element_count, attr_count, attr_ptr) =
+            Self::q3_software_trimesh_attribute_table(command, domain)?;
         for index in 0..attr_count {
             let entry_ptr =
                 attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
             let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
             let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_DIFFUSE_COLOR && data_ptr != 0 {
-                let triangle_count = usize::try_from(triangle_count).ok()?;
-                return self.q3_software_read_vertex_colors(regions, data_ptr, triangle_count);
+            if attr_type == target_attr_type && data_ptr != 0 {
+                return Some((element_count, entry_ptr, data_ptr));
             }
         }
         None
+    }
+
+    fn q3_software_trimesh_read_attribute<T>(
+        &mut self,
+        command: &PpcQ3SceneTriMeshCommand,
+        domain: Q3TriMeshAttributeDomain,
+        target_attr_type: u32,
+        read: fn(&mut Self, &[PpcQ3SceneReplayMemoryRegion], u32, usize) -> Option<Vec<T>>,
+    ) -> Option<Vec<T>> {
+        let (element_count, _, data_ptr) =
+            self.q3_software_trimesh_find_attribute_entry(command, domain, target_attr_type)?;
+        read(
+            self,
+            &command.geometry.memory_regions,
+            data_ptr,
+            element_count,
+        )
+    }
+
+    fn q3_software_read_elements<T>(
+        &mut self,
+        regions: &[PpcQ3SceneReplayMemoryRegion],
+        data_ptr: u32,
+        point_count: usize,
+        stride: u32,
+        mut read_one: impl FnMut(&mut Self, &[PpcQ3SceneReplayMemoryRegion], u32) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        let count = u32::try_from(point_count).ok()?;
+        let mut values = Vec::with_capacity(point_count);
+        for index in 0..count {
+            let elem_ptr = data_ptr.checked_add(index.checked_mul(stride)?)?;
+            values.push(read_one(self, regions, elem_ptr)?);
+        }
+        Some(values)
+    }
+
+    fn q3_software_trimesh_triangle_diffuse_colors(
+        &mut self,
+        command: &PpcQ3SceneTriMeshCommand,
+    ) -> Option<Vec<(f32, f32, f32)>> {
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Triangle,
+            PPC_Q3_ATTRIBUTE_TYPE_DIFFUSE_COLOR,
+            Self::q3_software_read_vertex_colors,
+        )
     }
 
     fn q3_software_trimesh_triangle_ambient_coefficients(
         &mut self,
         command: &PpcQ3SceneTriMeshCommand,
     ) -> Option<Vec<f32>> {
-        let regions = &command.geometry.memory_regions;
-        let triangle_count =
-            ppc_q3_trimesh_header_u32(&command.geometry.data, PPC_Q3_TRIMESH_NUM_TRIANGLES_OFFSET)?;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_TRIANGLE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_TRIANGLE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if triangle_count == 0
-            || triangle_count > PPC_Q3_SOFTWARE_RENDER_MAX_TRIANGLES
-            || attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_AMBIENT_COEFFICIENT && data_ptr != 0 {
-                let triangle_count = usize::try_from(triangle_count).ok()?;
-                return self.q3_software_read_vertex_unit_scalars(
-                    regions,
-                    data_ptr,
-                    triangle_count,
-                );
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Triangle,
+            PPC_Q3_ATTRIBUTE_TYPE_AMBIENT_COEFFICIENT,
+            Self::q3_software_read_vertex_unit_scalars,
+        )
     }
 
     fn q3_software_trimesh_triangle_normals(
@@ -2115,456 +2172,159 @@ impl PpcLoadedApp {
         command: &PpcQ3SceneTriMeshCommand,
     ) -> Option<Vec<Option<(f32, f32, f32)>>> {
         let regions = &command.geometry.memory_regions;
-        let triangle_count =
-            ppc_q3_trimesh_header_u32(&command.geometry.data, PPC_Q3_TRIMESH_NUM_TRIANGLES_OFFSET)?;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_TRIANGLE_ATTRIBUTE_TYPES_OFFSET,
+        let (triangle_count, entry_ptr, data_ptr) = self.q3_software_trimesh_find_attribute_entry(
+            command,
+            Q3TriMeshAttributeDomain::Triangle,
+            PPC_Q3_ATTRIBUTE_TYPE_NORMAL,
         )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_TRIANGLE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if triangle_count == 0
-            || triangle_count > PPC_Q3_SOFTWARE_RENDER_MAX_TRIANGLES
-            || attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
+        let triangle_count_u32 = u32::try_from(triangle_count).ok()?;
+        let use_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(8)?)?;
+        let mut normals = Vec::with_capacity(triangle_count);
+        for triangle in 0..triangle_count_u32 {
+            // An unused entry is absent even if its data contains a normal.
+            // Read the submit-time use array alongside the captured vectors.
+            let used = use_ptr == 0
+                || self.q3_geometry_read_u8(regions, use_ptr.checked_add(triangle)?)? != 0;
+            normals.push(if used {
+                let ptr = data_ptr.checked_add(triangle.checked_mul(PPC_Q3_POINT3D_SIZE)?)?;
+                ppc_q3_vector3d_normalized_value(self.q3_geometry_read_vector3d(regions, ptr)?)
+            } else {
+                None
+            });
         }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_NORMAL && data_ptr != 0 {
-                let use_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(8)?)?;
-                let mut normals = Vec::with_capacity(usize::try_from(triangle_count).ok()?);
-                for triangle in 0..triangle_count {
-                    // An unused entry is absent even if its data contains a normal.
-                    // Read the submit-time use array alongside the captured vectors.
-                    let used = use_ptr == 0
-                        || self.q3_geometry_read_u8(regions, use_ptr.checked_add(triangle)?)? != 0;
-                    normals.push(if used {
-                        let ptr = data_ptr.checked_add(triangle.checked_mul(PPC_Q3_POINT3D_SIZE)?)?;
-                        ppc_q3_vector3d_normalized_value(self.q3_geometry_read_vector3d(regions, ptr)?)
-                    } else {
-                        None
-                    });
-                }
-                return Some(normals);
-            }
-        }
-        None
+        Some(normals)
     }
 
     fn q3_software_trimesh_triangle_highlight_states(
         &mut self,
         command: &PpcQ3SceneTriMeshCommand,
     ) -> Option<Vec<bool>> {
-        let regions = &command.geometry.memory_regions;
-        let triangle_count =
-            ppc_q3_trimesh_header_u32(&command.geometry.data, PPC_Q3_TRIMESH_NUM_TRIANGLES_OFFSET)?;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_TRIANGLE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_TRIANGLE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if triangle_count == 0
-            || triangle_count > PPC_Q3_SOFTWARE_RENDER_MAX_TRIANGLES
-            || attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_HIGHLIGHT_STATE && data_ptr != 0 {
-                let triangle_count = usize::try_from(triangle_count).ok()?;
-                return self.q3_software_read_vertex_switches(regions, data_ptr, triangle_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Triangle,
+            PPC_Q3_ATTRIBUTE_TYPE_HIGHLIGHT_STATE,
+            Self::q3_software_read_vertex_switches,
+        )
     }
 
     fn q3_software_trimesh_edge_diffuse_colors(
         &mut self,
         command: &PpcQ3SceneTriMeshCommand,
     ) -> Option<Vec<(f32, f32, f32)>> {
-        let regions = &command.geometry.memory_regions;
-        let edge_count =
-            ppc_q3_trimesh_header_u32(&command.geometry.data, PPC_Q3_TRIMESH_NUM_EDGES_OFFSET)?;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_EDGE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_EDGE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if edge_count == 0
-            || edge_count > PPC_Q3_SOFTWARE_RENDER_MAX_EDGES
-            || attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_DIFFUSE_COLOR && data_ptr != 0 {
-                let edge_count = usize::try_from(edge_count).ok()?;
-                return self.q3_software_read_vertex_colors(regions, data_ptr, edge_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Edge,
+            PPC_Q3_ATTRIBUTE_TYPE_DIFFUSE_COLOR,
+            Self::q3_software_read_vertex_colors,
+        )
     }
 
     fn q3_software_trimesh_edge_ambient_coefficients(
         &mut self,
         command: &PpcQ3SceneTriMeshCommand,
     ) -> Option<Vec<f32>> {
-        let regions = &command.geometry.memory_regions;
-        let edge_count =
-            ppc_q3_trimesh_header_u32(&command.geometry.data, PPC_Q3_TRIMESH_NUM_EDGES_OFFSET)?;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_EDGE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_EDGE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if edge_count == 0
-            || edge_count > PPC_Q3_SOFTWARE_RENDER_MAX_EDGES
-            || attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_AMBIENT_COEFFICIENT && data_ptr != 0 {
-                let edge_count = usize::try_from(edge_count).ok()?;
-                return self.q3_software_read_vertex_unit_scalars(regions, data_ptr, edge_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Edge,
+            PPC_Q3_ATTRIBUTE_TYPE_AMBIENT_COEFFICIENT,
+            Self::q3_software_read_vertex_unit_scalars,
+        )
     }
 
     fn q3_software_trimesh_edge_specular_colors(
         &mut self,
         command: &PpcQ3SceneTriMeshCommand,
     ) -> Option<Vec<(f32, f32, f32)>> {
-        let regions = &command.geometry.memory_regions;
-        let edge_count =
-            ppc_q3_trimesh_header_u32(&command.geometry.data, PPC_Q3_TRIMESH_NUM_EDGES_OFFSET)?;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_EDGE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_EDGE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if edge_count == 0
-            || edge_count > PPC_Q3_SOFTWARE_RENDER_MAX_EDGES
-            || attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_SPECULAR_COLOR && data_ptr != 0 {
-                let edge_count = usize::try_from(edge_count).ok()?;
-                return self.q3_software_read_vertex_colors(regions, data_ptr, edge_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Edge,
+            PPC_Q3_ATTRIBUTE_TYPE_SPECULAR_COLOR,
+            Self::q3_software_read_vertex_colors,
+        )
     }
 
     fn q3_software_trimesh_edge_specular_controls(
         &mut self,
         command: &PpcQ3SceneTriMeshCommand,
     ) -> Option<Vec<f32>> {
-        let regions = &command.geometry.memory_regions;
-        let edge_count =
-            ppc_q3_trimesh_header_u32(&command.geometry.data, PPC_Q3_TRIMESH_NUM_EDGES_OFFSET)?;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_EDGE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_EDGE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if edge_count == 0
-            || edge_count > PPC_Q3_SOFTWARE_RENDER_MAX_EDGES
-            || attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_SPECULAR_CONTROL && data_ptr != 0 {
-                let edge_count = usize::try_from(edge_count).ok()?;
-                return self.q3_software_read_vertex_scalars(regions, data_ptr, edge_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Edge,
+            PPC_Q3_ATTRIBUTE_TYPE_SPECULAR_CONTROL,
+            Self::q3_software_read_vertex_scalars,
+        )
     }
 
     fn q3_software_trimesh_edge_normals(
         &mut self,
         command: &PpcQ3SceneTriMeshCommand,
     ) -> Option<Vec<(f32, f32, f32)>> {
-        let regions = &command.geometry.memory_regions;
-        let edge_count =
-            ppc_q3_trimesh_header_u32(&command.geometry.data, PPC_Q3_TRIMESH_NUM_EDGES_OFFSET)?;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_EDGE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_EDGE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if edge_count == 0
-            || edge_count > PPC_Q3_SOFTWARE_RENDER_MAX_EDGES
-            || attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_NORMAL && data_ptr != 0 {
-                let edge_count = usize::try_from(edge_count).ok()?;
-                return self.q3_software_read_vertex_normals(regions, data_ptr, edge_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Edge,
+            PPC_Q3_ATTRIBUTE_TYPE_NORMAL,
+            Self::q3_software_read_vertex_normals,
+        )
     }
 
     fn q3_software_trimesh_edge_highlight_states(
         &mut self,
         command: &PpcQ3SceneTriMeshCommand,
     ) -> Option<Vec<bool>> {
-        let regions = &command.geometry.memory_regions;
-        let edge_count =
-            ppc_q3_trimesh_header_u32(&command.geometry.data, PPC_Q3_TRIMESH_NUM_EDGES_OFFSET)?;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_EDGE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_EDGE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if edge_count == 0
-            || edge_count > PPC_Q3_SOFTWARE_RENDER_MAX_EDGES
-            || attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_HIGHLIGHT_STATE && data_ptr != 0 {
-                let edge_count = usize::try_from(edge_count).ok()?;
-                return self.q3_software_read_vertex_switches(regions, data_ptr, edge_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Edge,
+            PPC_Q3_ATTRIBUTE_TYPE_HIGHLIGHT_STATE,
+            Self::q3_software_read_vertex_switches,
+        )
     }
 
     fn q3_software_trimesh_triangle_specular_colors(
         &mut self,
         command: &PpcQ3SceneTriMeshCommand,
     ) -> Option<Vec<(f32, f32, f32)>> {
-        let regions = &command.geometry.memory_regions;
-        let triangle_count =
-            ppc_q3_trimesh_header_u32(&command.geometry.data, PPC_Q3_TRIMESH_NUM_TRIANGLES_OFFSET)?;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_TRIANGLE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_TRIANGLE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if triangle_count == 0
-            || triangle_count > PPC_Q3_SOFTWARE_RENDER_MAX_TRIANGLES
-            || attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_SPECULAR_COLOR && data_ptr != 0 {
-                let triangle_count = usize::try_from(triangle_count).ok()?;
-                return self.q3_software_read_vertex_colors(regions, data_ptr, triangle_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Triangle,
+            PPC_Q3_ATTRIBUTE_TYPE_SPECULAR_COLOR,
+            Self::q3_software_read_vertex_colors,
+        )
     }
 
     fn q3_software_trimesh_triangle_specular_controls(
         &mut self,
         command: &PpcQ3SceneTriMeshCommand,
     ) -> Option<Vec<f32>> {
-        let regions = &command.geometry.memory_regions;
-        let triangle_count =
-            ppc_q3_trimesh_header_u32(&command.geometry.data, PPC_Q3_TRIMESH_NUM_TRIANGLES_OFFSET)?;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_TRIANGLE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_TRIANGLE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if triangle_count == 0
-            || triangle_count > PPC_Q3_SOFTWARE_RENDER_MAX_TRIANGLES
-            || attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_SPECULAR_CONTROL && data_ptr != 0 {
-                let triangle_count = usize::try_from(triangle_count).ok()?;
-                return self.q3_software_read_vertex_scalars(regions, data_ptr, triangle_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Triangle,
+            PPC_Q3_ATTRIBUTE_TYPE_SPECULAR_CONTROL,
+            Self::q3_software_read_vertex_scalars,
+        )
     }
 
     fn q3_software_trimesh_triangle_alphas(
         &mut self,
         command: &PpcQ3SceneTriMeshCommand,
     ) -> Option<Vec<f32>> {
-        let regions = &command.geometry.memory_regions;
-        let triangle_count =
-            ppc_q3_trimesh_header_u32(&command.geometry.data, PPC_Q3_TRIMESH_NUM_TRIANGLES_OFFSET)?;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_TRIANGLE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_TRIANGLE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if triangle_count == 0
-            || triangle_count > PPC_Q3_SOFTWARE_RENDER_MAX_TRIANGLES
-            || attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_TRANSPARENCY_COLOR && data_ptr != 0 {
-                let triangle_count = usize::try_from(triangle_count).ok()?;
-                return self.q3_software_read_vertex_alphas(regions, data_ptr, triangle_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Triangle,
+            PPC_Q3_ATTRIBUTE_TYPE_TRANSPARENCY_COLOR,
+            Self::q3_software_read_vertex_alphas,
+        )
     }
 
     fn q3_software_trimesh_edge_alphas(
         &mut self,
         command: &PpcQ3SceneTriMeshCommand,
     ) -> Option<Vec<f32>> {
-        let regions = &command.geometry.memory_regions;
-        let edge_count =
-            ppc_q3_trimesh_header_u32(&command.geometry.data, PPC_Q3_TRIMESH_NUM_EDGES_OFFSET)?;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_EDGE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_EDGE_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if edge_count == 0
-            || edge_count > PPC_Q3_SOFTWARE_RENDER_MAX_EDGES
-            || attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_TRANSPARENCY_COLOR && data_ptr != 0 {
-                let edge_count = usize::try_from(edge_count).ok()?;
-                return self.q3_software_read_vertex_alphas(regions, data_ptr, edge_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Edge,
+            PPC_Q3_ATTRIBUTE_TYPE_TRANSPARENCY_COLOR,
+            Self::q3_software_read_vertex_alphas,
+        )
     }
 
     fn q3_software_trimesh_vertex_uvs(
@@ -2573,20 +2333,10 @@ impl PpcLoadedApp {
         point_count: usize,
     ) -> Option<Vec<(f32, f32)>> {
         let regions = &command.geometry.memory_regions;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_VERTEX_ATTRIBUTE_TYPES_OFFSET,
+        let (_, attr_count, attr_ptr) = Self::q3_software_trimesh_attribute_table(
+            command,
+            Q3TriMeshAttributeDomain::Vertex(point_count),
         )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_VERTEX_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
 
         let mut shading_uvs = None;
         for index in 0..attr_count {
@@ -2616,17 +2366,16 @@ impl PpcLoadedApp {
         data_ptr: u32,
         point_count: usize,
     ) -> Option<Vec<(f32, f32)>> {
-        let count = u32::try_from(point_count).ok()?;
-        let mut uvs = Vec::with_capacity(point_count);
-        for index in 0..count {
-            let uv_ptr = data_ptr.checked_add(index.checked_mul(PPC_Q3_VECTOR2D_SIZE)?)?;
-            let uv = self.q3_geometry_read_vector2d(regions, uv_ptr)?;
-            if !uv.0.is_finite() || !uv.1.is_finite() {
-                return None;
-            }
-            uvs.push(uv);
-        }
-        Some(uvs)
+        self.q3_software_read_elements(
+            regions,
+            data_ptr,
+            point_count,
+            PPC_Q3_VECTOR2D_SIZE,
+            |this, regions, uv_ptr| {
+                let uv = this.q3_geometry_read_vector2d(regions, uv_ptr)?;
+                (uv.0.is_finite() && uv.1.is_finite()).then_some(uv)
+            },
+        )
     }
 
     fn q3_software_trimesh_vertex_diffuse_colors(
@@ -2634,32 +2383,12 @@ impl PpcLoadedApp {
         command: &PpcQ3SceneTriMeshCommand,
         point_count: usize,
     ) -> Option<Vec<(f32, f32, f32)>> {
-        let regions = &command.geometry.memory_regions;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_VERTEX_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_VERTEX_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_DIFFUSE_COLOR && data_ptr != 0 {
-                return self.q3_software_read_vertex_colors(regions, data_ptr, point_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Vertex(point_count),
+            PPC_Q3_ATTRIBUTE_TYPE_DIFFUSE_COLOR,
+            Self::q3_software_read_vertex_colors,
+        )
     }
 
     fn q3_software_trimesh_vertex_ambient_coefficients(
@@ -2667,32 +2396,12 @@ impl PpcLoadedApp {
         command: &PpcQ3SceneTriMeshCommand,
         point_count: usize,
     ) -> Option<Vec<f32>> {
-        let regions = &command.geometry.memory_regions;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_VERTEX_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_VERTEX_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_AMBIENT_COEFFICIENT && data_ptr != 0 {
-                return self.q3_software_read_vertex_unit_scalars(regions, data_ptr, point_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Vertex(point_count),
+            PPC_Q3_ATTRIBUTE_TYPE_AMBIENT_COEFFICIENT,
+            Self::q3_software_read_vertex_unit_scalars,
+        )
     }
 
     fn q3_software_read_vertex_colors(
@@ -2701,17 +2410,16 @@ impl PpcLoadedApp {
         data_ptr: u32,
         point_count: usize,
     ) -> Option<Vec<(f32, f32, f32)>> {
-        let count = u32::try_from(point_count).ok()?;
-        let mut colors = Vec::with_capacity(point_count);
-        for index in 0..count {
-            let color_ptr = data_ptr.checked_add(index.checked_mul(PPC_Q3_POINT3D_SIZE)?)?;
-            let color = self.q3_geometry_read_vector3d(regions, color_ptr)?;
-            if !ppc_q3_color_finite(color) {
-                return None;
-            }
-            colors.push(color);
-        }
-        Some(colors)
+        self.q3_software_read_elements(
+            regions,
+            data_ptr,
+            point_count,
+            PPC_Q3_POINT3D_SIZE,
+            |this, regions, color_ptr| {
+                let color = this.q3_geometry_read_vector3d(regions, color_ptr)?;
+                ppc_q3_color_finite(color).then_some(color)
+            },
+        )
     }
 
     fn q3_software_trimesh_vertex_specular_colors(
@@ -2719,32 +2427,12 @@ impl PpcLoadedApp {
         command: &PpcQ3SceneTriMeshCommand,
         point_count: usize,
     ) -> Option<Vec<(f32, f32, f32)>> {
-        let regions = &command.geometry.memory_regions;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_VERTEX_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_VERTEX_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_SPECULAR_COLOR && data_ptr != 0 {
-                return self.q3_software_read_vertex_colors(regions, data_ptr, point_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Vertex(point_count),
+            PPC_Q3_ATTRIBUTE_TYPE_SPECULAR_COLOR,
+            Self::q3_software_read_vertex_colors,
+        )
     }
 
     fn q3_software_trimesh_vertex_specular_controls(
@@ -2752,32 +2440,12 @@ impl PpcLoadedApp {
         command: &PpcQ3SceneTriMeshCommand,
         point_count: usize,
     ) -> Option<Vec<f32>> {
-        let regions = &command.geometry.memory_regions;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_VERTEX_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_VERTEX_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_SPECULAR_CONTROL && data_ptr != 0 {
-                return self.q3_software_read_vertex_scalars(regions, data_ptr, point_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Vertex(point_count),
+            PPC_Q3_ATTRIBUTE_TYPE_SPECULAR_CONTROL,
+            Self::q3_software_read_vertex_scalars,
+        )
     }
 
     fn q3_software_trimesh_vertex_highlight_states(
@@ -2785,32 +2453,12 @@ impl PpcLoadedApp {
         command: &PpcQ3SceneTriMeshCommand,
         point_count: usize,
     ) -> Option<Vec<bool>> {
-        let regions = &command.geometry.memory_regions;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_VERTEX_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_VERTEX_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_HIGHLIGHT_STATE && data_ptr != 0 {
-                return self.q3_software_read_vertex_switches(regions, data_ptr, point_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Vertex(point_count),
+            PPC_Q3_ATTRIBUTE_TYPE_HIGHLIGHT_STATE,
+            Self::q3_software_read_vertex_switches,
+        )
     }
 
     fn q3_software_read_vertex_scalars(
@@ -2819,17 +2467,16 @@ impl PpcLoadedApp {
         data_ptr: u32,
         point_count: usize,
     ) -> Option<Vec<f32>> {
-        let count = u32::try_from(point_count).ok()?;
-        let mut values = Vec::with_capacity(point_count);
-        for index in 0..count {
-            let scalar_ptr = data_ptr.checked_add(index.checked_mul(4)?)?;
-            let value = self.q3_geometry_read_f32(regions, scalar_ptr)?;
-            if !value.is_finite() {
-                return None;
-            }
-            values.push(value.max(0.0));
-        }
-        Some(values)
+        self.q3_software_read_elements(
+            regions,
+            data_ptr,
+            point_count,
+            4,
+            |this, regions, scalar_ptr| {
+                let value = this.q3_geometry_read_f32(regions, scalar_ptr)?;
+                value.is_finite().then(|| value.max(0.0))
+            },
+        )
     }
 
     fn q3_software_read_vertex_unit_scalars(
@@ -2853,14 +2500,15 @@ impl PpcLoadedApp {
         data_ptr: u32,
         point_count: usize,
     ) -> Option<Vec<bool>> {
-        let count = u32::try_from(point_count).ok()?;
-        let mut values = Vec::with_capacity(point_count);
-        for index in 0..count {
-            let scalar_ptr = data_ptr.checked_add(index.checked_mul(4)?)?;
-            let value = self.q3_geometry_read_u32(regions, scalar_ptr)?;
-            values.push(value != 0);
-        }
-        Some(values)
+        self.q3_software_read_elements(
+            regions,
+            data_ptr,
+            point_count,
+            4,
+            |this, regions, scalar_ptr| {
+                Some(this.q3_geometry_read_u32(regions, scalar_ptr)? != 0)
+            },
+        )
     }
 
     fn q3_software_trimesh_vertex_normals(
@@ -2868,32 +2516,12 @@ impl PpcLoadedApp {
         command: &PpcQ3SceneTriMeshCommand,
         point_count: usize,
     ) -> Option<Vec<(f32, f32, f32)>> {
-        let regions = &command.geometry.memory_regions;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_VERTEX_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_VERTEX_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_NORMAL && data_ptr != 0 {
-                return self.q3_software_read_vertex_normals(regions, data_ptr, point_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Vertex(point_count),
+            PPC_Q3_ATTRIBUTE_TYPE_NORMAL,
+            Self::q3_software_read_vertex_normals,
+        )
     }
 
     fn q3_software_read_vertex_normals(
@@ -2902,14 +2530,16 @@ impl PpcLoadedApp {
         data_ptr: u32,
         point_count: usize,
     ) -> Option<Vec<(f32, f32, f32)>> {
-        let count = u32::try_from(point_count).ok()?;
-        let mut normals = Vec::with_capacity(point_count);
-        for index in 0..count {
-            let normal_ptr = data_ptr.checked_add(index.checked_mul(PPC_Q3_POINT3D_SIZE)?)?;
-            let normal = self.q3_geometry_read_vector3d(regions, normal_ptr)?;
-            normals.push(ppc_q3_vector3d_normalized_value(normal)?);
-        }
-        Some(normals)
+        self.q3_software_read_elements(
+            regions,
+            data_ptr,
+            point_count,
+            PPC_Q3_POINT3D_SIZE,
+            |this, regions, normal_ptr| {
+                let normal = this.q3_geometry_read_vector3d(regions, normal_ptr)?;
+                ppc_q3_vector3d_normalized_value(normal)
+            },
+        )
     }
 
     fn q3_software_trimesh_vertex_alphas(
@@ -2917,32 +2547,12 @@ impl PpcLoadedApp {
         command: &PpcQ3SceneTriMeshCommand,
         point_count: usize,
     ) -> Option<Vec<f32>> {
-        let regions = &command.geometry.memory_regions;
-        let attr_count = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_NUM_VERTEX_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        let attr_ptr = ppc_q3_trimesh_header_u32(
-            &command.geometry.data,
-            PPC_Q3_TRIMESH_VERTEX_ATTRIBUTE_TYPES_OFFSET,
-        )?;
-        if attr_count == 0
-            || attr_count > PPC_Q3_SOFTWARE_RENDER_MAX_ATTRIBUTE_TYPES
-            || attr_ptr == 0
-        {
-            return None;
-        }
-
-        for index in 0..attr_count {
-            let entry_ptr =
-                attr_ptr.checked_add(index.checked_mul(PPC_Q3_TRIMESH_ATTRIBUTE_DATA_SIZE)?)?;
-            let attr_type = self.q3_geometry_read_u32(regions, entry_ptr)?;
-            let data_ptr = self.q3_geometry_read_u32(regions, entry_ptr.checked_add(4)?)?;
-            if attr_type == PPC_Q3_ATTRIBUTE_TYPE_TRANSPARENCY_COLOR && data_ptr != 0 {
-                return self.q3_software_read_vertex_alphas(regions, data_ptr, point_count);
-            }
-        }
-        None
+        self.q3_software_trimesh_read_attribute(
+            command,
+            Q3TriMeshAttributeDomain::Vertex(point_count),
+            PPC_Q3_ATTRIBUTE_TYPE_TRANSPARENCY_COLOR,
+            Self::q3_software_read_vertex_alphas,
+        )
     }
 
     fn q3_software_read_vertex_alphas(
@@ -2951,15 +2561,65 @@ impl PpcLoadedApp {
         data_ptr: u32,
         point_count: usize,
     ) -> Option<Vec<f32>> {
-        let count = u32::try_from(point_count).ok()?;
-        let mut alphas = Vec::with_capacity(point_count);
-        for index in 0..count {
-            let color_ptr = data_ptr.checked_add(index.checked_mul(PPC_Q3_POINT3D_SIZE)?)?;
-            let color = self.q3_geometry_read_vector3d(regions, color_ptr)?;
-            alphas.push(ppc_q3_software_transparency_color_alpha(color)?);
-        }
-        Some(alphas)
+        self.q3_software_read_elements(
+            regions,
+            data_ptr,
+            point_count,
+            PPC_Q3_POINT3D_SIZE,
+            |this, regions, color_ptr| {
+                let color = this.q3_geometry_read_vector3d(regions, color_ptr)?;
+                ppc_q3_software_transparency_color_alpha(color)
+            },
+        )
     }
+}
+
+#[derive(Clone, Copy)]
+enum Q3TriMeshAttributeDomain {
+    Triangle,
+    Edge,
+    Vertex(usize),
+}
+
+/// Appends every target pixel as RGB555 with bit 15 set, in row order. A row
+/// is taken with one routed read when the whole row is mapped; any row that
+/// read declines keeps the per-pixel path, including its failure.
+fn q3_read_tagged_background(
+    memory: &mut PpcSectionMem,
+    surface: &PpcQ3SoftwareFrontBufferSurface,
+    background: &mut Vec<u16>,
+) -> Option<()> {
+    let front = surface.front_buffer;
+    let pixel_bytes = match front.depth {
+        8 => 1,
+        16 => 2,
+        _ => 0,
+    };
+    let row_len = front.width.checked_mul(pixel_bytes)?;
+    let mut row = vec![0u8; row_len as usize];
+    for y in 0..front.height {
+        let whole_row = (row_len != 0 && row_len <= front.row_bytes)
+            .then(|| front.base_addr.checked_add(y.checked_mul(front.row_bytes)?))
+            .flatten()
+            .and_then(|address| memory.read_bytes_into(address, &mut row));
+        if whole_row.is_none() {
+            for x in 0..front.width {
+                background.push(surface.read_pixel(memory, (x as i32, y as i32))? | 0x8000);
+            }
+        } else if pixel_bytes == 2 {
+            background.extend(
+                row.chunks_exact(2)
+                    .map(|pixel| u16::from_be_bytes([pixel[0], pixel[1]]) | 0x8000),
+            );
+        } else {
+            let clut = surface.indexed_clut.as_ref()?;
+            background.extend(row.iter().map(|&index| {
+                let [red, green, blue] = clut[usize::from(index)];
+                ((red >> 11) << 10) | ((green >> 11) << 5) | (blue >> 11) | 0x8000
+            }));
+        }
+    }
+    Some(())
 }
 
 #[cfg(test)]
@@ -2981,14 +2641,15 @@ mod packet_texture_cache_tests {
             byte_order: PPC_Q3_ENDIAN_BIG,
             pixel_bytes: 4,
         };
+        let mut decoded = PpcQ3GpuTextureCache::default();
         let mut textures = Vec::new();
         let mut cache = Vec::new();
         assert_eq!(
-            q3_cached_gpu_texture(&mut memory, &mut textures, &mut cache, texture, None),
+            q3_cached_gpu_texture(&mut memory, &mut decoded, &mut textures, &mut cache, texture, None),
             Some(0)
         );
         assert_eq!(
-            q3_cached_gpu_texture(&mut memory, &mut textures, &mut cache, texture, None),
+            q3_cached_gpu_texture(&mut memory, &mut decoded, &mut textures, &mut cache, texture, None),
             Some(0)
         );
         assert_eq!(textures.len(), 1);
@@ -2999,7 +2660,7 @@ mod packet_texture_cache_tests {
             v_boundary: PPC_Q3_SHADER_UV_BOUNDARY_CLAMP,
         });
         assert_eq!(
-            q3_cached_gpu_texture(&mut memory, &mut textures, &mut cache, texture, clamp),
+            q3_cached_gpu_texture(&mut memory, &mut decoded, &mut textures, &mut cache, texture, clamp),
             Some(1)
         );
         assert_eq!(textures.len(), 2);
@@ -3009,7 +2670,7 @@ mod packet_texture_cache_tests {
             ..clamp.unwrap()
         });
         assert!(
-            q3_cached_gpu_texture(&mut memory, &mut textures, &mut cache, texture, invalid).is_none()
+            q3_cached_gpu_texture(&mut memory, &mut decoded, &mut textures, &mut cache, texture, invalid).is_none()
         );
         assert_eq!(textures.len(), 2);
 
@@ -3017,10 +2678,92 @@ mod packet_texture_cache_tests {
         let mut next_textures = Vec::new();
         let mut next_cache = Vec::new();
         assert_eq!(
-            q3_cached_gpu_texture(&mut memory, &mut next_textures, &mut next_cache, texture, None),
+            q3_cached_gpu_texture(
+                &mut memory,
+                &mut decoded,
+                &mut next_textures,
+                &mut next_cache,
+                texture,
+                None
+            ),
             Some(0)
         );
         assert_eq!(next_textures[0].rgba, [0, 255, 0, 255]);
         assert_eq!(textures[0].rgba, [255, 0, 0, 255]);
+    }
+}
+
+#[cfg(test)]
+mod tagged_background_tests {
+    use super::*;
+    use crate::memory::bus::SharedRamRegion;
+
+    /// Frozen per-pixel construction the row reader replaced.
+    fn reference(
+        memory: &mut PpcSectionMem,
+        surface: &PpcQ3SoftwareFrontBufferSurface,
+    ) -> Option<Vec<u16>> {
+        let front = surface.front_buffer;
+        let mut background = Vec::new();
+        for y in 0..front.height {
+            for x in 0..front.width {
+                background.push(surface.read_pixel(memory, (x as i32, y as i32))? | 0x8000);
+            }
+        }
+        Some(background)
+    }
+
+    #[test]
+    fn row_reads_match_per_pixel_reads_across_layouts() {
+        const BASE: u32 = 0x4000;
+        let bytes = |len: u32| (0..len).map(|n| (n * 37 + n / 7 + 11) as u8).collect::<Vec<u8>>();
+        let mut clut = [[0u16; 3]; 256];
+        for (index, entry) in clut.iter_mut().enumerate() {
+            *entry = [(index * 257) as u16, (index * 131 + 7) as u16, (index * 59 + 900) as u16];
+        }
+        // (depth, width, height, row_bytes)
+        let shapes = [
+            (16, 5, 4, 10), (16, 5, 4, 16), (8, 7, 3, 7), (8, 7, 3, 12), (16, 5, 4, 8), (32, 3, 2, 12),
+            (8, 0, 3, 4), (16, 0, 2, 4), (8, 7, 3, 5),
+        ];
+        for (depth, width, height, row_bytes) in shapes {
+            let front = PpcFrontBuffer { base_addr: BASE, width, height, row_bytes, depth };
+            let len = row_bytes * height;
+            for layout in 0..4 {
+                let mut memory = PpcSectionMem::new();
+                match layout {
+                    // Mapped past the last row, so a row longer than rowBytes is
+                    // readable and only the per-pixel bounds reject it.
+                    0 => memory.add_region(BASE, bytes(len + 2 * row_bytes)),
+                    // A shared mapping: no borrowed span, routed reads only.
+                    // SAFETY: the test owns the backing and accesses it serially.
+                    1 => unsafe {
+                        memory.add_shared_region(BASE, SharedRamRegion::from_owned_bytes(bytes(len)))
+                    },
+                    // The last row is cut short, so its tail is unmapped.
+                    2 => memory.add_region(BASE, bytes(len - row_bytes + 1)),
+                    // Rows split across two regions at an odd offset.
+                    _ => {
+                        memory.add_region(BASE, bytes(len)[..row_bytes as usize + 3].to_vec());
+                        memory.add_region(
+                            BASE + row_bytes + 3,
+                            bytes(len)[row_bytes as usize + 3..].to_vec(),
+                        );
+                    }
+                }
+                for indexed in [Some(clut), None] {
+                    let surface = PpcQ3SoftwareFrontBufferSurface::new(&mut memory, front, indexed);
+                    let expected = reference(&mut memory, &surface);
+                    let mut actual = Vec::new();
+                    let result = q3_read_tagged_background(&mut memory, &surface, &mut actual);
+                    assert_eq!(
+                        result.map(|()| actual),
+                        expected,
+                        "depth={depth}, row_bytes={row_bytes}, layout={layout}, clut={}",
+                        indexed.is_some()
+                    );
+                }
+            }
+        }
     }
 }

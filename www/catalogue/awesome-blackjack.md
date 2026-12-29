@@ -11,6 +11,8 @@ architectures:
 - 68k
 default_architecture: 68k
 category: Strategy
+aliases:
+- /awesome-blackjack-15
 launch_enabled: true
 compatibility:
   status: playable
@@ -41,6 +43,19 @@ compatibility:
       remain unverified.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/5451
+  - date: "2026-12-16"
+    tester: Catalogue maintainer
+    systemless_version: a4039586e
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged Awesome BlackJack 1.5 BinHex
+      archive on Classic 68K at 800x600. Boots cleanly through the splash screen and shoe
+      shuffle onto the green felt table, places a $10 bet via the chip dialog, deals a
+      hand via Action -> dea(L), hits (H) from 7S+3D to 20 (10D), stands (S), reveals
+      the dealer's 8D+KH (18), and pays out two $5 chips over 1,015 frontend ticks with
+      zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/7828
 runtime:
   executable_path: Awesome BlackJack ƒ/Awesome BlackJack v1.5
   show_menu_bar: true
@@ -58,12 +73,11 @@ artifacts:
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/awesome-blackjack-15.hqx
     - https://github.com/benletchford/systemless/issues/5451
+    - https://github.com/benletchford/systemless/issues/7828
     license: Original free distribution notice
     rights_holder: Bryan C. Arntson
-    permission: >-
-      The bundled Read Me permits free distribution, as long as the documentation and
-      program are distributed together and unaltered. Preserve the complete unchanged
-      archive.
+    permission: The bundled Read Me permits free distribution, as long as the documentation and
+      program are distributed together and unaltered. Preserve the complete unchanged archive.
     notes: The archive contains the 68K application and two Read Me files.
 - id: gameplay-screenshot
   role: screenshot
@@ -80,8 +94,29 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/5451
     permission: Fresh gameplay capture from the permitted unchanged original package.
     notes: Native 68K table after the first deal, cropped to the game window contents.
+- id: capture-awesome-blackjack-15
+  role: screenshot
+  format: png
+  source:
+    type: sha256
+    sha256: 0458104205933c1c060ec3d9d508036b819314420cf30ba157cad253e2857153
+    size_bytes: 42763
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/7828
+    rights_holder: Bryan C. Arntson
+    permission: Fresh Systemless capture from the freely redistributable Awesome BlackJack 1.5
+      Macintosh Info-Mac distribution.
+    notes: 600-by-422 content-only Classic 68K gameplay capture showing a winning blackjack hand
+      (7S+3D+10D = 20 vs. dealer 8D+KH = 18) with two $5 payout chips on the green felt table,
+      with no Classic Mac menu bar or window chrome.
 references:
 - https://github.com/benletchford/systemless/issues/5451
+- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/awesome-blackjack-15.hqx
+- https://github.com/benletchford/systemless/issues/7828
 ---
 
 ## Hit or stand

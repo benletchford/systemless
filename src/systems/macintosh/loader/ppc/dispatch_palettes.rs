@@ -2,6 +2,60 @@
 
 use super::*;
 
+const PM_NO_UPDATES: u16 = 0x8000;
+const PM_BACKGROUND_UPDATES: u16 = 0xa000;
+const PM_FOREGROUND_UPDATES: u16 = 0xc000;
+const PM_ALL_UPDATES: u16 = 0xe000;
+
+fn palette_requests_update(mode: u16, foreground: bool) -> bool {
+    match mode {
+        PM_ALL_UPDATES | 1 => true,
+        PM_FOREGROUND_UPDATES => foreground,
+        PM_BACKGROUND_UPDATES => !foreground,
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enqueue_palette_updates(
+    memory: &mut PpcSectionMem,
+    startup: &PpcToolboxStartupState,
+    window_list: &SharedProcessWindowList,
+    gworlds: &[PpcGWorldRecord],
+    front: u32,
+    gdevice: u32,
+    fallback_front_update: bool,
+    event_queue: &mut EventQueue,
+    tick_count: u32,
+    input: PpcInputSnapshot,
+) {
+    window_list.with_ref(|windows| {
+        for &window in windows {
+            if !ppc_window_is_visible(memory, window)
+                || ppc_gworld_device(gworlds, window).is_some_and(|device| device != gdevice)
+            {
+                continue;
+            }
+            let associated = ppc_window_palette_handle(startup, window);
+            let palette = if associated == 0 {
+                startup.application_palette
+            } else {
+                associated
+            };
+            let foreground = window == front;
+            let requests_update = startup
+                .palette_update_modes
+                .get(&palette)
+                .map_or(foreground && fallback_front_update, |&mode| {
+                    palette_requests_update(mode, foreground)
+                });
+            if requests_update {
+                ppc_enqueue_window_update_event(event_queue, window, tick_count, input);
+            }
+        }
+    });
+}
+
 pub(super) struct PpcPaletteDispatchContext<'a> {
     pub(super) binding: &'a PpcImportBinding,
     pub(super) cpu: &'a mut PpcCpu,
@@ -50,7 +104,7 @@ pub(super) fn dispatch_palette_import(
     } = context;
 
     match binding.dispatcher_target {
-        PpcImportDispatcherTarget::InitPalettes | PpcImportDispatcherTarget::InitWindows => {
+        PpcImportDispatcherTarget::InitPalettes => {
             ppc_initialize_application_palette(
                 process_memory_manager,
                 memory,
@@ -62,21 +116,16 @@ pub(super) fn dispatch_palette_import(
                 *current_resource_refnum,
                 toolbox_startup,
             );
-            if binding.dispatcher_target == PpcImportDispatcherTarget::InitPalettes {
-                Some(PpcImportAction::ReturnPreserve)
-            } else {
-                // InitWindows must still initialize the Window Manager below.
-                None
-            }
+            Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::ActivatePalette => {
             let window_ptr = cpu.gpr[3];
             // Inside Macintosh Volume VI (1991), p. 20-19: an explicit
             // ActivatePalette affects only the visible frontmost window;
             // calling it for an offscreen port has no effect.
-            let applied = ppc_front_visible_process_window(memory, window_list) == Some(window_ptr)
-                && ppc_gworld_device(gworlds, window_ptr).is_some_and(|gdevice| {
-                    ppc_activate_window_palette(
+            if ppc_front_visible_process_window(memory, window_list) == Some(window_ptr) {
+                if let Some(gdevice) = ppc_gworld_device(gworlds, window_ptr) {
+                    let applied = ppc_activate_window_palette(
                         memory,
                         window_ptr,
                         gdevice,
@@ -84,24 +133,76 @@ pub(super) fn dispatch_palette_import(
                         screen_clut,
                         color_manager_clut,
                         toolbox_startup,
-                    )
-                });
-            if applied {
-                // Inside Macintosh Volume VI 1991, p. 20-20: changing the
-                // active color environment generates update events for
-                // windows that need to redraw under the new palette.
-                ppc_enqueue_window_update_event(event_queue, window_ptr, tick_count, input);
+                    );
+                    if applied {
+                        enqueue_palette_updates(
+                            memory,
+                            toolbox_startup,
+                            window_list,
+                            gworlds,
+                            window_ptr,
+                            gdevice,
+                            true,
+                            event_queue,
+                            tick_count,
+                            input,
+                        );
+                    }
+                }
             }
             Some(PpcImportAction::ReturnPreserve)
         }
+        PpcImportDispatcherTarget::SetPaletteUpdates => {
+            let palette = cpu.gpr[3];
+            if palette != 0 {
+                // Inside Macintosh: Advanced Color Imaging, Palette Manager.
+                // The update policy belongs to the palette, independent of
+                // how many windows currently use it.
+                toolbox_startup
+                    .palette_update_modes
+                    .insert(palette, cpu.gpr[4] as u16);
+            }
+            Some(PpcImportAction::ReturnPreserve)
+        }
+        PpcImportDispatcherTarget::GetPaletteUpdates => {
+            let palette = cpu.gpr[3];
+            let updates = toolbox_startup
+                .palette_update_modes
+                .get(&palette)
+                .copied()
+                .unwrap_or_else(|| {
+                    if palette != 0 && memory.read_u32_be(palette).is_some_and(|ptr| ptr != 0) {
+                        PM_ALL_UPDATES
+                    } else {
+                        0
+                    }
+                });
+            Some(PpcImportAction::Return(ppc_i16_result(updates as i16)))
+        }
         PpcImportDispatcherTarget::NSetPalette => {
-            let window_ptr = cpu.gpr[3];
+            // A palette set on either Window Manager port belongs to the
+            // screen; WindowPtr(-1) and NIL pass through unchanged.
+            let window_ptr = ppc_screen_record_port(cpu.gpr[3]);
             let palette_handle = cpu.gpr[4];
             let updates = cpu.gpr[5] as u16;
+            if palette_handle != 0 && window_ptr != 0 {
+                let mode = if binding.symbol_name == "SetPalette" {
+                    if updates as u8 == 0 {
+                        PM_NO_UPDATES
+                    } else {
+                        PM_ALL_UPDATES
+                    }
+                } else {
+                    updates
+                };
+                toolbox_startup
+                    .palette_update_modes
+                    .insert(palette_handle, mode);
+            }
             let previous_palette_handle = if window_ptr == u32::MAX {
                 toolbox_startup.application_palette
             } else {
-                ppc_window_palette_handle(memory, toolbox_startup, window_ptr)
+                ppc_window_palette_handle(toolbox_startup, window_ptr)
             };
             if window_ptr == u32::MAX {
                 // Inside Macintosh Volume VI (1991), p. 20-16: WindowPtr(-1)
@@ -109,34 +210,16 @@ pub(super) fn dispatch_palette_import(
                 // same update policy accepted for an ordinary window.
                 toolbox_startup.application_palette = palette_handle;
                 toolbox_startup.application_palette_updates = updates;
-            } else if window_ptr != 0
-                && memory.read_u16_be(window_ptr.wrapping_add(PPC_CWINDOW_WINDOW_KIND_OFFSET))
-                    == Some(crate::dialog_manager::DIALOG_WINDOW_KIND)
-            {
+            } else if window_ptr != 0 {
                 toolbox_startup
-                    .dialog_palettes
+                    .port_palettes
                     .insert(window_ptr, (palette_handle, updates));
-            } else if window_ptr != 0
-                && ppc_memory_can_write_bytes(
-                    memory,
-                    window_ptr.wrapping_add(PPC_CGRAF_PORT_PALETTE_UPDATES_OFFSET),
-                    2,
-                )
-            {
-                let _ = memory.write_u32_be(
-                    window_ptr.wrapping_add(PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET),
-                    palette_handle,
-                );
-                let _ = memory.write_u16_be(
-                    window_ptr.wrapping_add(PPC_CGRAF_PORT_PALETTE_UPDATES_OFFSET),
-                    updates,
-                );
             }
             if previous_palette_handle != 0 && previous_palette_handle != palette_handle {
                 let still_associated = toolbox_startup.application_palette
                     == previous_palette_handle
                     || gworlds.iter().any(|record| {
-                        ppc_window_palette_handle(memory, toolbox_startup, record.port)
+                        ppc_window_palette_handle(toolbox_startup, record.port)
                             == previous_palette_handle
                     });
                 if !still_associated {
@@ -158,7 +241,7 @@ pub(super) fn dispatch_palette_import(
                 window_ptr
             };
             let front_uses_default = front_window.map_or(true, |front| {
-                ppc_window_palette_handle(memory, toolbox_startup, front) == 0
+                ppc_window_palette_handle(toolbox_startup, front) == 0
             });
             let applies_now = if window_ptr == u32::MAX {
                 front_window.is_none() || front_uses_default
@@ -181,13 +264,29 @@ pub(super) fn dispatch_palette_import(
                 && *screen_clut != previous_device_colors
                 && previous_palette_handle != 0
                 && previous_palette_handle != palette_handle
-                && updates != 0
                 && window_ptr != u32::MAX
             {
                 // Inside Macintosh Volume VI (1991), pp. 20-20--20-21:
                 // activating a changed color environment invalidates windows
                 // whose SetPalette/NSetPalette update policy requests it.
-                ppc_enqueue_window_update_event(event_queue, window_ptr, tick_count, input);
+                if window_ptr == PPC_MAIN_GWORLD {
+                    if palette_requests_update(updates, true) {
+                        ppc_enqueue_window_update_event(event_queue, window_ptr, tick_count, input);
+                    }
+                } else {
+                    enqueue_palette_updates(
+                        memory,
+                        toolbox_startup,
+                        window_list,
+                        gworlds,
+                        window_ptr,
+                        gdevice,
+                        updates != 0,
+                        event_queue,
+                        tick_count,
+                        input,
+                    );
+                }
             }
             Some(PpcImportAction::ReturnPreserve)
         }
@@ -196,7 +295,7 @@ pub(super) fn dispatch_palette_import(
             let palette = if window_ptr == u32::MAX {
                 toolbox_startup.application_palette
             } else if window_ptr != 0 {
-                ppc_window_palette_handle(memory, toolbox_startup, window_ptr)
+                ppc_window_palette_handle(toolbox_startup, window_ptr)
             } else {
                 0
             };
@@ -209,7 +308,7 @@ pub(super) fn dispatch_palette_import(
 /// Advanced Color Imaging, "Designating a Default Palette for Your Application":
 /// InitWindows calls InitPalettes; pltt 0 is searched in the current resource file
 /// only, then in the System file, finally falling back to black and white.
-fn ppc_initialize_application_palette(
+pub(super) fn ppc_initialize_application_palette(
     process_memory_manager: &mut ProcessNativeMemoryManager,
     memory: &mut PpcSectionMem,
     heap_cursor: &mut u32,

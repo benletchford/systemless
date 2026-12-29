@@ -1,5 +1,64 @@
 use super::*;
 
+#[test]
+fn inputsprocket_time_conversion_preserves_the_full_clock_and_supports_aliasing() {
+    let target = dispatcher_target_for_import("InputSprocketLib", "ISpTimeToMicroseconds");
+    assert_ne!(target, PpcImportDispatcherTarget::Unsupported);
+    let mut loaded = load_pef_application(&synthetic_pef_with_library_import(
+        b"InputSprocketLib",
+        b"ISpTimeToMicroseconds",
+    ))
+    .unwrap();
+    let scratch = PPC_DATA_BASE + 0x5000;
+    loaded.memory.add_region(scratch, vec![0xaa; 32]);
+    for value in [0, 1, 0x1234_5678_9abc_def0, u64::MAX] {
+        for output in [scratch, scratch + 4, scratch + 16] {
+            loaded.memory.write_u64_be(scratch, value).unwrap();
+            loaded.cpu.gpr[3] = scratch;
+            loaded.cpu.gpr[4] = output;
+            run_test_import(&mut loaded, target.clone());
+            assert_eq!(loaded.cpu.gpr[3], 0);
+            assert_eq!(loaded.memory.read_u64_be(output), Some(value));
+            assert_eq!(
+                loaded.memory.read_u64_be(scratch + 24),
+                Some(0xaaaa_aaaa_aaaa_aaaa)
+            );
+        }
+    }
+}
+
+#[test]
+fn inputsprocket_time_conversion_rejects_invalid_buffers_without_partial_writes() {
+    let target = dispatcher_target_for_import("InputSprocketLib", "ISpTimeToMicroseconds");
+    assert_ne!(target, PpcImportDispatcherTarget::Unsupported);
+    let mut loaded = load_pef_application(&synthetic_pef_with_library_import(
+        b"InputSprocketLib",
+        b"ISpTimeToMicroseconds",
+    ))
+    .unwrap();
+    let scratch = PPC_DATA_BASE + 0x5000;
+    loaded.memory.add_region(scratch, vec![0xaa; 32]);
+    for (input, output) in [
+        (0, scratch + 16),
+        (0xdead_0000, scratch + 16),
+        (scratch + 28, scratch + 16),
+        (scratch, 0),
+        (scratch, 0xdead_0000),
+        (scratch, scratch + 28),
+    ] {
+        loaded.cpu.gpr[3] = input;
+        loaded.cpu.gpr[4] = output;
+        run_test_import(&mut loaded, target.clone());
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_PARAM_ERR));
+        for offset in [0, 8, 16, 24] {
+            assert_eq!(
+                loaded.memory.read_u64_be(scratch + offset),
+                Some(0xaaaa_aaaa_aaaa_aaaa)
+            );
+        }
+    }
+}
+
 fn create_test_input_sprocket_list(loaded: &mut PpcLoadedApp, elements: &[u32]) -> u32 {
     let scratch = PPC_DATA_BASE + 0x5000;
     loaded
@@ -231,6 +290,7 @@ fn input_sprocket_element_list_delivers_button_press_and_release_once() {
             keyboard_binding: None,
             need_name: "Fire".to_string(),
             need_record: Vec::new(),
+            mouse_position: std::cell::Cell::new((0, 0)),
         });
     loaded.cpu.gpr[3] = list;
     loaded.cpu.gpr[4] = PPC_ISP_ELEMENT_EVENT_SIZE;
@@ -1010,9 +1070,16 @@ fn hle_import_runner_maps_named_input_sprocket_delta_needs() {
         .memory
         .write_u32_be(
             needs_ptr + PPC_ISP_NEED_KIND_OFFSET,
-            PPC_ISP_ELEMENT_KIND_DELTA,
+            // InputSprocket.h defines kISpElementKind_Delta as dlta.
+            // Keep the SDK literal independent of the runtime constant.
+            u32::from_be_bytes(*b"dlta"),
         )
         .unwrap();
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_v: (ppc_main_screen_height() / 2) as i16,
+        mouse_h: (ppc_main_screen_width() / 2) as i16,
+        ..PpcInputSnapshot::default()
+    });
     loaded.cpu.gpr[3] = 1;
     loaded.cpu.gpr[4] = needs_ptr;
     loaded.cpu.gpr[5] = elements_out_ptr;
@@ -1041,6 +1108,12 @@ fn hle_import_runner_maps_named_input_sprocket_delta_needs() {
         loaded.memory.read_u32_be(state_ptr),
         Some((12i32 * 0x0001_0000) as u32)
     );
+    // Reading again without physical movement consumes no additional delta.
+    loaded.cpu.gpr[3] = element;
+    loaded.cpu.gpr[4] = state_ptr;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ISpElementGetSimpleState);
+    assert_eq!(loaded.memory.read_u32_be(state_ptr), Some(0));
+
 }
 
 #[test]
@@ -1546,6 +1619,7 @@ fn sprocket_trace_formatter_includes_input_sprocket_virtual_bindings_on_creation
             keyboard_binding: None,
             need_name: "Fire".to_string(),
             need_record: Vec::new(),
+            mouse_position: std::cell::Cell::new((0, 0)),
         },
         PpcInputSprocketVirtualElementRecord {
             element: 0x0300_0100,
@@ -1557,6 +1631,7 @@ fn sprocket_trace_formatter_includes_input_sprocket_virtual_bindings_on_creation
             keyboard_binding: None,
             need_name: "Yaw (Mouse)".to_string(),
             need_record: Vec::new(),
+            mouse_position: std::cell::Cell::new((0, 0)),
         },
     ];
     let entry = PpcHleImportTraceEntry {
@@ -1835,7 +1910,7 @@ fn mouse_device_elements_report_movement_and_button_events() {
             PPC_ISP_MOUSE_X_ELEMENT,
             at(103, 40, false)
         ),
-        Some(3 << 16)
+        Some((3 * PPC_ISP_MOUSE_DELTA_PER_PIXEL) as u32)
     );
     assert_eq!(
         next(
@@ -1844,7 +1919,7 @@ fn mouse_device_elements_report_movement_and_button_events() {
             PPC_ISP_MOUSE_Y_ELEMENT,
             at(103, 40, false)
         ),
-        Some(10 << 16)
+        Some((10 * PPC_ISP_MOUSE_DELTA_PER_PIXEL) as u32)
     );
     assert_eq!(loaded.memory.read_u64_be(event), Some(16_625_000_000));
     assert_eq!(
@@ -1926,7 +2001,7 @@ fn mouse_device_simple_state_reports_button_and_movement() {
                 mouse_h: 5,
                 ..pressed
             },
-            5 << 16,
+            (5 * PPC_ISP_MOUSE_DELTA_PER_PIXEL) as u32,
         ),
         (
             PPC_ISP_MOUSE_X_ELEMENT,
@@ -1951,6 +2026,49 @@ fn mouse_device_simple_state_reports_button_and_movement() {
         );
         assert_eq!(loaded.memory.read_u32_be(state_ptr), Some(expected));
     }
+}
+
+#[test]
+fn mouse_device_deltas_use_the_scale_retail_titles_divide_out() {
+    // Retail Quake III Arena (mac_input.c) and Jedi Knight II poll the
+    // mouse device's X/Y deltas with ISpElement_GetSimpleState and divide
+    // by 163 (Q3's MAC_MOUSE_SCALE) to get cursor pixels. At 1.0 Fixed per
+    // pixel a 5-pixel move became ~2,000 pixels and pinned JK2's cursor.
+    let mut loaded = load_pef_application(&synthetic_pef_with_library_import(
+        b"InputSprocketLib",
+        b"ISpTickle",
+    ))
+    .unwrap();
+    let state_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(state_ptr, vec![0; 4]);
+    let mut state = PpcInputSprocketState::default();
+    let mut read = |loaded: &mut PpcLoadedApp, element, h: i16, v: i16| {
+        loaded.cpu.gpr[3] = element;
+        loaded.cpu.gpr[4] = state_ptr;
+        let input = PpcInputSnapshot {
+            mouse_h: h,
+            mouse_v: v,
+            ..PpcInputSnapshot::default()
+        };
+        assert_eq!(
+            ppc_isp_element_get_simple_state(
+                &mut loaded.cpu,
+                &mut loaded.memory,
+                input,
+                &mut state,
+                &[],
+            ),
+            PPC_NO_ERR
+        );
+        loaded.memory.read_u32_be(state_ptr).unwrap() as i32
+    };
+    // The first reads establish the position.
+    assert_eq!(read(&mut loaded, PPC_ISP_MOUSE_X_ELEMENT, 320, 240), 0);
+    assert_eq!(read(&mut loaded, PPC_ISP_MOUSE_Y_ELEMENT, 320, 240), 0);
+    // Five pixels right and four down: Q3's state / 163 and -state2 / 163.
+    let x = read(&mut loaded, PPC_ISP_MOUSE_X_ELEMENT, 325, 244);
+    let y = read(&mut loaded, PPC_ISP_MOUSE_Y_ELEMENT, 325, 244);
+    assert_eq!((x / 163, y / -163), (5, 4));
 }
 
 #[test]
@@ -2308,7 +2426,10 @@ fn inputsprocket_suspend_masks_raw_mouse_and_resume_drops_inactive_motion() {
         ),
         0
     );
-    assert_eq!(loaded.memory.read_u32_be(base), Some(3 << 16));
+    assert_eq!(
+        loaded.memory.read_u32_be(base),
+        Some((3 * PPC_ISP_MOUSE_DELTA_PER_PIXEL) as u32)
+    );
     assert_eq!(
         call(
             &mut loaded,
@@ -2960,7 +3081,10 @@ fn input_sprocket_complex_state_shares_mouse_delta_and_validates_output_first() 
         PpcImportDispatcherTarget::ISpElementGetSimpleState,
     );
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.memory.read_u32_be(output), Some(3 << 16));
+    assert_eq!(
+        loaded.memory.read_u32_be(output),
+        Some((3 * PPC_ISP_MOUSE_DELTA_PER_PIXEL) as u32)
+    );
 
     input.mouse_h = 107;
     loaded.set_input_snapshot(input);
@@ -2974,7 +3098,10 @@ fn input_sprocket_complex_state_shares_mouse_delta_and_validates_output_first() 
         ),
     );
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.memory.read_u16_be(output + 4), Some(4));
+    assert_eq!(
+        loaded.memory.read_u16_be(output + 4),
+        Some(((4 * PPC_ISP_MOUSE_DELTA_PER_PIXEL) >> 16) as u16)
+    );
     assert_eq!(loaded.memory.read_u16_be(output + 6), Some(0xaaaa));
 }
 
@@ -3200,4 +3327,183 @@ fn input_sprocket_driver_callbacks_can_activate_another_driver_reentrantly() {
             );
         }
     }
+}
+fn virtual_mouse_delta_fixture(
+    element: u32,
+    binding: PpcInputSprocketActionBinding,
+) -> PpcInputSprocketVirtualElementRecord {
+    PpcInputSprocketVirtualElementRecord {
+        element,
+        need_index: 0,
+        need_source: 0,
+        kind: u32::from_be_bytes(*b"dlta"),
+        default_state: 0,
+        action_binding: binding,
+        keyboard_binding: None,
+        need_name: "Mouse".into(),
+        need_record: Vec::new(),
+        mouse_position: std::cell::Cell::new((100, 100)),
+    }
+}
+
+fn read_virtual_delta_fixture(loaded: &mut PpcLoadedApp, element: u32, output: u32) -> u32 {
+    loaded.cpu.gpr[3] = element;
+    loaded.cpu.gpr[4] = output;
+    run_test_import(loaded, PpcImportDispatcherTarget::ISpElementGetSimpleState);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    loaded.memory.read_u32_be(output).unwrap()
+}
+
+#[test]
+fn virtual_mouse_deltas_consume_motion_independently_and_reset_on_resume() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_library_import(
+        b"InputSprocketLib",
+        b"ISpTickle",
+    ))
+    .unwrap();
+    let yaw = 0x0300_0000;
+    let pitch = 0x0300_0100;
+    let output = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(output, vec![0; 4]);
+    loaded.input_sprocket.initialized = true;
+    loaded.input_sprocket_virtual_elements = vec![
+        virtual_mouse_delta_fixture(yaw, PpcInputSprocketActionBinding::DeltaYaw),
+        virtual_mouse_delta_fixture(pitch, PpcInputSprocketActionBinding::DeltaPitch),
+    ];
+    let mut input = PpcInputSnapshot {
+        mouse_h: 112,
+        mouse_v: 93,
+        ..PpcInputSnapshot::default()
+    };
+    loaded.set_input_snapshot(input);
+    assert_eq!(
+        read_virtual_delta_fixture(&mut loaded, yaw, output),
+        12 << 16
+    );
+    assert_eq!(read_virtual_delta_fixture(&mut loaded, yaw, output), 0);
+    assert_eq!(
+        read_virtual_delta_fixture(&mut loaded, pitch, output),
+        7 << 16
+    );
+    assert_eq!(read_virtual_delta_fixture(&mut loaded, pitch, output), 0);
+    input.mouse_h = 107;
+    input.mouse_v = 96;
+    loaded.set_input_snapshot(input);
+    assert_eq!(
+        read_virtual_delta_fixture(&mut loaded, yaw, output),
+        (-5i32 << 16) as u32
+    );
+    assert_eq!(
+        read_virtual_delta_fixture(&mut loaded, pitch, output),
+        (-3i32 << 16) as u32
+    );
+
+    // A rejected output must not consume real motion.
+    input.mouse_h = 120;
+    loaded.set_input_snapshot(input);
+    loaded.cpu.gpr[3] = yaw;
+    loaded.cpu.gpr[4] = 0;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::ISpElementGetSimpleState,
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_PARAM_ERR));
+    assert_eq!(
+        read_virtual_delta_fixture(&mut loaded, yaw, output),
+        13 << 16
+    );
+
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ISpSuspend);
+    input.mouse_h = 180;
+    input.mouse_v = 150;
+    loaded.set_input_snapshot(input);
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ISpResume);
+    assert_eq!(read_virtual_delta_fixture(&mut loaded, yaw, output), 0);
+    assert_eq!(read_virtual_delta_fixture(&mut loaded, pitch, output), 0);
+    input.mouse_h = 183;
+    input.mouse_v = 149;
+    loaded.set_input_snapshot(input);
+    assert_eq!(
+        read_virtual_delta_fixture(&mut loaded, yaw, output),
+        3 << 16
+    );
+    assert_eq!(
+        read_virtual_delta_fixture(&mut loaded, pitch, output),
+        1 << 16
+    );
+}
+
+#[test]
+fn virtual_delta_events_report_equal_successive_moves_without_zero_events() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_library_import(
+        b"InputSprocketLib",
+        b"ISpTickle",
+    ))
+    .unwrap();
+    let yaw = 0x0300_0000;
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let event = scratch + 16;
+    let was_event = scratch + 48;
+    loaded.memory.add_region(scratch, vec![0xa5; 64]);
+    loaded.memory.write_u32_be(scratch, yaw).unwrap();
+    loaded.input_sprocket.initialized = true;
+    loaded.input_sprocket_virtual_elements = vec![virtual_mouse_delta_fixture(
+        yaw,
+        PpcInputSprocketActionBinding::DeltaYaw,
+    )];
+    let mut input = PpcInputSnapshot {
+        mouse_h: 100,
+        mouse_v: 100,
+        ..PpcInputSnapshot::default()
+    };
+    loaded.set_input_snapshot(input);
+    loaded.cpu.gpr[3] = 1;
+    loaded.cpu.gpr[4] = scratch;
+    loaded.cpu.gpr[5] = scratch + 4;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ISpElementListNew);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    let list = loaded.memory.read_u32_be(scratch + 4).unwrap();
+    for (h, expected_event) in [(105, true), (105, false), (110, true)] {
+        input.mouse_h = h;
+        loaded.set_input_snapshot(input);
+        let before =
+            ppc_memory_read_bytes(&mut loaded.memory, event, PPC_ISP_ELEMENT_EVENT_SIZE).unwrap();
+        loaded.cpu.gpr[3] = list;
+        loaded.cpu.gpr[4] = PPC_ISP_ELEMENT_EVENT_SIZE;
+        loaded.cpu.gpr[5] = event;
+        loaded.cpu.gpr[6] = was_event;
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::ISpElementListGetNextEvent,
+        );
+        assert_eq!(loaded.cpu.gpr[3], 0);
+        assert_eq!(
+            loaded.memory.read_u8(was_event),
+            Some(u8::from(expected_event))
+        );
+        if expected_event {
+            assert_eq!(loaded.memory.read_u32_be(event + 16), Some(5 << 16));
+        } else {
+            assert_eq!(
+                ppc_memory_read_bytes(&mut loaded.memory, event, PPC_ISP_ELEMENT_EVENT_SIZE),
+                Some(before)
+            );
+        }
+    }
+    assert_eq!(read_virtual_delta_fixture(&mut loaded, yaw, scratch + 8), 0);
+    input.mouse_h = 113;
+    loaded.set_input_snapshot(input);
+    loaded.cpu.gpr[3] = yaw;
+    loaded.cpu.gpr[4] = PPC_ISP_ELEMENT_EVENT_SIZE;
+    loaded.cpu.gpr[5] = event;
+    loaded.cpu.gpr[6] = was_event;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::InputSprocketCompatibility(
+            PpcInputSprocketCompatibilityOperation::ElementGetNextEvent,
+        ),
+    );
+    assert_eq!(loaded.memory.read_u8(was_event), Some(1));
+    assert_eq!(loaded.memory.read_u32_be(event + 16), Some(3 << 16));
+    assert_eq!(read_virtual_delta_fixture(&mut loaded, yaw, scratch + 8), 0);
 }

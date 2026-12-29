@@ -9,13 +9,14 @@ pub(super) struct PpcCursorDispatchContext<'a> {
     pub(super) heap_limit: u32,
     pub(super) last_mem_error: &'a mut i16,
     pub(super) handles: &'a mut Vec<PpcHandleRecord>,
-    pub(super) vfs_resources: &'a mut Vec<PpcVfsResourceRecord>,
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) current_resource_refnum: i16,
     pub(super) last_resource_error: &'a mut i16,
     pub(super) cursor_state: &'a SharedProcessCursorState,
     pub(super) gworlds: &'a [PpcGWorldRecord],
     pub(super) current_gworld: u32,
     pub(super) screen_clut: &'a [[u16; 3]; 256],
+    pub(super) process_input: &'a crate::process_context::SharedProcessInputState,
 }
 
 pub(super) fn dispatch_cursor_import(
@@ -37,6 +38,7 @@ pub(super) fn dispatch_cursor_import(
         gworlds,
         current_gworld,
         screen_clut,
+        process_input,
     } = context;
 
     match binding.dispatcher_target {
@@ -104,21 +106,84 @@ pub(super) fn dispatch_cursor_import(
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::CrsrDevNextDevice => {
-            // The reference machine exposes a single aggregate mouse through
-            // the Event Manager, not a Cursor Device Manager device chain.
-            let params = crate::cursor_manager::evaluate_crsr_dev_next_device_parameters(cpu.gpr[3]);
-            if params.device_ptr != 0 && ppc_memory_can_write_bytes(memory, params.device_ptr, 4) {
-                let _ = memory.write_u32_be(params.device_ptr, 0);
+            let out = cpu.gpr[3];
+            if out == 0 || !ppc_memory_can_write_bytes(memory, out, 4) {
+                return Some(PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR)));
             }
-            Some(PpcImportAction::Return(ppc_i16_result(-1)))
+            let current = memory.read_u32_be(out).unwrap_or(0);
+            let result = if current == 0 {
+                let records = if let Some(records) = process_input.cursor_device_records() {
+                    Some(records)
+                } else {
+                    let allocation = process_memory_manager.new_native_ptr(
+                        memory,
+                        crate::cursor_manager::CURSOR_DEVICE_STORAGE_SIZE,
+                        true,
+                    );
+                    ppc_apply_process_native_allocator(
+                        process_memory_manager,
+                        memory,
+                        heap_cursor,
+                        last_mem_error,
+                    );
+                    crate::cursor_manager::CursorDeviceRecords::from_storage(allocation).and_then(
+                        |records| {
+                            memory.write_bytes(
+                                records.device,
+                                &records.initial_storage(
+                                    process_input.mouse_position(),
+                                    process_input.mouse_button_pressed(),
+                                ),
+                            )?;
+                            process_input.set_cursor_device_records(records);
+                            Some(records)
+                        },
+                    )
+                };
+                if let Some(records) = records {
+                    let _ = memory.write_u32_be(out, records.device);
+                    PPC_NO_ERR
+                } else {
+                    PPC_MEM_FULL_ERR
+                }
+            } else if process_input
+                .cursor_device_records()
+                .is_some_and(|records| records.device == current)
+            {
+                let _ = memory.write_u32_be(out, 0);
+                PPC_NO_ERR
+            } else {
+                PPC_PARAM_ERR
+            };
+            Some(PpcImportAction::Return(ppc_i16_result(result)))
         }
         PpcImportDispatcherTarget::CrsrDevMoveTo => {
-            let _params = crate::cursor_manager::evaluate_crsr_dev_move_to_parameters(
-                cpu.gpr[3],
-                cpu.gpr[4] as i32,
-                cpu.gpr[5] as i32,
+            let Some(records) = process_input
+                .cursor_device_records()
+                .filter(|records| records.device == cpu.gpr[3])
+            else {
+                return Some(PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR)));
+            };
+            if !ppc_memory_can_write_bytes(memory, records.data + 8, 14) {
+                return Some(PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR)));
+            }
+            let h = (cpu.gpr[4] as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+            let v = (cpu.gpr[5] as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+            process_input.set_mouse_position((v, h));
+            for global in [
+                crate::memory::globals::addr::M_TEMP,
+                crate::memory::globals::addr::MOUSE_LOC,
+                crate::memory::globals::addr::MOUSE_LOC2,
+            ] {
+                let _ =
+                    memory.write_u32_be(global, (u32::from(v as u16) << 16) | u32::from(h as u16));
+            }
+            let _ = memory.write_bytes(
+                records.data + 8,
+                &crate::cursor_manager::cursor_device_position_bytes((v, h)),
             );
-            Some(PpcImportAction::Return(ppc_i16_result(-1)))
+            let _ = memory.write_u8(records.data + 20, 1);
+            Some(PpcImportAction::Return(ppc_i16_result(PPC_NO_ERR)))
         }
         PpcImportDispatcherTarget::GetCursor => {
             let params = crate::cursor_manager::evaluate_get_cursor_parameters(cpu.gpr[3] as u16 as i16);
@@ -199,6 +264,17 @@ pub(super) fn dispatch_cursor_import(
                 result.err().unwrap_or(0),
             )))
         }
+        PpcImportDispatcherTarget::PtInIconSuite => {
+            let inside = ppc_pt_in_icon_suite(
+                cpu.gpr[3],
+                cpu.gpr[4],
+                cpu.gpr[5] as u16,
+                cpu.gpr[6],
+                memory,
+                handles,
+            );
+            Some(PpcImportAction::Return(u32::from(inside)))
+        }
         PpcImportDispatcherTarget::PlotIconID => {
             let result = ppc_plot_icon_id(
                 cpu.gpr[3],
@@ -219,6 +295,37 @@ pub(super) fn dispatch_cursor_import(
                 result.err().unwrap_or(0),
             )))
         }
+        PpcImportDispatcherTarget::IconIDToRgn => {
+            let mut allocator = PpcProcessAllocatorView {
+                memory_manager: process_memory_manager,
+            };
+            let region = cpu.gpr[3];
+            let result = ppc_icon_id_region_storage(
+                region,
+                cpu.gpr[4],
+                cpu.gpr[5] as u16,
+                cpu.gpr[6] as u16 as i16,
+                memory,
+                vfs_resources,
+                current_resource_refnum,
+            )
+            .map_or_else(
+                |error| error,
+                |storage| {
+                    ppc_write_region_storage(
+                        Some(&mut allocator),
+                        memory,
+                        heap_cursor,
+                        heap_limit,
+                        last_mem_error,
+                        handles,
+                        region,
+                        &storage,
+                    )
+                },
+            );
+            Some(PpcImportAction::Return(ppc_i16_result(result)))
+        }
         PpcImportDispatcherTarget::DisposeCIcon => {
             let params = crate::cursor_manager::evaluate_dispose_cicon_parameters(cpu.gpr[3]);
             ppc_dispose_cicon(
@@ -237,7 +344,38 @@ pub(super) fn dispatch_cursor_import(
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::DisposeCCursor => {
-            let _params = crate::cursor_manager::evaluate_dispose_ccursor_parameters(cpu.gpr[3]);
+            let params = crate::cursor_manager::evaluate_dispose_ccursor_parameters(cpu.gpr[3]);
+            let handle = params.cursor_handle;
+            if let Some(cursor) = process_memory_manager
+                .native_allocation(handle)
+                .filter(|record| {
+                    record.ptr != 0
+                        && record.size == 96
+                        && !vfs_resources.iter().any(|resource| resource.handle == handle)
+                })
+            {
+                let map_handle = memory.read_u32_be(cursor.ptr + 2).unwrap_or(0);
+                let pixels = memory.read_u32_be(cursor.ptr + 6).unwrap_or(0);
+                let table = process_memory_manager
+                    .native_allocation(map_handle)
+                    .filter(|record| record.ptr != 0 && record.size == 50)
+                    .and_then(|record| memory.read_u32_be(record.ptr + 42))
+                    .unwrap_or(0);
+                for owned in [table, pixels, map_handle, handle]
+                    .into_iter()
+                    .filter(|owned| *owned != 0)
+                {
+                    let _ = ppc_dispose_process_native_handle(
+                        process_memory_manager,
+                        memory,
+                        heap_cursor,
+                        heap_limit,
+                        last_mem_error,
+                        handles,
+                        owned,
+                    );
+                }
+            }
             Some(PpcImportAction::ReturnPreserve)
         }
         _ => None,
@@ -267,6 +405,56 @@ fn ppc_get_ccursor(
         *last_resource_error = PPC_RES_NOT_FOUND_ERR;
         return 0;
     };
+    let data = &vfs_resources[index].data;
+    if let Some((cursor, pixmap, pixels, table)) = compiled_cursor_parts(data) {
+        let mut allocated = [0; 4];
+        for (handle, bytes) in allocated.iter_mut().zip([cursor, pixmap, pixels, table]) {
+            *handle = ppc_process_alloc_handle_with_bytes(
+                process_memory_manager,
+                memory,
+                heap_cursor,
+                last_mem_error,
+                handles,
+                bytes,
+            );
+            if *handle == 0 {
+                break;
+            }
+        }
+        let [cursor_handle, map_handle, pixel_handle, table_handle] = allocated;
+        let patched = (|| {
+            if allocated.contains(&0) {
+                return None;
+            }
+            let cursor = memory.read_u32_be(cursor_handle)?;
+            let map = memory.read_u32_be(map_handle)?;
+            let pixels = memory.read_u32_be(pixel_handle)?;
+            memory.write_u32_be(cursor + 2, map_handle)?;
+            memory.write_u32_be(cursor + 6, pixel_handle)?;
+            memory.write_u32_be(cursor + 10, 0)?;
+            memory.write_u16_be(cursor + 14, 0)?;
+            memory.write_u32_be(cursor + 16, 0)?;
+            memory.write_u32_be(map, pixels)?;
+            memory.write_u32_be(map + 42, table_handle)
+        })();
+        if patched.is_some() {
+            *last_resource_error = PPC_NO_ERR;
+            return cursor_handle;
+        }
+        for handle in allocated.into_iter().filter(|handle| *handle != 0) {
+            let _ = ppc_dispose_process_native_handle(
+                process_memory_manager,
+                memory,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                handle,
+            );
+        }
+        *last_mem_error = PPC_MEM_FULL_ERR;
+        return 0;
+    }
     ppc_materialize_vfs_resource_handle(
         process_memory_manager,
         memory,
@@ -279,6 +467,35 @@ fn ppc_get_ccursor(
         true,
         last_resource_error,
     )
+}
+
+/// Compiled crsr resources store offsets where the live CCrsr and PixMap
+/// records store handles. Validate the ranges before allocating guest objects.
+fn compiled_cursor_parts(data: &[u8]) -> Option<(&[u8], &[u8], &[u8], &[u8])> {
+    let cursor = data.get(..96)?;
+    if !matches!(cursor[..2], [0x80, 0x00] | [0x80, 0x01]) {
+        return None;
+    }
+    let offset = |bytes: &[u8]| u32::from_be_bytes(bytes.try_into().unwrap()) as usize;
+    let map_start = offset(&cursor[2..6]);
+    let pixels_start = offset(&cursor[6..10]);
+    let map_end = map_start.checked_add(50)?;
+    if map_start < cursor.len() || pixels_start < map_end {
+        return None;
+    }
+    let map = data.get(map_start..map_end)?;
+    let table_start = offset(&map[42..46]);
+    let pixels = data.get(pixels_start..table_start)?;
+    if pixels.is_empty() {
+        return None;
+    }
+    let table = data.get(table_start..)?;
+    let last_entry = u16::from_be_bytes(table.get(6..8)?.try_into().ok()?);
+    if last_entry > 255 {
+        return None;
+    }
+    let table = table.get(..8 + (usize::from(last_entry) + 1) * 8)?;
+    Some((cursor, map, pixels, table))
 }
 
 fn ppc_get_cicon(
@@ -908,8 +1125,63 @@ fn ppc_get_cursor(
     )
 }
 
+/// The icon family sizes to try for an icon ID drawn into `rect`, best first:
+/// 0 is 32 by 32, 1 is 16 by 16 and 2 is 16 by 12.
+fn ppc_icon_id_families((top, left, bottom, right): (i16, i16, i16, i16)) -> [usize; 3] {
+    let height = i32::from(bottom) - i32::from(top);
+    let small = height <= 16 && i32::from(right) - i32::from(left) <= 16;
+    if small && height <= 12 {
+        [2, 1, 0]
+    } else if small {
+        [1, 2, 0]
+    } else {
+        [0, 1, 2]
+    }
+}
+
+/// IconIDToRgn: the region covered by the mask of the family member that
+/// PlotIconID would draw into the rectangle with `alignment`.
+/// More Macintosh Toolbox (1993), p. 5-37.
+fn ppc_icon_id_region_storage(
+    region: u32,
+    rect: u32,
+    alignment: u16,
+    id: i16,
+    memory: &mut PpcSectionMem,
+    resources: &[PpcVfsResourceRecord],
+    refnum: i16,
+) -> Result<Vec<u8>, i16> {
+    if alignment & !0xF != 0 || ppc_rgn_ptr(memory, region).is_none() {
+        return Err(PPC_PARAM_ERR);
+    }
+    let rect = ppc_read_rect(memory, rect).ok_or(PPC_PARAM_ERR)?;
+    for family in ppc_icon_id_families(rect) {
+        let (width, height, mono) = [
+            (32usize, 32usize, *b"ICN#"),
+            (16, 16, *b"ics#"),
+            (16, 12, *b"icm#"),
+        ][family];
+        let Some(index) =
+            ppc_vfs_resource_index(resources, refnum, u32::from_be_bytes(mono), id, false)
+        else {
+            continue;
+        };
+        let plane = width * height / 8;
+        let mask = resources[index]
+            .data
+            .as_slice()
+            .get(plane..plane * 2)
+            .ok_or(PPC_PARAM_ERR)?;
+        let rows = PpcPlacedIconMask::new(mask, width, height, rect, alignment)
+            .map_or_else(Vec::new, |placed| placed.rows(rect));
+        return ppc_region_storage_from_rows(rect.0, &rows)
+            .filter(|storage| storage.len() <= usize::from(u16::MAX))
+            .ok_or(PPC_RGN_TOO_BIG_ERR);
+    }
+    Err(PPC_RES_NOT_FOUND_ERR)
+}
+
 // Icons.h: PlotIconID draws an icon family from the current resource chain.
-#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn ppc_plot_icon_id(
     rect: u32,
@@ -931,16 +1203,7 @@ fn ppc_plot_icon_id(
     }
     let (t, l, b, r) = ppc_read_rect(memory, rect).ok_or(PPC_PARAM_ERR)?;
     let surface = ppc_live_quickdraw_surface(memory, gworlds, port).ok_or(PPC_PARAM_ERR)?;
-    let small = i32::from(b) - i32::from(t) <= 16 && i32::from(r) - i32::from(l) <= 16;
-    let mini = small && i32::from(b) - i32::from(t) <= 12;
-    let families = if mini {
-        [2, 1, 0]
-    } else if small {
-        [1, 2, 0]
-    } else {
-        [0, 1, 2]
-    };
-    for family in families {
+    for family in ppc_icon_id_families((t, l, b, r)) {
         let (width, height, mono, color4, color8) = match family {
             0 => (32usize, 32usize, *b"ICN#", *b"icl4", *b"icl8"),
             1 => (16, 16, *b"ics#", *b"ics4", *b"ics8"),
@@ -1104,6 +1367,204 @@ fn ppc_plot_icon_suite(
         );
     }
     Err(-1000)
+}
+
+/// A one-bit icon mask stretched into a rectangle and then aligned by its
+/// inked edges, as PlotCIcon draws it.
+pub(super) struct PpcPlacedIconMask<'a> {
+    mask: &'a [u8],
+    mask_width: usize,
+    mask_height: usize,
+    /// Top left corner after alignment.
+    top: i32,
+    left: i32,
+    width: i32,
+    height: i32,
+}
+
+impl<'a> PpcPlacedIconMask<'a> {
+    /// `None` when the rectangle or the mask is empty.
+    pub(super) fn new(
+        mask: &'a [u8],
+        mask_width: usize,
+        mask_height: usize,
+        (top, left, bottom, right): (i16, i16, i16, i16),
+        alignment: u16,
+    ) -> Option<Self> {
+        let (top, left) = (i32::from(top), i32::from(left));
+        let (bottom, right) = (i32::from(bottom), i32::from(right));
+        let mut placed = Self {
+            mask,
+            mask_width,
+            mask_height,
+            top,
+            left,
+            width: right - left,
+            height: bottom - top,
+        };
+        if placed.width <= 0 || placed.height <= 0 {
+            return None;
+        }
+        let mut ink: Option<(usize, usize, usize, usize)> = None;
+        for y in 0..mask_height {
+            for x in 0..mask_width {
+                if placed.mask_at(x, y) {
+                    ink = Some(match ink {
+                        None => (y, x, y + 1, x + 1),
+                        Some((t, l, b, r)) => (t.min(y), l.min(x), b.max(y + 1), r.max(x + 1)),
+                    });
+                }
+            }
+        }
+        let (ink_top, ink_left, ink_bottom, ink_right) = ink?;
+        let project = |value: usize, source: usize, start: i32, size: i32| {
+            start + Self::project(value, source, size)
+        };
+        let shift = |mode: u16, start: i32, end: i32, first: i32, last: i32| match mode {
+            1 => (start + end - first - last) / 2,
+            2 => start - first,
+            3 => end - last,
+            _ => 0,
+        };
+        placed.top += shift(
+            alignment & 3,
+            top,
+            bottom,
+            project(ink_top, mask_height, top, placed.height),
+            project(ink_bottom, mask_height, top, placed.height),
+        );
+        placed.left += shift(
+            (alignment >> 2) & 3,
+            left,
+            right,
+            project(ink_left, mask_width, left, placed.width),
+            project(ink_right, mask_width, left, placed.width),
+        );
+        Some(placed)
+    }
+
+    /// The first of `size` destination pixels that shows source pixel `value`.
+    fn project(value: usize, source: usize, size: i32) -> i32 {
+        (value as i32 * size + source as i32 - 1) / source as i32
+    }
+
+    /// The horizontal inversion points of each row of `clip`.
+    pub(super) fn rows(&self, clip: (i16, i16, i16, i16)) -> Vec<Vec<i16>> {
+        let (top, left, bottom, right) = clip;
+        let source_rows: Vec<Vec<i16>> = (0..self.mask_height)
+            .map(|y| {
+                let mut row = Vec::new();
+                let mut x = 0;
+                while x < self.mask_width {
+                    let start = x;
+                    while x < self.mask_width && self.mask_at(x, y) {
+                        x += 1;
+                    }
+                    let [first, last] = [start, x].map(|x| {
+                        (self.left + Self::project(x, self.mask_width, self.width))
+                            .clamp(i32::from(left), i32::from(right)) as i16
+                    });
+                    if first < last {
+                        // Runs that touch after scaling become one.
+                        match row.last_mut() {
+                            Some(end) if *end == first => *end = last,
+                            _ => row.extend([first, last]),
+                        }
+                    }
+                    x += 1;
+                }
+                row
+            })
+            .collect();
+        (top..bottom)
+            .map(|v| {
+                let v = i32::from(v) - self.top;
+                if (0..self.height).contains(&v) {
+                    source_rows[(v * self.mask_height as i32 / self.height) as usize].clone()
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect()
+    }
+
+    fn mask_at(&self, x: usize, y: usize) -> bool {
+        self.mask[y * self.mask_width / 8 + x / 8] & (0x80 >> (x % 8)) != 0
+    }
+
+    pub(super) fn covers(&self, v: i32, h: i32) -> bool {
+        let (v, h) = (v - self.top, h - self.left);
+        if v < 0 || h < 0 || v >= self.height || h >= self.width {
+            return false;
+        }
+        self.mask_at(
+            (h * self.mask_width as i32 / self.width) as usize,
+            (v * self.mask_height as i32 / self.height) as usize,
+        )
+    }
+}
+
+/// PtInIconSuite: whether `point` lies in the mask of the suite member that
+/// PlotIconSuite would draw into `rect` with `alignment`.
+/// More Macintosh Toolbox (1993), Icon Utilities, p. 5-36.
+fn ppc_pt_in_icon_suite(
+    point: u32,
+    rect: u32,
+    alignment: u16,
+    suite: u32,
+    memory: &mut PpcSectionMem,
+    handles: &[PpcHandleRecord],
+) -> bool {
+    let v = i32::from((point >> 16) as u16 as i16);
+    let h = i32::from(point as u16 as i16);
+    if alignment & !0x000f != 0 {
+        return false;
+    }
+    let Some(bytes) = ppc_handle_bytes(memory, handles, suite) else {
+        return false;
+    };
+    if bytes.len() < 10 || &bytes[..4] != b"ISUT" {
+        return false;
+    }
+    let count = usize::from(u16::from_be_bytes([bytes[8], bytes[9]]));
+    if count > 9 || bytes.len() < 10 + count * 8 {
+        return false;
+    }
+    let Some((top, left, bottom, right)) = ppc_read_rect(memory, rect) else {
+        return false;
+    };
+    let width = i32::from(right) - i32::from(left);
+    let height = i32::from(bottom) - i32::from(top);
+    // Same size preference as ppc_plot_icon_suite.
+    let order = if width > 16 || height > 16 {
+        [0, 1, 2]
+    } else if height > 12 {
+        [1, 0, 2]
+    } else {
+        [2, 1, 0]
+    };
+    let entries = &bytes[10..10 + count * 8];
+    for family in order {
+        let (w, hgt, mono) = match family {
+            0 => (32usize, 32usize, *b"ICN#"),
+            1 => (16, 16, *b"ics#"),
+            _ => (16, 12, *b"icm#"),
+        };
+        let plane = w * hgt / 8;
+        let Some(bitmap) = entries
+            .chunks_exact(8)
+            .find(|e| e[..4] == mono)
+            .map(|e| u32::from_be_bytes(e[4..].try_into().unwrap()))
+            .and_then(|handle| ppc_handle_bytes(memory, handles, handle))
+            .filter(|b| b.len() >= plane * 2)
+        else {
+            continue;
+        };
+        let mask = &bitmap[plane..plane * 2];
+        return PpcPlacedIconMask::new(mask, w, hgt, (top, left, bottom, right), alignment)
+            .is_some_and(|mask| mask.covers(v, h));
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]

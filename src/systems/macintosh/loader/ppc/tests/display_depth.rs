@@ -36,6 +36,218 @@ fn hle_import_runner_init_cport_reuses_storage_and_current_device_clut() {
 }
 
 #[test]
+fn hle_import_runner_open_cport_initializes_stale_port_storage() {
+    // Escape Velocity's PowerPC slice opens CGrafPorts in storage from a
+    // non-clearing NewPtr, then draws a picture into them. Stale bytes left
+    // in grafProcs must not survive OpenCPort, or DrawPicture jumps through
+    // a garbage getPicProc. Imaging With QuickDraw (1994), pp. 4-64--4-66.
+    let pef = synthetic_pef_with_import(b"OpenCPort");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let port = PPC_DATA_BASE + 0x7000;
+    loaded
+        .memory
+        .add_region(port, vec![0xa5; PPC_CGRAF_PORT_SIZE as usize]);
+    loaded.cpu.gpr[3] = port;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::OpenCPort);
+    assert_eq!(loaded.last_mem_error(), PPC_NO_ERR);
+
+    let memory = &mut loaded.memory;
+    // grafVars, chExtra and pnLocHFrac.
+    assert_eq!(memory.read_u32_be(port + PPC_CGRAF_PORT_GRAF_VARS_OFFSET), Some(0));
+    assert_eq!(memory.read_u16_be(port + PPC_CGRAF_PORT_CH_EXTRA_OFFSET), Some(0));
+    assert_eq!(memory.read_u16_be(port + 14), Some(0x8000));
+    // bkPixPat, pnLoc, pnPixPat, fillPixPat and pnVis.
+    assert_eq!(memory.read_u32_be(port + PPC_CGRAF_PORT_BK_PIXPAT_OFFSET), Some(0));
+    assert_eq!(memory.read_u32_be(port + PPC_CGRAF_PORT_PN_LOC_OFFSET), Some(0));
+    assert_eq!(memory.read_u32_be(port + 58), Some(0));
+    assert_eq!(memory.read_u32_be(port + 62), Some(0));
+    assert_eq!(memory.read_u16_be(port + PPC_CGRAF_PORT_PN_VIS_OFFSET), Some(0));
+    // spExtra, fgColor = blackColor and bkColor = whiteColor.
+    assert_eq!(memory.read_u32_be(port + 76), Some(0));
+    assert_eq!(memory.read_u32_be(port + 80), Some(0x21));
+    assert_eq!(memory.read_u32_be(port + 84), Some(0x1e));
+    // colrBit, patStretch, picSave, rgnSave, polySave and grafProcs.
+    assert_eq!(memory.read_u16_be(port + 88), Some(0));
+    assert_eq!(memory.read_u16_be(port + 90), Some(0));
+    assert_eq!(memory.read_u32_be(port + 92), Some(0));
+    assert_eq!(memory.read_u32_be(port + PPC_CGRAF_PORT_RGN_SAVE_OFFSET), Some(0));
+    assert_eq!(memory.read_u32_be(port + 100), Some(0));
+    assert_eq!(memory.read_u32_be(port + 104), Some(0));
+    // OpenCPort owns only the 108-byte CGrafPort; bytes past it belong to
+    // the caller.
+    assert_eq!(memory.read_u32_be(port + 108), Some(0xa5a5_a5a5));
+    // The fields OpenCPort already set are still in place.
+    assert_eq!(memory.read_u16_be(port + 6), Some(0xc000));
+    assert_ne!(memory.read_u32_be(port + PPC_CGRAF_PORT_VIS_RGN_OFFSET), Some(0));
+    assert_ne!(memory.read_u32_be(port + PPC_CGRAF_PORT_CLIP_RGN_OFFSET), Some(0));
+    assert_eq!(
+        memory.read_u16_be(port + PPC_CGRAF_PORT_PN_MODE_OFFSET),
+        Some(PPC_QD_PEN_MODE_PAT_COPY as u16)
+    );
+}
+
+#[test]
+fn device_flagged_port_table_copy_matches_colors_through_its_live_device() {
+    // Escape Velocity HandToHands the screen's ColorTable into a CGrafPort's
+    // pmTable while the screen is faded to black, then draws its main menu
+    // into that port after fading back in. The copy keeps the device bit
+    // (ctFlags high bit), so its pixels are screen indices and QuickDraw
+    // matches colours through the GDevice's live table, not the stale copy.
+    // Imaging With QuickDraw (1994), pp. 4-81--4-82; IM V (1986), p. V-135.
+    let pef = synthetic_pef_with_import(b"OpenCPort");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let port = PPC_DATA_BASE + 0x7000;
+    loaded
+        .memory
+        .add_region(port, vec![0; PPC_CGRAF_PORT_SIZE as usize]);
+    loaded.cpu.gpr[3] = port;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::OpenCPort);
+    let pixmap_handle = loaded.memory.read_u32_be(port + 2).unwrap();
+    let pixmap = loaded.memory.read_u32_be(pixmap_handle).unwrap();
+    assert_eq!(loaded.memory.read_u32_be(pixmap + 42), Some(PPC_MAIN_CTABLE_HANDLE));
+
+    // An all-black copy of the device table, as captured mid-fade.
+    let mut copy = ppc_memory_read_bytes(&mut loaded.memory, PPC_MAIN_CTABLE, PPC_MAIN_CTABLE_SIZE)
+        .unwrap();
+    assert_eq!(u16::from_be_bytes([copy[4], copy[5]]) & 0x8000, 0x8000);
+    for entry in copy[8..].chunks_exact_mut(8) {
+        entry[2..8].fill(0);
+    }
+    let copy_handle = PPC_DATA_BASE + 0x9000;
+    let copy_table = copy_handle + 16;
+    loaded
+        .memory
+        .add_region(copy_handle, vec![0; 16 + copy.len()]);
+    loaded.memory.write_u32_be(copy_handle, copy_table).unwrap();
+    for (offset, byte) in copy.iter().enumerate() {
+        loaded.memory.write_u8(copy_table + offset as u32, *byte).unwrap();
+    }
+    loaded.memory.write_u32_be(pixmap + 42, copy_handle).unwrap();
+
+    let red = PpcRgbColor {
+        red: 0xffff,
+        green: 0,
+        blue: 0,
+    };
+    let device_clut = ppc_read_ctable_clut(
+        &mut loaded.memory,
+        PPC_MAIN_CTABLE_HANDLE,
+        &TrapDispatcher::standard_mac_8bpp_clut(),
+    )
+    .unwrap();
+    let device_red = ppc_rgb_color_to_index_in_clut(red, &device_clut, 256);
+    assert_eq!(device_clut[usize::from(device_red)], [0xffff, 0, 0]);
+    assert_eq!(
+        ppc_live_gworld_ctable_handle(&mut loaded.memory, &loaded.gworlds, port),
+        Some(PPC_MAIN_CTABLE_HANDLE)
+    );
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    assert_eq!(surface.ctable_handle, Some(PPC_MAIN_CTABLE_HANDLE));
+    assert_eq!(
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, red),
+        Some(u16::from(device_red))
+    );
+
+    // A PixMap's own image table (no device bit) still maps colours itself.
+    loaded
+        .memory
+        .write_u16_be(copy_table + 4, u16::from_be_bytes([copy[4], copy[5]]) & 0x7fff)
+        .unwrap();
+    assert_eq!(
+        ppc_live_gworld_ctable_handle(&mut loaded.memory, &loaded.gworlds, port),
+        Some(copy_handle)
+    );
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    assert_eq!(surface.ctable_handle, Some(copy_handle));
+}
+
+#[test]
+fn new_gworld_private_device_keeps_its_device_flagged_table() {
+    // ShadowWraith's PowerPC slice loads its menu 'clut' (ctFlags device bit
+    // set), passes it to NewGWorld without noNewDevice, and draws the menu
+    // pictures into those GWorlds while the screen still shows the previous
+    // scene's palette. NewGWorld builds a private GDevice from that table, so
+    // drawing maps colours through the GWorld's own table, not the screen's.
+    // A noNewDevice GWorld on the main device, or a depth-0 GWorld, shares
+    // the screen GDevice and keeps matching through its live table.
+    // Imaging With QuickDraw (1994), pp. 6-16--6-20.
+    let pef = synthetic_pef_with_import(b"NewGWorld");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_DATA_BASE + 0x8000;
+    let gworld_out = scratch;
+    let bounds = scratch + 0x10;
+    let clut_handle = scratch + 0x20;
+    let clut_table = scratch + 0x40;
+    loaded
+        .memory
+        .add_region(scratch, vec![0; 0x40 + PPC_MAIN_CTABLE_SIZE as usize]);
+    ppc_write_rect(&mut loaded.memory, bounds, 0, 0, 16, 16).unwrap();
+
+    // A device-flagged clut whose only non-black entry is a colour absent
+    // from the screen's table.
+    let mut clut = ppc_memory_read_bytes(&mut loaded.memory, PPC_MAIN_CTABLE, PPC_MAIN_CTABLE_SIZE)
+        .unwrap();
+    assert_eq!(u16::from_be_bytes([clut[4], clut[5]]) & 0x8000, 0x8000);
+    for entry in clut[8..].chunks_exact_mut(8) {
+        entry[2..8].fill(0);
+    }
+    let menu_color = PpcRgbColor {
+        red: 0x8a8a,
+        green: 0x5a5a,
+        blue: 0x2121,
+    };
+    clut[8 + 42 * 8 + 2..8 + 42 * 8 + 8].copy_from_slice(&[0x8a, 0x8a, 0x5a, 0x5a, 0x21, 0x21]);
+    loaded.memory.write_u32_be(clut_handle, clut_table).unwrap();
+    for (offset, byte) in clut.iter().enumerate() {
+        loaded.memory.write_u8(clut_table + offset as u32, *byte).unwrap();
+    }
+
+    let new_gworld = |loaded: &mut PpcLoadedApp, depth: u32, gdevice: u32, flags: u32| {
+        loaded.cpu.gpr[3] = gworld_out;
+        loaded.cpu.gpr[4] = depth;
+        loaded.cpu.gpr[5] = bounds;
+        loaded.cpu.gpr[6] = clut_handle;
+        loaded.cpu.gpr[7] = gdevice;
+        loaded.cpu.gpr[8] = flags;
+        run_test_import(loaded, PpcImportDispatcherTarget::NewGWorld);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+        let port = loaded.memory.read_u32_be(gworld_out).unwrap();
+        let pixmap_handle = loaded.memory.read_u32_be(port + 2).unwrap();
+        let pixmap = loaded.memory.read_u32_be(pixmap_handle).unwrap();
+        (port, loaded.memory.read_u32_be(pixmap + 42).unwrap())
+    };
+
+    // keepLocal only: a private device built from the clut.
+    let (private_port, private_table) = new_gworld(&mut loaded, 8, 0, 1 << 3);
+    assert_ne!(private_table, PPC_MAIN_CTABLE_HANDLE);
+    assert_eq!(
+        ppc_live_gworld_ctable_handle(&mut loaded.memory, &loaded.gworlds, private_port),
+        Some(private_table)
+    );
+    let surface =
+        ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, private_port).unwrap();
+    assert_eq!(surface.ctable_handle, Some(private_table));
+    assert_eq!(
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, menu_color),
+        Some(42)
+    );
+
+    // noNewDevice on the main GDevice shares the screen device's live table.
+    let (shared_port, _) = new_gworld(&mut loaded, 8, PPC_MAIN_GDEVICE, 1 << 1);
+    assert_eq!(
+        ppc_live_gworld_ctable_handle(&mut loaded.memory, &loaded.gworlds, shared_port),
+        Some(PPC_MAIN_CTABLE_HANDLE)
+    );
+
+    // Depth 0 reuses the screen's GDevice even without noNewDevice.
+    let (screen_depth_port, _) = new_gworld(&mut loaded, 0, 0, 0);
+    assert_eq!(
+        ppc_live_gworld_ctable_handle(&mut loaded.memory, &loaded.gworlds, screen_depth_port),
+        Some(PPC_MAIN_CTABLE_HANDLE)
+    );
+}
+
+#[test]
 fn hle_import_runner_handles_test_device_attribute() {
     let pef = synthetic_pef_with_import(b"TestDeviceAttribute");
     let mut loaded = load_pef_application(&pef).unwrap();
@@ -324,6 +536,7 @@ fn hle_import_runner_set_depth_grows_private_screen_ctable_without_replacing_han
         row_bytes: ppc_main_screen_row_bytes(),
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     });
 
     for depth in [4, 8, 1] {
@@ -417,6 +630,7 @@ fn hle_import_runner_set_depth_private_ctable_growth_failure_is_atomic() {
         row_bytes: ppc_main_screen_row_bytes(),
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     });
     loaded
         .memory
@@ -565,6 +779,7 @@ fn hle_import_runner_set_depth_rejects_undersized_untracked_ctable_without_overw
         row_bytes: ppc_main_screen_row_bytes(),
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     });
 
     let before_heap_cursor = loaded.heap_cursor();
@@ -966,10 +1181,13 @@ fn hle_import_runner_set_depth_preserves_device_state_and_clear_bounds() {
             ppc_main_screen_buffer_size(),
         )
         .unwrap();
+        // SetDepth clears the visible screen and then redraws the menu bar
+        // and desktop over it; neither may reach past the visible rows.
         let clear_byte = if depth == 8 { 0xff } else { 0x00 };
         assert!(framebuffer[..clear_len]
             .iter()
-            .all(|byte| *byte == clear_byte));
+            .all(|byte| *byte != 0x5a || clear_byte == 0x5a));
+        assert!(framebuffer[..clear_len].iter().any(|byte| *byte != clear_byte));
         assert!(framebuffer[clear_len..].iter().all(|byte| *byte == 0x5a));
         assert_eq!(
             ppc_memory_read_bytes(&mut loaded.memory, framebuffer_after_canary, 32),
@@ -1335,7 +1553,9 @@ fn hle_import_runner_set_depth_synchronizes_only_screen_backed_color_ports() {
                 ppc_main_screen_width() as i16,
             ))
         );
-        assert_eq!(loaded.memory.read_u32_be(global_ptr), Some(PPC_MAIN_GWORLD));
+        // OpenCPort selected cport before the depth change; SetDepth must
+        // preserve that selection in the application-visible global.
+        assert_eq!(loaded.memory.read_u32_be(global_ptr), Some(cport));
 
         let red = PpcRgbColor {
             red: 0xffff,
@@ -1476,6 +1696,7 @@ fn hle_import_runner_set_depth_follows_live_set_port_pix_aliases() {
             row_bytes: 16,
             pixels_locked: false,
             pixels_no_purge: false,
+            private_gdevice: false,
         });
     }
 
@@ -2448,4 +2669,453 @@ fn basic_bitmaps_on_the_screen_take_the_screen_depth() {
             .unwrap()
             .bits;
     assert_eq!(resolved.depth, 1);
+}
+
+/// An application GDevice whose PixMap is a 10x10 placeholder, made current
+/// the way Prince of Destruction's PowerPC slice builds its offscreen ports.
+fn install_placeholder_gdevice(loaded: &mut PpcLoadedApp) -> (u32, u32) {
+    let scratch = PPC_DATA_BASE + 0x6000;
+    loaded.memory.add_region(scratch, vec![0; 0x400]);
+    let gdevice_handle = scratch;
+    let gdevice = scratch + 0x10;
+    let pixmap_handle = scratch + 0x80;
+    let pixmap = scratch + 0x90;
+    let placeholder_pixels = scratch + 0x100;
+    loaded.memory.write_u32_be(gdevice_handle, gdevice).unwrap();
+    loaded.memory.write_u32_be(gdevice + 22, pixmap_handle).unwrap();
+    loaded.memory.write_u32_be(pixmap_handle, pixmap).unwrap();
+    ppc_write_pixmap(&mut loaded.memory, pixmap, placeholder_pixels, 16, 0, 0, 10, 10, 8).unwrap();
+    loaded.memory.write_u32_be(pixmap + 42, PPC_MAIN_CTABLE_HANDLE).unwrap();
+    loaded
+        .current_gdevice
+        .with_mut(|current_gdevice| *current_gdevice = gdevice_handle);
+    (gdevice_handle, placeholder_pixels)
+}
+
+#[test]
+fn open_cport_bounds_port_by_the_main_screen_not_the_current_device_pixmap() {
+    // Prince of Destruction's PowerPC slice makes its own GDevice (a 10x10
+    // placeholder PixMap) current, calls OpenCPort, and then points the
+    // port's PixMap at a 512x384 buffer before drawing its options screen
+    // into it. OpenCPort copies only the PixMap from the current device;
+    // portRect and visRgn start as screenBits.bounds. Imaging With QuickDraw
+    // (1994), pp. 4-64--4-65, Table 4-3.
+    let pef = synthetic_pef_with_import(b"OpenCPort");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let (_, placeholder_pixels) = install_placeholder_gdevice(&mut loaded);
+    let port = PPC_DATA_BASE + 0x7000;
+    loaded.memory.add_region(port, vec![0; PPC_CGRAF_PORT_SIZE as usize]);
+    loaded.cpu.gpr[3] = port;
+
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::OpenCPort);
+
+    let screen = (0, 0, ppc_main_screen_height() as i16, ppc_main_screen_width() as i16);
+    let pixmap_handle = loaded.memory.read_u32_be(port + 2).unwrap();
+    let pixmap = loaded.memory.read_u32_be(pixmap_handle).unwrap();
+    assert_eq!(loaded.memory.read_u32_be(pixmap), Some(placeholder_pixels));
+    assert_eq!(ppc_read_rect(&mut loaded.memory, pixmap + 6), Some((0, 0, 10, 10)));
+    assert_eq!(ppc_read_rect(&mut loaded.memory, port + 16), Some(screen));
+    let vis_rgn = loaded.memory.read_u32_be(port + PPC_CGRAF_PORT_VIS_RGN_OFFSET).unwrap();
+    assert_eq!(ppc_read_rgn_bbox(&mut loaded.memory, vis_rgn), Some(screen));
+}
+
+#[test]
+fn new_cwindow_uses_the_main_screen_while_an_application_gdevice_is_current() {
+    // A window's PixMap always uses the main screen's depth, color table and
+    // bounds, whichever device is current. Prince of Destruction leaves its
+    // placeholder GDevice current when it creates the options window; the
+    // window must still draw to the screen. Imaging With QuickDraw (1994),
+    // p. 4-48.
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let (gdevice_handle, _) = install_placeholder_gdevice(&mut loaded);
+    let bounds_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(bounds_ptr, vec![0; 16]);
+    ppc_write_rect(&mut loaded.memory, bounds_ptr, 109, 145, 491, 655).unwrap();
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = bounds_ptr;
+    loaded.cpu.gpr[5] = 0;
+    loaded.cpu.gpr[6] = 0;
+    loaded.cpu.gpr[7] = 2;
+    loaded.cpu.gpr[8] = u32::MAX;
+    loaded.cpu.gpr[9] = 0;
+    loaded.cpu.gpr[10] = 0;
+
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewCWindow);
+
+    let window = loaded.cpu.gpr[3];
+    assert_ne!(window, 0);
+    let pixmap_handle = loaded.memory.read_u32_be(window + 2).unwrap();
+    let bits = ppc_read_pixmap_handle_bits(&mut loaded.memory, pixmap_handle).unwrap();
+    assert_eq!(bits.base_addr, PPC_MAIN_SCREEN_BASE);
+    assert_eq!(bits.depth, PPC_MAIN_PIXEL_DEPTH);
+    assert_eq!(
+        (bits.top, bits.left, bits.bottom, bits.right),
+        (
+            -109,
+            -145,
+            ppc_main_screen_height() as i16 - 109,
+            ppc_main_screen_width() as i16 - 145,
+        )
+    );
+    // NewCWindow does not change the current device.
+    assert_eq!(*loaded.current_gdevice, gdevice_handle);
+}
+
+#[test]
+fn set_depth_redraws_menu_bar_desktop_and_windows_like_the_palette_manager() {
+    // Apple's SetDepth (PaletteMgr.a) follows InitGDevice with DrawMenuBar,
+    // ActivatePalette(FrontWindow) and PaintOne/PaintBehind over gdRect, so
+    // the cleared screen gets its desktop, window frames and
+    // update events back (Bubbles "Switch it!", HeartQuest).
+    let pef = synthetic_pef_with_import(b"SetDepth");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let bounds_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(bounds_ptr, vec![0; 32]);
+    let window = super::window_manager::create_test_cwindow(
+        &mut loaded,
+        bounds_ptr,
+        (100, 100, 260, 300),
+        0,
+        true,
+        u32::MAX,
+    );
+    loaded.set_event_queue(std::iter::empty());
+
+    loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+    loaded.cpu.gpr[4] = 8;
+    loaded.cpu.gpr[5] = 1;
+    loaded.cpu.gpr[6] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetDepth);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+
+    let front =
+        ppc_live_front_buffer_for_gworld(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+            .unwrap();
+    assert_eq!(front.depth, 8);
+    let black = ppc_physical_screen_color_pixel(front, PPC_RGB_BLACK, &loaded.screen_clut).unwrap();
+    let white = ppc_physical_screen_color_pixel(front, PPC_RGB_WHITE, &loaded.screen_clut).unwrap();
+    let pixel = |loaded: &mut PpcLoadedApp, h: i32, v: i32| {
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (h, v))
+    };
+
+    // Desktop outside the window shows the standard desktop again.
+    for (h, v) in [(10, 400), (11, 400), (500, 300), (501, 301)] {
+        let desktop = ppc_physical_screen_color_pixel(
+            front,
+            ppc_standard_desktop_color(&loaded.gworlds, h, v),
+            &loaded.screen_clut,
+        )
+        .unwrap();
+        assert_eq!(pixel(&mut loaded, h, v), Some(desktop), "desktop at ({h},{v})");
+    }
+    // Menu bar: white bar with its black bottom line.
+    assert_eq!(pixel(&mut loaded, 700, 5), Some(white));
+    assert_eq!(pixel(&mut loaded, 700, 19), Some(black));
+    // The window's frame is redrawn; its content is left to its update event.
+    assert_eq!(pixel(&mut loaded, 99, 180), Some(black));
+    assert!(loaded
+        .event_queue()
+        .iter()
+        .any(|event| event.what == 6 && event.message == window));
+}
+
+#[test]
+fn set_depth_leaves_the_cleared_screen_when_the_menu_bar_is_hidden() {
+    // Full-screen games hide the menu bar and black out the screen with
+    // their own backdrop windows; without the guest WDEF the cleared screen
+    // is the faithful stand-in, so no desktop is painted over it.
+    let pef = synthetic_pef_with_import(b"SetDepth");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.memory.write_u16_be(PPC_MBAR_HEIGHT_ADDR, 0).unwrap();
+    loaded.set_event_queue(std::iter::empty());
+
+    loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+    loaded.cpu.gpr[4] = 8;
+    loaded.cpu.gpr[5] = 1;
+    loaded.cpu.gpr[6] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetDepth);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+
+    let front =
+        ppc_live_front_buffer_for_gworld(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+            .unwrap();
+    for (h, v) in [(10, 5), (10, 400), (500, 300)] {
+        assert_eq!(
+            ppc_quickdraw_read_pixel(&mut loaded.memory, front, (h, v)),
+            Some(0xff),
+            "cleared pixel at ({h},{v})"
+        );
+    }
+    assert!(loaded.event_queue().is_empty());
+}
+
+#[test]
+fn open_port_draws_and_transforms_coordinates_on_an_indexed_screen() {
+    // Inside Macintosh: Imaging With QuickDraw (1994), pp. 2-38--2-40 and 4-5:
+    // OpenPort initializes a basic GrafPort's portBits from screenBits, and
+    // while portBits addresses the screen Color QuickDraw draws at the screen's
+    // depth through the screen's ColorTable rather than packing 1-bit rows.
+    let pef = synthetic_pef_with_import(b"OpenPort");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.memory.write_u16_be(PPC_MBAR_HEIGHT_ADDR, 0).unwrap();
+    loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+    loaded.cpu.gpr[4] = 8;
+    loaded.cpu.gpr[5] = 1;
+    loaded.cpu.gpr[6] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetDepth);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+
+    let custom_rgb = PpcRgbColor {
+        red: 0x1313,
+        green: 0x9797,
+        blue: 0xedec,
+    };
+    let custom_entry = PPC_MAIN_CTABLE + 8 + 42 * 8;
+    loaded.memory.write_u16_be(custom_entry, 42).unwrap();
+    loaded
+        .memory
+        .write_u16_be(custom_entry + 2, custom_rgb.red)
+        .unwrap();
+    loaded
+        .memory
+        .write_u16_be(custom_entry + 4, custom_rgb.green)
+        .unwrap();
+    loaded
+        .memory
+        .write_u16_be(custom_entry + 6, custom_rgb.blue)
+        .unwrap();
+
+    // Populate the start of screen RAM with high-bit bytes so mistaking
+    // portBits.baseAddr for a PixMapHandle or indirect PixMap fails visibly.
+    loaded
+        .memory
+        .write_bytes(PPC_MAIN_SCREEN_BASE, &[0x80; 8])
+        .unwrap();
+
+    let scratch = PPC_DATA_BASE + 0x9000;
+    loaded.memory.add_region(scratch, vec![0; 0x200]);
+    let port = scratch;
+    loaded.cpu.gpr[3] = port;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::OpenPort);
+    assert_eq!(loaded.memory.read_u16_be(port + 6).unwrap() & 0x8000, 0);
+
+    let screen_surface =
+        ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    assert_eq!(screen_surface.front_buffer.depth, 8);
+    assert_eq!(screen_surface.ctable_handle, Some(PPC_MAIN_CTABLE_HANDLE));
+    assert_eq!(
+        ppc_live_gworld_ctable_handle(&mut loaded.memory, &loaded.gworlds, port),
+        Some(PPC_MAIN_CTABLE_HANDLE)
+    );
+
+    loaded.quickdraw_fore_color = custom_rgb;
+    loaded.quickdraw_fore_indices.remove(&port);
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::OpenPoly);
+    let polygon = loaded.cpu.gpr[3];
+    assert_ne!(polygon, 0);
+    for (target, h, v) in [
+        (PpcImportDispatcherTarget::MoveTo, 396u32, 36u32),
+        (PpcImportDispatcherTarget::LineTo, 404, 36),
+        (PpcImportDispatcherTarget::LineTo, 404, 44),
+        (PpcImportDispatcherTarget::LineTo, 396, 44),
+        (PpcImportDispatcherTarget::LineTo, 396, 36),
+    ] {
+        loaded.cpu.gpr[3] = h;
+        loaded.cpu.gpr[4] = v;
+        run_test_import(&mut loaded, target);
+    }
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ClosePoly);
+    loaded.cpu.gpr[3] = polygon;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PaintPoly);
+
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, screen_surface.front_buffer, (400, 40)),
+        Some(42),
+        "polygon interior should draw 8-bit pixels at the requested horizontal coordinate"
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, screen_surface.front_buffer, (50, 40)),
+        Some(0xff),
+        "1-bit byte column 400 / 8 = 50 must remain untouched"
+    );
+
+    let standalone_screen_bits = scratch + 0x100;
+    let port_bits_bytes = ppc_memory_read_bytes(&mut loaded.memory, port + 2, 14).unwrap();
+    loaded
+        .memory
+        .write_bytes(standalone_screen_bits, &port_bits_bytes)
+        .unwrap();
+    for bits_ptr in [port + 2, standalone_screen_bits] {
+        let resolved = ppc_resolve_pixmap_ctable_handle_with_provenance(
+            &mut loaded.memory,
+            &loaded.gworlds,
+            bits_ptr,
+        );
+        assert_eq!(resolved.handle, Some(PPC_MAIN_CTABLE_HANDLE));
+        assert!(resolved.known);
+    }
+
+    ppc_set_port_origin(&mut loaded.memory, port, -10, -20).unwrap();
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, PPC_MAIN_SCREEN_BASE, 8),
+        Some(vec![0x80; 8]),
+        "SetOrigin on a basic GrafPort must update inline portBits.bounds rather than screen RAM"
+    );
+    let point_ptr = scratch + 0x120;
+    loaded
+        .memory
+        .write_u32_be(point_ptr, ((-20i16 as u16 as u32) << 16) | (-10i16 as u16 as u32))
+        .unwrap();
+    ppc_transform_port_point(&mut loaded.memory, port, point_ptr, true).unwrap();
+    assert_eq!(loaded.memory.read_u32_be(point_ptr), Some(0));
+
+    let offscreen_bits = scratch + 0x140;
+    let offscreen_pixels = scratch + 0x160;
+    loaded
+        .memory
+        .write_bytes(offscreen_pixels, &[0x80; 16])
+        .unwrap();
+    loaded
+        .memory
+        .write_u32_be(offscreen_bits, offscreen_pixels)
+        .unwrap();
+    loaded.memory.write_u16_be(offscreen_bits + 4, 2).unwrap();
+    ppc_write_rect(&mut loaded.memory, offscreen_bits + 6, 0, 0, 8, 16).unwrap();
+    loaded.cpu.gpr[3] = offscreen_bits;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::SetPortBits { color: false },
+    );
+
+    let offscreen_surface =
+        ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    assert_eq!(offscreen_surface.front_buffer.depth, 1);
+    assert_eq!(offscreen_surface.ctable_handle, None);
+    assert_eq!(
+        ppc_live_gworld_ctable_handle(&mut loaded.memory, &loaded.gworlds, port),
+        None
+    );
+    loaded.memory.write_bytes(port + 40, &[0xff; 8]).unwrap();
+    for bits_ptr in [port, port + 2, offscreen_bits] {
+        let resolved = ppc_resolve_pixmap_ctable_handle_with_provenance(
+            &mut loaded.memory,
+            &loaded.gworlds,
+            bits_ptr,
+        );
+        assert_eq!(
+            resolved.handle,
+            None,
+            "1-bit BitMap at ${bits_ptr:08X} must not dereference pixel or GrafPort bytes as a PixMap"
+        );
+        assert!(!resolved.known, "1-bit BitMap at ${bits_ptr:08X} has no ColorTable");
+    }
+}
+
+#[test]
+fn open_port_pattern_defaults_and_basic_port_back_and_pen_patterns() {
+    // Imaging With QuickDraw (1994), Table 2-2 (p. 2-38): OpenPort gives a
+    // basic port a white bkPat and a black fillPat and pnPat. On a basic port
+    // BackPat stores its pattern in bkPat (p. 3-48), and PenPat's pattern is
+    // the pnPat GetPenState returns. PenNormal (p. 3-23) restores it to black.
+    let pef = synthetic_pef_with_import(b"OpenPort");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.memory.write_u16_be(PPC_MBAR_HEIGHT_ADDR, 0).unwrap();
+    loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+    loaded.cpu.gpr[4] = 8;
+    loaded.cpu.gpr[5] = 1;
+    loaded.cpu.gpr[6] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetDepth);
+    let scratch = PPC_DATA_BASE + 0x9000;
+    loaded.memory.add_region(scratch, vec![0; 0x200]);
+    let port = scratch;
+    loaded.cpu.gpr[3] = port;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::OpenPort);
+    let pattern_at = |loaded: &mut PpcLoadedApp, address| {
+        let mut pattern = [0u8; 8];
+        loaded
+            .memory
+            .read_bytes_into(address, &mut pattern)
+            .unwrap();
+        pattern
+    };
+    assert_eq!(pattern_at(&mut loaded, port + 32), [0x00; 8], "bkPat");
+    assert_eq!(pattern_at(&mut loaded, port + 40), [0xff; 8], "fillPat");
+    assert_eq!(pattern_at(&mut loaded, port + 58), [0xff; 8], "pnPat");
+
+    // EraseRect on the new port erases to white.
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let row_bytes = surface.front_buffer.row_bytes;
+    let seed_rows = |loaded: &mut PpcLoadedApp| {
+        for y in 30..40u32 {
+            loaded
+                .memory
+                .write_bytes(PPC_MAIN_SCREEN_BASE + y * row_bytes + 30, &[0x55; 10])
+                .unwrap();
+        }
+    };
+    seed_rows(&mut loaded);
+    let rect = scratch + 0x180;
+    ppc_write_rect(&mut loaded.memory, rect, 30, 30, 40, 40).unwrap();
+    loaded.cpu.gpr[3] = rect;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::EraseRect);
+    let white = ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, (35, 35));
+    assert_eq!(white, Some(0), "EraseRect with the default bkPat");
+
+    // BackPat stores the pattern in the basic port's bkPat; EraseRect uses it.
+    let pattern_ptr = scratch + 0x1c0;
+    loaded.memory.write_bytes(pattern_ptr, &[0xff; 8]).unwrap();
+    loaded.cpu.gpr[3] = pattern_ptr;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::BackPat,
+        ),
+    );
+    assert_eq!(
+        pattern_at(&mut loaded, port + 32),
+        [0xff; 8],
+        "bkPat after BackPat"
+    );
+    seed_rows(&mut loaded);
+    loaded.cpu.gpr[3] = rect;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::EraseRect);
+    assert_ne!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, (35, 35)),
+        white,
+        "EraseRect with a black bkPat"
+    );
+
+    // PenPat stores the pattern in the basic port's pnPat, which GetPenState
+    // returns after pnLoc, pnSize and pnMode.
+    let gray = [0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55];
+    loaded.memory.write_bytes(pattern_ptr, &gray).unwrap();
+    loaded.cpu.gpr[3] = pattern_ptr;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::PenPat,
+        ),
+    );
+    assert_eq!(
+        pattern_at(&mut loaded, port + 58),
+        gray,
+        "pnPat after PenPat"
+    );
+    let state = scratch + 0x1d0;
+    loaded.cpu.gpr[3] = state;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetPenState);
+    assert_eq!(
+        pattern_at(&mut loaded, state + 10),
+        gray,
+        "GetPenState pnPat"
+    );
+
+    // PenNormal restores a black pnPat (Imaging With QuickDraw p. 3-23).
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PenNormal);
+    assert_eq!(
+        pattern_at(&mut loaded, port + 58),
+        [0xff; 8],
+        "pnPat after PenNormal"
+    );
 }

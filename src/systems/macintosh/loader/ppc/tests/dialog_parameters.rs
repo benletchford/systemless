@@ -47,19 +47,37 @@ fn ppc_param_text_expands_only_numbered_placeholders() {
 }
 
 #[test]
-fn hle_import_runner_handles_legacy_lowercase_param_text_symbol() {
+fn paramtext_takes_c_strings() {
     let pef = synthetic_pef_with_import(b"paramtext");
     let mut loaded = load_pef_application(&pef).unwrap();
     let string = PPC_HEAP_BASE;
-    loaded.memory.add_region(string, vec![0; 16]);
-    write_ppc_pstring(&mut loaded.memory, string, b"legacy");
+    loaded.memory.add_region(string, vec![0xff; 32]);
+    loaded.memory.write_bytes(string, b"first\0").unwrap();
+    loaded.memory.write_bytes(string + 16, b"\0").unwrap();
+    loaded.param_text.set_slots([
+        b"old0".to_vec(),
+        b"old1".to_vec(),
+        b"old2".to_vec(),
+        b"old3".to_vec(),
+    ]);
     loaded.cpu.gpr[3] = string;
+    loaded.cpu.gpr[4] = string + 16;
+    loaded.cpu.gpr[5] = 0;
+    loaded.cpu.gpr[6] = 0;
 
     let probe = loaded.run_with_hle_imports(64);
 
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
-    assert_eq!(loaded.param_text.slot(0).as_deref(), Some(b"legacy".as_slice()));
+    assert_eq!(
+        loaded.param_text.slot(0).as_deref(),
+        Some(b"first".as_slice())
+    );
+    assert_eq!(loaded.param_text.slot(1).as_deref(), Some(b"".as_slice()));
+    assert_eq!(
+        loaded.param_text.slot(2).as_deref(),
+        Some(b"old2".as_slice())
+    );
 }
 
 #[test]
@@ -158,7 +176,7 @@ fn hle_import_runner_returns_minus_one_for_missing_note_alert() {
 }
 
 #[test]
-fn hle_alert_materializes_expanded_param_text() {
+fn hle_alert_preserves_param_text_placeholders() {
     let pef = synthetic_pef_with_import(b"Alert");
     let mut loaded = load_pef_application(&pef).unwrap();
     let alert_id = 128i16;
@@ -221,7 +239,7 @@ fn hle_alert_materializes_expanded_param_text() {
             &test_handle_records!(loaded),
             text_handle
         ),
-        Some(b"Configured for this display".to_vec())
+        Some(b"^0".to_vec())
     );
 
     loaded.param_text.set_slot(0, b"later value".to_vec());
@@ -231,8 +249,8 @@ fn hle_alert_materializes_expanded_param_text() {
             &test_handle_records!(loaded),
             text_handle
         ),
-        Some(b"Configured for this display".to_vec()),
-        "ParamText applies when the alert is created"
+        Some(b"^0".to_vec()),
+        "the item retains its placeholders for subsequent draws"
     );
     assert_eq!(
         loaded.memory.read_u16_be(crate::memory::globals::addr::ALERT_STAGE),

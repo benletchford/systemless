@@ -10,7 +10,8 @@ use crate::execution_native::{NativeEngineRole, NativeExecution};
 use crate::guest_call::ExecutionTaskId;
 use crate::guest_procedure::GuestIsa;
 use crate::loader::ppc::{
-    PpcDrawSprocketTraceEntry, PpcFrontBuffer, PpcGWorldRecord, PpcHleImportTraceEntry,
+    PpcDrawSprocketTraceEntry, PpcDspContextPlayState, PpcFrontBuffer, PpcGWorldRecord,
+    PpcHleImportTraceEntry,
     PpcImportBinding, PpcImportDispatcherTarget, PpcInputSnapshot,
     PpcInputSprocketSimpleStateTraceEntry, PpcLoadedApp, PpcQ3GpuFrame, PpcQ3GpuRenderer, PpcQ3SceneReplay,
     PpcQ3SoftwareRenderStats, PpcRgbColor, PpcSndCommandRecord, PpcSoundCompletionRecord,
@@ -186,6 +187,7 @@ pub mod idle;
 pub mod interrupt;
 mod legacy_sound;
 pub mod ppc_exec;
+mod trapless_spin;
 pub mod vfs;
 mod virtual_idle;
 
@@ -264,8 +266,13 @@ const APP_LOADER_CLEAR_RESERVE: u32 = 0x40000;
 const APP_HIGH_MEMORY_RESERVE: u32 = 2 * 1024 * 1024;
 const CLASSIC_24_BIT_ADDRESS_SPACE_END: u32 = 0x0100_0000;
 const APPLICATION_RESOURCE_REFNUM: u16 = 2;
-const HFS_FCB_SIZE: u16 = 94;
-const HFS_FCB_BUFFER_SIZE: u16 = 2 + HFS_FCB_SIZE;
+const HFS_FCB_SIZE: u16 = crate::systems::macintosh::file_manager::FCB_SIZE;
+const SYSTEM_RESOURCE_REFNUM: u16 = APPLICATION_RESOURCE_REFNUM + HFS_FCB_SIZE;
+/// FCBs the buffer starts with. The 68K File Manager grows the buffer when
+/// it fills (Inside Macintosh: Files (1992), p. 2-82); PowerPC opens can't
+/// move a system-heap block, so they use the room the buffer starts with.
+const HFS_INITIAL_FCB_COUNT: u16 = 48;
+const HFS_FCB_BUFFER_SIZE: u16 = 2 + HFS_FCB_SIZE * HFS_INITIAL_FCB_COUNT;
 const HFS_VCB_SIZE: u32 = 178;
 const PPC_SOUND_COMPLETION_CALLBACK_MAX_CYCLES: u64 = 250_000;
 // Doubleback routines may transform and refill a whole buffer, unlike a
@@ -417,6 +424,29 @@ fn trace_opcode_counts_enabled() -> bool {
     *TRACE_OPCODE_COUNTS
         .get_or_init(|| std::env::var_os("SYSTEMLESS_TRACE_OPCODE_COUNTS").is_some())
 }
+
+/// Registers a 68K sound callback delivered inside a Mixed Mode call saves
+/// and restores, in `ActiveInterruptCallback::{d_regs, a_regs}` order.
+const MIXED_MODE_CALLBACK_D_REGS: [Register; 8] = [
+    Register::D0,
+    Register::D1,
+    Register::D2,
+    Register::D3,
+    Register::D4,
+    Register::D5,
+    Register::D6,
+    Register::D7,
+];
+const MIXED_MODE_CALLBACK_A_REGS: [Register; 8] = [
+    Register::A0,
+    Register::A1,
+    Register::A2,
+    Register::A3,
+    Register::A4,
+    Register::A5,
+    Register::A6,
+    Register::A7,
+];
 
 static TRACE_PPC_FETCH_COUNTS: OnceLock<bool> = OnceLock::new();
 fn trace_ppc_fetch_counts_enabled() -> bool {
@@ -1082,6 +1112,8 @@ static WS_COUNTER_ARMED: AtomicU64 = AtomicU64::new(0);
 static WS_COUNTER_TIMER_DUE: AtomicU64 = AtomicU64::new(0);
 static WS_COUNTER_STEP_MISMATCH: AtomicU64 = AtomicU64::new(0);
 static WS_COUNTER_REJECTED: AtomicU64 = AtomicU64::new(0);
+static WS_TRAPLESS_SKIPS: AtomicU64 = AtomicU64::new(0);
+static WS_TRAPLESS_PASSES: AtomicU64 = AtomicU64::new(0);
 static WS_PROBE_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
 static WS_RESUMED: AtomicU64 = AtomicU64::new(0);
 static WS_RESUME_FAIL_MEM: AtomicU64 = AtomicU64::new(0);
@@ -1153,13 +1185,15 @@ pub fn dump_wait_stats() {
         WS_BACKOFF_SKIPS.load(AtomicOrdering::Relaxed),
     );
     eprintln!(
-        "[WAIT-STATS] counted_skips={} counted_passes={} counter_armed={} counter_timer_due={} counter_step_mismatch={} counter_rejected={}",
+        "[WAIT-STATS] counted_skips={} counted_passes={} counter_armed={} counter_timer_due={} counter_step_mismatch={} counter_rejected={} trapless_skips={} trapless_passes={}",
         WS_COUNTED_SKIPS.load(AtomicOrdering::Relaxed),
         WS_COUNTED_PASSES.load(AtomicOrdering::Relaxed),
         WS_COUNTER_ARMED.load(AtomicOrdering::Relaxed),
         WS_COUNTER_TIMER_DUE.load(AtomicOrdering::Relaxed),
         WS_COUNTER_STEP_MISMATCH.load(AtomicOrdering::Relaxed),
         WS_COUNTER_REJECTED.load(AtomicOrdering::Relaxed),
+        WS_TRAPLESS_SKIPS.load(AtomicOrdering::Relaxed),
+        WS_TRAPLESS_PASSES.load(AtomicOrdering::Relaxed),
     );
     if let Ok(guard) = WS_CANCEL_TRAP_WORDS.lock() {
         if let Some(map) = guard.as_ref() {
@@ -1234,6 +1268,7 @@ fn tracking_refire_should_freeze_ticks(opcode: u16) -> bool {
     trap_no_autopop == 0xA93D // MenuSelect
         || trap_no_autopop == 0xA80B // PopUpMenuSelect / MenuKey tracking
         || trap_no_autopop == 0xA968 // TrackControl
+        || trap_no_autopop == 0xA980 // DialogSelect tracking a standard control
         || trap_no_autopop == 0xA91E // TrackGoAway
         || trap_no_autopop == 0xA83B // TrackBox
         || trap_no_autopop == 0xA925 // DragWindow
@@ -1313,27 +1348,41 @@ fn canonical_trap_number(opcode: u16) -> (bool, u16) {
 /// Inside Macintosh: Sound (1994), p. 2-130.
 const SOUND_QUEUE_FULL: i16 = -203;
 
+/// Maximum self-posted application-defined events (`app1Evt..=app3Evt`)
+/// permitted in flight during a single exact idle-cycle probe.
+const IDLE_CYCLE_MAX_SELF_POSTED_EVENTS: usize = 4;
+
 fn idle_cycle_trap_is_journal_complete(
     opcode: u16,
     null_event: bool,
     system_task_idle: bool,
     sound_command_rejected: bool,
     selector: u32,
-    hilite_menu_noop: bool,
+    pre_dispatch_noop: bool,
+    self_posted_event_quiescent: bool,
 ) -> bool {
     match canonical_trap_number(opcode) {
-        (true, 0x0170) | (true, 0x0171) => null_event,
-        // A null, non-sleeping WaitNextEvent has the same journaled event
-        // output as GetNextEvent. Its mouse region is guest RAM and mouse
-        // input belongs to the parked host snapshot; a mouse-moved event
-        // revokes the proof through the non-null result. The result classifier
-        // rejects pending sleep and retained SystemTask continuations.
-        (true, 0x0060) => null_event,
+        // GetNextEvent / WaitNextEvent: null non-sleeping polls, plus
+        // dequeuing an application-defined event (`app1Evt..=app3Evt`) that
+        // the guest itself posted via plain `PostEvent` (`$A02F`) during this
+        // same probe (e.g. Lemmings' self-pumping `app1Evt` main loop).
+        (true, 0x0170) | (true, 0x0060) => null_event || self_posted_event_quiescent,
+        (true, 0x0171) | (false, 0x0030) => null_event,
+        // Plain `PostEvent` (`$A02F`, not `PPostEvent` `$A12F`) for
+        // application-defined events `app1Evt..=app3Evt` (12..=14): reads
+        // `SysEvtMask`, pushes to `event_queue` (captured in
+        // `IdleCycleHostSnapshot`), and writes D0. `app4Evt` (15) shares its
+        // code with MultiFinder `osEvt` and remains excluded.
+        (false, 0x002F) => self_posted_event_quiescent,
+        // Read-only Trap Manager lookup and fixed SysEnvRec query. Their
+        // handler results/output routing are guarded before dispatch; queried
+        // protected chain links are rechecked when closing or resuming a proof.
+        (false, 0x0046) | (false, 0x0090) => true,
         // Admit only the already-clear HiliteMenu(0) path: it pops its
         // argument without touching pixels, menu tracking or host caches.
         // The pre-dispatch fact must survive classification after dispatch;
         // actually clearing a title/dropdown remains excluded.
-        (true, 0x0138) => hilite_menu_noop,
+        (true, 0x0138) => pre_dispatch_noop,
         // Secs2Date is a pure Gregorian conversion of D0 into the fourteen
         // DateTimeRec bytes at A0; every result write passes through the bus.
         (true, 0x01C6) => true,
@@ -1369,8 +1418,8 @@ fn idle_cycle_trap_is_journal_complete(
         // complete state; the journal and resume checks reject changes to the
         // input bytes, and patched dispatch remains a boundary.
         (true, 0x0051) => true,
-        // Pure transforms of a Point on the stack (quickdraw.rs).
-        (true, 0x0070) | (true, 0x0071) => true, // LocalToGlobal, GlobalToLocal
+        // Pure transforms and arithmetic on Points on the stack/RAM (quickdraw.rs).
+        (true, 0x0070) | (true, 0x0071) | (true, 0x007E..=0x0081) => true, // LocalToGlobal, GlobalToLocal, AddPt..=EqualPt
         // These utilities read only guest memory or stack operands and write
         // their results through the bus, where the idle journal observes them.
         (true, 0x0058) | (true, 0x005D) | (true, 0x006B) => true, // BitAnd, BitTst, LoWord
@@ -1388,15 +1437,26 @@ fn idle_cycle_trap_is_journal_complete(
         // Its Boolean result is a journaled stack write; it does not dispatch
         // the event or invoke guest callbacks.
         (true, 0x017F) => true,
+        // DialogSelect ($A980) on a null EventRecord (or NIL event pointer)
+        // only mirrors user-item proc pointers from guest DITL RAM, optionally
+        // delegates to `textedit_idle` (already admitted as TEIdle, $A9DA),
+        // and writes FALSE through the bus (journaled). Non-null events and
+        // input-traced calls remain excluded.
+        (true, 0x0180) => pre_dispatch_noop,
         // PtInRect: reads pt+rect from the stack/RAM, writes a Boolean at
         // sp+8 (journaled) and pops A7 (CPU state the proof compares).
         (true, 0x00AD) => true, // PtInRect
+        // PtInRgn (quickdraw.rs) is PtInRect's region counterpart: it reads
+        // pt from the stack and the region through its handle from guest
+        // RAM, writes a Boolean at sp+8 (journaled) and pops A7. It keeps
+        // no host state.
+        (true, 0x00E8) => true, // PtInRgn
         // QDExtensions ($AB1D) multiplexes on the D0 selector; admit only
         // the GetGWorld/SetGWorld save/restore pair (quickdraw.rs) games
         // bracket their poll-loop hit-testing with. GetGWorld writes its
         // two VAR results through the bus (journaled) and pops A7;
-        // SetGWorld's writes (the THE_PORT low global and the A5 world's
-        // thePort mirror) are journaled, and the dispatcher
+        // SetGWorld's write to the application's QuickDraw globals is
+        // journaled, and the dispatcher
         // port/draw-state mirrors it rewrites are pure functions of its
         // stack arguments and guest RAM, so they sit at a fixed point
         // across two proven-identical cycles. A cold-start
@@ -1417,10 +1477,23 @@ fn idle_cycle_trap_is_journal_complete(
         // always paired with a pending event the parked resume sees, and
         // `IdleCycleHostSnapshot` carries both besides.
         (true, 0x0117) | (true, 0x0124) | (true, 0x012C) => true, // GetWRefCon, FrontWindow, FindWindow
+        // GetMainDevice writes its result through the stack. Cold creation
+        // changes journaled RAM and the host snapshot; only a subsequent
+        // identity cycle may park. The snapshot retains the cached handle
+        // and screen mode, and pre-dispatch guards retain the result slot.
+        (true, 0x022A) => true,
         // Input-poll family: GetMouse/StillDown/Button/TickCount/GetKeys.
         (true, 0x0172..=0x0176) => true,
+        // Microseconds: a pure function of the Ticks low-memory global,
+        // returned in D0/A0. Nothing is written until the caller's own glue
+        // stores the result, and that store is journaled.
+        (false, 0x0093) => true,
         // SANE Pack4/Pack5: pure transforms of stack operands.
         (true, 0x01EB) | (true, 0x01EC) => true,
+        // MoviesTask ($AAAA selector $0005): admitted only after pre-dispatch
+        // proves every movie is already serviced for the current tick with no
+        // pending render/finish transition and `movie_error` is unchanged.
+        (true, 0x02AA) => (selector as u16) == 0x0005,
         (true, 0x01B4) => system_task_idle,
         _ => false,
     }
@@ -1431,7 +1504,10 @@ fn idle_cycle_trap_is_journal_complete(
 /// that repeats around one of these with identical CPU and memory state
 /// is waiting, whether or not it ever asks the Event Manager.
 fn is_poll_anchor_trap(opcode: u16) -> bool {
-    matches!(canonical_trap_number(opcode), (true, 0x0172..=0x0176))
+    matches!(
+        canonical_trap_number(opcode),
+        (true, 0x0172..=0x0176) | (false, 0x0093)
+    )
 }
 
 fn hle_trap_extra_tick_cost(opcode: u16) -> i32 {
@@ -1467,6 +1543,32 @@ fn hle_trap_extra_tick_cost(opcode: u16) -> i32 {
         (true, _) => 4,
         (false, _) => 2,
     }
+}
+
+/// Longest a settled-frame hold may delay presentation, in guest ticks.
+pub const SETTLED_FRAME_MAX_HOLD_TICKS: u32 = 4;
+
+/// Traps a game calls between redraws: event polls, input polls, and clock
+/// reads. A frame presented while the guest's latest trap is one of these
+/// shows a finished redraw; a frame presented after a drawing trap may show a
+/// half-drawn screen in games that draw directly to the window.
+fn presentation_settle_trap(opcode: u16) -> bool {
+    matches!(
+        canonical_trap_number(opcode),
+        (true, 0x0170) // GetNextEvent
+            | (true, 0x0060) // WaitNextEvent
+            | (true, 0x0171) // EventAvail
+            | (true, 0x0172) // GetMouse
+            | (true, 0x0173) // StillDown
+            | (true, 0x0174) // Button
+            | (true, 0x0175) // TickCount
+            | (true, 0x0176) // GetKeys
+            | (true, 0x0177) // WaitMouseUp
+            | (true, 0x01B4) // SystemTask
+            | (false, 0x0030) // OSEventAvail
+            | (false, 0x0031) // GetOSEvent
+            | (false, 0x003B) // Delay
+    )
 }
 
 fn event_manager_yield_trap(opcode: u16) -> bool {
@@ -1797,9 +1899,21 @@ pub struct FixtureRunner {
     /// around the PowerPC front buffer. Nothing else writes the host mirror,
     /// so an unchanged matte is not repainted on every sync.
     ppc_host_matte: Option<PpcHostMatte>,
+    /// Whether bus RAM at the PowerPC main screen's address is mapped over
+    /// that screen, so both CPUs draw into the host screen itself.
+    ppc_screen_aliased: bool,
+    /// Classic window rectangles (global, with the image's canvas offset)
+    /// the last mirror sync left to the Window Manager: the only mirror
+    /// pixels that are not the application's own when the screen is shared
+    /// again.
+    ppc_mirror_overlays: (Vec<(i16, i16, i16, i16)>, u32, u32),
     prefer_powerpc_executables: bool,
     preferred_executable_path: Option<String>,
+    /// Launchable applications seen while loading the current media, in load order.
+    executable_candidates: Vec<String>,
     installer_handoff_baseline: Option<BTreeSet<String>>,
+    /// Files the launch media held when its application was chosen.
+    launch_media_files: Option<BTreeSet<String>>,
     trace_buffer: std::collections::VecDeque<(u32, u16, u32, u32, u32, u32)>, // (PC, Op, A0, SP, A6, A5)
     /// Set to true when the application calls ExitToShell
     halted: bool,
@@ -1832,6 +1946,18 @@ pub struct FixtureRunner {
     /// slice. A second same-tick visit starts an exact-state cycle probe; no
     /// optimization is enabled by this observation alone.
     idle_cycle_last_seen: Option<(u32, u32)>,
+    /// Number of same-tick arrivals at other poll sites since
+    /// `idle_cycle_last_seen` was recorded. Preserves the original anchor
+    /// across small nested alternating loops (`A → B → A`), while releasing
+    /// a stale pre-loop anchor once execution settles into a different wait
+    /// loop (`B → C → B → C ...`) within the same tick.
+    idle_cycle_other_site_arrivals: u8,
+    /// Reusable scratch CPU core for speculative `_TickCount` spin-loop evaluation.
+    spin_dry_cpu: Option<Box<m68k::CpuCore>>,
+    /// Most recent `(trap_pc, tick, tested)` seen at `_TickCount`, so non-looping
+    /// single `_TickCount` calls skip dry-runs and busy loops are tested at most
+    /// once per `(trap_pc, tick)`.
+    spin_last_tickcount: Option<(u32, u32, bool)>,
     /// One-cycle proof in progress. The paired memory-bus journal disables
     /// direct fast-memory stores until this call site repeats or the proof is
     /// canceled by a non-quiescent trap.
@@ -1851,14 +1977,18 @@ pub struct FixtureRunner {
     /// in-progress proof, this may cross frontend slices: a second write
     /// journal plus CPU/input/event checks revoke it before any reuse.
     idle_cycle_sleep: Option<ProvenIdleCycleSleep>,
+    /// Per-tick backoff tracker for trapless pure-RAM spin-loop probing.
+    trapless_spin: trapless_spin::TraplessSpinDetector,
+    /// Active write-journaled probe for a trapless 68K identity cycle.
+    trapless_spin_probe: Option<trapless_spin::TraplessSpinProbe>,
     /// A pass being recorded for a virtual idle cycle (see `virtual_idle`).
-    pass_recorder: Option<PassRecorder>,
+    pass_recorder: Option<Box<PassRecorder>>,
     /// A recorded cycle whose passes are being skipped.
     virtual_idle_cycle: Option<VirtualIdleCycle>,
     /// A recording carried from the previous slice, journal armed.
     virtual_idle_kept: Option<KeptIdleRecording>,
-    /// Recordings started at (site, tick).
-    virtual_idle_attempts: [(u32, u32, u8); IDLE_CYCLE_SITE_SLOTS],
+    /// Failed pass-recording attempts and cross-tick cooldown per recent site.
+    virtual_idle_attempts: [VirtualIdleSiteAttempt; IDLE_CYCLE_SITE_SLOTS],
     /// Off, every cycle the parking prover leaves alone executes.
     pub(crate) virtual_idle_enabled: bool,
     /// Recorded cycles the cursor has entered.
@@ -1868,6 +1998,9 @@ pub struct FixtureRunner {
     /// the real Mac where MenuSelect blocks the application event loop.
     frozen_ticks: Option<u32>,
     menu_presentation_remainder: u64,
+    /// Opt-in: frontends hold the previous frame while the guest is part-way
+    /// through a redraw (see `should_present_frame`).
+    settled_frame_presentation: bool,
     /// Guest-memory address of the Time Manager interrupt trampoline code.
     /// Allocated once on first use and reused for all subsequent timer fires.
     timer_trampoline: u32,
@@ -1882,6 +2015,9 @@ pub struct FixtureRunner {
     default_cursor_task: u32,
     /// Latest guest-authored cursor position awaiting frontend presentation.
     pending_guest_cursor_warp: Option<(i16, i16)>,
+    /// Last canonical pointer position a frontend reported. A later report
+    /// at the same position is not physical mouse motion.
+    last_host_mouse_position: Option<(i16, i16)>,
     /// Guest-memory trampoline and packet buffer for ADB service routines.
     adb_callback_trampoline: u32,
     adb_packet_buffer: u32,
@@ -1895,6 +2031,9 @@ pub struct FixtureRunner {
     /// themselves remain non-reentrant. Preserve the foreground return frame.
     suspended_dialog_callback: Option<ActiveInterruptCallback>,
     nested_dialog_calls: Vec<SuspendedDialogCall>,
+    /// How many current-file selections PowerPC code had made when the last
+    /// 68K call it made was started or resumed.
+    powerpc_resource_selections_seen: Option<u64>,
     /// GrafPort state saved while an application-owned dialog userItem draws.
     dialog_draw_port_snapshot: Option<crate::trap::dispatch::PortStateSnapshot>,
     /// Tracking trap PC to re-fire after an asynchronous callback returns.
@@ -1912,6 +2051,12 @@ pub struct FixtureRunner {
     /// Guest-memory address of the SndPlayDoubleBuffer doubleback trampoline.
     /// Allocated once on first use and reused for all double-buffer callbacks.
     sound_doubleback_trampoline: u32,
+    /// A7 at entry to a 68K sound callback delivered inside a PowerPC
+    /// application's Mixed Mode call (its return address on top).
+    mixed_mode_sound_callback_sp: u32,
+    /// Set while `deliver_mixed_mode_sound_interrupt` fires a 68K sound
+    /// callback into a Mixed Mode call (stack frame, no synthetic trampoline).
+    delivering_mixed_mode_sound: bool,
     /// Guest-memory address of the SndNewChannel callback trampoline.
     /// Allocated once on first use and reused for all callback procedures.
     sound_callback_trampoline: u32,
@@ -1991,6 +2136,7 @@ pub struct FixtureRunner {
     external_q3_renderer_enabled: bool,
     pending_q3_gpu_frame: Option<PpcQ3GpuFrame>,
     q3_gpu_renderer: Option<Box<dyn PpcQ3GpuRenderer>>,
+    classic_gl_gpu_renderer: crate::loader::ppc::ClassicGlGpuSlot,
     #[cfg(feature = "debug")]
     pub(crate) debug: crate::debug::DebuggerCoordinator,
 }
@@ -2098,10 +2244,14 @@ impl FixtureRunner {
             ppc_host_indexed_ctab_handle: 0,
             ppc_host_mirror_base: 0,
             ppc_host_matte: None,
+            ppc_screen_aliased: false,
+            ppc_mirror_overlays: (Vec::new(), 0, 0),
             ppc_host_mirror_capacity: 0,
             prefer_powerpc_executables: false,
             preferred_executable_path: None,
+            executable_candidates: Vec::new(),
             installer_handoff_baseline: None,
+            launch_media_files: None,
             trace_buffer: std::collections::VecDeque::with_capacity(2000),
             halted: false,
             halted_trap: None,
@@ -2115,35 +2265,45 @@ impl FixtureRunner {
             tick_budget: crate::machine_profile::DEFAULT_HOST_EXECUTION_POLICY
                 .scripted_instructions_per_tick as i32,
             idle_cycle_last_seen: None,
+            idle_cycle_other_site_arrivals: 0,
+            spin_dry_cpu: None,
+            spin_last_tickcount: None,
             idle_cycle_probe: None,
             idle_counter: None,
             idle_cycle_sites: [IdleCycleSiteRecord::default(); IDLE_CYCLE_SITE_SLOTS],
             idle_cycle_sleep: None,
+            trapless_spin: trapless_spin::TraplessSpinDetector::default(),
+            trapless_spin_probe: None,
             pass_recorder: None,
             virtual_idle_cycle: None,
             virtual_idle_kept: None,
-            virtual_idle_attempts: [(0, 0, 0); IDLE_CYCLE_SITE_SLOTS],
+            virtual_idle_attempts: [VirtualIdleSiteAttempt::default(); IDLE_CYCLE_SITE_SLOTS],
             virtual_idle_enabled: std::env::var_os("SYSTEMLESS_DISABLE_VIRTUAL_IDLE").is_none(),
             virtual_idle_entries: 0,
             frozen_ticks: None,
             menu_presentation_remainder: 0,
+            settled_frame_presentation: false,
             timer_trampoline: 0,
             deferred_task_trampoline: 0,
             vbl_trampoline: 0,
             cursor_task_trampoline: 0,
             default_cursor_task: 0,
             pending_guest_cursor_warp: None,
+            last_host_mouse_position: None,
             adb_callback_trampoline: 0,
             adb_packet_buffer: 0,
             active_interrupt_callback: None,
             suspended_dialog_callback: None,
             nested_dialog_calls: Vec::new(),
+            powerpc_resource_selections_seen: None,
             dialog_draw_port_snapshot: None,
             deferred_tracking_refire_pc: None,
             audio: None,
             audio_buffer: Vec::new(),
             legacy_sound: legacy_sound::LegacySound::default(),
             sound_doubleback_trampoline: 0,
+            mixed_mode_sound_callback_sp: 0,
+            delivering_mixed_mode_sound: false,
             sound_callback_trampoline: 0,
             sound_file_completion_trampoline: 0,
             file_completion_trampoline: 0,
@@ -2167,6 +2327,7 @@ impl FixtureRunner {
             external_q3_renderer_enabled: false,
             pending_q3_gpu_frame: None,
             q3_gpu_renderer: None,
+            classic_gl_gpu_renderer: crate::loader::ppc::ClassicGlGpuSlot::default(),
             #[cfg(feature = "debug")]
             debug: crate::debug::DebuggerCoordinator::fresh(),
         }
@@ -2193,9 +2354,39 @@ impl FixtureRunner {
         self.preferred_executable_path.as_deref()
     }
 
+    /// VFS paths of every launchable application found while loading the
+    /// current media, in load order. The launched one is
+    /// `dispatcher().launched_app_path()`; `SYSTEMLESS_LOAD_EXECUTABLE` or
+    /// [`Self::set_preferred_executable_path`] selects a different one.
+    pub fn executable_candidates(&self) -> &[String] {
+        &self.executable_candidates
+    }
+
+    pub(crate) fn clear_executable_candidates(&mut self) {
+        self.executable_candidates.clear();
+    }
+
+    pub(crate) fn record_executable_candidate(&mut self, path: &str) {
+        let path = TrapDispatcher::normalize_vfs_path(path);
+        if !self.executable_candidates.contains(&path) {
+            self.executable_candidates.push(path);
+        }
+    }
+
+    /// Record the launch media's files, so files restored later can be told
+    /// apart from it.
+    pub(crate) fn record_launch_media_files(&mut self) {
+        self.launch_media_files = Some(
+            self.vfs_file_stats_where(|_| true)
+                .into_iter()
+                .map(|file| file.path)
+                .collect(),
+        );
+    }
+
     pub(crate) fn arm_installer_handoff(&mut self) {
         self.installer_handoff_baseline = Some(
-            self.vfs_file_summaries()
+            self.vfs_file_stats_where(|_| true)
                 .into_iter()
                 .map(|file| file.path)
                 .collect(),
@@ -2215,6 +2406,22 @@ impl FixtureRunner {
     /// Install synchronous 3D rasterization; no GPU backend exists by default.
     pub fn set_q3_gpu_renderer(&mut self, renderer: Box<dyn PpcQ3GpuRenderer>) {
         self.q3_gpu_renderer = Some(renderer);
+    }
+
+    /// Install an optional host GPU renderer for Classic OpenGL 1.2 with
+    /// synchronous readback into `ClassicGlFramebuffer`.
+    pub fn set_classic_gl_gpu_renderer(
+        &mut self,
+        renderer: Box<dyn crate::loader::ppc::ClassicGlGpuRenderer>,
+    ) {
+        let slot = crate::loader::ppc::ClassicGlGpuSlot::new(renderer);
+        self.classic_gl_gpu_renderer = slot.clone();
+        if let Some(ppc_app) = self.native.application_mut() {
+            ppc_app.agl.set_gpu_slot(slot.clone());
+        }
+        if let Some(ppc_companion) = self.native.adapter_mut(NativeEngineRole::Companion) {
+            ppc_companion.agl.set_gpu_slot(slot);
+        }
     }
 
     pub fn set_external_q3_renderer_enabled(&mut self, enabled: bool) {
@@ -2246,6 +2453,11 @@ impl FixtureRunner {
     /// from halts caused by faults, invalid PCs, or other fatal errors.
     pub fn halted_by_exit_to_shell(&self) -> bool {
         self.halted && self.halted_trap == Some(0xA9F4)
+    }
+
+    /// Returns the guest's power-off or restart request after a Shutdown Manager halt.
+    pub fn shutdown_request(&self) -> Option<crate::trap::ShutdownRequest> {
+        self.dispatcher.shutdown_request.filter(|_| self.halted)
     }
 
     pub fn guest_tick(&self) -> u32 {
@@ -2797,6 +3009,93 @@ impl FixtureRunner {
         );
     }
 
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn set_m68k_wasm_jit_enabled(&mut self, enabled: bool) -> bool {
+        self.m68k.cpu.set_m68k_wasm_jit_enabled(enabled);
+        true
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn take_m68k_wasm_jit_compiles(&mut self) -> Vec<m68k::jit_wasm::WasmCompileJob> {
+        self.m68k.cpu.take_m68k_wasm_jit_compiles()
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn complete_m68k_wasm_jit_compile(
+        &mut self,
+        job_id: u64,
+        handle: u32,
+    ) -> m68k::jit_wasm::WasmInstallOutcome {
+        self.m68k
+            .cpu
+            .complete_m68k_wasm_jit_compile(job_id, handle, &mut self.bus)
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn cancel_m68k_wasm_jit_compile(&mut self, job_id: u64) -> bool {
+        self.m68k.cpu.cancel_m68k_wasm_jit_compile(job_id)
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn take_m68k_wasm_jit_retired(&mut self) -> Vec<u32> {
+        self.m68k.cpu.take_m68k_wasm_jit_retired()
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn m68k_wasm_jit_stats(&self) -> m68k::jit_wasm::WasmJitStats {
+        self.m68k.cpu.m68k_wasm_jit_stats()
+    }
+
+    #[cfg(feature = "ppc-jit-wasm")]
+    pub fn set_ppc_wasm_jit_enabled(&mut self, enabled: bool) -> bool {
+        let Some(ppc_app) = self.native.application_mut() else {
+            return false;
+        };
+        ppc_app.set_ppc_wasm_jit_enabled(enabled);
+        true
+    }
+
+    #[cfg(feature = "ppc-jit-wasm")]
+    pub fn take_ppc_wasm_jit_compiles(&mut self) -> Vec<ppc::jit_wasm::WasmCompileJob> {
+        self.native
+            .application_mut()
+            .map(PpcLoadedApp::take_ppc_wasm_jit_compiles)
+            .unwrap_or_default()
+    }
+
+    #[cfg(feature = "ppc-jit-wasm")]
+    pub fn complete_ppc_wasm_jit_compile(
+        &mut self,
+        job_id: u64,
+        handle: u32,
+    ) -> Option<ppc::jit_wasm::WasmInstallOutcome> {
+        self.native
+            .application_mut()
+            .map(|app| app.complete_ppc_wasm_jit_compile(job_id, handle))
+    }
+
+    #[cfg(feature = "ppc-jit-wasm")]
+    pub fn cancel_ppc_wasm_jit_compile(&mut self, job_id: u64) -> bool {
+        self.native
+            .application_mut()
+            .is_some_and(|app| app.cancel_ppc_wasm_jit_compile(job_id))
+    }
+
+    #[cfg(feature = "ppc-jit-wasm")]
+    pub fn take_ppc_wasm_jit_retired(&mut self) -> Vec<u32> {
+        self.native
+            .application_mut()
+            .map(PpcLoadedApp::take_ppc_wasm_jit_retired)
+            .unwrap_or_default()
+    }
+
+    #[cfg(feature = "ppc-jit-wasm")]
+    pub fn ppc_wasm_jit_stats(&self) -> Option<ppc::jit_wasm::WasmJitStats> {
+        self.native
+            .application()
+            .map(PpcLoadedApp::ppc_wasm_jit_stats)
+    }
+
     /// Dump unsupported PPC runtime stops. No-op unless
     /// `SYSTEMLESS_PPC_UNIMPL_HIST=1` is set.
     pub fn print_ppc_unimpl_histogram(&self, top_n: usize) {
@@ -3041,9 +3340,11 @@ impl FixtureRunner {
         if self.guest_work_is_suspended() {
             return;
         }
-        let (v, h) = self.canonical_mouse_position(v, h);
+        let (v, h) = self.host_mouse_position(v, h);
         self.dispatcher.set_mouse_position(v, h);
         if self.dispatcher.input_state.mouse_button_pressed() {
+            // An idle modal wait need not re-fire until the next key event.
+            self.dispatcher.track_modal_edit_drag(&mut self.bus);
             if self.dispatcher.dialog_tracking.as_ref().is_some_and(|tracking| tracking.active_button.is_some()) {
                 self.dispatcher.handle_dialog_button_tracking(&mut self.bus);
             }
@@ -3189,6 +3490,10 @@ impl FixtureRunner {
             // the application recognizes the menu-bar click.
             self.push_canonical_mouse_down(10, 15);
             self.push_canonical_mouse_up(10, 15);
+            // This synthetic click moved the guest mouse; the guest did not
+            // warp its own cursor. Treat the next frontend report as an
+            // absolute position again, even if the host pointer is unmoved.
+            self.last_host_mouse_position = None;
             return true;
         }
         let Some((_v, _h)) =
@@ -3215,7 +3520,7 @@ impl FixtureRunner {
         if self.guest_work_is_suspended() {
             return;
         }
-        let (v, h) = self.canonical_mouse_position(v, h);
+        let (v, h) = self.host_mouse_position(v, h);
         self.push_canonical_mouse_down(v, h);
     }
 
@@ -3260,7 +3565,7 @@ impl FixtureRunner {
         if self.guest_work_is_suspended() {
             return;
         }
-        let (v, h) = self.canonical_mouse_position(v, h);
+        let (v, h) = self.host_mouse_position(v, h);
         self.push_canonical_mouse_up(v, h);
     }
 
@@ -3268,6 +3573,7 @@ impl FixtureRunner {
         self.dispatcher.read_tick_count(&self.bus);
         self.dispatcher
             .with_process_state(|d| d.push_mouse_up(v, h));
+        self.dispatcher.track_modal_edit_drag(&mut self.bus);
         self.sync_mouse_lowmem();
         self.wake_pending_wait_next_event_if_input_available();
         self.wake_foreground_after_input();
@@ -3284,6 +3590,10 @@ impl FixtureRunner {
         self.bus.write_word(0x082E, h as u16);
         self.bus.write_word(0x0830, v as u16);
         self.bus.write_word(0x0832, h as u16);
+        crate::cursor_manager::sync_classic_cursor_device(
+            &mut self.bus,
+            &self.dispatcher.input_state,
+        );
     }
 
     /// Sync mouse button + position low-memory globals from internal state.
@@ -3453,18 +3763,45 @@ impl FixtureRunner {
                     ..
                 } => self.native.application().is_some(),
             });
-        self.active_interrupt_callback
-            .map(|callback| {
-                matches!(
-                    callback.source,
-                    ActiveInterruptCallbackSource::SoundCallback
-                        | ActiveInterruptCallbackSource::SoundFileCompletion
-                        | ActiveInterruptCallbackSource::SoundDoubleBack
-                )
-            })
-            .unwrap_or(false)
+        self.has_active_sound_callback()
             || has_routable_process_callback
             || !self.dispatcher.sound_manager.pending_callbacks.is_empty()
+    }
+
+    /// Whether a 68K sound interrupt still owns the guest CPU after a slice.
+    pub fn has_active_sound_callback(&self) -> bool {
+        self.active_interrupt_callback
+            .is_some_and(|callback| is_sound_interrupt_source(callback.source))
+    }
+
+    /// Enable or disable settled-frame presentation. Off by default.
+    pub fn set_settled_frame_presentation(&mut self, enabled: bool) {
+        self.settled_frame_presentation = enabled;
+    }
+
+    pub fn settled_frame_presentation(&self) -> bool {
+        self.settled_frame_presentation
+    }
+
+    /// Whether a frontend should present the current screen now.
+    ///
+    /// Always true unless settled-frame presentation is enabled. When it is,
+    /// a frame is held while the guest's latest Toolbox call (68K trap or
+    /// PowerPC import) was drawing or other non-poll work, because games
+    /// that redraw straight into their window can be caught part-way through
+    /// a redraw. The hold ends at the next event, input, or clock poll, and
+    /// lasts at most `SETTLED_FRAME_MAX_HOLD_TICKS` guest ticks after
+    /// `last_presented_tick`, so a guest that never polls still updates.
+    /// Halted guests and UI tracking always present.
+    pub fn should_present_frame(&self, last_presented_tick: Option<u32>) -> bool {
+        if !self.settled_frame_presentation || self.is_halted() || self.is_ui_tracking_active() {
+            return true;
+        }
+        if self.process_context.presentation_settled().unwrap_or(true) {
+            return true;
+        }
+        last_presented_tick
+            .is_none_or(|last| self.guest_tick().wrapping_sub(last) >= SETTLED_FRAME_MAX_HOLD_TICKS)
     }
 
     pub fn is_ui_tracking_active(&self) -> bool {
@@ -3495,7 +3832,56 @@ impl FixtureRunner {
 
     /// Get the contents of a file from the virtual filesystem.
     pub fn vfs_read(&self, filename: &str) -> Option<&[u8]> {
-        self.dispatcher.vfs.get(filename).map(|v| v.as_slice())
+        self.dispatcher.vfs.get(filename).map(|v| v.as_ref())
+    }
+
+    /// Install a session-wide extended PRAM image, or disable storage with None.
+    /// Reads beyond the 256-byte image return zeros and writes there are discarded.
+    /// The legacy SysParam record is maintained separately.
+    pub fn set_extended_pram(&mut self, image: Option<[u8; 256]>) {
+        if self.dispatcher.extended_pram != image {
+            self.dispatcher.extended_pram = image;
+            let revision = &self.dispatcher.settings_revision;
+            revision.set(revision.get().saturating_add(1));
+        }
+    }
+
+    /// Poll configuration changes without copying PRAM. Direct low-memory volume
+    /// writes are observed at the poll boundary. Clock progression is independent.
+    pub fn system_settings_revision(&self) -> u64 {
+        self.observe_system_settings().0
+    }
+
+    fn observe_system_settings(&self) -> (u64, u8, [u8; 20]) {
+        use crate::memory::globals::addr;
+
+        let volume = self.bus.read_byte(addr::SD_VOLUME) & 7;
+        let mut system_parameters = [0; 20];
+        self.bus.read_bytes_into(addr::SYS_PARAM, &mut system_parameters);
+        let sample = (volume, system_parameters);
+        let previous = self.dispatcher.observed_settings.replace(Some(sample));
+        let revision = &self.dispatcher.settings_revision;
+        if previous.is_some_and(|old| old != sample) {
+            revision.set(revision.get().saturating_add(1));
+        }
+        (revision.get(), volume, system_parameters)
+    }
+
+    /// Sample the settings visible to the active guest at this execution boundary.
+    pub fn system_settings(&self) -> crate::systems::macintosh::session::SystemSettings {
+        let (revision, speaker_volume, system_parameters) = self.observe_system_settings();
+        crate::systems::macintosh::session::SystemSettings {
+            revision,
+            system_parameters,
+            pram: self.dispatcher.extended_pram,
+            speaker_volume,
+            system_time: self.bus.read_long(crate::memory::globals::addr::TIME),
+        }
+    }
+
+    /// Read the guest-updated image for frontend-managed persistence.
+    pub fn extended_pram(&self) -> Option<&[u8; 256]> {
+        self.dispatcher.extended_pram.as_ref()
     }
 
     pub fn vfs_file_summaries(&mut self) -> Vec<VfsFileSummary> {
@@ -3530,6 +3916,55 @@ impl FixtureRunner {
             return None;
         }
         self.vfs_file_summary_for_path(&normalized)
+    }
+
+    pub fn vfs_directory_snapshots(&mut self) -> Vec<VfsDirectorySnapshot> {
+        self.dispatcher.ensure_vfs_catalog();
+        let mut snapshots: Vec<_> = self.dispatcher.vfs_directories.iter()
+            .filter(|dir| !dir.path.is_empty() && !dir.path.starts_with("__rsrc__"))
+            .map(VfsDirectorySnapshot::from)
+            .collect();
+        snapshots.sort_by(|a, b| a.path.cmp(&b.path));
+        snapshots
+    }
+
+    pub fn vfs_directory_snapshot(&mut self, path: &str) -> Option<VfsDirectorySnapshot> {
+        let normalized = TrapDispatcher::normalize_vfs_path(path);
+        if normalized.is_empty() || normalized.starts_with("__rsrc__") {
+            return None;
+        }
+        self.dispatcher.ensure_vfs_catalog();
+        self.dispatcher.vfs_directories.iter()
+            .find(|dir| dir.path.eq_ignore_ascii_case(&normalized))
+            .map(VfsDirectorySnapshot::from)
+    }
+
+    /// Restore a directory and create missing parents on a writable volume.
+    pub fn import_vfs_directory(&mut self, directory: &VfsDirectorySnapshot) -> std::result::Result<(), String> {
+        let path = TrapDispatcher::normalize_vfs_path(&directory.path);
+        if path.is_empty() || path.starts_with("__rsrc__") {
+            return Err("invalid directory path".into());
+        }
+        if self.dispatcher.vfs_path_lock_error(&path).is_some() {
+            return Err("directory is on a locked volume".into());
+        }
+        for file in self.dispatcher.vfs.keys().chain(self.dispatcher.vfs_rsrc.keys()) {
+            let name = TrapDispatcher::normalize_vfs_path(file);
+            if path.get(..name.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(&name))
+                && (path.len() == name.len() || path.as_bytes().get(name.len()) == Some(&b'/')) {
+                return Err(format!("directory path collides with file {name}"));
+            }
+        }
+        self.dispatcher.ensure_vfs_catalog();
+        let id = self.dispatcher.ensure_vfs_directory(&path);
+        self.dispatcher.vfs_directories.with_mut(|dirs| {
+            let dir = dirs.iter_mut().find(|dir| dir.dir_id == id).expect("ensured directory");
+            dir.creator = directory.creator;
+            dir.file_type = directory.file_type;
+            dir.finder_flags = directory.finder_flags;
+            dir.dirty = true;
+        });
+        Ok(())
     }
 
     pub fn vfs_file_snapshot(&mut self, path: &str) -> Option<VfsFileSnapshot> {
@@ -3628,8 +4063,13 @@ impl FixtureRunner {
         let mut file = self
             .vfs_file_snapshot(&source)
             .ok_or_else(|| format!("VFS file mapping source does not exist: {source}"))?;
+        let location = self.dispatcher.vfs_file_metadata(&source)
+            .expect("snapshotted file").finder_location_and_folder;
         file.path = destination;
         self.import_vfs_file(&file);
+        self.dispatcher.vfs_metadata.update(&file.path, |meta| {
+            meta.finder_location_and_folder = location;
+        });
         Ok(())
     }
 
@@ -3689,21 +4129,19 @@ impl FixtureRunner {
         let data_fork = self
             .dispatcher
             .vfs
-            .get(path)
-            .map(|bytes| bytes.as_slice())
-            .unwrap_or(&[]);
+            .get_shared(path)
+            .map_or_else(|| vfs_fork_hash(&[]), |bytes| bytes.content_hash());
         let resource_fork = self
             .dispatcher
             .vfs_rsrc
-            .get(path)
-            .map(|bytes| bytes.as_slice())
-            .unwrap_or(&[]);
+            .get_shared(path)
+            .map_or_else(|| vfs_fork_hash(&[]), |bytes| bytes.content_hash());
         Some(VfsFileSummary {
             path: stat.path,
             data_len: stat.data_len,
             resource_len: stat.resource_len,
-            data_hash: vfs_fork_hash(data_fork),
-            resource_hash: vfs_fork_hash(resource_fork),
+            data_hash: data_fork,
+            resource_hash: resource_fork,
             file_type: stat.file_type,
             creator: stat.creator,
             finder_flags: stat.finder_flags,
@@ -3752,7 +4190,7 @@ impl FixtureRunner {
         let result = self.m68k.cpu.step(&mut self.bus);
         self.sync_guest_mouse_position(previous_mouse);
         self.dispatcher
-            .retire_returned_native_trap_call(&mut self.m68k.cpu);
+            .retire_returned_native_trap_call(&mut self.m68k.cpu, &self.bus);
         result
     }
 
@@ -3835,7 +4273,11 @@ impl FixtureRunner {
         use crate::memory::globals::addr;
 
         let normalized = TrapDispatcher::normalize_vfs_path(app_path);
-        let prefer_powerpc = self.native.application().is_some() || self.prefers_powerpc_executables();
+        // The launch preference applies as when the first application was
+        // chosen, whatever architecture the outgoing one ran.
+        let prefer_powerpc = self.native.application().is_some()
+            || self.prefers_powerpc_executables()
+            || crate::game::launch::prefer_powerpc();
 
         let ram_size = self.bus.ram_size() as usize;
         let config = FixtureRunnerConfig {
@@ -3887,8 +4329,17 @@ impl FixtureRunner {
         replacement.powerpc_screen_depth_override = powerpc_screen_depth_override;
         replacement.total_instructions = total_instructions;
 
+        replacement.dispatcher.extended_pram = self.dispatcher.extended_pram;
+        replacement.dispatcher.settings_revision.set(self.dispatcher.settings_revision.get());
+        replacement.dispatcher.observed_settings.set(self.dispatcher.observed_settings.get());
         replacement.dispatcher.output_dir = output_dir;
         replacement.dispatcher.set_launched_app_path(&normalized);
+        // Host GPU backends belong to the frontend, not to the outgoing
+        // process; the new application loads with the same ones attached.
+        replacement
+            .bus
+            .set_quickdraw_gpu_renderer(self.bus.quickdraw_gpu_renderer.clone());
+        replacement.classic_gl_gpu_renderer = self.classic_gl_gpu_renderer.clone();
 
         let app = crate::game::launch::load_application_from_vfs(
             &mut replacement, &normalized, prefer_powerpc,
@@ -3902,6 +4353,23 @@ impl FixtureRunner {
             replacement.ppc_host_mirror_base = base;
             replacement.ppc_host_mirror_capacity = ppc_host_mirror_capacity;
         }
+        replacement.bus.write_bytes(addr::SYS_PARAM, &self.bus.read_bytes(addr::SYS_PARAM, 20));
+        replacement.bus.write_bytes(addr::FINDER_NAME, &self.bus.read_bytes(addr::FINDER_NAME, 16));
+        for address in [addr::KEY_THRESH, addr::KEY_REP_THRESH, addr::MENU_FLASH] {
+            replacement.bus.write_word(address, self.bus.read_word(address));
+        }
+        for address in [addr::DOUBLE_TIME, addr::CARET_TIME] {
+            replacement.bus.write_long(address, self.bus.read_long(address));
+        }
+        let volume = self.bus.read_byte(addr::SD_VOLUME);
+        replacement.bus.write_byte(addr::SD_VOLUME, volume);
+        let level = volume & 7;
+        replacement.dispatcher.sound_manager.with_mut(|manager| {
+            manager.legacy_speaker_muted = level == 0;
+        });
+        if let Some(port) = replacement.bus.legacy_sound_port_a() {
+            replacement.bus.write_byte(port, (replacement.bus.read_byte(port) & !7) | level);
+        }
         replacement.bus.write_long(addr::TICKS, launch_tick);
         replacement.bus.write_long(addr::TIME, launch_time);
         replacement.bus.write_long(addr::RND_SEED, launch_rnd_seed);
@@ -3910,11 +4378,10 @@ impl FixtureRunner {
             .dispatcher
             .input_state
             .set_mouse_state(mouse_pos, mouse_button);
-        replacement
-            .bus
-            .write_byte(addr::MB_STATE, if mouse_button { 0x00 } else { 0x80 });
+        replacement.sync_mouse_lowmem();
         replacement.clear_startup_framebuffer();
 
+        replacement.q3_gpu_renderer = self.q3_gpu_renderer.take();
         replacement.audio = self.audio.take();
         replacement.audio_buffer = std::mem::take(&mut self.audio_buffer);
 
@@ -3944,6 +4411,55 @@ impl FixtureRunner {
             self.halted_d0 = Some((-43i32) as u32);
         }
         true
+    }
+
+    // Inside Macintosh II-59: ExitToShell launches the application designated
+    // by FinderName. The startup volume can hold the shell in its System
+    // Folder or at its root (flat disks).
+    fn configured_shell_path(&self) -> Option<String> {
+        use crate::memory::globals::addr::FINDER_NAME;
+        let len = self.bus.read_byte(FINDER_NAME);
+        if !(1..=15).contains(&len) {
+            return None;
+        }
+        let name = crate::mac_roman::decode_mac_roman(&self.bus.read_bytes(FINDER_NAME + 1, len.into()));
+        let leaf = crate::systems::macintosh::file_manager::encode_hfs_component_for_vfs(&name);
+        for candidate in [format!("System Folder/{leaf}"), leaf] {
+            if let Some(path) = self.dispatcher.vfs_rsrc.keys().find(|key| key.eq_ignore_ascii_case(&candidate)) {
+                return Some(path.clone()).filter(|path| {
+                    !self.dispatcher.launched_app_path().is_some_and(|app| app.eq_ignore_ascii_case(path))
+                });
+            }
+        }
+        None
+    }
+
+    /// Launch an application that restored saved files added to the launch
+    /// media: one an installer chosen from the media wrote in an earlier
+    /// session, or one `SYSTEMLESS_LOAD_EXECUTABLE` names. Call after
+    /// importing the saved files and initializing the chosen application.
+    /// Returns whether it switched; if not, an installer still hands off to
+    /// what it installs when it quits.
+    pub fn launch_restored_application(&mut self) -> bool {
+        let Some(media_files) = self.launch_media_files.clone() else {
+            return false;
+        };
+        let launched_installer = self.installer_handoff_baseline.is_some();
+        let Some(path) = crate::game::launch::select_restored_application(
+            self,
+            &media_files,
+            launched_installer,
+        ) else {
+            return false;
+        };
+
+        match self.switch_to_launched_application(&path) {
+            Ok(()) => true,
+            Err(err) => {
+                eprintln!("[LAUNCH] Failed to launch restored application {path:?}: {err}");
+                false
+            }
+        }
     }
 
     fn service_installer_handoff(&mut self) -> bool {
@@ -3978,7 +4494,7 @@ impl FixtureRunner {
             data_ptr
         };
 
-        let handle = self.bus.alloc(4);
+        let handle = self.bus.alloc_master_pointer();
         if handle == 0 {
             if data_ptr != 0 {
                 self.bus.free(data_ptr);
@@ -4015,6 +4531,7 @@ impl FixtureRunner {
             .get(&app_path)
             .copied()
             .unwrap_or(crate::trap::dispatch::VfsMetadata {
+                finder_location_and_folder: [0; 6],
                 file_id: 0,
                 parent_dir_id: *self.dispatcher.default_dir_id,
                 file_type: u32::from_be_bytes(*b"APPL"),
@@ -4053,6 +4570,10 @@ impl FixtureRunner {
         self.bus.write_long(addr::VCB_Q_HDR + 2, vcb_ptr);
         self.bus.write_long(addr::VCB_Q_HDR + 6, vcb_ptr);
 
+        let volume_ref = self.dispatcher.volume_ref_num_for_vfs_path(&app_path);
+        let Ok(app_vcb) = self.dispatcher.volume_control_block(&mut self.bus, volume_ref) else {
+            return;
+        };
         let fcb_buffer = self.bus.alloc(HFS_FCB_BUFFER_SIZE as u32);
         if fcb_buffer == 0 {
             return;
@@ -4060,14 +4581,55 @@ impl FixtureRunner {
         self.bus
             .fill_bytes(fcb_buffer, HFS_FCB_BUFFER_SIZE as u32, 0);
         self.bus.write_word(fcb_buffer, HFS_FCB_BUFFER_SIZE);
+        // SysMap is an offset into the same FCB buffer as CurApRefNum.
+        // The System file stays on the boot volume when the application
+        // launches from another disk.
+        let system_path = "System Folder/System";
+        // The System file is a real catalog entry. Its data fork is empty,
+        // as on a Mac OS 8 boot volume, and its Finder info names it
+        // 'zsys'/'MACS', so a catalog walk sees an ordinary file.
+        if !self.dispatcher.vfs.contains_key(system_path)
+            && !self.dispatcher.vfs_rsrc.contains_key(system_path)
+        {
+            self.dispatcher
+                .vfs
+                .insert(system_path.to_string(), Vec::new());
+        }
+        self.dispatcher
+            .set_vfs_entry_metadata(system_path, *b"zsys", *b"MACS", 0);
+        let system_metadata = self.dispatcher.vfs_metadata[system_path];
+        let system_fcb = fcb_buffer + u32::from(SYSTEM_RESOURCE_REFNUM);
+        self.bus.write_long(system_fcb, system_metadata.file_id);
+        self.bus.write_word(system_fcb + 4, 0x0200);
+        self.bus.write_long(system_fcb + 20, vcb_ptr);
+        self.bus.write_long(system_fcb + 50, u32::from_be_bytes(*b"zsys"));
+        self.bus.write_long(system_fcb + 58, system_metadata.parent_dir_id);
+        self.write_fixed_pstring(system_fcb + 62, "System", 31);
+        self.bus.write_word(addr::SYS_MAP, SYSTEM_RESOURCE_REFNUM);
+        self.dispatcher.register_empty_resource_file(SYSTEM_RESOURCE_REFNUM);
+        self.dispatcher.set_resource_file_name(SYSTEM_RESOURCE_REFNUM, system_path);
+        self.dispatcher.with_resource_manager_mut(|manager| {
+            if let Some(resources) = manager.resources.as_mut() {
+                resources.search_order.retain(|&reference| reference != SYSTEM_RESOURCE_REFNUM);
+                resources.search_order.insert(0, SYSTEM_RESOURCE_REFNUM);
+            }
+            if !manager.resource_files.iter().any(|file| file.ref_num == SYSTEM_RESOURCE_REFNUM as i16) {
+                manager.resource_files.push(crate::process_context::ProcessResourceFileRecord {
+                    ref_num: SYSTEM_RESOURCE_REFNUM as i16,
+                    path: system_path.into(),
+                    writable: Some(false),
+                });
+            }
+        });
         let fcb = fcb_buffer + APPLICATION_RESOURCE_REFNUM as u32;
         self.bus.write_long(fcb, metadata.file_id);
         self.bus.write_word(fcb + 4, 0x0200); // fcbFlags bit 9: resource fork
         self.bus.write_long(fcb + 8, resource_len);
         self.bus.write_long(fcb + 12, resource_len);
-        self.bus.write_long(fcb + 20, vcb_ptr);
+        self.bus.write_long(fcb + 20, app_vcb);
         self.bus.write_long(fcb + 50, metadata.file_type);
-        self.bus.write_long(fcb + 58, metadata.parent_dir_id);
+        let parent = self.dispatcher.hfs_dir_id(volume_ref, metadata.parent_dir_id);
+        self.bus.write_long(fcb + 58, parent);
         let app_name = crate::trap::dispatch::TrapDispatcher::vfs_basename(&app_path).to_string();
         self.write_fixed_pstring(fcb + 62, &app_name, 31);
 
@@ -4200,7 +4762,8 @@ impl FixtureRunner {
         let app_globals_start = app.a5_base.saturating_sub(app.code0_header.below_a5);
         self.bus.write_long(addr::CUR_STACK_BASE, app_globals_start);
         self.bus.write_long(addr::CURRENT_A5, app.a5_base);
-        self.bus.write_word(addr::ROM85, 0x0000);
+        // Preserve the bus ROM85 value. A nonpositive word makes classic startup
+        // code mask addresses to 24 bits instead of calling StripAddress.
         self.bus.write_long(addr::ROM_BASE, crate::machine_profile::CLASSIC_ROM_BASE);
         // Lo3Bytes is a constant, including when MMU32Bit is true. Legacy
         // code uses it directly to remove flag bits from tagged pointers.
@@ -4271,6 +4834,13 @@ impl FixtureRunner {
         // Games may set this to 0 to hide the menu bar for full-screen mode.
         // Inside Macintosh Volume V, V-245
         self.bus.write_word(addr::MBAR_HEIGHT, 20);
+        // PaintWhite ($09DC): while set, PaintOne erases content that a
+        // moved or hidden window uncovers before the update event. Boot with
+        // it set, as the PowerPC launch path does; a genuine Quadra 650 ROM
+        // running Mac OS 7.5.3 erases that content. Inside Macintosh
+        // Volume I (1985), I-296--I-297.
+        self.bus.write_word(addr::PAINT_WHITE, 1);
+        self.bus.write_long(addr::MINUS_ONE, u32::MAX);
         // SdVolume ($0260): current speaker volume, low three bits only.
         // Inside Macintosh Volume II, II-232; Volume III, III-166. Some
         // classic apps also read this byte directly and skip all audio when
@@ -4598,9 +5168,13 @@ impl FixtureRunner {
         // A booted Finder provides the standard Desktop Folder on its
         // volume. Startup extensions can query it with FindFolder using
         // kDontCreateFolder. IM:VI (1991), pp. 9-42 to 9-44.
-        if let Some(system_file) = self.vfs_file_summaries_where(|path| {
-            path.to_ascii_lowercase().ends_with("/system folder/system")
-        }).into_iter().next() {
+        if let Some(system_file) = self
+            .vfs_file_stats_where(|path| {
+                path.to_ascii_lowercase().ends_with("/system folder/system")
+            })
+            .into_iter()
+            .next()
+        {
             let volume_root = system_file.path.rsplit_once("/System Folder/")
                 .map(|(root, _)| root)
                 .unwrap_or("");
@@ -4615,10 +5189,14 @@ impl FixtureRunner {
         // application. Startup INITs and application code can then find its
         // resources through GetResource. Inside Macintosh Volume I (1985),
         // pp. I-125–I-126.
-        if let Some(system_file) = self.vfs_file_summaries_where(|path| {
-            let path = path.to_ascii_lowercase();
-            path.ends_with("/system folder/system")
-        }).into_iter().next() {
+        if let Some(system_file) = self
+            .vfs_file_stats_where(|path| {
+                let path = path.to_ascii_lowercase();
+                path.ends_with("/system folder/system")
+            })
+            .into_iter()
+            .next()
+        {
             if self.dispatcher.vfs_rsrc.contains_key(&system_file.path) {
                 let refnum = self.dispatcher.open_resource_file_from_vfs_key(
                     &mut self.bus,
@@ -4631,7 +5209,7 @@ impl FixtureRunner {
                 }
             }
         }
-        let mut files = self.vfs_file_summaries_where(|path| {
+        let mut files = self.vfs_file_stats_where(|path| {
             let path = path.to_ascii_lowercase();
             path.contains("/system folder/control panels/")
                 || path.contains("/system folder/extensions/")
@@ -4747,11 +5325,18 @@ impl FixtureRunner {
         name: &str,
         hit: Option<(u16, i16, i16)>,
     ) -> bool {
-        let Some(file) = self.vfs_file_summaries_where(|path| {
-            path.to_ascii_lowercase()
-                .contains("/system folder/control panels/")
-                && path.rsplit('/').next().is_some_and(|part| part.eq_ignore_ascii_case(name))
-        }).into_iter().find(|file| file.file_type == u32::from_be_bytes(*b"cdev")) else {
+        let Some(file) = self
+            .vfs_file_stats_where(|path| {
+                path.to_ascii_lowercase()
+                    .contains("/system folder/control panels/")
+                    && path
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|part| part.eq_ignore_ascii_case(name))
+            })
+            .into_iter()
+            .find(|file| file.file_type == u32::from_be_bytes(*b"cdev"))
+        else {
             return false;
         };
         let Some(fork) = self.dispatcher.vfs_rsrc.get(&file.path).and_then(|bytes| ResourceFork::parse(bytes)) else {
@@ -4939,6 +5524,9 @@ impl FixtureRunner {
         assert!(self
             .process_context
             .install_cfm_seed(&mut ppc_companion.cfm));
+        ppc_companion
+            .agl
+            .set_gpu_slot(self.classic_gl_gpu_renderer.clone());
         self.bus
             .attach_guest_address_space(ppc_companion.memory.shared_view());
         self.native
@@ -4983,6 +5571,8 @@ impl FixtureRunner {
             .reset_apple_event_launch_state_for_launch(high_level_event_aware);
 
         self.bus.detach_guest_address_space();
+        // The previous process's screen mapping went with its address space.
+        self.ppc_screen_aliased = false;
         self.adopt_ppc_process_memory_image(&mut ppc_app);
         self.bus.write_word(
             addr::SYS_VERSION,
@@ -5025,7 +5615,7 @@ impl FixtureRunner {
         self.dispatcher
             .sound_manager
             .with_mut(|manager| manager.legacy_speaker_muted = false);
-        self.bus.write_word(0x09dc, 1); // PaintWhite
+        self.bus.write_word(crate::memory::globals::addr::PAINT_WHITE, 1); // PaintWhite
         let ram_size = self.bus.ram_size();
         ppc_app.toolbox_startup.physical_ram_size = ram_size;
         self.bus.write_long(addr::MEM_TOP, ram_size);
@@ -5053,7 +5643,11 @@ impl FixtureRunner {
         self.process_context
             .shared_event_queue()
             .merge(detached_events);
+        ppc_app
+            .agl
+            .set_gpu_slot(self.classic_gl_gpu_renderer.clone());
         ppc_app.attach_unconverted_process_services(&mut self.process_context);
+        self.seed_current_application_file_manager_state();
         if let Some(partition_size) = self.application_partition_size.or_else(|| {
             ppc_app
                 .launch_size_resource()
@@ -5086,7 +5680,23 @@ impl FixtureRunner {
         self.bus.write_long(0xCC8, *self.dispatcher.current_gdevice);
         self.bus.write_long(0x8A8, gdh);
         if let Some(front_buffer) = ppc_app.presented_front_buffer() {
-            self.ensure_ppc_host_screen_mode(front_buffer);
+            // Share the main screen from the start, so the presentation is
+            // prepared on the screen the application draws: retained drawing
+            // detail is then recorded on the screen itself, and no later sync
+            // has to carry it across a change of host screen base.
+            let (canvas_width, canvas_height) = Self::ppc_host_canvas_dimensions(
+                front_buffer,
+                ppc_app.draw_sprocket.context_state != PpcDspContextPlayState::Inactive,
+            );
+            if !self.alias_ppc_main_screen(
+                &mut ppc_app,
+                front_buffer,
+                canvas_width,
+                canvas_height,
+                &[],
+            ) {
+                self.ensure_ppc_host_screen_mode(front_buffer);
+            }
         } else {
             let gd_ptr = self.bus.read_long(gdh);
             let pmap_h = self.bus.read_long(gd_ptr + 22);
@@ -5102,8 +5712,27 @@ impl FixtureRunner {
             let height = (bottom - top).max(1) as u16;
             self.dispatcher.screen_mode = (scrn_base, rb, width, height, pixel_size);
         }
+        // A PowerPC process's color Window Manager port is its main screen
+        // GWorld, which GetCWMgrPort answers for PowerPC code. Classic code
+        // the process runs through Mixed Mode, such as an application window
+        // definition, draws in the same port through GetCWMgrPort (Macintosh
+        // Toolbox Essentials (1992), pp. 4-113--4-114). GetWMgrPort returns
+        // a basic GrafPort, whose portBits.bounds callers read as the
+        // screen's bounds (Inside Macintosh Volume I (1985), p. I-282). The
+        // process has one, which PowerPC and classic code share; it draws in
+        // the GWorld's pixMap through a visRgn of its own and the GWorld's
+        // clipRgn.
+        self.dispatcher.window_manager_port = crate::loader::ppc::PPC_WMGR_PORT;
+        // The port already draws in the GWorld's pixMap, so the first
+        // classic GetWMgrPort leaves an origin PowerPC code set alone.
+        self.dispatcher.window_manager_port_geometry =
+            crate::loader::ppc::ppc_window_manager_port_geometry(&mut ppc_app.memory);
+        self.dispatcher.window_manager_cport = crate::loader::ppc::PPC_MAIN_GWORLD;
+        self.bus
+            .write_long(0x09DE, crate::loader::ppc::PPC_WMGR_PORT); // WMgrPort
 
         self.halted = false;
+        self.dispatcher.shutdown_request = None;
         self.halted_trap = None;
         self.halted_pc = None;
         self.halted_sp = None;
@@ -5268,11 +5897,104 @@ impl FixtureRunner {
         }
     }
 
+    /// Deliver a 68K doubleback a PowerPC application's channel is waiting
+    /// for while no 68K call is running to carry it. The Sound Manager calls
+    /// a doubleback at interrupt time, when its buffer is exhausted (Sound
+    /// (1994), p. 2-72), so it runs now as the application's own
+    /// Mixed Mode call at interrupt level instead of waiting for the
+    /// application's next 68K call. Until then the channel has no ready
+    /// buffer and plays silence.
+    fn fire_pending_m68k_doubleback_for_powerpc(&mut self) {
+        if !self.is_powerpc_app()
+            || self.m68k.has_m68k_execution()
+            || self.active_interrupt_callback.is_some()
+            || self.callback_suspends_guest_clock()
+            || self
+                .dispatcher
+                .sound_manager
+                .with_mut(|sound| sound.pending_callbacks.is_empty())
+        {
+            return;
+        }
+        let Some(mut native_context) = self.native.take(NativeEngineRole::Application) else {
+            return;
+        };
+        let ppc_app = native_context.adapter_mut();
+        let callback = if ppc_app.interrupts_masked() {
+            None
+        } else {
+            self.dispatcher
+                .sound_manager
+                .with_mut(|sound| sound.pending_callbacks.first().cloned())
+        };
+        if let Some(callback) = callback {
+            let exhausted_buffer = self.bus.read_long(
+                callback.header_ptr + 12 + (callback.exhausted_buffer_index as u32) * 4,
+            );
+            if exhausted_buffer != 0 {
+                // The exhausted buffer is not ready until the procedure
+                // refills it and sets dbBufferReady again.
+                let flags = self.bus.read_long(exhausted_buffer + 4);
+                self.bus.write_long(exhausted_buffer + 4, flags & !0x01);
+            }
+            self.prepare_ppc_execution_clock(ppc_app);
+            let probe = if callback.callback_addr == 0 {
+                None
+            } else {
+                self.process_context
+                    .with_memory_and_cfm(|memory_manager, cfm| {
+                        ppc_app.run_m68k_sound_doubleback_with_process_services(
+                            callback.callback_addr,
+                            callback.chan_ptr,
+                            exhausted_buffer,
+                            PPC_SOUND_COMPLETION_CALLBACK_MAX_CYCLES,
+                            false,
+                            false,
+                            memory_manager,
+                            cfm,
+                        )
+                    })
+            };
+            if trace_sound_runner_enabled() {
+                eprintln!(
+                    "[SOUND-DB] doubleback ${:08X} for PowerPC chan=${:08X} buf=${exhausted_buffer:08X} entered={}",
+                    callback.callback_addr,
+                    callback.chan_ptr,
+                    probe.is_some(),
+                );
+            }
+            // Without room for the interrupt frame the doubleback stays queued
+            // for the application's next 68K call.
+            // A channel without a doubleback procedure only loses its buffer.
+            if callback.callback_addr == 0 || probe.is_some() {
+                self.dispatcher
+                    .sound_manager
+                    .with_mut(|sound| sound.pending_callbacks.remove(0));
+                let cycles = probe.map_or(0, |probe| ppc_run_result_cycles(probe.result));
+                self.total_instructions = self.total_instructions.saturating_add(cycles);
+                self.dispatcher.instruction_count = self.total_instructions;
+                let _ = self.advance_ticks_for_ppc_cycles(cycles, None);
+            }
+        }
+        self.native
+            .restore(native_context)
+            .unwrap_or_else(|_| panic!("native context lost its owner"));
+    }
+
     fn mix_host_audio(&mut self, mut remaining_samples: usize) {
         self.service_ppc_double_buffer_playbacks();
         while remaining_samples > 0 {
+            self.fire_pending_m68k_doubleback_for_powerpc();
             self.try_load_pending_double_buffers();
             self.dispatcher.service_guest_sound_queues(&mut self.bus);
+            // A sound that finished at the previous split reaches its
+            // callBackCmd now. Run native callbacks here, at that sample
+            // boundary, so a callback that submits the next bufferCmd is
+            // heard without a silent gap for the rest of the slice.
+            self.dispatcher
+                .sound_manager
+                .dispatch_idle_channel_commands();
+            self.fire_pending_ppc_sound_completions();
 
             let chunk = self
                 .dispatcher
@@ -5404,12 +6126,134 @@ impl FixtureRunner {
         self.dispatcher
             .sync_guest_sound_channel_state(&mut self.bus);
 
-        if !sound_interrupt_dispatched {
+        // A PowerPC application's 68K processor runs only inside Mixed Mode
+        // calls, which install their own registers. A callback injected into
+        // the idle processor here would be overwritten by the next call and
+        // leave its interrupt open for good, so 68K sound callbacks for a
+        // PowerPC application are delivered inside a 68K call instead
+        // (`run_pending_m68k_guest_call`).
+        if !sound_interrupt_dispatched && !self.is_powerpc_app() {
             let fired_sound_callback = self.fire_sound_callbacks();
             if !fired_sound_callback {
                 // Fire pending double-buffer callbacks (SndPlayDoubleBuffer).
                 self.fire_sound_doubleback_callbacks();
             }
+        }
+    }
+
+    /// Deliver one pending 68K Sound Manager callback (callBackCmd, file
+    /// completion or doubleback) to the 68K code a PowerPC application is
+    /// running through Mixed Mode. The callback interrupts that code at its
+    /// current instruction like any interrupt, and
+    /// `finish_mixed_mode_sound_interrupt` restores the interrupted registers
+    /// when it returns. Sound (1994), pp. 2-72 and 2-146.
+    fn deliver_mixed_mode_sound_interrupt(&mut self) -> bool {
+        if self.active_interrupt_callback.is_some() {
+            return false;
+        }
+        self.delivering_mixed_mode_sound = true;
+        let delivered = self.fire_sound_callbacks() || self.fire_sound_doubleback_callbacks();
+        self.delivering_mixed_mode_sound = false;
+        delivered
+    }
+
+    /// Call a 68K sound callback from inside a PowerPC application's Mixed
+    /// Mode call. The synthetic trampolines the 68K runtime uses live outside
+    /// a PowerPC process's memory, so the parameters (and a copy of the
+    /// command for callBackCmd procedures) go on the interrupted 68K stack
+    /// beneath a return address of the interrupted instruction. Pascal and C
+    /// callees both return there; the interrupted registers, including A7,
+    /// are then restored whole.
+    fn inject_mixed_mode_sound_callback(
+        &mut self,
+        source: ActiveInterruptCallbackSource,
+        callback_addr: u32,
+        params: &[u32],
+        command: Option<[u8; 8]>,
+    ) -> bool {
+        let resume_pc = self.m68k.cpu.read_reg(Register::PC);
+        let resume_sp = self.m68k.cpu.read_reg(Register::A7);
+        let d_regs = MIXED_MODE_CALLBACK_D_REGS.map(|register| self.m68k.cpu.read_reg(register));
+        let a_regs = MIXED_MODE_CALLBACK_A_REGS.map(|register| self.m68k.cpu.read_reg(register));
+        let sr = self.m68k.cpu.core.get_sr();
+        let ccr = self.m68k.cpu.core.get_ccr();
+
+        let mut sp = resume_sp;
+        let mut command_ptr = None;
+        if let Some(bytes) = command {
+            sp = sp.wrapping_sub(8);
+            for (offset, byte) in (0u32..).zip(bytes) {
+                self.bus.write_byte(sp.wrapping_add(offset), byte);
+            }
+            command_ptr = Some(sp);
+        }
+        // Classic Pascal pushes parameters left to right, so the last one
+        // sits nearest the return address. Sound (1994), 2-153.
+        for &value in params.iter().chain(command_ptr.as_ref()).chain([resume_pc].iter()) {
+            sp = sp.wrapping_sub(4);
+            self.bus.write_long(sp, value);
+        }
+
+        self.active_interrupt_callback = Some(ActiveInterruptCallback {
+            source,
+            resume_pc,
+            resume_sp,
+            d_regs,
+            a_regs,
+            sr,
+            ccr,
+            restore_port: None,
+        });
+        self.mixed_mode_sound_callback_sp = sp;
+        self.m68k
+            .cpu
+            .core
+            .set_sr_noint_nosp(interrupt_callback_sr(source, sr));
+        self.m68k.cpu.write_reg(Register::A7, sp);
+        self.m68k.cpu.write_reg(Register::PC, callback_addr);
+        true
+    }
+
+    /// Complete a callback delivered by `inject_mixed_mode_sound_callback`
+    /// once it has returned to the interrupted instruction, whichever share
+    /// of its parameters it popped.
+    fn finish_mixed_mode_sound_interrupt(&mut self) {
+        let Some(callback) = self.active_interrupt_callback else {
+            return;
+        };
+        let sp = self.m68k.cpu.read_reg(Register::A7);
+        if !is_sound_interrupt_source(callback.source)
+            || self.m68k.cpu.read_reg(Register::PC) != callback.resume_pc
+            || sp <= self.mixed_mode_sound_callback_sp
+            || sp > callback.resume_sp
+        {
+            return;
+        }
+        if trace_sound_runner_enabled() {
+            eprintln!(
+                "[SOUND-CB] resume {:?} pc=${:08X} sp=${:08X} restore_ccr=${:02X} (mixed mode)",
+                callback.source, callback.resume_pc, callback.resume_sp, callback.ccr
+            );
+        }
+        for (register, value) in MIXED_MODE_CALLBACK_D_REGS.into_iter().zip(callback.d_regs) {
+            self.m68k.cpu.write_reg(register, value);
+        }
+        for (register, value) in MIXED_MODE_CALLBACK_A_REGS.into_iter().zip(callback.a_regs) {
+            self.m68k.cpu.write_reg(register, value);
+        }
+        self.m68k.cpu.core.set_sr_noint_nosp(callback.sr);
+        self.active_interrupt_callback = self.suspended_dialog_callback.take();
+    }
+
+    /// `wanted` output samples, shortened to end where the first playing
+    /// buffer runs out. A frontend runs 68K sound callbacks only between
+    /// its audio slices. Ending a slice at the hand-off lets the callback
+    /// that supplies the next buffer run there, instead of after the rest of
+    /// the slice has been mixed as silence.
+    pub fn gui_audio_slice_samples(&self, wanted: usize) -> usize {
+        match self.dispatcher.sound_manager.samples_until_next_exhaustion() {
+            Some(until) if until > 0 => wanted.min(until),
+            _ => wanted,
         }
     }
 
@@ -5545,192 +6389,31 @@ impl FixtureRunner {
         &mut self,
         pc_after_trap: u32,
         tick_cap: Option<u32>,
-        count: &mut usize,
+        _count: &mut usize,
     ) -> bool {
-        let w0 = self.bus.read_word(pc_after_trap);
-
-        // Template D consumes TickCount directly from its stack result slot:
-        //   CLR.L -(A7) or SUBQ #4,A7; _TickCount; CMP.L (A7)+,Dn; Bcc.S back
-        // Lemmings uses the BEQ form for its frame delay loop; Missions of
-        // the Reliant's delay routine uses SUBQ and BGT.
-        if (w0 & 0xF1FF) == 0xB09F {
-            let dn = ((w0 >> 9) & 7) as usize;
-            return self.try_spin_template_d(pc_after_trap, dn, tick_cap);
-        }
-
-        // Template E computes a signed deadline after TickCount returns:
-        //   MOVE.W (d16,An),Dn; EXT.L Dn; ADD.L (d16,Am),Dn
-        //   CMP.L (A7)+,Dn; BGT.S/BGE.S <back-to-SUBQ.W #4,A7>
-        if (w0 & 0xF1F8) == 0x3028 {
-            let dn = ((w0 >> 9) & 7) as usize;
-            return self.try_spin_template_e(pc_after_trap, dn, w0, tick_cap);
-        }
-
-        // Step 1: MOVE.L (A7)+, Dn (shared by templates A-C).
-        if (w0 & 0xF1FF) != 0x201F {
+        if crate::memory::bus::mem_read_trace_active()
+            || crate::memory::bus::mem_write_trace_active()
+            || crate::memory::bus::fb_write_trace_active()
+            || crate::memory::bus::watchpoint_armed()
+            || self.idle_counter.is_some()
+        {
             return false;
         }
-        let dn = ((w0 >> 9) & 7) as usize;
-
-        let w1 = self.bus.read_word(pc_after_trap.wrapping_add(2));
-
-        // Template F: compare this TickCount result with a saved register.
-        // Repeat while equal, or while an unsigned deadline is still ahead:
-        //   MOVE.L (A7)+,Dn; CMP.L Dn,Dm; BEQ.S/BHI.S <back-to-SUBQ #4,A7>
-        if (w1 & 0xF1F8) == 0xB080 && (w1 & 7) as usize == dn {
-            return self.try_spin_template_f(pc_after_trap, w1, tick_cap);
-        }
-
-        // Template G stores the sampled tick in a frame local, subtracts a
-        // stable tick origin, and compares the elapsed value with a signed
-        // word delay. This is another common classic-compiler delay shape.
-        if (w1 & 0xF1F8) == 0x2140 && (w1 & 7) as usize == dn {
-            return self.try_spin_template_g(pc_after_trap, dn, w1, tick_cap);
-        }
-
-        // Template H: compare with a saved tick plus a small constant.
-        //   MOVE.L (A7)+,Dn; MOVE.L (d16,An),Dm; ADDQ.L #q,Dm
-        //   CMP.L Dm,Dn; BLT.S/BLE.S <back-to-CLR.L -(A7) or SUBQ #4,A7>
-        // Continuum uses this as its frame limiter.
-        if (w1 & 0xF1F8) == 0x2028 && ((w1 >> 9) & 7) as usize != dn {
-            return self.try_spin_template_h(pc_after_trap, dn, w1, tick_cap);
-        }
-
-        // Template A: SUBQ.L #imm, Dn; CMP.L Dn, Dm; BHI.S <back-to-SUBQ-#4,A7>
-        if (w1 & 0xF1F8) == 0x5180 && (w1 & 0x0007) as usize == dn {
-            return self.try_spin_template_a(pc_after_trap, dn, w1, tick_cap, count);
-        }
-
-        // Template B: CMP.L (d16, An), Dn; BLS.S/BLT.S/BLE.S <back>
-        if (w1 & 0xF1F8) == 0xB0A8 && ((w1 >> 9) & 7) as usize == dn {
-            return self.try_spin_template_b(pc_after_trap, dn, w1, tick_cap, count);
-        }
-
-        // Template C: CMP.L (xxx).L, Dn; BCS.S <back>
-        if (w1 & 0xF1FF) == 0xB0B9 && ((w1 >> 9) & 7) as usize == dn {
-            return self.try_spin_template_c(pc_after_trap, dn, tick_cap, count);
-        }
-
-        false
-    }
-
-    /// Template H: saved-tick plus constant frame limiter.
-    ///   CLR.L -(A7) or SUBQ #4,A7; _TickCount; MOVE.L (A7)+,Dn
-    ///   MOVE.L (d16,An),Dm; ADDQ.L #q,Dm; CMP.L Dm,Dn; BLT.S/BLE.S back
-    ///
-    /// The loop exits once the signed sample reaches `saved + q` (BLT) or
-    /// passes it (BLE). As with template F, only the stacked TickCount result
-    /// is replaced; the post-trap instructions run exactly once on the CPU.
-    fn try_spin_template_h(
-        &mut self,
-        pc_after_trap: u32,
-        dn: usize,
-        w_load: u16,
-        tick_cap: Option<u32>,
-    ) -> bool {
-        let dm = ((w_load >> 9) & 7) as usize;
-        let an = (w_load & 7) as usize;
-        let disp = self.bus.read_word(pc_after_trap.wrapping_add(4)) as i16 as i32;
-        let w_add = self.bus.read_word(pc_after_trap.wrapping_add(6));
-        if (w_add & 0xF1F8) != 0x5080 || (w_add & 7) as usize != dm {
+        let now = self.guest_tick();
+        let dry_cpu = self
+            .spin_dry_cpu
+            .get_or_insert_with(|| Box::new(m68k::CpuCore::new()));
+        let Some(target_tick) = idle::find_speculative_tickcount_exit_tick(
+            dry_cpu,
+            &self.m68k.cpu.core,
+            &self.bus,
+            pc_after_trap,
+            now,
+            tick_cap,
+        ) else {
             return false;
-        }
-        let addend = match (w_add >> 9) & 7 {
-            0 => 8,
-            q => q as i32,
         };
-        let w_cmp = self.bus.read_word(pc_after_trap.wrapping_add(8));
-        if (w_cmp & 0xF1F8) != 0xB080
-            || ((w_cmp >> 9) & 7) as usize != dn
-            || (w_cmp & 7) as usize != dm
-        {
-            return false;
-        }
-        let branch_pc = pc_after_trap.wrapping_add(10);
-        let w_branch = self.bus.read_word(branch_pc);
-        if !matches!(w_branch & 0xFF00, 0x6D00 | 0x6F00) || (w_branch & 0x00FF) == 0 {
-            return false;
-        }
-        let displacement = (w_branch & 0xFF) as i8 as i32;
-        let target = (branch_pc.wrapping_add(2) as i32).wrapping_add(displacement) as u32;
-        let canonical_target = pc_after_trap.wrapping_sub(4);
-        if target != canonical_target
-            || !matches!(self.bus.read_word(canonical_target), 0x42A7 | 0x594F | 0x598F)
-            || self.bus.read_word(canonical_target.wrapping_add(2)) != 0xA975
-        {
-            return false;
-        }
-
         let sp = self.m68k.cpu.core.a(7);
-        let captured_tick = self.bus.read_long(sp) as i32;
-        let base_addr = (self.m68k.cpu.core.a(an) as i32).wrapping_add(disp) as u32;
-        let deadline = (self.bus.read_long(base_addr) as i32).wrapping_add(addend);
-        let exit_tick = if w_branch & 0xFF00 == 0x6F00 {
-            deadline.wrapping_add(1)
-        } else {
-            deadline
-        };
-        if exit_tick.wrapping_sub(captured_tick) <= 0 {
-            return false;
-        }
-        match self.advance_until_tick(exit_tick as u32, tick_cap) {
-            AdvanceResult::CapHit => {
-                self.bus.write_long(sp, self.guest_tick());
-                true
-            }
-            AdvanceResult::Advanced => {
-                self.bus.write_long(sp, self.guest_tick());
-                false
-            }
-            AdvanceResult::Interrupted | AdvanceResult::TooFar => false,
-        }
-    }
-
-    /// Template F: saved-register tick-change or unsigned-deadline wait.
-    ///   SUBQ #4,A7; _TickCount; MOVE.L (A7)+,Dn
-    ///   CMP.L Dn,Dm; BEQ.S/BHI.S back-to-SUBQ
-    ///
-    /// Leave the post-trap instructions for exact CPU execution after moving
-    /// the captured result to the first tick that makes the branch fall through.
-    fn try_spin_template_f(
-        &mut self,
-        pc_after_trap: u32,
-        w_cmp: u16,
-        tick_cap: Option<u32>,
-    ) -> bool {
-        let dm = ((w_cmp >> 9) & 7) as usize;
-        let dn = (w_cmp & 7) as usize;
-        // MOVE overwrites Dn before CMP. If it also holds the deadline, CMP
-        // compares the sample with itself, not with the old register value.
-        if dm == dn {
-            return false;
-        }
-        let branch_pc = pc_after_trap.wrapping_add(4);
-        let w_branch = self.bus.read_word(branch_pc);
-        if !matches!(w_branch & 0xFF00, 0x6200 | 0x6700) || (w_branch & 0x00FF) == 0 {
-            return false;
-        }
-        let displacement = (w_branch & 0xFF) as i8 as i32;
-        let target = (branch_pc.wrapping_add(2) as i32).wrapping_add(displacement) as u32;
-        let canonical_target = pc_after_trap.wrapping_sub(4);
-        if target != canonical_target
-            || !matches!(self.bus.read_word(canonical_target), 0x594F | 0x598F)
-            || self.bus.read_word(canonical_target.wrapping_add(2)) != 0xA975
-        {
-            return false;
-        }
-
-        let sp = self.m68k.cpu.core.a(7);
-        let captured_tick = self.bus.read_long(sp);
-        let saved_tick = self.m68k.cpu.core.d(dm);
-        let target_tick = match w_branch & 0xFF00 {
-            0x6700 if captured_tick == saved_tick => captured_tick.wrapping_add(1),
-            // CMP.L Dn,Dm; BHI waits while saved_tick > captured_tick using
-            // unsigned arithmetic. Do not reinterpret an expired/wrapped
-            // deadline as a future wait. SC2K uses this for its newspaper.
-            0x6200 if saved_tick > captured_tick => saved_tick,
-            _ => return false,
-        };
         match self.advance_until_tick(target_tick, tick_cap) {
             AdvanceResult::CapHit => {
                 self.bus.write_long(sp, self.guest_tick());
@@ -5738,99 +6421,76 @@ impl FixtureRunner {
             }
             AdvanceResult::Advanced => {
                 self.bus.write_long(sp, self.guest_tick());
-                false
+                tick_cap.is_some_and(|cap| self.guest_tick() >= cap)
             }
             AdvanceResult::Interrupted | AdvanceResult::TooFar => false,
         }
     }
 
-    /// Template G: elapsed-tick delay through a frame local.
-    ///   SUBQ #4,A7; _TickCount; MOVE.L (A7)+,Dn
-    ///   MOVE.L Dn,(d16,Am); MOVE.L (d16,Am),Dn
-    ///   SUB.L (d16,Ab),Dn; MOVEA.W (d16,Af),An
-    ///   CMPA.L Dn,An; BGT.S back-to-SUBQ
-    ///
-    /// The loop exits when `TickCount - base >= signed_delay`. All post-trap
-    /// instructions remain for the CPU so stack, local, registers, and flags
-    /// are produced by the guest exactly once at the synthetic exit tick.
-    fn try_spin_template_g(
-        &mut self,
-        pc_after_trap: u32,
-        dn: usize,
-        w_store: u16,
+    /// Cancel an unfinished trapless pure-RAM spin probe, releasing its bus
+    /// write journal only if no other subsystem has replaced it.
+    fn cancel_trapless_spin_probe(&mut self) {
+        if let Some(probe) = self.trapless_spin_probe.take() {
+            if self.bus.write_probe_generation() == probe.write_probe_generation {
+                self.bus.cancel_write_probe();
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn can_probe_trapless_spin(
+        &self,
+        yield_for_ui: bool,
         tick_cap: Option<u32>,
+        sound_work_only: bool,
+        per_instruction: bool,
+        other_watches_empty: bool,
+        remaining_steps: usize,
     ) -> bool {
-        let local_an = ((w_store >> 9) & 7) as usize;
-        let local_disp = self.bus.read_word(pc_after_trap.wrapping_add(4));
+        let probe_max = trapless_spin::TRAPLESS_SPIN_PROBE_MAX_STEPS as usize;
+        spin_wait_fastfwd_enabled_for(yield_for_ui, tick_cap)
+            && !sound_work_only
+            && !per_instruction
+            && other_watches_empty
+            && !self.callback_suspends_guest_clock()
+            && self.frozen_ticks.is_none()
+            && self.active_interrupt_callback.is_none()
+            && self.idle_cycle_probe.is_none()
+            && self.idle_cycle_sleep.is_none()
+            && self.pass_recorder.is_none()
+            && !self.bus.write_probe_active()
+            && self.bus.guest_ram_is_identity_mapped()
+            && self.debug_step_units_remaining().is_none()
+            && !self.debug_breakpoint_rearming()
+            && !self.m68k.cpu.core.pmmu_enabled
+            && self.m68k.cpu.core.stopped == 0
+            && self.m68k.cpu.core.int_level == 0
+            && self.m68k.cpu.core.virq_state == 0
+            && self.m68k.cpu.core.nmi_pending == 0
+            && !self.m68k.cpu.core.exception_processing
+            && (self.m68k.cpu.core.get_sr() & 0xC000) == 0
+            && self.m68k.cpu.read_reg(Register::PC) != 0
+            && self.tick_budget > (probe_max as i32) + 1
+            && remaining_steps > probe_max
+            && !self.m68k_timer_due_within(probe_max as i32)
+    }
 
-        let w_reload = self.bus.read_word(pc_after_trap.wrapping_add(6));
-        if (w_reload & 0xF1F8) != 0x2028
-            || ((w_reload >> 9) & 7) as usize != dn
-            || (w_reload & 7) as usize != local_an
-            || self.bus.read_word(pc_after_trap.wrapping_add(8)) != local_disp
-        {
-            return false;
-        }
-
-        let w_sub = self.bus.read_word(pc_after_trap.wrapping_add(10));
-        if (w_sub & 0xF1F8) != 0x90A8 || ((w_sub >> 9) & 7) as usize != dn {
-            return false;
-        }
-        let base_disp = self.bus.read_word(pc_after_trap.wrapping_add(12)) as i16 as i32;
-        let base_an = (w_sub & 7) as usize;
-
-        let w_delay = self.bus.read_word(pc_after_trap.wrapping_add(14));
-        if (w_delay & 0xF1F8) != 0x3068 || (w_delay & 7) as usize != local_an {
-            return false;
-        }
-        let delay_an = ((w_delay >> 9) & 7) as usize;
-        let delay_disp = self.bus.read_word(pc_after_trap.wrapping_add(16)) as i16 as i32;
-
-        let w_cmp = self.bus.read_word(pc_after_trap.wrapping_add(18));
-        if (w_cmp & 0xF1F8) != 0xB1C0
-            || ((w_cmp >> 9) & 7) as usize != delay_an
-            || (w_cmp & 7) as usize != dn
-        {
-            return false;
-        }
-
-        let branch_pc = pc_after_trap.wrapping_add(20);
-        let w_branch = self.bus.read_word(branch_pc);
-        if (w_branch & 0xFF00) != 0x6E00 || (w_branch & 0x00FF) == 0 {
-            return false;
-        }
-        let displacement = (w_branch & 0xFF) as i8 as i32;
-        let target = (branch_pc.wrapping_add(2) as i32).wrapping_add(displacement) as u32;
-        let canonical_target = pc_after_trap.wrapping_sub(4);
-        if target != canonical_target
-            || !matches!(self.bus.read_word(canonical_target), 0x594F | 0x598F)
-            || self.bus.read_word(canonical_target.wrapping_add(2)) != 0xA975
-        {
-            return false;
-        }
-
-        let base_addr = (self.m68k.cpu.core.a(base_an) as i32).wrapping_add(base_disp) as u32;
-        let base_tick = self.bus.read_long(base_addr);
-        let delay_addr = (self.m68k.cpu.core.a(local_an) as i32).wrapping_add(delay_disp) as u32;
-        let delay = self.bus.read_word(delay_addr) as i16 as i32;
-        let sp = self.m68k.cpu.core.a(7);
-        let captured_tick = self.bus.read_long(sp);
-        let elapsed = captured_tick.wrapping_sub(base_tick) as i32;
-        if delay <= elapsed {
-            return false;
-        }
-        let target_tick = base_tick.wrapping_add(delay as u32);
-        match self.advance_until_tick(target_tick, tick_cap) {
-            AdvanceResult::CapHit => {
-                self.bus.write_long(sp, self.guest_tick());
-                true
-            }
-            AdvanceResult::Advanced => {
-                self.bus.write_long(sp, self.guest_tick());
-                false
-            }
-            AdvanceResult::Interrupted | AdvanceResult::TooFar => false,
-        }
+    fn begin_trapless_spin_probe(&mut self) {
+        let anchor_pc = self.m68k.cpu.read_reg(Register::PC);
+        let anchor_cpu = trapless_spin::capture_trapless_cpu_snapshot(&self.m68k.cpu.core);
+        let presentation_epoch = self.bus.presentation_epoch();
+        let previous_mouse = self.bus.read_long(crate::memory::globals::addr::MOUSE_LOC2);
+        self.bus.begin_write_probe();
+        let write_probe_generation = self.bus.write_probe_generation();
+        self.trapless_spin_probe = Some(trapless_spin::TraplessSpinProbe {
+            anchor_pc,
+            anchor_cpu,
+            write_probe_generation,
+            presentation_epoch,
+            previous_mouse,
+            steps_taken: 0,
+            hits: 0,
+        });
     }
 
     /// Cancel an unfinished observation at a scheduling or presentation
@@ -5838,22 +6498,27 @@ impl FixtureRunner {
     fn cancel_idle_cycle_observation(&mut self) {
         // Virtual pass recordings do not span slices. Exact identity proofs
         // may span guarded deferred slices, until their outer frame ends.
+        self.cancel_trapless_spin_probe();
         self.cancel_pass_recording();
         if self.idle_cycle_probe.is_some() {
             self.bus.cancel_write_probe();
         }
         self.idle_cycle_probe = None;
         self.idle_cycle_last_seen = None;
+        self.idle_cycle_other_site_arrivals = 0;
     }
 
     fn cancel_idle_cycle_detector(&mut self) {
         debug_assert!(self.virtual_idle_cycle.is_none(), "materialize before executing");
+        self.cancel_trapless_spin_probe();
+        self.trapless_spin.reset();
         self.pass_recorder = None;
         self.virtual_idle_kept = None;
         self.bus.cancel_write_probe();
         self.idle_counter = None;
         self.idle_cycle_probe = None;
         self.idle_cycle_last_seen = None;
+        self.idle_cycle_other_site_arrivals = 0;
         self.idle_cycle_sleep = None;
     }
 
@@ -5925,6 +6590,7 @@ impl FixtureRunner {
         rec.tick = tick;
         rec.probes = IDLE_CYCLE_MAX_PROBES_PER_TICK + 1;
         self.idle_cycle_last_seen = None;
+        self.idle_cycle_other_site_arrivals = 0;
     }
 
     /// A probe died to a non-admitted trap. One cancel is routine (a
@@ -5991,6 +6657,7 @@ impl FixtureRunner {
         if wait_stats_enabled() {
             WS_PROBE_STARTS.fetch_add(1, AtomicOrdering::Relaxed);
         }
+        let virtual_pass = self.capture_probe_virtual_tracking();
         self.bus.begin_write_probe();
         self.idle_cycle_probe = Some(IdleCycleProbe {
             trap_pc,
@@ -5999,12 +6666,16 @@ impl FixtureRunner {
             host: IdleCycleHostSnapshot::capture(&self.dispatcher),
             slice_host: None,
             resources: Vec::new(),
+            trap_queries: Vec::new(),
             memory_guards: Vec::new(),
             menus: Vec::new(),
+            self_posted_events: Vec::new(),
             arrivals: 0,
             budget: self.tick_budget,
+            virtual_pass,
         });
         self.idle_cycle_last_seen = Some((trap_pc, tick));
+        self.idle_cycle_other_site_arrivals = 0;
     }
 
     /// Whether an M68k Time Manager task falls due within the next `units`
@@ -6047,13 +6718,15 @@ impl FixtureRunner {
         &mut self,
         hits: &[crate::memory::AccessHit],
         changes: &[(u32, u32, u32)],
+        watch: (u32, u32),
         units: i32,
     ) -> Option<bool> {
         let byte_of = |value: u32, word: u32, address: u32| (value >> (24 - 8 * (address - word))) as u8;
         let bus = &self.bus;
-        let Some(counter) = verified_idle_counter(
+        let Some(counter) = idle::verified_idle_counter_in_watch(
             hits,
             changes,
+            Some(watch),
             |pc| bus.read_word(pc),
             |address| {
                 let word = address & !3;
@@ -6130,6 +6803,7 @@ impl FixtureRunner {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         );
     }
 
@@ -6138,6 +6812,7 @@ impl FixtureRunner {
         trap_pc: u32,
         wake_tick: u32,
         resources: Vec<IdleResidentResource>,
+        trap_queries: Vec<IdleTrapAddressQuery>,
         memory_guards: Vec<IdleMemoryGuard>,
         menus: Vec<crate::trap::menu::IdleMenuProof>,
     ) {
@@ -6147,6 +6822,7 @@ impl FixtureRunner {
         self.bus.cancel_write_probe();
         self.idle_cycle_probe = None;
         self.idle_cycle_last_seen = None;
+        self.idle_cycle_other_site_arrivals = 0;
 
         let tick = self.guest_tick();
         self.idle_cycle_sleep = Some(ProvenIdleCycleSleep {
@@ -6156,6 +6832,7 @@ impl FixtureRunner {
             cpu: CpuArchitecturalSnapshot::capture(&self.m68k.cpu.core),
             host: IdleCycleHostSnapshot::capture(&self.dispatcher),
             resources,
+            trap_queries,
             memory_guards,
             menus,
         });
@@ -6184,6 +6861,7 @@ impl FixtureRunner {
                 && self.bus.read_long(0x016A) == sleep.tick;
         let host_unchanged = sleep.host == IdleCycleHostSnapshot::capture(&self.dispatcher)
             && self.idle_resources_unchanged(&sleep.resources)
+            && self.idle_trap_queries_unchanged(&sleep.trap_queries)
             && self.idle_memory_guards_safe(&sleep.memory_guards)
             && self.idle_menus_unchanged(&sleep.menus);
         let can_observe_events = self.active_interrupt_callback.is_none()
@@ -6226,12 +6904,14 @@ impl FixtureRunner {
                 if wait_stats_enabled() {
                     WS_RESUMED.fetch_add(1, AtomicOrdering::Relaxed);
                 }
-                self.park_proven_idle_cycle_with_dependencies(sleep.trap_pc, sleep.wake_tick, sleep.resources, sleep.memory_guards, sleep.menus);
+                self.park_proven_idle_cycle_with_dependencies(sleep.trap_pc, sleep.wake_tick, sleep.resources, sleep.trap_queries, sleep.memory_guards, sleep.menus);
                 true
             }
             AdvanceResult::Advanced => {
                 self.cancel_idle_cycle_detector();
-                false
+                // The wait woke on the caller's tick cap. End the slice there,
+                // as a slice that reaches the cap by executing does.
+                self.guest_tick() >= cap
             }
             AdvanceResult::Interrupted | AdvanceResult::TooFar => {
                 self.cancel_idle_cycle_detector();
@@ -6283,6 +6963,27 @@ impl FixtureRunner {
             }
         }
         None
+    }
+
+    fn idle_trap_queries_unchanged(&self, queries: &[IdleTrapAddressQuery]) -> bool {
+        queries.iter().all(|query| {
+            self.dispatcher.trap_table_address(&self.bus, query.key).unwrap_or(0)
+                == query.address
+        })
+    }
+
+    fn idle_system_query_guard(&self, opcode: u16) -> Option<IdleMemoryGuard> {
+        if canonical_trap_number(opcode) == (true, 0x022A) {
+            return self.idle_memory_guard(self.m68k.cpu.read_reg(Register::A7), 4);
+        }
+        // The standard SysEnvirons path writes a fixed sixteen-byte record.
+        // Leave its legacy A5-recovery path to ordinary execution.
+        if canonical_trap_number(opcode) == (false, 0x0090)
+            && self.m68k.cpu.read_reg(Register::A5) == 0
+        {
+            return None;
+        }
+        self.idle_memory_guard(self.m68k.cpu.read_reg(Register::A0), 16)
     }
 
     fn idle_resources_unchanged(&self, resources: &[IdleResidentResource]) -> bool {
@@ -6432,6 +7133,13 @@ impl FixtureRunner {
         ))
     }
 
+    fn idle_self_posted_event_tracing_active(&self) -> bool {
+        self.dispatcher.input_trace_enabled
+            || crate::trap::dispatch::trace_input_enabled()
+            || crate::trap::dispatch::trace_delivered_events_enabled()
+            || self.dispatcher.is_trace_recording()
+    }
+
     /// Default HLE handlers are required: guest patches can have effects
     /// outside the journal. IsDialogEvent can also retire a manager call.
     fn idle_query_has_unsafe_dispatch(&self, opcode: u16) -> bool {
@@ -6440,8 +7148,8 @@ impl FixtureRunner {
             trap,
             (
                 true,
-                0x0000 | 0x0051 | 0x0058 | 0x013A | 0x0147 | 0x017F | 0x01A0
-            ) | (false, 0x002E)
+                0x0000 | 0x0051 | 0x0058 | 0x013A | 0x0147 | 0x017F | 0x0180 | 0x01A0 | 0x022A | 0x02AA
+            ) | (false, 0x002E | 0x002F | 0x0030 | 0x0046 | 0x0090)
         ) && self.dispatcher.has_native_trap_patch(&self.bus, opcode))
             || (trap == (false, 0x002E)
                 && !self.bus.idle_memory_range_is_journal_safe(
@@ -6449,7 +7157,27 @@ impl FixtureRunner {
                     self.m68k.cpu.read_reg(Register::A1),
                     self.m68k.cpu.read_reg(Register::D0),
                 ))
+            || (trap == (false, 0x002F)
+                && ((opcode & 0x0100) != 0
+                    || !matches!(self.m68k.cpu.read_reg(Register::A0) as u16, 12..=14)
+                    || self.idle_self_posted_event_tracing_active()
+                    || !self.bus.idle_memory_range_is_journal_safe(
+                        crate::memory::globals::addr::SYS_EVT_MASK,
+                        crate::memory::globals::addr::SYS_EVT_MASK,
+                        2,
+                    )))
+            || (matches!(trap, (false, 0x0030 | 0x0090) | (true, 0x022A))
+                && self.idle_system_query_guard(opcode).is_none())
             || (trap == (true, 0x017F) && !self.dispatcher.guest_calls.is_empty())
+            || (trap == (true, 0x0180)
+                && (!self.dispatcher.guest_calls.is_empty()
+                    || self.dispatcher.input_trace_enabled))
+            || (trap == (true, 0x02AA)
+                && (self.m68k.cpu.read_reg(Register::D0) as u16 != 0x0005
+                    || !self.dispatcher.movies_task_is_noop(
+                        &self.bus,
+                        self.bus.read_long(self.m68k.cpu.core.a(7).wrapping_add(4)),
+                    )))
     }
 
     /// Record whether a returned HLE trap remained quiescent during an exact
@@ -6462,7 +7190,7 @@ impl FixtureRunner {
         &mut self,
         opcode: u16,
         input_selector: u32,
-        hilite_menu_noop: bool,
+        pre_dispatch_noop: bool,
     ) -> bool {
         let null_event_poll = match canonical_trap_number(opcode) {
             (true, 0x0170) | (true, 0x0171) => true,
@@ -6474,7 +7202,11 @@ impl FixtureRunner {
             }
             _ => false,
         };
-        let null_event = null_event_poll && self.bus.read_word(self.m68k.cpu.core.a(7)) == 0;
+        let null_event = if canonical_trap_number(opcode) == (false, 0x0030) {
+            self.m68k.cpu.read_reg(Register::D0) as u16 == 0xFFFF
+        } else {
+            null_event_poll && self.bus.read_word(self.m68k.cpu.core.a(7)) == 0
+        };
         if self.idle_cycle_probe.is_none() {
             return null_event;
         }
@@ -6484,15 +7216,74 @@ impl FixtureRunner {
         // SndDoCommand returns its OSErr on the popped stack.
         let sound_command_rejected = canonical_trap_number(opcode) == (true, 0x0003)
             && self.bus.read_word(self.m68k.cpu.core.a(7)) as i16 == SOUND_QUEUE_FULL;
+        let pre_dispatch_noop = pre_dispatch_noop
+            && (canonical_trap_number(opcode) != (true, 0x0180)
+                || self.bus.read_byte(self.m68k.cpu.core.a(7)) == 0);
+        let tracing_active = self.idle_self_posted_event_tracing_active();
+        let trap = canonical_trap_number(opcode);
+        let self_posted_event_quiescent = match trap {
+            (false, 0x002F)
+                if (opcode & 0x0100) == 0
+                    && !tracing_active
+                    && !self.dispatcher.has_native_trap_patch(&self.bus, opcode) =>
+            {
+                if let Some(posted) = self.dispatcher.last_posted_os_event {
+                    if matches!(posted.what, 12..=14) {
+                        let probe = self.idle_cycle_probe.as_mut().unwrap();
+                        if probe.self_posted_events.len() < IDLE_CYCLE_MAX_SELF_POSTED_EVENTS {
+                            probe.self_posted_events.push(posted);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    // `evtNotEnb`: nothing pushed to the event queue.
+                    true
+                }
+            }
+            (true, 0x0060) | (true, 0x0170)
+                if !null_event
+                    && null_event_poll
+                    && !self.dispatcher.event_poll_requires_yield
+                    && !tracing_active
+                    && !self.dispatcher.has_native_trap_patch(&self.bus, opcode) =>
+            {
+                if let Some(dequeued) = self.dispatcher.last_dequeued_os_event {
+                    if matches!(dequeued.what, 12..=14) {
+                        let probe = self.idle_cycle_probe.as_mut().unwrap();
+                        if let Some(index) =
+                            probe.self_posted_events.iter().position(|e| *e == dequeued)
+                        {
+                            probe.self_posted_events.remove(index);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
         let quiescent = idle_cycle_trap_is_journal_complete(
             opcode,
             null_event,
             !self.dispatcher.system_task_has_periodic_work(&self.bus),
             sound_command_rejected,
             input_selector,
-            hilite_menu_noop,
+            pre_dispatch_noop,
+            self_posted_event_quiescent,
         );
         if !quiescent {
+            if self.try_promote_probe_to_virtual_recorder(opcode, null_event, input_selector) {
+                return null_event;
+            }
             ws_note_cancel_trap(opcode);
             self.note_idle_cycle_trap_cancel_site();
             self.cancel_idle_cycle_detector();
@@ -6547,12 +7338,15 @@ impl FixtureRunner {
                 self.mark_idle_cycle_site_busy(probe.trap_pc, probe.tick);
                 return false;
             }
-            if !self.idle_resources_unchanged(&probe.resources)
+            if !probe.self_posted_events.is_empty()
+                || !self.idle_resources_unchanged(&probe.resources)
+                || !self.idle_trap_queries_unchanged(&probe.trap_queries)
                 || !self.idle_memory_guards_safe(&probe.memory_guards)
                 || !self.idle_menus_unchanged(&probe.menus)
             {
                 self.bus.cancel_write_probe();
                 self.idle_cycle_last_seen = None;
+                self.idle_cycle_other_site_arrivals = 0;
                 return false;
             }
             let same_site_tick = probe.trap_pc == trap_pc && probe.tick == tick;
@@ -6576,18 +7370,21 @@ impl FixtureRunner {
                 }
                 if memory_unchanged {
                     self.idle_cycle_last_seen = Some((trap_pc, tick));
+                    self.idle_cycle_other_site_arrivals = 0;
                     if tick_cap.is_some_and(|cap| tick >= cap) {
-                        self.park_proven_idle_cycle_with_dependencies(trap_pc, wake_tick, probe.resources, probe.memory_guards, probe.menus);
+                        self.park_proven_idle_cycle_with_dependencies(trap_pc, wake_tick, probe.resources, probe.trap_queries, probe.memory_guards, probe.menus);
                         return true;
                     }
                     match self.advance_until_tick(wake_tick, tick_cap) {
                         AdvanceResult::CapHit => {
-                            self.park_proven_idle_cycle_with_dependencies(trap_pc, wake_tick, probe.resources, probe.memory_guards, probe.menus);
+                            self.park_proven_idle_cycle_with_dependencies(trap_pc, wake_tick, probe.resources, probe.trap_queries, probe.memory_guards, probe.menus);
                             return true;
                         }
                         AdvanceResult::Advanced => {
                             self.cancel_idle_cycle_detector();
-                            return false;
+                            // Landing on the caller's tick cap ends the slice,
+                            // as reaching the cap by executing does.
+                            return tick_cap.is_some_and(|cap| self.guest_tick() >= cap);
                         }
                         AdvanceResult::Interrupted | AdvanceResult::TooFar => {
                             self.cancel_idle_cycle_detector();
@@ -6613,6 +7410,7 @@ impl FixtureRunner {
                         self.try_skip_counted_idle_passes(
                             counter_hits.as_deref().unwrap_or_default(),
                             &changes,
+                            (candidate.watch_start, candidate.watch_end),
                             units,
                         )
                     } else {
@@ -6644,18 +7442,20 @@ impl FixtureRunner {
                     && !timer_due
                     && !backed_off
                 {
-                    if wait_stats_enabled() {
-                        WS_COUNTER_ARMED.fetch_add(1, AtomicOrdering::Relaxed);
+                    if let Some((watch_start, watch_end)) = idle::idle_counter_watch_span(&changes) {
+                        if wait_stats_enabled() {
+                            WS_COUNTER_ARMED.fetch_add(1, AtomicOrdering::Relaxed);
+                        }
+                        self.bus.arm_access_watch(watch_start, watch_end);
+                        self.idle_counter = Some(IdleCounterCandidate {
+                            trap_pc,
+                            tick,
+                            changes,
+                            units,
+                            watch_start,
+                            watch_end,
+                        });
                     }
-                    let start = changes[0].0;
-                    let end = changes[changes.len() - 1].0 + 4;
-                    self.bus.arm_access_watch(start, end);
-                    self.idle_counter = Some(IdleCounterCandidate {
-                        trap_pc,
-                        tick,
-                        changes,
-                        units,
-                    });
                 }
                 return false;
             }
@@ -6736,6 +7536,7 @@ impl FixtureRunner {
                 self.begin_idle_cycle_probe(trap_pc, tick, cpu);
             } else {
                 self.idle_cycle_last_seen = Some((trap_pc, tick));
+                self.idle_cycle_other_site_arrivals = 0;
             }
             return false;
         }
@@ -6744,6 +7545,7 @@ impl FixtureRunner {
             self.begin_idle_cycle_probe(trap_pc, tick, cpu);
         } else {
             self.idle_cycle_last_seen = Some((trap_pc, tick));
+            self.idle_cycle_other_site_arrivals = 0;
         }
         false
     }
@@ -6756,6 +7558,7 @@ impl FixtureRunner {
     /// unlike a decoded timeout predicate, arbitrary guest code may begin
     /// tick-dependent work then.
     fn try_exact_null_event_cycle_fastfwd(&mut self, trap_pc: u32, tick_cap: Option<u32>) -> bool {
+        const IDLE_CYCLE_MAX_OTHER_SITE_ARRIVALS: u8 = 8;
         if wait_stats_enabled() {
             WS_ANCHOR_CALLS.fetch_add(1, AtomicOrdering::Relaxed);
         }
@@ -6770,382 +7573,19 @@ impl FixtureRunner {
             // anchor across other permitted polling sites. A nested event
             // loop may alternate A → B → A; replacing the anchor at B would
             // prevent the complete A-to-A cycle from ever being observed.
+            // Cap how many consecutive other-site arrivals may be ignored so a
+            // one-shot pre-loop poll at A cannot lock out an inner wait loop
+            // at B/C for the rest of the tick.
             if anchor_pc != trap_pc && anchor_tick == self.guest_tick() {
-                return false;
+                if self.idle_cycle_other_site_arrivals < IDLE_CYCLE_MAX_OTHER_SITE_ARRIVALS {
+                    self.idle_cycle_other_site_arrivals += 1;
+                    return false;
+                }
             }
         }
 
         let wake_tick = self.guest_tick().wrapping_add(1);
         self.try_exact_idle_cycle_fastfwd(trap_pc, wake_tick, tick_cap)
-    }
-
-    /// Template E: signed computed-deadline variant.
-    ///   SUBQ.W  #4, A7
-    ///   _TickCount
-    ///   MOVE.W (d16, An), Dn
-    ///   EXT.L   Dn
-    ///   ADD.L   (d16, Am), Dn
-    ///   CMP.L   (A7)+, Dn
-    ///   BGT.S/BGE.S <back-to-SUBQ.W #4,A7>
-    ///
-    /// The loop repeats while `base_tick + signed_delay > TickCount()` or
-    /// `>= TickCount()`, according to the branch condition. Read the two stable
-    /// operands to obtain that deadline, advance to the first tick that exits
-    /// the loop, and leave the five post-trap instructions for the CPU.
-    /// Executing the final iteration normally preserves the exact arithmetic
-    /// flags, stack pop, register result, and branch behavior.
-    fn try_spin_template_e(
-        &mut self,
-        pc_after_trap: u32,
-        dn: usize,
-        w_move: u16,
-        tick_cap: Option<u32>,
-    ) -> bool {
-        let w_ext = self.bus.read_word(pc_after_trap.wrapping_add(4));
-        if w_ext != (0x48C0 | dn as u16) {
-            return false;
-        }
-
-        let w_add = self.bus.read_word(pc_after_trap.wrapping_add(6));
-        if (w_add & 0xF1F8) != 0xD0A8 || ((w_add >> 9) & 7) as usize != dn {
-            return false;
-        }
-
-        let w_cmp = self.bus.read_word(pc_after_trap.wrapping_add(10));
-        if (w_cmp & 0xF1FF) != 0xB09F || ((w_cmp >> 9) & 7) as usize != dn {
-            return false;
-        }
-
-        let branch_pc = pc_after_trap.wrapping_add(12);
-        let w_branch = self.bus.read_word(branch_pc);
-        let condition = w_branch & 0xFF00;
-        if condition != 0x6E00 && condition != 0x6C00 {
-            return false;
-        }
-        let displacement = (w_branch & 0xFF) as i8 as i32;
-        if displacement == 0 {
-            return false;
-        }
-        let target = (branch_pc.wrapping_add(2) as i32).wrapping_add(displacement) as u32;
-        if target != pc_after_trap.wrapping_sub(4) || self.bus.read_word(target) != 0x594F {
-            return false;
-        }
-
-        let move_an = (w_move & 7) as usize;
-        let move_disp = self.bus.read_word(pc_after_trap.wrapping_add(2)) as i16 as i32;
-        let delay_addr = (self.m68k.cpu.core.a(move_an) as i32).wrapping_add(move_disp) as u32;
-        let delay = self.bus.read_word(delay_addr) as i16 as i32;
-
-        let add_an = (w_add & 7) as usize;
-        let add_disp = self.bus.read_word(pc_after_trap.wrapping_add(8)) as i16 as i32;
-        let base_addr = (self.m68k.cpu.core.a(add_an) as i32).wrapping_add(add_disp) as u32;
-        let deadline = self.bus.read_long(base_addr).wrapping_add(delay as u32);
-
-        let sp = self.m68k.cpu.core.a(7);
-        let captured_tick = self.bus.read_long(sp);
-        let deadline_signed = deadline as i32;
-        let captured_tick_signed = captured_tick as i32;
-        let still_waiting = match condition {
-            0x6E00 => deadline_signed > captured_tick_signed,
-            0x6C00 => deadline_signed >= captured_tick_signed,
-            _ => unreachable!(),
-        };
-        if !still_waiting {
-            // The branch would already fall through, so there is no wait to skip.
-            return false;
-        }
-
-        // BGE needs the first signed tick strictly after the deadline. Crossing
-        // i32::MAX would instead wrap to i32::MIN and keep the branch taken, so
-        // leave that rare boundary to normal execution.
-        let exit_tick = if condition == 0x6C00 {
-            if deadline_signed == i32::MAX {
-                return false;
-            }
-            deadline.wrapping_add(1)
-        } else {
-            deadline
-        };
-
-        match self.advance_until_tick(exit_tick, tick_cap) {
-            AdvanceResult::CapHit => {
-                self.bus.write_long(sp, self.guest_tick());
-                true
-            }
-            AdvanceResult::Advanced => {
-                self.bus.write_long(sp, self.guest_tick());
-                false
-            }
-            AdvanceResult::Interrupted | AdvanceResult::TooFar => false,
-        }
-    }
-
-    /// Template D: direct stack-result compare variant.
-    ///   CLR.L  -(A7)
-    ///   _TickCount
-    ///   CMP.L  (A7)+, Dn
-    ///   BCC.S/BEQ.S <back-to-CLR.L>
-    ///
-    /// BCC repeats while `Dn >= TickCount()`, so its first fall-through tick is
-    /// `Dn + 1`. BEQ repeats while `Dn == TickCount()`; only accelerate it when
-    /// the just-captured tick equals Dn, and advance by exactly one tick. Leave
-    /// CMP/Bcc for the CPU to execute once after advancing; that preserves its
-    /// exact flags, stack update, and instruction count.
-    fn try_spin_template_d(
-        &mut self,
-        pc_after_trap: u32,
-        dn: usize,
-        tick_cap: Option<u32>,
-    ) -> bool {
-        let w_branch = self.bus.read_word(pc_after_trap.wrapping_add(2));
-        let branch_condition = w_branch & 0xFF00;
-        if !matches!(branch_condition, 0x6400 | 0x6700 | 0x6C00 | 0x6E00) {
-            return false;
-        }
-        let displacement = (w_branch & 0xFF) as i8 as i32;
-        if displacement == 0 {
-            return false;
-        }
-        let branch_pc = pc_after_trap.wrapping_add(2);
-        let target = (branch_pc.wrapping_add(2) as i32).wrapping_add(displacement) as u32;
-        // The result slot may be reserved by CLR.L -(A7) or SUBQ #4,A7.
-        if target != pc_after_trap.wrapping_sub(4)
-            || !matches!(self.bus.read_word(target), 0x42A7 | 0x594F | 0x598F)
-        {
-            return false;
-        }
-
-        let dn_value = self.m68k.cpu.core.d(dn);
-        let captured_tick = self.bus.read_long(self.m68k.cpu.core.a(7));
-        if branch_condition == 0x6700 && captured_tick != dn_value {
-            // BEQ would already fall through, so there is no wait to skip.
-            return false;
-        }
-        let target_tick = match branch_condition {
-            // CMP.L (A7)+,Dn; BGT repeats while the signed deadline Dn is
-            // still after the sample, so the first exiting tick is Dn. BGE
-            // also repeats at Dn itself. Leave expired deadlines to the CPU.
-            0x6E00 | 0x6C00 => {
-                let exit = if branch_condition == 0x6E00 {
-                    dn_value
-                } else {
-                    dn_value.wrapping_add(1)
-                };
-                if (exit.wrapping_sub(captured_tick) as i32) <= 0 {
-                    return false;
-                }
-                exit
-            }
-            _ => dn_value.wrapping_add(1),
-        };
-        match self.advance_until_tick(target_tick, tick_cap) {
-            AdvanceResult::CapHit => {
-                // The trap's result was captured before the synthetic VBLs.
-                // Refresh it so the resumed comparison observes the same tick
-                // that a real busy loop would obtain on its next iteration.
-                let sp = self.m68k.cpu.core.a(7);
-                self.bus.write_long(sp, self.guest_tick());
-                true
-            }
-            AdvanceResult::Advanced => {
-                let sp = self.m68k.cpu.core.a(7);
-                self.bus.write_long(sp, self.guest_tick());
-                false
-            }
-            AdvanceResult::Interrupted | AdvanceResult::TooFar => false,
-        }
-    }
-
-    /// Template A: classic pre-System-7 SUBQ-compare spin.
-    ///   MOVE.L (A7)+, Dn
-    ///   SUBQ.L #imm, Dn
-    ///   CMP.L  Dn, Dm
-    ///   BHI.S  <SUBQ.W #4, A7 before the _TickCount>
-    fn try_spin_template_a(
-        &mut self,
-        pc_after_trap: u32,
-        dn: usize,
-        w1: u16,
-        tick_cap: Option<u32>,
-        count: &mut usize,
-    ) -> bool {
-        let imm_bits = ((w1 >> 9) & 7) as u32;
-        let imm = if imm_bits == 0 { 8 } else { imm_bits };
-
-        let w2 = self.bus.read_word(pc_after_trap.wrapping_add(4));
-        let w3 = self.bus.read_word(pc_after_trap.wrapping_add(6));
-
-        // CMP.L Dn, Dm (0xB_80 family, src-mode 000 = data reg direct).
-        if (w2 & 0xF1F8) != 0xB080 || (w2 & 0x0007) as usize != dn {
-            return false;
-        }
-        let dm = ((w2 >> 9) & 7) as usize;
-
-        // BHI.S
-        if (w3 & 0xFF00) != 0x6200 {
-            return false;
-        }
-        let disp8 = (w3 & 0xFF) as i8 as i32;
-        if disp8 == 0 {
-            return false;
-        }
-        let branch_src = pc_after_trap.wrapping_add(6);
-        let target = (branch_src.wrapping_add(2) as i32).wrapping_add(disp8) as u32;
-        if target != pc_after_trap.wrapping_sub(4) {
-            return false;
-        }
-
-        let dm_val = self.m68k.cpu.core.d(dm);
-        let target_tick = dm_val.wrapping_add(imm);
-        match self.advance_until_tick(target_tick, tick_cap) {
-            AdvanceResult::CapHit => return true,
-            AdvanceResult::Interrupted | AdvanceResult::TooFar => return false,
-            AdvanceResult::Advanced => {}
-        }
-
-        // Synthesise exit: Dn = final_tick - imm = Dm (by definition of
-        // the fall-through condition), A7 += 4, PC past BHI.S.
-        let final_tick = self.guest_tick();
-        let sp = self.m68k.cpu.core.a(7);
-        self.m68k.cpu.core.set_a(7, sp.wrapping_add(4));
-        self.m68k.cpu.core.set_d(dn, final_tick.wrapping_sub(imm));
-        self.m68k.cpu.core.pc = pc_after_trap.wrapping_add(8);
-
-        *count += 4;
-        self.total_instructions = self.total_instructions.wrapping_add(4);
-        false
-    }
-
-    /// Template B: memory-target variant.
-    ///   MOVE.L (A7)+, Dn
-    ///   CMP.L  (d16, An), Dn    ; 4 bytes (opcode word + d16)
-    ///   BLS.S/BLT.S/BLE.S <back-to-SUBQ.W #4,A7 before the _TickCount>
-    ///
-    /// BLS and BLE exit after the memory target; BLT exits at the target.
-    /// Classic compilers use both signed and unsigned comparisons. A signed
-    /// inclusive comparison is accelerated only while incrementing its target
-    /// cannot cross i32::MAX.
-    fn try_spin_template_b(
-        &mut self,
-        pc_after_trap: u32,
-        dn: usize,
-        w1: u16,
-        tick_cap: Option<u32>,
-        count: &mut usize,
-    ) -> bool {
-        let an = (w1 & 7) as usize;
-        let d16 = self.bus.read_word(pc_after_trap.wrapping_add(4)) as i16 as i32;
-        let w_brk = self.bus.read_word(pc_after_trap.wrapping_add(6));
-
-        // BLS.S/BLT.S/BLE.S disp8
-        let branch_condition = w_brk & 0xFF00;
-        if branch_condition != 0x6300 && branch_condition != 0x6D00 && branch_condition != 0x6F00 {
-            return false;
-        }
-        let disp8 = (w_brk & 0xFF) as i8 as i32;
-        if disp8 == 0 {
-            return false;
-        }
-        // Only skip the canonical result-slot allocation and _TickCount trap.
-        // A branch farther back may include stateful work (for example, a
-        // calibration counter) that must execute on every iteration.
-        let branch_src = pc_after_trap.wrapping_add(6);
-        let target = (branch_src.wrapping_add(2) as i32).wrapping_add(disp8) as u32;
-        let canonical_target = pc_after_trap.wrapping_sub(4);
-        if target != canonical_target
-            || self.bus.read_word(canonical_target) != 0x594F
-            || self.bus.read_word(canonical_target.wrapping_add(2)) != 0xA975
-        {
-            return false;
-        }
-
-        let an_val = self.m68k.cpu.core.a(an);
-        let mem_addr = (an_val as i32).wrapping_add(d16) as u32;
-        let mem_target = self.bus.read_long(mem_addr);
-        if branch_condition == 0x6D00 || branch_condition == 0x6F00 {
-            let captured_tick = self.bus.read_long(self.m68k.cpu.core.a(7));
-            let still_waiting = if branch_condition == 0x6D00 {
-                (captured_tick as i32) < (mem_target as i32)
-            } else {
-                (captured_tick as i32) <= (mem_target as i32)
-            };
-            if !still_waiting || (branch_condition == 0x6F00 && mem_target == i32::MAX as u32) {
-                // The signed branch would already fall through, or signed
-                // TickCount overflow would keep BLE taken at target + 1.
-                return false;
-            }
-        }
-        let target_tick = if branch_condition == 0x6D00 {
-            mem_target
-        } else {
-            mem_target.wrapping_add(1)
-        };
-
-        match self.advance_until_tick(target_tick, tick_cap) {
-            AdvanceResult::CapHit => return true,
-            AdvanceResult::Interrupted | AdvanceResult::TooFar => return false,
-            AdvanceResult::Advanced => {}
-        }
-
-        // Synthesise exit: Dn = final_tick, A7 += 4, PC past the branch.
-        // body_size: MOVE.L (2) + CMP.L w/d16 (4) + Bcc.S (2) = 8 bytes.
-        let final_tick = self.guest_tick();
-        let sp = self.m68k.cpu.core.a(7);
-        self.m68k.cpu.core.set_a(7, sp.wrapping_add(4));
-        self.m68k.cpu.core.set_d(dn, final_tick);
-        self.m68k.cpu.core.pc = pc_after_trap.wrapping_add(8);
-
-        *count += 3;
-        self.total_instructions = self.total_instructions.wrapping_add(3);
-        false
-    }
-
-    /// Template C: absolute-long target variant.
-    ///   MOVE.L (A7)+, Dn
-    ///   CMP.L  (xxx).L, Dn
-    ///   BCS.S  <back-to-SUBQ.W #4,A7 before the _TickCount>
-    ///
-    /// Exit when `TickCount() >= *(xxx).L`.
-    fn try_spin_template_c(
-        &mut self,
-        pc_after_trap: u32,
-        dn: usize,
-        tick_cap: Option<u32>,
-        count: &mut usize,
-    ) -> bool {
-        let target_addr = self.bus.read_long(pc_after_trap.wrapping_add(4));
-        let w_brk = self.bus.read_word(pc_after_trap.wrapping_add(8));
-
-        // BCS.S/BLO.S disp8. The loop repeats while Dn < *(xxx).L.
-        if (w_brk & 0xFF00) != 0x6500 {
-            return false;
-        }
-        let disp8 = (w_brk & 0xFF) as i8 as i32;
-        if disp8 == 0 {
-            return false;
-        }
-        let branch_src = pc_after_trap.wrapping_add(8);
-        let target = (branch_src.wrapping_add(2) as i32).wrapping_add(disp8) as u32;
-        if target != pc_after_trap.wrapping_sub(4) {
-            return false;
-        }
-
-        let target_tick = self.bus.read_long(target_addr);
-        match self.advance_until_tick(target_tick, tick_cap) {
-            AdvanceResult::CapHit => return true,
-            AdvanceResult::Interrupted | AdvanceResult::TooFar => return false,
-            AdvanceResult::Advanced => {}
-        }
-
-        let final_tick = self.guest_tick();
-        let sp = self.m68k.cpu.core.a(7);
-        self.m68k.cpu.core.set_a(7, sp.wrapping_add(4));
-        self.m68k.cpu.core.set_d(dn, final_tick);
-        self.m68k.cpu.core.pc = pc_after_trap.wrapping_add(10);
-
-        *count += 3;
-        self.total_instructions = self.total_instructions.wrapping_add(3);
-        false
     }
 
     /// Shared helper: advance guest ticks until `target_tick` is
@@ -7175,6 +7615,8 @@ impl FixtureRunner {
     }
 
     fn dispatch_classic_with_process_services(&mut self, opcode: u16) -> Result<()> {
+        self.process_context
+            .note_presentation_settled(presentation_settle_trap(opcode));
         let role = if self.native.availability().application {
             NativeEngineRole::Application
         } else {
@@ -7236,6 +7678,7 @@ impl FixtureRunner {
             finish_frame,
             trap_boundary,
         );
+        self.cancel_trapless_spin_probe();
         self.sync_guest_mouse_position(previous_mouse);
         // Returning to the embedding is a scheduler safe point. Publish any
         // context transition that occurred during this execution chunk.
@@ -7943,10 +8386,51 @@ impl FixtureRunner {
             }
             self.dispatcher
                 .append_pending_native_trap_return_pcs(&mut watch_buf);
+            let batch_max = self.dispatcher.native_trap_batch_limit(batch_max);
             watch_buf.extend(self.debug_m68k_breakpoint_addresses());
-            if self.pass_recorder.is_some() && self.active_interrupt_callback.is_some() {
-                // Interrupt code is no part of the observed cycle.
-                self.cancel_pass_recording();
+            let other_watches_empty = watch_buf.len() == 1;
+            if self.trapless_spin_probe.is_some()
+                && (!other_watches_empty
+                    || per_instruction
+                    || self.active_interrupt_callback.is_some())
+            {
+                self.cancel_trapless_spin_probe();
+                self.trapless_spin.reset();
+            }
+            if self.trapless_spin_probe.is_none()
+                && self.trapless_spin.ready_to_probe(self.guest_tick())
+                && self.can_probe_trapless_spin(
+                    yield_for_ui,
+                    tick_cap,
+                    sound_work_only,
+                    per_instruction,
+                    other_watches_empty,
+                    max_steps.saturating_sub(count),
+                )
+            {
+                self.begin_trapless_spin_probe();
+            }
+            let batch_max = if let Some(probe) = self.trapless_spin_probe.as_ref() {
+                watch_buf.push(probe.anchor_pc);
+                let probe_rem = trapless_spin::TRAPLESS_SPIN_PROBE_MAX_STEPS
+                    .saturating_sub(probe.steps_taken)
+                    .max(1);
+                batch_max.min(probe_rem)
+            } else {
+                batch_max
+            };
+            if self.active_interrupt_callback.is_some() {
+                if self.pass_recorder.is_some() {
+                    // Interrupt code is no part of the observed cycle.
+                    self.cancel_pass_recording();
+                }
+                if let Some(vp) = self
+                    .idle_cycle_probe
+                    .as_mut()
+                    .and_then(|p| p.virtual_pass.as_mut())
+                {
+                    vp.eligible = false;
+                }
             }
             let previous_mouse = self.bus.read_long(crate::memory::globals::addr::MOUSE_LOC2);
             if per_instruction {
@@ -7967,7 +8451,7 @@ impl FixtureRunner {
             // trap, even when the cursor task was called inside this batch.
             self.sync_guest_mouse_position(previous_mouse);
             self.dispatcher
-                .retire_returned_native_trap_call(&mut self.m68k.cpu);
+                .retire_returned_native_trap_call(&mut self.m68k.cpu, &self.bus);
             // Trap exits consumed their opcode word too; count it like the
             // old per-step path did.
             let executed = batch.instructions as usize
@@ -7981,6 +8465,12 @@ impl FixtureRunner {
                 self.total_instructions = self.total_instructions.wrapping_add(executed as u64);
                 if let Some(recorder) = self.pass_recorder.as_mut() {
                     recorder.executed += executed as u64;
+                } else if let Some(vp) = self
+                    .idle_cycle_probe
+                    .as_mut()
+                    .and_then(|p| p.virtual_pass.as_mut())
+                {
+                    vp.executed += executed as u64;
                 }
                 if !sound_work_only {
                     let charge_units = executed as i32 - i32::from(precharged);
@@ -8005,8 +8495,105 @@ impl FixtureRunner {
                     }
                 }
             }
+            if self.trapless_spin_probe.is_some() {
+                let tick = self.guest_tick();
+                let anchor_hit = matches!(
+                    batch.exit,
+                    BatchExit::WatchedPc { pc }
+                        if self
+                            .trapless_spin_probe
+                            .as_ref()
+                            .is_some_and(|p| p.anchor_pc == pc)
+                ) && batch.instructions > 0
+                    && !tick_cap_reached
+                    && self.active_interrupt_callback.is_none()
+                    && self.trapless_spin_probe.as_ref().is_some_and(|p| {
+                        self.bus.write_probe_generation() == p.write_probe_generation
+                            && self.bus.presentation_epoch() == p.presentation_epoch
+                            && self.bus.read_long(crate::memory::globals::addr::MOUSE_LOC2)
+                                == p.previous_mouse
+                    });
+                if anchor_hit {
+                    let (steps_taken, hits, cpu_matches) = {
+                        let probe = self.trapless_spin_probe.as_mut().unwrap();
+                        probe.steps_taken = probe.steps_taken.saturating_add(batch.instructions);
+                        probe.hits = probe.hits.saturating_add(1);
+                        let cpu_matches =
+                            trapless_spin::capture_trapless_cpu_snapshot(&self.m68k.cpu.core)
+                                == probe.anchor_cpu;
+                        (probe.steps_taken, probe.hits, cpu_matches)
+                    };
+                    if self.bus.write_probe_is_voided() {
+                        self.cancel_trapless_spin_probe();
+                        self.trapless_spin.note_probe_failed(tick);
+                    } else if cpu_matches && self.bus.write_probe_is_unchanged() {
+                        self.cancel_trapless_spin_probe();
+                        // Keep each skip strictly within this slice's
+                        // `max_steps` budget as well as `tick_budget` and the
+                        // next M68k Time Manager deadline so audio-interleaved
+                        // GUI/headless slices mix samples at the exact same
+                        // sub-tick boundaries (and bounded `run_steps(n)` calls
+                        // never overshoot).
+                        let skip_units = trapless_spin::allowed_trapless_skip_units(
+                            steps_taken,
+                            self.tick_budget,
+                            max_steps.saturating_sub(count),
+                            self.instructions_per_tick,
+                            tick,
+                            self.next_m68k_timer_subtick(),
+                        );
+                        if skip_units > 0 {
+                            self.tick_budget -= skip_units as i32;
+                            count += skip_units;
+                            self.trapless_spin.note_skip_succeeded(tick);
+                            if wait_stats_enabled() {
+                                WS_TRAPLESS_SKIPS.fetch_add(1, AtomicOrdering::Relaxed);
+                                WS_TRAPLESS_PASSES.fetch_add(
+                                    (skip_units / steps_taken as usize) as u64,
+                                    AtomicOrdering::Relaxed,
+                                );
+                            }
+                        } else {
+                            self.trapless_spin.note_probe_failed(tick);
+                        }
+                    } else if hits >= trapless_spin::TRAPLESS_SPIN_PROBE_MAX_HITS
+                        || steps_taken >= trapless_spin::TRAPLESS_SPIN_PROBE_MAX_STEPS
+                    {
+                        self.cancel_trapless_spin_probe();
+                        self.trapless_spin.note_probe_failed(tick);
+                    }
+                    // Anchor watch was armed purely for this probe (never a
+                    // debugger breakpoint because `other_watches_empty` held).
+                    continue;
+                } else {
+                    self.cancel_trapless_spin_probe();
+                    if matches!(
+                        batch.exit,
+                        BatchExit::BudgetExhausted | BatchExit::BoundaryRequested
+                    ) {
+                        self.trapless_spin.note_probe_failed(tick);
+                    } else {
+                        self.trapless_spin.reset();
+                    }
+                }
+            } else if matches!(batch.exit, BatchExit::BudgetExhausted)
+                && batch.instructions > 0
+                && !tick_cap_reached
+                && !sound_work_only
+                && !per_instruction
+                && self.active_interrupt_callback.is_none()
+            {
+                self.trapless_spin
+                    .note_trapless_steps(self.guest_tick(), batch.instructions);
+            } else if !matches!(
+                batch.exit,
+                BatchExit::BudgetExhausted | BatchExit::BoundaryRequested
+            ) || self.active_interrupt_callback.is_some()
+            {
+                self.trapless_spin.reset();
+            }
             match batch.exit {
-                BatchExit::BudgetExhausted => {}
+                BatchExit::BudgetExhausted | BatchExit::BoundaryRequested => {}
                 BatchExit::WatchedPc { pc } => {
                     if self.debug_stop_at_m68k_breakpoint(pc) {
                         return (count, !self.halted);
@@ -8092,13 +8679,28 @@ impl FixtureRunner {
                     // Pre-dispatch the null-event and SystemTask outcomes
                     // are not yet known, so they pass here optimistically
                     // and are classified for real after dispatch.
-                    let hilite_menu_noop = canonical_trap_number(opcode) == (true, 0x0138)
-                        && !self.dispatcher.has_native_trap_patch(&self.bus, opcode)
-                        && self.dispatcher.hilite_menu_clear_is_noop(
-                            &self.bus,
-                            self.bus.read_word(self.m68k.cpu.core.a(7)) as i16,
-                        );
                     let unsafe_dispatch = self.idle_query_has_unsafe_dispatch(opcode);
+                    let pre_dispatch_noop = match canonical_trap_number(opcode) {
+                        (true, 0x0138) => {
+                            !self.dispatcher.has_native_trap_patch(&self.bus, opcode)
+                                && self.dispatcher.hilite_menu_clear_is_noop(
+                                    &self.bus,
+                                    self.bus.read_word(self.m68k.cpu.core.a(7)) as i16,
+                                )
+                        }
+                        (true, 0x0180) => {
+                            self.idle_cycle_probe.is_some()
+                                && !unsafe_dispatch
+                                && {
+                                    let sp = self.m68k.cpu.core.a(7);
+                                    let arg_base =
+                                        sp.wrapping_add(if (opcode & 0x0400) != 0 { 4 } else { 0 });
+                                    let event_ptr = self.bus.read_long(arg_base.wrapping_add(8));
+                                    event_ptr == 0 || self.bus.read_word(event_ptr) == 0
+                                }
+                        }
+                        _ => false,
+                    };
                     let resource_safe = if canonical_trap_number(opcode) == (true, 0x01A0)
                         && !unsafe_dispatch
                         && self.idle_cycle_probe.is_some()
@@ -8175,8 +8777,38 @@ impl FixtureRunner {
                         } else {
                             true
                         };
+                    let system_query_safe = if !unsafe_dispatch && self.idle_cycle_probe.is_some() {
+                        match canonical_trap_number(opcode) {
+                            (false, 0x002F) => self
+                                .idle_memory_guard(crate::memory::globals::addr::SYS_EVT_MASK, 2)
+                                .is_some_and(|guard| self.record_idle_memory_guards(&[guard])),
+                            (false, 0x0030 | 0x0090) | (true, 0x022A) => self.idle_system_query_guard(opcode)
+                                .is_some_and(|guard| self.record_idle_memory_guards(&[guard])),
+                            (false, 0x0046) => {
+                                let key = TrapDispatcher::trap_address_table_key_for(
+                                    opcode, self.m68k.cpu.read_reg(Register::D0) as u16,
+                                );
+                                let query = IdleTrapAddressQuery {
+                                    key,
+                                    address: self.dispatcher.trap_table_address(&self.bus, key).unwrap_or(0),
+                                };
+                                let probe = self.idle_cycle_probe.as_mut().unwrap();
+                                if probe.trap_queries.contains(&query) {
+                                    true
+                                } else if probe.trap_queries.len() < 16 {
+                                    probe.trap_queries.push(query);
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            _ => true,
+                        }
+                    } else {
+                        true
+                    };
                     let mut unsafe_idle_query =
-                        !resource_safe || !cursor_safe || !menu_safe || unsafe_dispatch;
+                        !resource_safe || !cursor_safe || !menu_safe || !system_query_safe || unsafe_dispatch;
                     if !unsafe_idle_query && canonical_trap_number(opcode) == (false, 0x002E) {
                         if let Some(probe) = self.idle_cycle_probe.as_mut() {
                             let copy = IdleMemoryGuard {
@@ -8193,10 +8825,26 @@ impl FixtureRunner {
                             }
                         }
                     }
-                    if unsafe_idle_query {
+                    if unsafe_idle_query
+                        || matches!(
+                            canonical_trap_number(opcode),
+                            (false, 0x002F | 0x0030 | 0x0046 | 0x0090) | (true, 0x022A | 0x02AA)
+                        )
+                    {
+                        // These system queries are admitted only to the exact
+                        // journal proof, not virtual-pass recordings, which do
+                        // not retain the queried protected-chain dependencies
+                        // or the main-device getter's result-slot guards.
                         // A manager return can retire during dispatch, so the
                         // virtual recorder must reject it before that happens.
                         self.cancel_pass_recording();
+                        if let Some(vp) = self
+                            .idle_cycle_probe
+                            .as_mut()
+                            .and_then(|p| p.virtual_pass.as_mut())
+                        {
+                            vp.eligible = false;
+                        }
                     }
                     if self.idle_cycle_probe.is_some()
                         && (unsafe_idle_query
@@ -8206,15 +8854,24 @@ impl FixtureRunner {
                                 true,
                                 true,
                                 self.m68k.cpu.read_reg(Register::D0),
-                                hilite_menu_noop,
+                                pre_dispatch_noop,
+                                true,
                             ))
                     {
-                        if opcode == 0xAB1D {
-                            ws_note_cancel_ab1d_selector(self.m68k.cpu.read_reg(Register::D0));
+                        if unsafe_idle_query
+                            || !self.try_promote_probe_to_virtual_recorder(
+                                opcode,
+                                true,
+                                self.m68k.cpu.read_reg(Register::D0),
+                            )
+                        {
+                            if opcode == 0xAB1D {
+                                ws_note_cancel_ab1d_selector(self.m68k.cpu.read_reg(Register::D0));
+                            }
+                            ws_note_cancel_trap(opcode);
+                            self.note_idle_cycle_trap_cancel_site();
+                            self.cancel_idle_cycle_detector();
                         }
-                        ws_note_cancel_trap(opcode);
-                        self.note_idle_cycle_trap_cancel_site();
-                        self.cancel_idle_cycle_detector();
                     }
 
                     self.dispatcher.yield_for_ui = yield_for_ui;
@@ -8236,7 +8893,7 @@ impl FixtureRunner {
                             let null_event = self.note_idle_cycle_trap_result(
                                 opcode,
                                 input_selector,
-                                hilite_menu_noop,
+                                pre_dispatch_noop,
                             );
                             // TickCount spin-loop acceleration is a post-dispatch
                             // control-flow optimization. The generated trap gateway,
@@ -8252,7 +8909,25 @@ impl FixtureRunner {
                                     &mut count,
                                     tick_cap,
                                 );
+                                let tc_tick = self.guest_tick();
+                                let should_try_spin = match self.spin_last_tickcount {
+                                    Some((last_pc, last_tick, tested))
+                                        if last_pc == pc && last_tick == tc_tick =>
+                                    {
+                                        if tested {
+                                            false
+                                        } else {
+                                            self.spin_last_tickcount = Some((pc, tc_tick, true));
+                                            true
+                                        }
+                                    }
+                                    _ => {
+                                        self.spin_last_tickcount = Some((pc, tc_tick, false));
+                                        false
+                                    }
+                                };
                                 let hit_cap = skipped == 0
+                                    && should_try_spin
                                     && self.try_tickcount_spin_fastfwd(
                                         pc.wrapping_add(2),
                                         tick_cap,
@@ -8335,15 +9010,24 @@ impl FixtureRunner {
                                 // $016A on each re-fire, which consumes ticks at a
                                 // different rate than real hardware where ModalDialog's
                                 // WNE loop paces against the VBL.
+                                let timed_scrollbar = opcode & !0x0400 == 0xA968
+                                    && self.dispatcher.control_tracking.as_ref().is_some_and(|tracking|
+                                        tracking.simple_part == 0 && tracking.scrollbar_action_proc != 0);
+                                // DragTheRgn's actionProc and DragHook run on
+                                // the guest clock (e.g. a turn timer).
+                                let timed_region_drag = matches!(opcode & !0x0400, 0xA905 | 0xA926)
+                                    && self.dispatcher.region_tracking_runs_callbacks();
+                                let timed_scrollbar = timed_scrollbar || timed_region_drag;
+                                let freeze_ticks = tracking_refire_should_freeze_ticks(opcode) && !timed_scrollbar;
                                 if yield_for_ui
                                     && self.frozen_ticks.is_none()
-                                    && tracking_refire_should_freeze_ticks(opcode)
+                                    && freeze_ticks
                                 {
                                     self.frozen_ticks = Some(self.guest_tick());
                                 }
                                 if yield_for_ui
                                     && self.frozen_ticks.is_some()
-                                    && !tracking_refire_should_freeze_ticks(opcode)
+                                    && !freeze_ticks
                                 {
                                     self.unfreeze_ticks_to(real_tick_cap);
                                 }
@@ -8382,7 +9066,7 @@ impl FixtureRunner {
                                     && !fired_draw_proc
                                     && !fired_filter_proc
                                 {
-                                    if tracking_refire_advances_gui_idle_tick(opcode)
+                                    if (timed_scrollbar || tracking_refire_advances_gui_idle_tick(opcode))
                                         && !self.service_gui_retained_idle_tick(tick_cap)
                                     {
                                         continue;
@@ -8448,6 +9132,13 @@ impl FixtureRunner {
                             if matches!(opcode, 0xA9F2 | 0xA9F4) && self.service_installer_handoff()
                             {
                                 continue;
+                            }
+                            if opcode == 0xA9F4 {
+                                if let Some(shell) = self.configured_shell_path() {
+                                    if self.switch_to_launched_application(&shell).is_ok() {
+                                        continue;
+                                    }
+                                }
                             }
                             // Surface the auto-pop caller PC if the
                             // halted trap was called via JSR through a
@@ -8534,7 +9225,12 @@ impl FixtureRunner {
             self.cancel_idle_cycle_observation();
         } else if self.idle_cycle_probe.is_some() {
             let host = IdleCycleHostSnapshot::capture(&self.dispatcher);
-            self.idle_cycle_probe.as_mut().unwrap().slice_host = Some(host);
+            let probe = self.idle_cycle_probe.as_mut().unwrap();
+            probe.slice_host = Some(host);
+            // PassRecorder never spans slice boundaries (tick_budget and
+            // frontend state reset across slices), so disallow in-place
+            // promotion once a parking probe crosses a slice boundary.
+            probe.virtual_pass = None;
         }
         self.keep_virtual_idle_cycle_across_slice();
         if finish_frame != FrameFinalization::Deferred {
@@ -8630,6 +9326,13 @@ impl FixtureRunner {
             let (mixed_steps, running) = self
                 .run_pending_m68k_guest_call(&mut ppc_app, ppc_max_steps)
                 .unwrap_or((0, false));
+            // Interrupt-time PowerPC tasks below may call 68K code while
+            // this routine is paused; they need its live stack pointer.
+            ppc_app
+                .toolbox_startup
+                .execution
+                .calls()
+                .note_m68k_pause(self.m68k.cpu.read_reg(Register::A7));
             let mixed_cycles = mixed_steps as u64;
             self.total_instructions = self.total_instructions.saturating_add(mixed_cycles);
             self.dispatcher.instruction_count = self.total_instructions;
@@ -8806,6 +9509,11 @@ impl FixtureRunner {
             file_completion_cycles = file_completion_cycles
                 .saturating_add(ppc_run_result_cycles(callback.result));
             if matches!(callback.result, PpcRunResult::CycleLimit { .. }) {
+                // A parked routine finishes in the native slices; only one
+                // held for the next delivery is still pending.
+                if ppc_app.file_completion_context.is_none() {
+                    ppc_app.pending_file_completions.pop_front();
+                }
                 break;
             }
             ppc_app.pending_file_completions.pop_front();
@@ -8820,6 +9528,11 @@ impl FixtureRunner {
             self.run_pending_m68k_guest_call(&mut ppc_app, mixed_mode_budget)
         };
         let mixed_mode_cycles = mixed_mode.map_or(0, |(cycles, _)| cycles as u64);
+        ppc_app
+            .toolbox_startup
+            .execution
+            .calls()
+            .note_m68k_pause(self.m68k.cpu.read_reg(Register::A7));
         let cycles = ppc_cycles
             .saturating_add(thread_switcher_cycles)
             .saturating_add(file_completion_cycles)
@@ -9109,15 +9822,18 @@ impl FixtureRunner {
             }
         }
 
-        let launch_path = if foreground
-            && ppc_app.toolbox_startup.pending_launch.as_ref().is_some_and(|launch| launch.ready)
-        {
-            ppc_app.prepare_vfs_resource_forks_for_native_export();
-            self.persist_ppc_vfs_to_host(&mut ppc_app);
-            ppc_app.toolbox_startup.pending_launch.take().map(|launch| launch.path)
+        let mut launch_path = if foreground {
+            ppc_app.toolbox_startup.pending_launch.take_if(|launch| launch.ready).map(|launch| launch.path)
         } else {
             None
         };
+        if launch_path.is_none() && foreground && exited_via_ppc_exit_to_shell {
+            launch_path = self.configured_shell_path();
+        }
+        if launch_path.is_some() {
+            ppc_app.prepare_vfs_resource_forks_for_native_export();
+            self.persist_ppc_vfs_to_host(&mut ppc_app);
+        }
         self.native
             .restore(native_context)
             .unwrap_or_else(|_| panic!("native context lost its owner"));
@@ -9163,39 +9879,51 @@ impl FixtureRunner {
             return None;
         }
         let current_refnum = ppc_app.current_resource_refnum();
-        if current_refnum > 0 {
+        if current_refnum >= 0 {
             let refnum = current_refnum as u16;
-            let missing = self
-                .dispatcher
-                .resources
-                .as_ref()
-                .is_none_or(|resources| !resources.files.contains_key(&refnum));
-            if missing {
-                let path = self.process_context.resource_manager().with_mut(|resources| {
-                    resources
-                        .resource_files
+            // 68K code reached through Mixed Mode searches the native
+            // caller's chain: the current file and every file opened before
+            // it (Inside Macintosh Volume I, I-125 to I-126). The
+            // application's own file is refnum 0 in the PowerPC process's
+            // Resource Manager, and is part of that chain too.
+            let chain = self.process_context.resource_manager().with_mut(|resources| {
+                let files = &resources.resource_files;
+                let end = files.iter().position(|file| file.ref_num == current_refnum)?;
+                Some(
+                    files[..=end]
                         .iter()
-                        .find(|file| file.ref_num == current_refnum)
-                        .map(|file| file.path.clone())
-                });
-                if let Some(path) = path {
-                    if let Some(fork) = self
-                        .dispatcher
-                        .vfs_rsrc
-                        .get(&path)
-                        .and_then(|bytes| ResourceFork::parse(bytes))
-                    {
-                        self.dispatcher
-                            .merge_resources_from_fork(&fork, &mut self.bus, refnum);
-                        self.dispatcher.set_resource_file_name(refnum, path);
-                    }
-                }
-            }
-            if self
-                .dispatcher
-                .resources
-                .as_ref()
-                .is_some_and(|resources| resources.files.contains_key(&refnum))
+                        .filter(|file| file.ref_num >= 0)
+                        .map(|file| (file.ref_num as u16, file.path.clone()))
+                        .collect::<Vec<_>>(),
+                )
+            });
+            self.dispatcher.mirror_native_resource_chain(
+                &mut self.bus,
+                &chain.unwrap_or_default(),
+                refnum,
+            );
+            // One current resource file serves both instruction sets. The
+            // PowerPC process's selection reaches the 68K Resource Manager
+            // when a call starts and whenever PowerPC code (such as a
+            // callback that ran while this call was paused) has selected a
+            // file since, even the same one. Resuming the same call otherwise
+            // keeps the file its own 68K code selected, including the System
+            // file (UseResFile(0)).
+            let starting_call = ppc_app
+                .toolbox_startup
+                .execution
+                .calls()
+                .active_m68k()
+                .is_none();
+            let selections = ppc_app.powerpc_resource_selections();
+            let powerpc_selection_changed =
+                self.powerpc_resource_selections_seen.replace(selections) != Some(selections);
+            if (starting_call || powerpc_selection_changed)
+                && self
+                    .dispatcher
+                    .resources
+                    .as_ref()
+                    .is_some_and(|resources| resources.files.contains_key(&refnum))
             {
                 self.dispatcher
                     .set_current_resource_refnum(&mut self.bus, refnum);
@@ -9235,10 +9963,17 @@ impl FixtureRunner {
         let mut executed = 0usize;
         let mut running = true;
         let mut watch_buf = Vec::with_capacity(4);
+        // A sound interrupt is not delivered into 68K code an interrupt-level
+        // task is running, such as a doubleback delivered as a Mixed Mode
+        // call: an interrupt handler is not re-entered by its own interrupt.
+        if !ppc_app.interrupts_masked() {
+            self.deliver_mixed_mode_sound_interrupt();
+        }
         while executed < max_steps {
             if self.debug_finish_step_if_ready() {
                 return Some((executed, true));
             }
+            self.finish_mixed_mode_sound_interrupt();
             if self.dispatcher.resume_menu_tracking(&mut self.m68k.cpu, &mut self.bus).is_some() {
                 executed += 1;
                 self.debug_note_m68k_executed_units(1);
@@ -9268,12 +10003,32 @@ impl FixtureRunner {
             }
             watch_buf.clear();
             watch_buf.push(pending.return_pc);
+            if let Some(callback) = self
+                .active_interrupt_callback
+                .filter(|callback| is_sound_interrupt_source(callback.source))
+            {
+                if callback.resume_pc == entry_pc {
+                    // The callback reached the interrupted instruction
+                    // without returning to it, for instance through a
+                    // subroutine whose RTS is that instruction. Step past it
+                    // alone, so the next batch watches for the callback's
+                    // own return there again.
+                    batch_max = batch_max.min(1);
+                } else {
+                    watch_buf.push(callback.resume_pc);
+                }
+            }
             self.dispatcher
                 .append_pending_native_trap_return_pcs(&mut watch_buf);
+            let batch_max = self.dispatcher.native_trap_batch_limit(batch_max);
             watch_buf.extend(self.debug_m68k_breakpoint_addresses());
+            self.bus.set_powerpc_region_anchors(
+                self.m68k.cpu.read_reg(Register::PC),
+                self.m68k.cpu.read_reg(Register::A7),
+            );
             let batch = self.m68k.cpu.run_batch(&mut self.bus, batch_max, &watch_buf);
             self.dispatcher
-                .retire_returned_native_trap_call(&mut self.m68k.cpu);
+                .retire_returned_native_trap_call(&mut self.m68k.cpu, &self.bus);
             let retired = batch.instructions as usize
                 + usize::from(matches!(
                     batch.exit,
@@ -9282,7 +10037,7 @@ impl FixtureRunner {
             executed = executed.saturating_add(retired);
             self.debug_note_m68k_executed_units(retired);
             match batch.exit {
-                BatchExit::BudgetExhausted => break,
+                BatchExit::BudgetExhausted | BatchExit::BoundaryRequested => break,
                 BatchExit::WatchedPc { pc } => {
                     // User breakpoints take precedence over an internal return
                     // sentinel at the same address.
@@ -9370,7 +10125,7 @@ impl FixtureRunner {
         // Mixed Mode resumes at the synthesized JSR continuation directly,
         // so retire that Trap Manager frame before the next 68k instruction.
         self.dispatcher
-            .retire_returned_native_trap_call(&mut self.m68k.cpu);
+            .retire_returned_native_trap_call(&mut self.m68k.cpu, &self.bus);
         true
     }
 
@@ -9831,12 +10586,49 @@ impl FixtureRunner {
         }
     }
 
+    /// Resolve a frontend pointer report to the guest mouse position.
+    ///
+    /// The Macintosh mouse reports relative motion: the ADB/VBL handlers
+    /// add movement to MTemp/RawMouse, and a button transition without
+    /// motion leaves the position globals alone. Frontends report absolute
+    /// pointer positions, which match the guest position until the guest
+    /// moves its own cursor (games recentre `Mouse` every frame to read
+    /// deltas). A report at the frontend's previous position is therefore
+    /// no motion, and keeps any guest-authored position instead of
+    /// writing the stale host position back over it.
+    /// Apple Technical Note DV520, "How the Macintosh mouse/cursor mechanism
+    /// works"; Inside Macintosh Volume V (1986), V-365.
+    fn host_mouse_position(&mut self, v: i16, h: i16) -> (i16, i16) {
+        let position = self.canonical_mouse_position(v, h);
+        if self.last_host_mouse_position == Some(position) {
+            return self.dispatcher.input_state.mouse_position();
+        }
+        self.last_host_mouse_position = Some(position);
+        position
+    }
+
     fn canonical_mouse_position(&self, v: i16, h: i16) -> (i16, i16) {
         // EventRecord.where is always in Macintosh global coordinates; the
         // centered matte is host presentation, not part of that coordinate
         // system. Inside Macintosh Volume I, I-259.
         let (offset_v, offset_h) = self.ppc_viewport_offset();
-        (v.saturating_sub(offset_v), h.saturating_sub(offset_h))
+        let (v, h) = (v.saturating_sub(offset_v), h.saturating_sub(offset_h));
+        // The cursor never leaves the screen: the cursor task pins the mouse
+        // to CrsrPin, the main screen's bounds, so a pointer over the host
+        // matte reports the nearest screen edge. Inside Macintosh Volume V
+        // (1986), V-366; Macintosh Toolbox Essentials (1992), p. 2-7.
+        match self.ppc_screen_pin_bounds() {
+            Some((height, width)) => (v.clamp(0, height - 1), h.clamp(0, width - 1)),
+            None => (v, h),
+        }
+    }
+
+    /// Height and width of the presented PowerPC screen, when one exists.
+    fn ppc_screen_pin_bounds(&self) -> Option<(i16, i16)> {
+        let front_buffer = self.native.application()?.presented_front_buffer()?;
+        let height = i16::try_from(front_buffer.height).ok().filter(|h| *h > 0)?;
+        let width = i16::try_from(front_buffer.width).ok().filter(|w| *w > 0)?;
+        Some((height, width))
     }
 
     fn ppc_viewport_offset(&self) -> (i16, i16) {
@@ -9848,7 +10640,7 @@ impl FixtureRunner {
         };
         let (canvas_width, canvas_height) = Self::ppc_host_canvas_dimensions(
             front_buffer,
-            app.draw_sprocket.active_context.is_some(),
+            app.draw_sprocket.context_state != PpcDspContextPlayState::Inactive,
         );
         (
             i16::try_from(canvas_height.saturating_sub(front_buffer.height) / 2).unwrap_or(0),
@@ -10524,7 +11316,7 @@ impl FixtureRunner {
         };
         let (canvas_width, canvas_height) = Self::ppc_host_canvas_dimensions(
             primary_buffer,
-            ppc_app.draw_sprocket.active_context.is_some(),
+            ppc_app.draw_sprocket.context_state != PpcDspContextPlayState::Inactive,
         );
         let Some(canvas_row_bytes) = Self::ppc_host_row_bytes(canvas_width, primary_buffer.depth)
         else {
@@ -10537,9 +11329,28 @@ impl FixtureRunner {
             height: canvas_height,
             depth: primary_buffer.depth,
         };
+        if self.alias_ppc_main_screen(
+            ppc_app,
+            primary_buffer,
+            canvas_width,
+            canvas_height,
+            &classic_overlays,
+        ) {
+            return;
+        }
+        let previous_base = self.dispatcher.screen_mode.0;
         let Some(host_base) = self.ensure_ppc_host_screen_mode(canvas) else {
             return;
         };
+        if previous_base == crate::loader::ppc::PPC_MAIN_SCREEN_BASE
+            && host_base != previous_base
+            && self.ppc_screen_aliased
+        {
+            // Leaving the shared screen: the mirror starts as what was on
+            // screen, including classic windows the Window Manager drew there,
+            // which the row sync below leaves in place.
+            self.seed_ppc_host_mirror(primary_buffer, host_base, canvas_row_bytes, canvas_height);
+        }
         if primary_buffer.depth <= 8
             && !self.sync_ppc_host_indexed_color_table(
                 primary_buffer.depth as u16,
@@ -10572,7 +11383,13 @@ impl FixtureRunner {
                 host_base,
                 &vec![matte_byte; (canvas_row_bytes * canvas_height) as usize],
             );
-        } else if self.ppc_host_matte.replace(matte) != Some(matte)
+        } else if (self.ppc_host_matte.replace(matte) != Some(matte)
+            || !Self::ppc_host_matte_is_intact(
+                &self.bus,
+                matte,
+                primary_destination_x,
+                primary_destination_y,
+            ))
             && (canvas_width != primary_buffer.width || canvas_height != primary_buffer.height)
         {
             // The geometry is recorded even without a matte, so returning to
@@ -10592,6 +11409,11 @@ impl FixtureRunner {
                 }
             }
         }
+        self.ppc_mirror_overlays = (
+            classic_overlays.clone(),
+            primary_destination_x,
+            primary_destination_y,
+        );
         if !Self::copy_ppc_front_buffer_rows_to_host(
             &mut self.bus,
             ppc_app,
@@ -10604,6 +11426,38 @@ impl FixtureRunner {
         ) {
             return;
         }
+    }
+
+    /// Whether every matte byte around the centred image still holds the
+    /// matte colour. The host canvas is shared 68K screen memory, so classic
+    /// desktop or menu-bar drawing at the host geometry can overwrite the
+    /// margins after they were painted (Meteor Storm's Window > Minimize and
+    /// restore left the old desktop and a red block around the game). The
+    /// guest never redraws those margins, so they are repainted whenever any
+    /// byte has changed.
+    fn ppc_host_matte_is_intact(
+        bus: &MacMemoryBus,
+        matte: PpcHostMatte,
+        destination_x: u32,
+        destination_y: u32,
+    ) -> bool {
+        let canvas = matte.canvas;
+        let row_bytes = canvas.row_bytes;
+        let left_bytes = destination_x * canvas.depth / 8;
+        let right_byte = ((destination_x + matte.image_width) * canvas.depth).div_ceil(8);
+        let all_matte = |bytes: &[u8]| bytes.iter().all(|&byte| byte == matte.matte_byte);
+        (0..canvas.height).all(|y| {
+            let address = matte.host_base + y * row_bytes;
+            if y < destination_y || y >= destination_y + matte.image_height {
+                all_matte(bus.ram_slice(address, row_bytes))
+            } else {
+                all_matte(bus.ram_slice(address, left_bytes))
+                    && all_matte(bus.ram_slice(
+                        address + right_byte,
+                        row_bytes.saturating_sub(right_byte),
+                    ))
+            }
+        })
     }
 
     /// Host presentation canvas for a guest front buffer. An active
@@ -10629,7 +11483,7 @@ impl FixtureRunner {
     }
 
     fn ppc_host_row_bytes(width: u32, depth: u32) -> Option<u32> {
-        if !matches!(depth, 1 | 2 | 4 | 8 | 16) {
+        if !matches!(depth, 1 | 2 | 4 | 8 | 16 | 32) {
             return None;
         }
         width.checked_mul(depth)?.checked_add(7)?.checked_div(8)
@@ -10684,16 +11538,20 @@ impl FixtureRunner {
             .bus
             .ram_already_holds_unobserved(color_table, &image[..len])
         {
-            self.bus.write_long(color_table, u32::from(depth));
-            self.bus.write_word(color_table + 4, 0x8000);
-            self.bus.write_word(color_table + 6, entry_count as u16 - 1);
-            for index in 0..entry_count {
-                let entry = color_table + 8 + index * 8;
-                let rgb = clut[index as usize];
-                self.bus.write_word(entry, 0);
-                self.bus.write_word(entry + 2, rgb[0]);
-                self.bus.write_word(entry + 4, rgb[1]);
-                self.bus.write_word(entry + 6, rgb[2]);
+            if crate::memory::bus::mem_write_trace_active() {
+                self.bus.write_long(color_table, u32::from(depth));
+                self.bus.write_word(color_table + 4, 0x8000);
+                self.bus.write_word(color_table + 6, entry_count as u16 - 1);
+                for index in 0..entry_count {
+                    let entry = color_table + 8 + index * 8;
+                    let rgb = clut[index as usize];
+                    self.bus.write_word(entry, 0);
+                    self.bus.write_word(entry + 2, rgb[0]);
+                    self.bus.write_word(entry + 4, rgb[1]);
+                    self.bus.write_word(entry + 6, rgb[2]);
+                }
+            } else {
+                self.bus.write_bytes(color_table, &image[..len]);
             }
         }
         // The renderer reads the device palette directly; keep it in step
@@ -10846,8 +11704,55 @@ impl FixtureRunner {
         let Ok(host_row_len) = usize::try_from(host_row_bytes) else {
             return false;
         };
+        let no_gamma_fade = ppc_app
+            .draw_sprocket
+            .last_fade_percent
+            .is_none_or(|percent| percent == 100)
+            && ppc_app.draw_sprocket.last_fade_zero_color.is_none();
+        let mut fallback_rows: Option<Vec<u32>> = None;
+        if classic_overlays.is_empty() && matches!(front_buffer.depth, 8 | 16 | 32) && no_gamma_fade
+        {
+            let first_destination = destination_y
+                .checked_mul(host_row_bytes)
+                .and_then(|offset| host_base.checked_add(offset))
+                .and_then(|row| row.checked_add(destination_x * (front_buffer.depth / 8)));
+            let span_len = front_buffer
+                .height
+                .checked_sub(1)
+                .and_then(|rows| rows.checked_mul(host_row_bytes))
+                .and_then(|offset| offset.checked_add(visible_row_bytes));
+            let flat_destination = first_destination.zip(span_len).and_then(|(addr, len)| {
+                bus.can_write_plain_presented_span(addr, len as usize)
+                    .map(|flat| (addr, flat))
+            });
+            if let Some((guest, flat)) = flat_destination {
+                if let Some(source_bytes) = ppc_app.front_buffer_readable_bytes(front_buffer) {
+                    let mut deferred = Vec::new();
+                    for y in 0..front_buffer.height {
+                        let offset = y as usize * source_row_len;
+                        let dst_offset = y * host_row_bytes;
+                        if !bus.try_sync_plain_presented_bytes(
+                            guest + dst_offset,
+                            flat + dst_offset,
+                            front_buffer.base_addr + y * front_buffer.row_bytes,
+                            &source_bytes[offset..offset + visible_row_len],
+                        ) {
+                            deferred.push(y);
+                        }
+                    }
+                    if deferred.is_empty() {
+                        return true;
+                    }
+                    fallback_rows = Some(deferred);
+                }
+            }
+        }
+        // Routed destinations can alias sparse guest storage. Release the source
+        // borrow before copying any remaining rows through the ordinary owned-row path.
         let mut row = vec![0u8; source_row_len];
-        for y in 0..front_buffer.height {
+        let all_rows = fallback_rows.is_none().then_some(0..front_buffer.height);
+        let deferred_rows = fallback_rows.as_deref().unwrap_or(&[]).iter().copied();
+        for y in all_rows.into_iter().flatten().chain(deferred_rows) {
             if ppc_app
                 .read_front_buffer_row(front_buffer, y, &mut row)
                 .is_none()
@@ -10950,10 +11855,25 @@ impl FixtureRunner {
         let Some(percent) = percent else {
             return;
         };
+        let percent = percent.clamp(0, 100) as u32;
+        if depth == 32 {
+            let color = zero_color.unwrap_or(PpcRgbColor {
+                red: 0,
+                green: 0,
+                blue: 0,
+            });
+            let zero = [color.red, color.green, color.blue].map(|c| (u32::from(c) + 128) / 257);
+            for pixel in row.chunks_exact_mut(4) {
+                for (component, zero) in pixel[1..].iter_mut().zip(zero) {
+                    *component =
+                        ((u32::from(*component) * percent + zero * (100 - percent) + 50) / 100) as u8;
+                }
+            }
+            return;
+        }
         if depth != 16 {
             return;
         }
-        let percent = percent.clamp(0, 100) as u32;
         if percent == 100 && zero_color.is_none() {
             return;
         }
@@ -10997,6 +11917,157 @@ impl FixtureRunner {
 
     fn rgb555_channels_to_pixel(red: u16, green: u16, blue: u16) -> u16 {
         ((red & 0x1f) << 10) | ((green & 0x1f) << 5) | (blue & 0x1f)
+    }
+
+    /// Draw a full-canvas PowerPC main screen straight into the host screen:
+    /// map the bus RAM at the screen's own address over it, so the host
+    /// screen and the PowerPC front buffer are the same bytes and nothing is
+    /// copied. Returns false, changing nothing, unless the screen is the
+    /// whole canvas with no matte, classic window overlays or gamma fade.
+    fn alias_ppc_main_screen(
+        &mut self,
+        ppc_app: &mut PpcLoadedApp,
+        front_buffer: PpcFrontBuffer,
+        canvas_width: u32,
+        canvas_height: u32,
+        classic_overlays: &[(i16, i16, i16, i16)],
+    ) -> bool {
+        use crate::loader::ppc::{ppc_main_screen_buffer_size, PPC_MAIN_SCREEN_BASE};
+        let no_gamma_fade = ppc_app
+            .draw_sprocket
+            .last_fade_percent
+            .is_none_or(|percent| percent == 100)
+            && ppc_app.draw_sprocket.last_fade_zero_color.is_none();
+        let capacity = ppc_main_screen_buffer_size();
+        let Some(bytes) = front_buffer.row_bytes.checked_mul(front_buffer.height) else {
+            return false;
+        };
+        if front_buffer.base_addr != PPC_MAIN_SCREEN_BASE
+            || canvas_width != front_buffer.width
+            || canvas_height != front_buffer.height
+            || !matches!(front_buffer.depth, 8 | 16 | 32)
+            || !classic_overlays.is_empty()
+            || !no_gamma_fade
+            || bytes > capacity
+            || PPC_MAIN_SCREEN_BASE
+                .checked_add(capacity)
+                .is_none_or(|end| {
+                    end > self.bus.ram_size()
+                        // The classic heap skips the screen's PowerPC mapping
+                        // (see `share_ppc_process_memory`); without that, a
+                        // block could already live in this bus RAM.
+                        || !self.bus.classic_heap_range_reserved(PPC_MAIN_SCREEN_BASE, end)
+                })
+        {
+            return false;
+        }
+        let returning = self.ppc_screen_aliased;
+        if !self.ppc_screen_aliased {
+            let mut pixels = vec![0u8; capacity as usize];
+            if ppc_app
+                .memory
+                .read_bytes_into(PPC_MAIN_SCREEN_BASE, &mut pixels)
+                .is_none()
+            {
+                return false;
+            }
+            let Some(region) = self.bus.shared_ram_region(PPC_MAIN_SCREEN_BASE, capacity) else {
+                return false;
+            };
+            // Store through the region itself: until the mapping exists, a bus
+            // store at this address is routed to the PowerPC screen it shadows.
+            // SAFETY: as for the process RAM holes `share_ppc_process_memory`
+            // maps, the runner serializes both CPUs over this bus RAM.
+            unsafe {
+                if region.write_from(0, &pixels).is_none() {
+                    return false;
+                }
+                ppc_app.memory.add_shared_region(PPC_MAIN_SCREEN_BASE, region);
+            }
+            self.ppc_screen_aliased = true;
+        }
+        let (Ok(width), Ok(height), Ok(depth)) = (
+            u16::try_from(front_buffer.width),
+            u16::try_from(front_buffer.height),
+            u16::try_from(front_buffer.depth),
+        ) else {
+            return false;
+        };
+        let mode = (PPC_MAIN_SCREEN_BASE, front_buffer.row_bytes, width, height, depth);
+        let (previous_base, previous_row_bytes, previous_width, previous_height, previous_depth) =
+            self.dispatcher.screen_mode;
+        if returning
+            && previous_base != PPC_MAIN_SCREEN_BASE
+            && previous_base != 0
+            && previous_base == self.ppc_host_mirror_base
+            && previous_depth == depth
+        {
+            // Returning from the mirror: only the classic windows' areas there
+            // are not the application's own pixels (it kept drawing into the
+            // shared screen, and a gamma fade transformed the mirror's copy).
+            // Bring back what the Window Manager left in those areas, such as
+            // the erase when a window closed.
+            let (overlays, offset_x, offset_y) = std::mem::take(&mut self.ppc_mirror_overlays);
+            let bytes_per_pixel = front_buffer.depth / 8;
+            for (top, left, bottom, right) in overlays {
+                let rows = (i32::from(top) - offset_y as i32).max(0)
+                    ..(i32::from(bottom).min(i32::from(previous_height)) - offset_y as i32).min(front_buffer.height as i32);
+                let columns = (i32::from(left) - offset_x as i32).max(0)
+                    ..(i32::from(right).min(i32::from(previous_width)) - offset_x as i32).min(front_buffer.width as i32);
+                if columns.is_empty() {
+                    continue;
+                }
+                let len = columns.len() as u32 * bytes_per_pixel;
+                for row in rows {
+                    let (row, column) = (row as u32, columns.start as u32);
+                    let source = previous_base
+                        + (row + offset_y) * previous_row_bytes
+                        + (column + offset_x) * bytes_per_pixel;
+                    let pixels = self.bus.ram_slice(source, len).to_vec();
+                    self.bus.write_bytes(
+                        PPC_MAIN_SCREEN_BASE + row * front_buffer.row_bytes + column * bytes_per_pixel,
+                        &pixels,
+                    );
+                }
+            }
+        }
+        if self.dispatcher.screen_mode != mode {
+            self.ppc_host_matte = None;
+            self.dispatcher.screen_mode = mode;
+            self.write_ppc_host_screen_lowmem(
+                PPC_MAIN_SCREEN_BASE,
+                front_buffer.row_bytes,
+                width,
+                height,
+                depth,
+            );
+        }
+        if front_buffer.depth <= 8 {
+            let _ = self.sync_ppc_host_indexed_color_table(
+                front_buffer.depth as u16,
+                &ppc_app.screen_clut,
+            );
+        }
+        true
+    }
+
+    /// Copy the shared main screen into the host mirror row by row.
+    fn seed_ppc_host_mirror(
+        &mut self,
+        front_buffer: PpcFrontBuffer,
+        host_base: u32,
+        host_row_bytes: u32,
+        host_height: u32,
+    ) {
+        use crate::loader::ppc::PPC_MAIN_SCREEN_BASE;
+        let row_len = front_buffer.row_bytes.min(host_row_bytes) as usize;
+        for row in 0..front_buffer.height.min(host_height) {
+            let pixels = self
+                .bus
+                .ram_slice(PPC_MAIN_SCREEN_BASE + row * front_buffer.row_bytes, row_len as u32)
+                .to_vec();
+            self.bus.write_bytes(host_base + row * host_row_bytes, &pixels);
+        }
     }
 
     fn ensure_ppc_host_screen_mode(&mut self, front_buffer: PpcFrontBuffer) -> Option<u32> {
@@ -11077,6 +12148,8 @@ impl FixtureRunner {
         self.bus.write_word(addr::SCREEN_BITS + 8, 0);
         self.bus.write_word(addr::SCREEN_BITS + 10, height);
         self.bus.write_word(addr::SCREEN_BITS + 12, width);
+        self.dispatcher
+            .sync_basic_window_manager_port_with_screen(&mut self.bus);
 
         let gdevice_handle = self.dispatcher.ensure_main_gdevice(&mut self.bus);
         self.bus.write_long(0x08A4, gdevice_handle);
@@ -11112,7 +12185,7 @@ impl FixtureRunner {
         let (pixel_type, component_count, component_size, gdevice_type) = if depth <= 8 {
             (0, 1, depth, 0)
         } else {
-            (16, 3, 5, 2)
+            (16, 3, if depth == 32 { 8 } else { 5 }, 2)
         };
         self.bus.write_word(pixmap + 30, pixel_type);
         self.bus.write_word(pixmap + 32, depth);
@@ -11445,6 +12518,11 @@ impl FixtureRunner {
         // imported above at the VBL boundary and published again after the
         // canonical advancement. Inside Macintosh Volume I (1985), p. I-260.
         self.bus.write_long(0x016A, new_tick);
+        // A retained ModalDialog can sleep until the next input event.
+        // Keep an active 68K TextEdit autoscroll moving between mouse events.
+        if self.dispatcher.modal_edit_drag.as_ref().is_some_and(|drag| drag.last_scroll_tick.is_some()) {
+            self.dispatcher.track_modal_edit_drag(&mut self.bus);
+        }
         let sys_evt_mask = self
             .bus
             .read_word(crate::memory::globals::addr::SYS_EVT_MASK);
@@ -11452,6 +12530,9 @@ impl FixtureRunner {
         self.dispatcher.with_process_state(|d| {
             d.post_auto_key_if_due(sys_evt_mask, rate_ticks);
         });
+        // Publish input queued since the last trap so code that polls the
+        // low-memory EventQueue header without calling a trap still sees it.
+        self.dispatcher.reconcile_os_event_queue(&mut self.bus);
 
         // Sync MBState ($0172) from the internal button state.
         // On real hardware the VBL interrupt handler reads the ADB mouse
@@ -11865,6 +12946,10 @@ impl FixtureRunner {
             // mechanism works"; Inside Macintosh Volume V (1986), V-365.
             let position = ((mouse >> 16) as i16, mouse as i16);
             self.dispatcher.input_state.set_mouse_position(position);
+            crate::cursor_manager::sync_classic_cursor_device(
+                &mut self.bus,
+                &self.dispatcher.input_state,
+            );
             self.pending_guest_cursor_warp = Some(position);
         }
     }
@@ -12565,6 +13650,19 @@ impl FixtureRunner {
                     return false;
                 }
 
+                if self.delivering_mixed_mode_sound {
+                    let mut command = [0u8; 8];
+                    command[..2].copy_from_slice(&cmd.cmd.to_be_bytes());
+                    command[2..4].copy_from_slice(&(cmd.param1 as u16).to_be_bytes());
+                    command[4..].copy_from_slice(&cmd.param2.to_be_bytes());
+                    return self.inject_mixed_mode_sound_callback(
+                        ActiveInterruptCallbackSource::SoundCallback,
+                        callback_addr,
+                        &[chan_ptr],
+                        Some(command),
+                    );
+                }
+
                 // Sound 1994, 2-152
                 if self.sound_callback_trampoline == 0 {
                     // Sound callback:
@@ -12609,6 +13707,15 @@ impl FixtureRunner {
             } => {
                 if callback_addr == 0 {
                     return false;
+                }
+
+                if self.delivering_mixed_mode_sound {
+                    return self.inject_mixed_mode_sound_callback(
+                        ActiveInterruptCallbackSource::SoundFileCompletion,
+                        callback_addr,
+                        &[chan_ptr],
+                        None,
+                    );
                 }
 
                 // Sound 1994, 2-151
@@ -12697,6 +13804,15 @@ impl FixtureRunner {
 
         if cb.callback_addr == 0 {
             return false;
+        }
+
+        if self.delivering_mixed_mode_sound {
+            return self.inject_mixed_mode_sound_callback(
+                ActiveInterruptCallbackSource::SoundDoubleBack,
+                cb.callback_addr,
+                &[cb.chan_ptr, exhausted_buf_ptr],
+                None,
+            );
         }
 
         // Allocate trampoline on first use.
@@ -12802,7 +13918,10 @@ impl FixtureRunner {
         let entry = self.bus.read_word(addr);
         // A stack-based Boolean procedure may reserve its 2-byte result slot
         // before saving registers or branching. IM:I 1985 pp. I-61–I-62.
-        matches!(entry, 0x4E56 | 0x48E7 | 0x4EF9 | 0x4EFA | 0x554F)
+        // Compilers that save a single register emit MOVE.L Dn/An,-(SP)
+        // ($2F00-$2F0F) instead of MOVEM.L (Super Othello's MPW C filterProc
+        // starts with MOVE.L A2,-(SP)).
+        matches!(entry, 0x4E56 | 0x48E7 | 0x4EF9 | 0x4EFA | 0x554F | 0x2F00..=0x2F0F)
     }
 
     fn resolve_dialog_draw_proc_addr(&self, proc_addr: u32) -> Option<u32> {
@@ -13103,7 +14222,7 @@ impl FixtureRunner {
         self.process_context
             .event_queue()
             .iter()
-            .any(|event| matches!(event.what, 1 | 2 | 3 | 4 | 6))
+            .any(|event| matches!(event.what, 1..=6))
             || self
                 .dispatcher
                 .pending_update_event(&self.bus, 1u16 << 6)
@@ -13146,6 +14265,16 @@ impl FixtureRunner {
             || !tracking.draw_procs_done
             || tracking.last_filter_event.is_some()
         {
+            return false;
+        }
+
+        // A button click or keyboard flash that ModalDialog's default
+        // handling already accepted finishes inside the same ModalDialog
+        // call: TrackControl and the flash run synchronously, and the item
+        // is returned without dequeuing another event. A filter that answers
+        // null events with TRUE would otherwise replace the clicked item.
+        // IM:I 1985 I-415; MTE 1992 6-136.
+        if tracking.active_button.is_some() || tracking.flash_remaining > 0 {
             return false;
         }
 
@@ -13256,12 +14385,31 @@ impl FixtureRunner {
 
         // Consume the next actionable event from the queue, mirroring the real
         // Mac ModalDialog which calls GetNextEvent before invoking the filter.
-        // Inside Macintosh Volume I, I-415
+        // GetNextEvent returns queued mouse and keyboard events before update
+        // events, and takes update events front to back through the window
+        // list, so a dialog's own update precedes those of windows behind it.
+        // Inside Macintosh Volume I, I-415, I-244; MTE 1992, 2-14.
         let idx = self
             .process_context
             .event_queue()
             .iter()
-            .position(|e| matches!(e.what, 1 | 2 | 3 | 4 | 6));
+            .position(|e| matches!(e.what, 1..=5))
+            .or_else(|| {
+                let windows = self.dispatcher.window_list.windows();
+                self.process_context
+                    .event_queue()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.what == 6)
+                    .min_by_key(|(index, e)| {
+                        let depth = windows
+                            .iter()
+                            .position(|&window| window == e.message)
+                            .unwrap_or(usize::MAX);
+                        (depth, *index)
+                    })
+                    .map(|(index, _)| index)
+            });
         let next_event = idx.map(|i| self.process_context.shared_event_queue().remove(i).unwrap());
 
         let filter_event = if let Some(e) = next_event {
@@ -13543,7 +14691,7 @@ impl FixtureRunner {
 
             let step_result = self.m68k.cpu.step(&mut self.bus);
             self.dispatcher
-                .retire_returned_native_trap_call(&mut self.m68k.cpu);
+                .retire_returned_native_trap_call(&mut self.m68k.cpu, &self.bus);
             match step_result {
                 StepResult::Blocked => return Ok(()),
                 StepResult::Ok => {}
@@ -13842,7 +14990,6 @@ fn load_app_generic<M: MemoryBus>(
     bus.fill_zeros(load_address, globals_zero_end.saturating_sub(load_address));
     bus.write_long(0x0904, a5_base); // CurrentA5
     bus.write_word(0x0934, header.jump_table_offset as u16); // CurJTOffset - Inside Macintosh Volume II, II-62
-    bus.write_word(0x028E, 0x0000); // ROM85
     bus.write_long(crate::memory::globals::addr::ROM_BASE, crate::machine_profile::CLASSIC_ROM_BASE);
 
     // Write RTS stubs at low-memory jump vectors that some runtimes

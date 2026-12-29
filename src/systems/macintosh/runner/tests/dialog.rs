@@ -69,6 +69,36 @@ fn dialog_filter_accepts_a_stack_result_reservation_prologue() {
 }
 
 #[test]
+fn dialog_filter_accepts_a_single_register_save_prologue() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let callback = runner.bus.alloc(4);
+    runner.bus.write_word(callback, 0x2F0A); // MOVE.L A2,-(SP)
+    runner.bus.write_word(callback + 2, 0x594F); // SUBQ.W #4,SP
+    assert!(runner.looks_like_dialog_proc_entry(callback));
+
+    runner.bus.write_word(callback, 0x2F03); // MOVE.L D3,-(SP)
+    assert!(runner.looks_like_dialog_proc_entry(callback));
+
+    runner.bus.write_word(callback, 0x2F10); // MOVE.L (A0),-(SP): not a prologue
+    assert!(!runner.looks_like_dialog_proc_entry(callback));
+}
+
+#[test]
+fn modal_dialog_fires_filter_that_saves_one_register_first() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let filter_proc = 0x0004_2000u32;
+    runner.bus.write_word(filter_proc, 0x2F0A); // MOVE.L A2,-(SP)
+    runner.bus.write_word(filter_proc + 2, 0x594F); // SUBQ.W #4,SP
+    runner.m68k.cpu.write_reg(Register::PC, 0x0001_0000);
+    runner.m68k.cpu.write_reg(Register::A7, 0x007F_FFC0);
+    let mut tracking = dialog_tracking_for_test(filter_proc, 0x0030_0000);
+    tracking.stack_ptr = 0x007F_FFC0;
+    runner.dispatcher.dialog_tracking = Some(tracking);
+
+    assert!(runner.fire_dialog_filter_proc());
+}
+
+#[test]
 fn dialog_callback_scratch_preserves_materialized_toolbox_trap_table() {
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
     let table_start = crate::trap::dispatch::TOOLBOX_TRAP_TABLE_BASE;
@@ -199,6 +229,88 @@ fn dialog_filter_uses_active_dialog_pending_update_before_null_event() {
     assert_eq!(runner.bus.read_word(event_ptr), 6);
     assert_eq!(runner.bus.read_long(event_ptr + 2), dialog_ptr);
     assert_eq!(runner.dialog_filter_last_null_event_tick, None);
+}
+
+#[test]
+fn dialog_filter_receives_auto_key_before_update() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let filter_proc = 0x0004_2000;
+    runner.bus.write_word(filter_proc, 0x4E56);
+    runner.m68k.cpu.write_reg(Register::PC, 0x0001_0000);
+    runner.m68k.cpu.write_reg(Register::A7, 0x007F_FFC0);
+    let tracking = dialog_tracking_for_test(filter_proc, 0x0030_0000);
+    let dialog = tracking.dialog_ptr;
+    runner.dispatcher.dialog_tracking = Some(tracking);
+    let queue = runner.process_context.shared_event_queue();
+    queue.clear();
+    queue.push_back(QueuedEvent {
+        what: crate::dialog_manager::EVENT_AUTO_KEY,
+        message: 0x3308,
+        when: 17,
+        where_v: 0,
+        where_h: 0,
+        modifiers: 0,
+    });
+    assert!(runner.dialog_filter_has_real_event_pending(dialog));
+    runner.dispatcher.queue_window_update_event(dialog);
+    assert!(runner.fire_dialog_filter_proc());
+    let event = runner.dialog_filter_event;
+    assert_eq!(runner.bus.read_word(event), crate::dialog_manager::EVENT_AUTO_KEY);
+    assert_eq!(runner.bus.read_long(event + 2), 0x3308);
+}
+
+#[test]
+fn dialog_filter_takes_front_dialog_update_before_earlier_behind_window_update() {
+    // TaskMaker's startup dialog draws its picture from the filter's update
+    // event. A window behind it was invalidated a tick earlier; GetNextEvent
+    // still returns the front dialog's update first because update events
+    // come from the window list front to back (IM:I I-244; MTE 1992, 2-14).
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let filter_proc = 0x0004_2000u32;
+    let behind_ptr = runner.bus.alloc(170);
+    let dialog_ptr = runner.bus.alloc(170);
+
+    runner.bus.write_word(filter_proc, 0x4E56);
+    runner.m68k.cpu.write_reg(Register::PC, 0x0001_0000);
+    runner.m68k.cpu.write_reg(Register::A7, 0x007F_FFC0);
+    for (window, top) in [(behind_ptr, 60), (dialog_ptr, 100)] {
+        runner.dispatcher.init_cgraf_window(
+            &mut runner.bus,
+            &mut runner.m68k.cpu,
+            window,
+            0,
+            top,
+            120,
+            top + 120,
+            360,
+            "",
+            2,
+            true,
+            false,
+            false,
+            0,
+        );
+    }
+    runner.process_context.shared_event_queue().clear();
+    runner.dispatcher.queue_window_update_event(behind_ptr);
+    runner.dispatcher.queue_window_update_event(dialog_ptr);
+    runner.dispatcher.dialog_tracking = Some(dialog_tracking_for_test(filter_proc, 0x0030_0000));
+    runner
+        .dispatcher
+        .dialog_tracking
+        .as_mut()
+        .unwrap()
+        .dialog_ptr = dialog_ptr;
+
+    assert!(runner.fire_dialog_filter_proc());
+    let event_ptr = runner.dialog_filter_event;
+    assert_eq!(runner.bus.read_word(event_ptr), 6);
+    assert_eq!(runner.bus.read_long(event_ptr + 2), dialog_ptr);
+    assert!(runner
+        .process_context
+        .event_queue()
+        .iter()
+        .any(|event| event.what == 6 && event.message == behind_ptr));
 }
 
 #[test]
@@ -1082,4 +1194,56 @@ fn dialog_draw_proc_pascal_stack_places_item_number_before_window_pointer() {
     assert!(runner.active_interrupt_callback.is_none());
     assert_eq!(runner.bus.read_word(seen_item_addr) as i16, item_no);
     assert_eq!(runner.bus.read_long(seen_dialog_addr), dialog_ptr);
+}
+
+#[test]
+fn modaldialog_filter_waits_for_released_button_hit_to_finish() {
+    // Super Mac Freecell's registration filter returns TRUE with itemHit -1
+    // for every null event. A null-event callback between the button release
+    // and ModalDialog returning the button replaced "Not Yet" with -1, so the
+    // reminder could never be dismissed. ModalDialog tracks and flashes the
+    // button synchronously before returning it. IM:I 1985 I-415.
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let mut tracking = dialog_tracking_for_test(0x0001_1000, 0x0010_0100);
+    tracking.active_button = Some(DialogButtonTrackingState {
+        mouse_down: QueuedEvent {
+            what: 1,
+            message: 0,
+            when: 0,
+            where_v: 30,
+            where_h: 40,
+            modifiers: 0,
+        },
+        item_no: 2,
+        rect: (20, 20, 40, 100),
+        title: "Not Yet".into(),
+        is_default: false,
+        highlighted: true,
+    });
+    runner.dispatcher.dialog_tracking = Some(tracking);
+    runner
+        .dispatcher
+        .input_state
+        .set_mouse_button_for_test(false);
+    assert!(
+        !runner.should_fire_dialog_filter_proc(),
+        "a released button must be returned before the filter sees another event"
+    );
+
+    let tracking = runner.dispatcher.dialog_tracking.as_mut().unwrap();
+    tracking.active_button = None;
+    tracking.flash_item = 2;
+    tracking.flash_remaining = 1;
+    assert!(
+        !runner.should_fire_dialog_filter_proc(),
+        "the accepted item's flash must finish before the filter sees another event"
+    );
+
+    runner
+        .dispatcher
+        .dialog_tracking
+        .as_mut()
+        .unwrap()
+        .flash_remaining = 0;
+    assert!(runner.should_fire_dialog_filter_proc());
 }

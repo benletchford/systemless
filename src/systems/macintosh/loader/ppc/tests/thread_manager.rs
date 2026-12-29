@@ -30,6 +30,46 @@ fn carbon_multiprocessing_availability_imports_bind_and_report_one_processor() {
 }
 
 #[test]
+fn mplibrary_multiprocessing_imports_bind_and_execute() {
+    for name in [b"_MPIsFullyInitialized".as_slice(), b"MPProcessors".as_slice()] {
+        let mut loaded =
+            load_pef_application(&synthetic_pef_with_library_import(b"MPLibrary", name)).unwrap();
+        assert_eq!(
+            loaded.imports[0].dispatcher_target,
+            PpcImportDispatcherTarget::ReturnOne
+        );
+        let probe = loaded.run_with_hle_imports(64);
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(loaded.cpu.gpr[3], 1);
+    }
+
+    for (name, target) in [
+        (b"MPYield".as_slice(), PpcImportDispatcherTarget::MpYield),
+        (
+            b"MPCreateSemaphore".as_slice(),
+            PpcImportDispatcherTarget::MpCreateSemaphore,
+        ),
+        (
+            b"MPDeleteSemaphore".as_slice(),
+            PpcImportDispatcherTarget::MpDeleteSemaphore,
+        ),
+        (
+            b"MPSignalSemaphore".as_slice(),
+            PpcImportDispatcherTarget::MpSignalSemaphore,
+        ),
+        (
+            b"MPWaitOnSemaphore".as_slice(),
+            PpcImportDispatcherTarget::MpWaitOnSemaphore,
+        ),
+    ] {
+        let loaded =
+            load_pef_application(&synthetic_pef_with_library_import(b"MPLibrary", name)).unwrap();
+        assert_eq!(loaded.imports[0].dispatcher_target, target);
+    }
+}
+
+#[test]
 fn carbon_multiprocessing_semaphore_imports_preserve_counts_and_validate_ids() {
     for (name, target) in [
         (b"MPSignalSemaphore".as_slice(), PpcImportDispatcherTarget::MpSignalSemaphore),
@@ -1168,7 +1208,7 @@ fn hle_import_runner_thread_critical_sections_cross_both_abi_edges() {
 
 
 #[test]
-fn mp_yield_resolves_weak_transition_vector_and_yields_after_void_return() {
+fn mp_yield_resolves_weak_transition_vector_and_returns_without_effect() {
     let pef = synthetic_pef_with_loader(synthetic_loader_with_symbol_class(
         b"CarbonLib",
         b"MPYield",
@@ -1193,13 +1233,346 @@ fn mp_yield_resolves_weak_transition_vector_and_yields_after_void_return() {
     loaded.cpu.gpr[3] = 0x12345678;
     loaded.cpu.gpr[2] = 0x87654321;
     let registers = loaded.cpu.gpr;
-    let first = loaded.run_with_hle_imports(64);
-    assert_eq!(first.handled_import_count, 1);
-    assert_eq!(first.unsupported_import_index, None);
-    assert!(matches!(first.result, PpcRunResult::CycleLimit { cycles } if cycles < 64));
-    assert_eq!(loaded.cpu.pc, PPC_HALT_PC);
+    // Mac OS 8 Multiprocessing Services Reference, MPYield: other than
+    // possibly yielding to another task the call has no effect. With no other
+    // preemptive task to run it returns straight to the caller.
+    let run = loaded.run_with_hle_imports(64);
+    assert_eq!(run.handled_import_count, 1);
+    assert_eq!(run.unsupported_import_index, None);
+    assert!(matches!(run.result, PpcRunResult::Halted { .. }));
     assert_eq!(loaded.cpu.gpr, registers);
-    let resumed = loaded.run_with_hle_imports(64);
-    assert_eq!(resumed.handled_import_count, 0);
-    assert!(matches!(resumed.result, PpcRunResult::Halted { .. }));
+}
+
+#[test]
+fn tick_count_poll_with_mp_yield_waits_for_the_tick_boundary() {
+    // Candy Crisis limits its menu frame rate with
+    // `while (TickCount() < deadline) MPYield();`. MPYield must neither end
+    // the native slice nor break the TickCount idle-poll fast-forward, or the
+    // loop costs a slice exit per iteration and the game crawls.
+    let pef = synthetic_pef_with_loader(synthetic_loader_with_repeated_imports(2));
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.imports[1].dispatcher_target = PpcImportDispatcherTarget::MpYield;
+    let tick_trap = loaded.imports[0].trap_pc;
+    let yield_trap = loaded.imports[1].trap_pc;
+    let loop_pc = PPC_DATA_BASE + 0x1100;
+    let mut loop_code = Vec::new();
+    for trap in [tick_trap, yield_trap] {
+        for word in [
+            d_form_u(15, 12, 0, (trap >> 16) as u16),    // lis r12, trap@h
+            d_form_u(24, 12, 12, (trap & 0xffff) as u16), // ori r12, r12, trap@l
+            xfx_form(31, 12, 9, 467),                    // mtctr r12
+            xl_form(19, 20, 0, 528, true),               // bctrl
+        ] {
+            loop_code.extend_from_slice(&word.to_be_bytes());
+        }
+    }
+    loop_code.extend_from_slice(&0x4bff_ffe0u32.to_be_bytes()); // b -32
+    loaded.memory.add_region(loop_pc, loop_code);
+    loaded.cpu.pc = loop_pc;
+    loaded.set_tick_count(42);
+    loaded.set_clock_cycle_timing(1_000, 250);
+
+    let probe = loaded.run_with_hle_imports(750);
+
+    assert_eq!(ppc_run_result_cycles(probe.result), 750);
+    assert_eq!(loaded.cpu.gpr[3], 42);
+    assert!(
+        probe.handled_import_count
+            <= 2 * PPC_TICK_COUNT_IDLE_POLL_FAST_FORWARD_THRESHOLD.saturating_add(1),
+        "poll loop executed {} imports instead of returning at the tick boundary",
+        probe.handled_import_count
+    );
+}
+
+/// A frame-rate wait that services movies and reads the keyboard between
+/// clock reads: `do { MoviesTask(...); GetKeys(keys); } while (TickCount() <
+/// deadline);`. `third` replaces GetKeys.
+fn run_tick_count_wait_through(third: PpcImportDispatcherTarget) -> (PpcHleRunProbe, u32) {
+    let pef = synthetic_pef_with_loader(synthetic_loader_with_repeated_imports(3));
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.imports[1].dispatcher_target = PpcImportDispatcherTarget::QtMoviesTask;
+    loaded.imports[2].dispatcher_target = third;
+    let key_map = PPC_DATA_BASE + 0x1800;
+    loaded.memory.add_region(key_map, vec![0; PPC_KEY_MAP_SIZE as usize]);
+    let mut input = PpcInputSnapshot::default();
+    input.key_map[11] = 0x01; // keypad 6 held
+    loaded.set_input_snapshot(input);
+    let loop_pc = PPC_DATA_BASE + 0x1100;
+    let mut loop_code = Vec::new();
+    for import in 0..3 {
+        let trap = loaded.imports[import].trap_pc;
+        for word in [
+            d_form_u(15, 3, 0, (key_map >> 16) as u16),    // lis r3, key_map@h
+            d_form_u(24, 3, 3, (key_map & 0xffff) as u16), // ori r3, r3, key_map@l
+            d_form_u(15, 12, 0, (trap >> 16) as u16),      // lis r12, trap@h
+            d_form_u(24, 12, 12, (trap & 0xffff) as u16),  // ori r12, r12, trap@l
+            xfx_form(31, 12, 9, 467),                      // mtctr r12
+            xl_form(19, 20, 0, 528, true),                 // bctrl
+        ] {
+            loop_code.extend_from_slice(&word.to_be_bytes());
+        }
+    }
+    loop_code.extend_from_slice(&0x4bff_ffb8u32.to_be_bytes()); // b -72
+    loaded.memory.add_region(loop_pc, loop_code);
+    loaded.cpu.pc = loop_pc;
+    loaded.set_tick_count(42);
+    loaded.set_clock_cycle_timing(1_000, 250);
+    let probe = loaded.run_with_hle_imports(750);
+    let key_byte = loaded.memory.read_u8(key_map + 11).unwrap();
+    (probe, u32::from(key_byte))
+}
+
+#[test]
+fn tick_count_poll_through_held_keys_and_idle_movie_service_waits_for_the_tick_boundary() {
+    let (probe, key_byte) = run_tick_count_wait_through(PpcImportDispatcherTarget::GetKeys);
+    assert_eq!(ppc_run_result_cycles(probe.result), 750);
+    assert_eq!(key_byte, 0x01, "GetKeys still delivered the held key");
+    assert!(
+        probe.handled_import_count
+            <= 3 * PPC_TICK_COUNT_IDLE_POLL_FAST_FORWARD_THRESHOLD.saturating_add(1),
+        "wait executed {} imports instead of returning at the tick boundary",
+        probe.handled_import_count
+    );
+}
+
+#[test]
+fn tick_count_poll_through_another_import_keeps_running() {
+    let (probe, _) = run_tick_count_wait_through(PpcImportDispatcherTarget::Random);
+    assert!(
+        probe.handled_import_count
+            > 3 * PPC_TICK_COUNT_IDLE_POLL_FAST_FORWARD_THRESHOLD.saturating_add(1),
+        "a loop that does other work must not be cut short ({} imports)",
+        probe.handled_import_count
+    );
+}
+
+/// Runs a `TickCount` + `EventAvail` / `OSEventAvail` loop:
+/// `do { EventAvail(mask, &event); } while (TickCount() < deadline);`
+fn run_tick_count_wait_through_event_avail(
+    target: PpcImportDispatcherTarget,
+    configure: impl FnOnce(&mut PpcLoadedApp),
+) -> (PpcHleRunProbe, u32, u64) {
+    let pef = synthetic_pef_with_loader(synthetic_loader_with_repeated_imports(2));
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.imports[1].dispatcher_target = target;
+    let event_ptr = PPC_DATA_BASE + 0x1800;
+    loaded.memory.add_region(event_ptr, vec![0xaa; 16]);
+    configure(&mut loaded);
+    let loop_pc = PPC_DATA_BASE + 0x1100;
+    let tick_trap = loaded.imports[0].trap_pc;
+    let avail_trap = loaded.imports[1].trap_pc;
+    let mut loop_code = Vec::new();
+    for word in [
+        // Call EventAvail(0xffff, event_ptr)
+        d_form_u(24, 3, 0, 0xffff),
+        d_form_u(15, 4, 0, (event_ptr >> 16) as u16),
+        d_form_u(24, 4, 4, (event_ptr & 0xffff) as u16),
+        d_form_u(15, 12, 0, (avail_trap >> 16) as u16),
+        d_form_u(24, 12, 12, (avail_trap & 0xffff) as u16),
+        xfx_form(31, 12, 9, 467),
+        xl_form(19, 20, 0, 528, true),
+        // Call TickCount()
+        d_form_u(15, 12, 0, (tick_trap >> 16) as u16),
+        d_form_u(24, 12, 12, (tick_trap & 0xffff) as u16),
+        xfx_form(31, 12, 9, 467),
+        xl_form(19, 20, 0, 528, true),
+        // b -44 (back to loop_pc)
+        0x4bff_ffd4u32,
+    ] {
+        loop_code.extend_from_slice(&word.to_be_bytes());
+    }
+    loaded.memory.add_region(loop_pc, loop_code);
+    loaded.cpu.pc = loop_pc;
+    loaded.set_tick_count(42);
+    loaded.set_clock_cycle_timing(1_000, 250);
+    let probe = loaded.run_with_hle_imports(750);
+    let written_when = loaded.memory.read_u32_be(event_ptr + 6).unwrap();
+    let work_epoch = loaded.toolbox_startup.event_avail_work_epoch;
+    (probe, written_when, work_epoch)
+}
+
+#[test]
+fn tick_count_poll_through_empty_event_avail_waits_for_the_tick_boundary() {
+    for target in [
+        PpcImportDispatcherTarget::EventAvail,
+        PpcImportDispatcherTarget::OSEventAvail,
+    ] {
+        let (probe, written_when, work_epoch) =
+            run_tick_count_wait_through_event_avail(target, |_| {});
+        assert_eq!(ppc_run_result_cycles(probe.result), 750);
+        assert_eq!(
+            written_when, 42,
+            "{target:?} should still write the null EventRecord with the current tick"
+        );
+        assert_eq!(
+            work_epoch, 1,
+            "first idle {target:?} overwrites the initial buffer once, then repeats idempotently"
+        );
+        assert!(
+            probe.handled_import_count
+                <= 2 * PPC_TICK_COUNT_IDLE_POLL_FAST_FORWARD_THRESHOLD.saturating_add(2),
+            "{target:?} wait executed {} imports instead of returning at the tick boundary",
+            probe.handled_import_count
+        );
+    }
+}
+
+#[test]
+fn event_avail_fills_successive_records() {
+    for target in [
+        PpcImportDispatcherTarget::EventAvail,
+        PpcImportDispatcherTarget::OSEventAvail,
+    ] {
+        let pef = synthetic_pef_with_loader(synthetic_loader_with_repeated_imports(2));
+        let mut loaded = load_pef_application(&pef).unwrap();
+        loaded.imports[1].dispatcher_target = target;
+        let event_ptr = PPC_DATA_BASE + 0x1800;
+        loaded.memory.add_region(event_ptr, vec![0xaa; 1600]);
+        loaded
+            .memory
+            .add_region(event_ptr - 4, (event_ptr - 16).to_be_bytes().to_vec());
+        loaded.cpu.gpr[10] = event_ptr - 4;
+        let loop_pc = PPC_DATA_BASE + 0x1100;
+        let tick_trap = loaded.imports[0].trap_pc;
+        let avail_trap = loaded.imports[1].trap_pc;
+        let mut loop_code = Vec::new();
+        for word in [
+            // Call EventAvail/OSEventAvail(0xffff, event_ptr) with advancing destination
+            d_form_u(24, 3, 0, 0xffff),
+            d_form_u(32, 4, 10, 0),
+            d_form_u(14, 4, 4, 16),
+            d_form_u(36, 4, 10, 0),
+            d_form_u(15, 12, 0, (avail_trap >> 16) as u16),
+            d_form_u(24, 12, 12, (avail_trap & 0xffff) as u16),
+            xfx_form(31, 12, 9, 467),
+            xl_form(19, 20, 0, 528, true),
+            d_form_u(14, 4, 0, 0),
+            // Call TickCount()
+            d_form_u(15, 12, 0, (tick_trap >> 16) as u16),
+            d_form_u(24, 12, 12, (tick_trap & 0xffff) as u16),
+            xfx_form(31, 12, 9, 467),
+            xl_form(19, 20, 0, 528, true),
+            // b -52 (back to loop_pc)
+            0x4bff_ffccu32,
+        ] {
+            loop_code.extend_from_slice(&word.to_be_bytes());
+        }
+        loaded.memory.add_region(loop_pc, loop_code);
+        loaded.cpu.pc = loop_pc;
+        loaded.set_tick_count(42);
+        loaded.set_clock_cycle_timing(1_000, 250);
+        let probe = loaded.run_with_hle_imports(750);
+        assert_eq!(ppc_run_result_cycles(probe.result), 750, "{target:?}");
+        assert_eq!(
+            loaded.memory.read_u32_be(event_ptr + 30 * 16 + 6).unwrap(),
+            42,
+            "{target:?} must keep filling successive EventRecords"
+        );
+    }
+}
+
+#[test]
+fn event_avail_mutated_fixed_buffer_invalidates_idle_poll() {
+    for target in [
+        PpcImportDispatcherTarget::EventAvail,
+        PpcImportDispatcherTarget::OSEventAvail,
+    ] {
+        let pef = synthetic_pef_with_loader(synthetic_loader_with_repeated_imports(2));
+        let mut loaded = load_pef_application(&pef).unwrap();
+        loaded.imports[1].dispatcher_target = target;
+        let event_ptr = PPC_DATA_BASE + 0x1800;
+        loaded.memory.add_region(event_ptr, vec![0xaa; 16]);
+        let loop_pc = PPC_DATA_BASE + 0x1100;
+        let tick_trap = loaded.imports[0].trap_pc;
+        let avail_trap = loaded.imports[1].trap_pc;
+        let mut loop_code = Vec::new();
+        for word in [
+            // Call EventAvail/OSEventAvail(0xffff, event_ptr)
+            d_form_u(24, 3, 0, 0xffff),
+            d_form_u(15, 4, 0, (event_ptr >> 16) as u16),
+            d_form_u(24, 4, 4, (event_ptr & 0xffff) as u16),
+            d_form_u(15, 12, 0, (avail_trap >> 16) as u16),
+            d_form_u(24, 12, 12, (avail_trap & 0xffff) as u16),
+            xfx_form(31, 12, 9, 467),
+            xl_form(19, 20, 0, 528, true),
+            // Clobber EventRecord.when at [event_ptr + 6] with 0xFFFF_FFFF, then restore r3/r4
+            d_form_u(15, 4, 0, (event_ptr >> 16) as u16),
+            d_form_u(24, 4, 4, (event_ptr & 0xffff) as u16),
+            d_form_u(14, 5, 0, 0xffff),
+            d_form_u(36, 5, 4, 6),
+            d_form_u(14, 5, 0, 0),
+            // Call TickCount()
+            d_form_u(15, 12, 0, (tick_trap >> 16) as u16),
+            d_form_u(24, 12, 12, (tick_trap & 0xffff) as u16),
+            xfx_form(31, 12, 9, 467),
+            xl_form(19, 20, 0, 528, true),
+            // b -64 (back to loop_pc)
+            0x4bff_ffc0u32,
+        ] {
+            loop_code.extend_from_slice(&word.to_be_bytes());
+        }
+        loaded.memory.add_region(loop_pc, loop_code);
+        loaded.cpu.pc = loop_pc;
+        loaded.set_tick_count(42);
+        loaded.set_clock_cycle_timing(1_000, 250);
+        let probe = loaded.run_with_hle_imports(750);
+        assert_eq!(ppc_run_result_cycles(probe.result), 750, "{target:?}");
+        assert!(
+            probe.handled_import_count
+                > 2 * PPC_TICK_COUNT_IDLE_POLL_FAST_FORWARD_THRESHOLD.saturating_add(2),
+            "{target:?} loop that modifies the fixed EventRecord buffer must not park ({} imports)",
+            probe.handled_import_count
+        );
+    }
+}
+
+#[test]
+fn tick_count_poll_through_nonempty_event_avail_keeps_running() {
+    let (probe, _, work_epoch) =
+        run_tick_count_wait_through_event_avail(PpcImportDispatcherTarget::EventAvail, |loaded| {
+            loaded.event_queue.with_mut(|queue| {
+                queue.push_front(PpcQueuedEvent {
+                    what: 1, // mouseDown
+                    message: 0,
+                    when: 42,
+                    where_v: 10,
+                    where_h: 20,
+                    modifiers: 0,
+                });
+            });
+        });
+    assert!(
+        work_epoch > 0,
+        "non-empty EventAvail must bump event_avail_work_epoch"
+    );
+    assert!(
+        probe.handled_import_count
+            > 2 * PPC_TICK_COUNT_IDLE_POLL_FAST_FORWARD_THRESHOLD.saturating_add(1),
+        "wait with a pending event must not be cut short ({} imports)",
+        probe.handled_import_count
+    );
+}
+
+#[test]
+fn tick_count_poll_through_event_avail_menu_bar_service_resets_before_parking() {
+    let (probe, written_when, work_epoch) =
+        run_tick_count_wait_through_event_avail(PpcImportDispatcherTarget::EventAvail, |loaded| {
+            loaded.event_queue.with_mut(|queue| {
+                queue.invalidate_menu_bar();
+            });
+        });
+    assert_eq!(ppc_run_result_cycles(probe.result), 750);
+    assert_eq!(written_when, 42);
+    assert_eq!(
+        work_epoch, 1,
+        "menu-bar invalidation service should bump work epoch once"
+    );
+    // First EventAvail services the invalid menu bar (resetting the poll run),
+    // then the subsequent idle iterations still park at the tick boundary.
+    assert!(
+        probe.handled_import_count
+            <= 2 * PPC_TICK_COUNT_IDLE_POLL_FAST_FORWARD_THRESHOLD.saturating_add(2),
+        "wait after one-shot menu-bar service should still park ({} imports)",
+        probe.handled_import_count
+    );
 }

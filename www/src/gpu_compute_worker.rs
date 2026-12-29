@@ -6,7 +6,7 @@
 use crate::gpu_wire::{encode_response, Failure, Request, Response};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use systemless::gpu_compute::{ComputeHealth, Qd3dCompute, QuickDrawCompute};
+use systemless::gpu_compute::{ClassicGlCompute, ComputeHealth, Qd3dCompute, QuickDrawCompute};
 use wasm_bindgen::prelude::*;
 
 /// The first failure is sticky; later work is declined for CPU fallback.
@@ -39,6 +39,7 @@ struct Devices {
     health: Arc<BrowserHealth>,
     quickdraw: QuickDrawCompute,
     qd3d: Qd3dCompute,
+    classic_gl: ClassicGlCompute,
 }
 
 #[wasm_bindgen]
@@ -80,7 +81,10 @@ impl GpuComputeWorker {
         }));
         let quickdraw =
             QuickDrawCompute::new(device.clone(), queue.clone(), health.clone()).map_err(error)?;
-        let qd3d = Qd3dCompute::new(device, queue, health.clone())
+        let qd3d = Qd3dCompute::new(device.clone(), queue.clone(), health.clone())
+            .await
+            .map_err(error)?;
+        let classic_gl = ClassicGlCompute::new(device, queue, health.clone())
             .await
             .map_err(error)?;
         let info = adapter.get_info();
@@ -95,6 +99,7 @@ impl GpuComputeWorker {
                 health,
                 quickdraw,
                 qd3d,
+                classic_gl,
             }),
             adapter,
         })
@@ -165,9 +170,108 @@ async fn execute(devices: &Devices, request: &[u8]) -> Result<Response, Failure>
             .render_with_palette(&frame, &background, clut.as_deref())
             .await
             .map(Response::Halfwords),
+        Request::ClassicGlBatch {
+            batch,
+            color,
+            depth,
+        } => execute_classic_gl_batch(&devices.classic_gl, &batch, color, depth).await,
+        Request::ClassicGlReadbackDepth {
+            fb_id,
+            depth_revision,
+            width,
+            height,
+        } => {
+            execute_classic_gl_readback_depth(
+                &devices.classic_gl,
+                fb_id,
+                depth_revision,
+                width,
+                height,
+            )
+            .await
+        }
     };
     result.map_err(|message| Failure {
         fatal: devices.health.check().is_err(),
         message,
     })
+}
+
+async fn execute_classic_gl_batch(
+    classic_gl: &ClassicGlCompute,
+    batch: &systemless::systems::macintosh::loader::ppc::classic_gl::gpu::ClassicGlGpuBatch,
+    color: Option<Vec<[u8; 4]>>,
+    depth: Option<Vec<f32>>,
+) -> Result<Response, String> {
+    let max_dim = classic_gl.max_texture_dimension_2d();
+    if batch.width == 0 || batch.height == 0 || batch.width > max_dim || batch.height > max_dim {
+        return Err(format!(
+            "Classic GL framebuffer {}x{} exceeds max texture dimension {max_dim}",
+            batch.width, batch.height
+        ));
+    }
+    let pixel_count = (batch.width as usize)
+        .checked_mul(batch.height as usize)
+        .ok_or_else(|| "Classic GL framebuffer dimensions overflow".to_owned())?;
+    let mut color_buf = match color {
+        Some(buf) => {
+            if buf.len() != pixel_count {
+                return Err("Classic GL color upload size mismatch".to_owned());
+            }
+            buf
+        }
+        None if batch.needs_color_upload => {
+            return Err("Classic GL batch requires color upload".to_owned());
+        }
+        None => vec![[0u8; 4]; pixel_count],
+    };
+    let mut depth_buf = match depth {
+        Some(buf) => {
+            if buf.len() != pixel_count {
+                return Err("Classic GL depth upload size mismatch".to_owned());
+            }
+            buf
+        }
+        None if batch.needs_depth_upload => {
+            if !classic_gl.has_resident_depth(
+                batch.fb_id,
+                batch.depth_revision,
+                batch.width,
+                batch.height,
+            ) {
+                return Err("Classic GL resident depth missing".to_owned());
+            }
+            vec![1.0f32; pixel_count]
+        }
+        None => vec![1.0f32; pixel_count],
+    };
+    let stats = classic_gl
+        .execute_batch(batch, &mut color_buf, &mut depth_buf)
+        .await?;
+    Ok(Response::ClassicGlBatch {
+        stats,
+        resident_depth: classic_gl.resident_depth(),
+        color: batch.writes_color.then_some(color_buf),
+        depth: stats.readback_depth.then_some(depth_buf),
+    })
+}
+
+async fn execute_classic_gl_readback_depth(
+    classic_gl: &ClassicGlCompute,
+    fb_id: u64,
+    depth_revision: u64,
+    width: u32,
+    height: u32,
+) -> Result<Response, String> {
+    if !classic_gl.has_resident_depth(fb_id, depth_revision, width, height) {
+        return Ok(Response::ClassicGlDepth(None));
+    }
+    let pixel_count = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| "Classic GL depth readback dimensions overflow".to_owned())?;
+    let mut depth = vec![0.0f32; pixel_count];
+    let hit = classic_gl
+        .readback_depth(fb_id, depth_revision, width, height, &mut depth)
+        .await?;
+    Ok(Response::ClassicGlDepth(hit.then_some(depth)))
 }

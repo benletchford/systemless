@@ -57,10 +57,6 @@ fn download_name(entry_id: &str, item_id: Option<&str>, format: FileType) -> Str
 pub fn rust_games(c: &CompiledCatalogue) -> Result<String> {
     let mut out = String::from("pub static GAMES: &[Game] = &[\n");
     for e in &c.entries {
-        let r = &e.runtime;
-        let p = &r.runtime_pacing;
-        let m = &e.controls.mobile;
-        let j = &m.joystick;
         let links = &e.community;
         write!(
             out,
@@ -124,12 +120,32 @@ pub fn rust_games(c: &CompiledCatalogue) -> Result<String> {
             links.open_reports,
             links.suggest_controls_config
         )?;
-        write!(
+        out.push_str("settings: ");
+        write_settings(&mut out, e, &e.runtime)?;
+        out.push_str(", architecture_settings: &[");
+        for (cpu, runtime) in &e.architecture_runtime {
+            write!(out, "({}, ", arch(*cpu))?;
+            write_settings(&mut out, e, runtime)?;
+            out.push_str("),");
+        }
+        out.push_str("]},\n");
+    }
+    out.push_str("];\n");
+    Ok(out)
+}
+
+fn write_settings(out: &mut String, e: &CompiledEntry, r: &Runtime) -> Result<()> {
+    let p = &r.runtime_pacing;
+    let m = &e.controls.mobile;
+    let j = &m.joystick;
+    write!(
             out,
-            "settings: GameSettings {{ worker: {}, arrows_as_numpad: {}, show_menu_bar: {}, screen_depth: {:?}, addressing_24_bit: {}, screen_size: {:?}, application_partition_size: {:?}, executable_path: {:?}, remove_paths: {}, file_mappings: &[{}], key_mappings: &[{}], launch_modifiers: &[{}], runtime_pacing: RuntimePacing {{max_ticks_per_paint: {}, reset_slack_ticks: {}, cpu_mhz: {}, adaptive_min_cpu_mhz: {:?}}},",
+            "GameSettings {{ worker: {}, gpu_compute: {}, arrows_as_numpad: {}, show_menu_bar: {}, present_settled_frames: {}, screen_depth: {:?}, addressing_24_bit: {}, screen_size: {:?}, application_partition_size: {:?}, executable_path: {:?}, remove_paths: {}, file_mappings: &[{}], key_mappings: &[{}], launch_modifiers: &[{}], runtime_pacing: RuntimePacing {{max_ticks_per_paint: {}, reset_slack_ticks: {}, cpu_mhz: {}, adaptive_min_cpu_mhz: {:?}}},",
             r.worker,
+            r.gpu_compute,
             e.controls.arrows_as_numpad,
             r.show_menu_bar,
+            r.present_settled_frames,
             r.screen_depth,
             r.addressing_24_bit,
             r.screen_size,
@@ -157,7 +173,7 @@ pub fn rust_games(c: &CompiledCatalogue) -> Result<String> {
             p.cpu_mhz,
             p.adaptive_min_cpu_mhz
         )?;
-        write!(
+    write!(
             out,
             "mobile_controls: MobileControls {{enabled: {}, joystick: MobileJoystickControls {{up: {:?}, down: {:?}, left: {:?}, right: {:?}}}, buttons: {}, button_groups: &[{}]}}, plugins: &[",
             m.enabled,
@@ -176,15 +192,15 @@ pub fn rust_games(c: &CompiledCatalogue) -> Result<String> {
                 .collect::<Vec<_>>()
                 .join(",")
         )?;
-        for plugin in &e.plugins {
-            let download = e
-                .assets
-                .iter()
-                .find(|a| a.id == plugin.download_artifact)
-                .context("missing plugin download")?;
-            let size = u32::try_from(download.size_bytes.unwrap_or(0))
-                .context("plugin exceeds browser size limit")?;
-            write!(
+    for plugin in &e.plugins {
+        let download = e
+            .assets
+            .iter()
+            .find(|a| a.id == plugin.download_artifact)
+            .context("missing plugin download")?;
+        let size = u32::try_from(download.size_bytes.unwrap_or(0))
+            .context("plugin exceeds browser size limit")?;
+        write!(
                 out,
                 "GamePlugin {{id: {:?}, label: {:?}, description: {:?}, download_path: {:?}, download_name: {:?}, size_bytes: {}, install_assets: &[",
                 plugin.id,
@@ -194,24 +210,22 @@ pub fn rust_games(c: &CompiledCatalogue) -> Result<String> {
                 download_name(&e.id, Some(&plugin.id), download.format),
                 size
             )?;
-            for install in &plugin.install {
-                let file = e
-                    .assets
-                    .iter()
-                    .find(|a| a.id == install.artifact)
-                    .context("missing plugin installation asset")?;
-                write!(
-                    out,
-                    "GamePluginAsset {{asset_path: {:?}, mount_path: {:?}}},",
-                    file.url, install.mount_path
-                )?;
-            }
-            out.push_str("]},");
+        for install in &plugin.install {
+            let file = e
+                .assets
+                .iter()
+                .find(|a| a.id == install.artifact)
+                .context("missing plugin installation asset")?;
+            write!(
+                out,
+                "GamePluginAsset {{asset_path: {:?}, mount_path: {:?}}},",
+                file.url, install.mount_path
+            )?;
         }
-        out.push_str("]}},\n");
+        out.push_str("]},");
     }
-    out.push_str("];\n");
-    Ok(out)
+    out.push_str("]}");
+    Ok(())
 }
 
 const HOME_DESCRIPTION: &str = "Play classic 68K and PowerPC Macintosh games in the browser with Systemless, a ROM-free classic Mac runtime for playable preservation.";
@@ -361,7 +375,7 @@ pub fn pages(
         }
     }
     let absolute = |p: &str| -> String { origin.join(p).expect("validated route").to_string() };
-    let default_image = absolute("/assets/icons/favicon.svg");
+    let default_image = absolute("/assets/icons/systemless-icon.png");
     let mut files = BTreeMap::new();
     for (path, robots) in [("/", "index,follow"), ("/next", "noindex,nofollow")] {
         let mut home = format!(
@@ -421,7 +435,7 @@ pub fn pages(
             e.year
         );
         let mut body = format!(
-            "<p><a href=\"/\">Systemless game library</a></p><h1>{}</h1><p>{}</p><p>{}, {}</p><img src=\"{}\" alt=\"{} gameplay\">",
+            "<p><a href=\"/\">Systemless game library</a></p><h1>{}</h1><p>{}</p><p>{}, {}</p><img crossorigin=\"anonymous\" src=\"{}\" alt=\"{} gameplay\">",
             escape(&e.title),
             escape(&e.summary),
             escape(&e.developer),
@@ -540,6 +554,21 @@ pub fn write_pages(
     output: &Path,
     origin: &str,
 ) -> Result<()> {
+    // Native clients consume the same resolved, versioned catalogue as the site.
+    crate::catalogue_tools::catalogue::atomic_write(
+        &output.join("catalogue.json"),
+        &serde_json::to_vec(c)?,
+    )?;
+    let approved_ids: Vec<_> = c
+        .entries
+        .iter()
+        .filter(|entry| entry.launch_enabled)
+        .map(|entry| &entry.id)
+        .collect();
+    crate::catalogue_tools::catalogue::atomic_write(
+        &output.join("popularity-games.json"),
+        serde_json::to_string(&approved_ids)?.as_bytes(),
+    )?;
     let files = pages(c, &std::fs::read_to_string(template)?, origin)?;
     for (path, contents) in files {
         crate::catalogue_tools::catalogue::atomic_write(&output.join(path), contents.as_bytes())?;

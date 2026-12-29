@@ -1,5 +1,2337 @@
 # Changelog
 
+## [0.150.0](https://github.com/benletchford/systemless/compare/v0.149.0...v0.150.0) (2026-12-27)
+
+
+### Features
+
+* **catalogue:** add 16 Marbles 1.0 ([#9101](https://github.com/benletchford/systemless/issues/9101)) ([fa01852](https://github.com/benletchford/systemless/commit/fa018522b093606f2ff0138f748e081bb10a43d0))
+* **catalogue:** add 3D Brick Bash! 1.4 ([#9170](https://github.com/benletchford/systemless/issues/9170)) ([1b7251b](https://github.com/benletchford/systemless/commit/1b7251bedb477c106ada70c03e66e9b61edbdf54))
+* **catalogue:** add 3D Screamers 1.0b ([#9240](https://github.com/benletchford/systemless/issues/9240)) ([f105edd](https://github.com/benletchford/systemless/commit/f105eddec71d14e61e8fc982013957670e09f9cf))
+* **catalogue:** add 500 Supreme 1.0 ([#9097](https://github.com/benletchford/systemless/issues/9097)) ([cdc4023](https://github.com/benletchford/systemless/commit/cdc40233a5cfd2344e980d713a93744b6dd6ec7b))
+* **catalogue:** add Alan's Euchre 1.0 ([#9087](https://github.com/benletchford/systemless/issues/9087)) ([5e924de](https://github.com/benletchford/systemless/commit/5e924de4bd40a28929bc771075b9ed7a795fe5f3))
+* **catalogue:** add Allostris 2.0 ([#9075](https://github.com/benletchford/systemless/issues/9075)) ([f11d43f](https://github.com/benletchford/systemless/commit/f11d43fb3cb0eeea550af67bf7c8f642f06b6e40))
+* **catalogue:** add Blown Eye Preview ([#9154](https://github.com/benletchford/systemless/issues/9154)) ([032dee7](https://github.com/benletchford/systemless/commit/032dee72cbc278fdfcc2f061859d97f64644ee9f))
+* **catalogue:** add Cloudz 1.0.9 ([#9228](https://github.com/benletchford/systemless/issues/9228)) ([f87ad28](https://github.com/benletchford/systemless/commit/f87ad28357fdc8c5c0d0dd79d83100c5b095a923))
+* **catalogue:** add Country House 1.0 ([#9302](https://github.com/benletchford/systemless/issues/9302)) ([2ebc171](https://github.com/benletchford/systemless/commit/2ebc171a973d734f71c7f02e74eace72fa0a01ac))
+* **catalogue:** add Cryptograms! 2.1 ([#9079](https://github.com/benletchford/systemless/issues/9079)) ([97bb870](https://github.com/benletchford/systemless/commit/97bb8708336daf47d3533f8270ddef0210ce5171))
+* **catalogue:** add Euchre 5.4 ([#9093](https://github.com/benletchford/systemless/issues/9093)) ([f9e86ef](https://github.com/benletchford/systemless/commit/f9e86efaed4eb06518de291d0a873748678a4762))
+* **catalogue:** add Foggywood Hijinx ([#9294](https://github.com/benletchford/systemless/issues/9294)) ([b12d443](https://github.com/benletchford/systemless/commit/b12d44330aaddf1e87276cd5a2386e60fadf1b04))
+* **catalogue:** add Garcia's Guitars 1.2 ([#9284](https://github.com/benletchford/systemless/issues/9284)) ([7e5ada5](https://github.com/benletchford/systemless/commit/7e5ada5eaa73104aadcbfc575a501dafc1898c9a))
+* **catalogue:** add Ghostrunner 1.0 ([#9085](https://github.com/benletchford/systemless/issues/9085)) ([63405c4](https://github.com/benletchford/systemless/commit/63405c4cceaef521dd3138bf8074d6af4f6fc59f))
+* **catalogue:** add Infinity Quest II Demo ([#9128](https://github.com/benletchford/systemless/issues/9128)) ([6e95798](https://github.com/benletchford/systemless/commit/6e95798814f6d9f84b9d93c69e5e80b1ce765175))
+* **catalogue:** add iPuzzle 1.0 ([#9124](https://github.com/benletchford/systemless/issues/9124)) ([d79753c](https://github.com/benletchford/systemless/commit/d79753c9998c2962b64add97497d66b870a75730))
+* **catalogue:** add iPuzzle 1.0 ([#9234](https://github.com/benletchford/systemless/issues/9234)) ([e8d18d2](https://github.com/benletchford/systemless/commit/e8d18d2c3c81093ed3f0d48a5e37aab25f8ef5db))
+* **catalogue:** add Jabiru 2.1 ([#9120](https://github.com/benletchford/systemless/issues/9120)) ([1f3d7a3](https://github.com/benletchford/systemless/commit/1f3d7a3cc801559bdcc08dc94c14bc507b3052f2))
+* **catalogue:** add Josh's Apple Game 1.0.1 ([#9304](https://github.com/benletchford/systemless/issues/9304)) ([fcdb601](https://github.com/benletchford/systemless/commit/fcdb601cf8899204b68dae8266debb4df83f4590))
+* **catalogue:** add Jump Zampoli 1.02 ([#9164](https://github.com/benletchford/systemless/issues/9164)) ([fae6a5e](https://github.com/benletchford/systemless/commit/fae6a5e7d0827500a7024456cdfb76f46c731eea))
+* **catalogue:** add KKGames 1.06 ([#9071](https://github.com/benletchford/systemless/issues/9071)) ([5afb3e4](https://github.com/benletchford/systemless/commit/5afb3e4b107e54f083017cf66c50916c2517204e))
+* **catalogue:** add Letter World 2.0 ([#9073](https://github.com/benletchford/systemless/issues/9073)) ([e1c69f1](https://github.com/benletchford/systemless/commit/e1c69f15a2394f9f0180f83b3bd0091aa4f789a9))
+* **catalogue:** add MutantDungeonVR 1.0 ([#9174](https://github.com/benletchford/systemless/issues/9174)) ([31dc0ab](https://github.com/benletchford/systemless/commit/31dc0abdc6d670e31a993745e2031175b5c233ec))
+* **catalogue:** add Netra 0.07 ([#9132](https://github.com/benletchford/systemless/issues/9132)) ([d233883](https://github.com/benletchford/systemless/commit/d23388317497151e674e7d69bcfd371b828aeed6))
+* **catalogue:** add Overload ([#9110](https://github.com/benletchford/systemless/issues/9110)) ([85e6a32](https://github.com/benletchford/systemless/commit/85e6a325d8e2cdc300df145f11225827158c8890))
+* **catalogue:** add Pinochle 3.0 ([#9114](https://github.com/benletchford/systemless/issues/9114)) ([5f09ac1](https://github.com/benletchford/systemless/commit/5f09ac14f86d94d4bcede85ddeac2ec80ec9889c))
+* **catalogue:** add PowerMac Gunshy 1.0 ([#9168](https://github.com/benletchford/systemless/issues/9168)) ([c1d36a7](https://github.com/benletchford/systemless/commit/c1d36a7f9dc049675daf4cb18f8601391fac6a31))
+* **catalogue:** add Querkz 1.5.0 ([#9232](https://github.com/benletchford/systemless/issues/9232)) ([08af496](https://github.com/benletchford/systemless/commit/08af496b63a3d32c579516069d212677a454f633))
+* **catalogue:** add QuickShot Deluxe 2.03 Demo ([#9230](https://github.com/benletchford/systemless/issues/9230)) ([4943e29](https://github.com/benletchford/systemless/commit/4943e29a4503c6538b983ffffa7692c867defac1))
+* **catalogue:** add Retro 1.0 ([#9138](https://github.com/benletchford/systemless/issues/9138)) ([c3b6512](https://github.com/benletchford/systemless/commit/c3b65125c6e91fb290b61a0fdd124040e5083994))
+* **catalogue:** add Rock Solid 2.3 ([#9063](https://github.com/benletchford/systemless/issues/9063)) ([ccd51cb](https://github.com/benletchford/systemless/commit/ccd51cb5b1b625a55b6240efb7eea3bc415c1318))
+* **catalogue:** add SimpleTetris 1.0 beta ([#9122](https://github.com/benletchford/systemless/issues/9122)) ([7a97350](https://github.com/benletchford/systemless/commit/7a97350653f2b10bf51caadb1a9505a6bb938e1b))
+* **catalogue:** add SpoydWorks Solitaire 2.0.2 ([#9099](https://github.com/benletchford/systemless/issues/9099)) ([e07598f](https://github.com/benletchford/systemless/commit/e07598ff4e2cefb027f621f65f84eb8e5b34257b))
+* **catalogue:** add Sword Dream 3D ([#9176](https://github.com/benletchford/systemless/issues/9176)) ([fe7eb4c](https://github.com/benletchford/systemless/commit/fe7eb4c87523b871db5fbd642d7841f6e3ad3640))
+* **catalogue:** add The Fishin' Hole 1.0 ([#9291](https://github.com/benletchford/systemless/issues/9291)) ([5ac8138](https://github.com/benletchford/systemless/commit/5ac813854ac23f57da5f0878c66b51879070fe93))
+* **m68k-wasm:** add opt-in WebAssembly JIT dispatch ([#8367](https://github.com/benletchford/systemless/issues/8367)) ([4bf853d](https://github.com/benletchford/systemless/commit/4bf853dff500721b6d055b116f7fa722f2c42317))
+* **ppc:** add opt-in WebAssembly JIT dispatch in browser workers ([ff817da](https://github.com/benletchford/systemless/commit/ff817dafe4a302147c64e11c5d9953639daede88))
+* **ppc:** run Standard File dialogs with application templates and hooks ([#9019](https://github.com/benletchford/systemless/issues/9019)) ([cbd7928](https://github.com/benletchford/systemless/commit/cbd7928857c071c42421d0d69215b7b292e24a32))
+
+
+### Bug Fixes
+
+* **68k:** align Chicago dollar signs with Mac OS in clipped dialog text ([c5040a2](https://github.com/benletchford/systemless/commit/c5040a2467e19d03a0ba557bce55680c8555b55d))
+* **68k:** align Chicago plus and equals signs in clipped dialog text ([3ee9371](https://github.com/benletchford/systemless/commit/3ee9371ac4c7f9cc0f3c4639c50b5d9d96209a3e))
+* **68k:** align dialog popup selection with painted menu rows ([53f4aef](https://github.com/benletchford/systemless/commit/53f4aef3457dbdb0910b54a62363e284a0ab53f4))
+* **68k:** align modal text selections with caret positions ([475b020](https://github.com/benletchford/systemless/commit/475b020ea7e1a68289453a2295eb4f9707700398))
+* **68k:** allow keyboard editing in disabled modal editText items ([f1e33c4](https://github.com/benletchford/systemless/commit/f1e33c4b5f381a9f347c90a4657c15da66ab77b1))
+* **68k:** bind displayed dialog controls to nonbreaking spaces ([d7fb86d](https://github.com/benletchford/systemless/commit/d7fb86df692e7d5cd05355c2a9a351a143d9b6d1))
+* **68k:** blink the insertion caret in modal text fields ([#9242](https://github.com/benletchford/systemless/issues/9242)) ([a0f2fb9](https://github.com/benletchford/systemless/commit/a0f2fb9168734a5ea61962e33501440937a23ee6))
+* **68k:** center the Chicago 12 circumflex in dialog fields ([197f70a](https://github.com/benletchford/systemless/commit/197f70a2f364d275a917c8b5e214b3023aa7d12e))
+* **68k:** correct Chicago 12 question marks and caret spacing ([fc1b134](https://github.com/benletchford/systemless/commit/fc1b1346b19f01c52bfce44ee4519f3bd509e21f))
+* **68k:** correct Chicago percent and ampersand spacing and ink in dialogs ([fa28c88](https://github.com/benletchford/systemless/commit/fa28c88f34e3ec7668363d61441d0b38b9b1dfc4))
+* **68k:** deactivate the document title bar when showing a hidden dialog ([01e874a](https://github.com/benletchford/systemless/commit/01e874ab2cae2af6d8ac80270422449c190669a8))
+* **68k:** draw the Chicago Control-F chevron in player names ([b46d3db](https://github.com/benletchford/systemless/commit/b46d3dbd0c0715fdffe00c1a316e9e76949eec6d))
+* **68k:** find original FONT families by name ([906e0f7](https://github.com/benletchford/systemless/commit/906e0f7c5f5a6a709f065c2f4c628c1b4a86881b))
+* **68k:** handle held keys in modal dialogs ([5591cc4](https://github.com/benletchford/systemless/commit/5591cc44629fb411b62048c0c5c2da51b6c64b2a))
+* **68k:** invert glyph strokes under the classic dialog caret ([c411797](https://github.com/benletchford/systemless/commit/c41179795397c160a65568b5bdb642d9ff0d62db))
+* **68k:** keep dialog popup checkmarks aligned with the selected value ([05ac1b0](https://github.com/benletchford/systemless/commit/05ac1b06aaa847ac2aab2e5aba129500cbac05e1))
+* **68k:** keep Escape in editable dialogs without a Cancel button ([07dfc81](https://github.com/benletchford/systemless/commit/07dfc8167a7c23ec63cdd48e1dd3d45e4fc050fd))
+* **68k:** match Chicago 12 slash shapes and spacing to Mac OS ([4cec5cf](https://github.com/benletchford/systemless/commit/4cec5cfa378c982b576c69b00d20abff55bf556f))
+* **68k:** match Chicago comparison signs to Mac OS in clipped dialog text ([6e4da10](https://github.com/benletchford/systemless/commit/6e4da10ca6fda13254d6f479a42b0650edd5541d))
+* **68k:** match Chicago square brackets to Mac OS in clipped dialog text ([7f6062f](https://github.com/benletchford/systemless/commit/7f6062f6a35e88db519cef4d2bdfca2297e80e38))
+* **68k:** preserve copied window content during non-activating moves ([7cd0bd1](https://github.com/benletchford/systemless/commit/7cd0bd15c91dd6627fa9d37add19fb730b9065ae))
+* **68k:** preserve menu bar pixels when moving windows ([5566b56](https://github.com/benletchford/systemless/commit/5566b56ab63ea7a6ecc74449ab35fbf2bc60d7ec))
+* **68k:** preserve modal text selections on function keys and Control-P ([a08bae6](https://github.com/benletchford/systemless/commit/a08bae615e24019c039adf43cff19a62956ce2fa))
+* **68k:** preserve the down arrow in modal text fields ([24377c9](https://github.com/benletchford/systemless/commit/24377c9f1b678c3d6ad6512ba54e2030ef76c8a7))
+* **68k:** preserve whole words on rapid Shift-click after a drag ([d2d5185](https://github.com/benletchford/systemless/commit/d2d518529ab9fa1f238f8260fb0db264e6fb0426))
+* **68k:** preserve word selection when Shift-dragging from the first caret ([82c6fa5](https://github.com/benletchford/systemless/commit/82c6fa5228ab472e9cc88558a731714631addca3))
+* **68k:** release the selected word when Shift-dragging across its start ([5d7f355](https://github.com/benletchford/systemless/commit/5d7f355971a28591d91942f2e28734c77cddf1ad))
+* **68k:** respect word-start carets on rapid Shift-clicks in dialogs ([c94fd33](https://github.com/benletchford/systemless/commit/c94fd330b12fc620f8f5971177387c726f8dab71))
+* **68k:** restore Chicago number sign strokes in clipped dialog text ([3a0a39b](https://github.com/benletchford/systemless/commit/3a0a39b7c55472a9d2f3abf2e5c990bf27cc83b5))
+* **68k:** restore mirrored Chicago braces in clipped dialog text ([e6ae839](https://github.com/benletchford/systemless/commit/e6ae839b9259d975633af82ae2efea2590b0d972))
+* **68k:** restore the Chicago at sign in clipped dialog text ([64495c4](https://github.com/benletchford/systemless/commit/64495c4f0621328cbfe203736ffd77e9cdbc15d7))
+* **68k:** retain selected words on rapid Shift-clicks in modal dialogs ([f20f97c](https://github.com/benletchford/systemless/commit/f20f97c43dc9f0b6fd9f7f1e72f27c9dc347df6d))
+* **68k:** reveal the selected end of long dialog text on vertical drags ([05bf4cc](https://github.com/benletchford/systemless/commit/05bf4ccb78c109964839b7106051b590d43233ef))
+* **68k:** scroll long dialog fields gradually during horizontal drags ([29f0f06](https://github.com/benletchford/systemless/commit/29f0f06c47e618cc1bf6b9e8769d3c3050c8fbd7))
+* **68k:** select literal control glyphs on double-click in modal dialogs ([d741c77](https://github.com/benletchford/systemless/commit/d741c77de225231a08191b87b3c466bec31a5053))
+* **68k:** step past selected words with horizontal arrows in modal dialogs ([3a5c958](https://github.com/benletchford/systemless/commit/3a5c95809a65cdaf0409687b3a081a4094e36e16))
+* **catalogue:** consolidate duplicate games and preserve retired links and saves ([a6afe48](https://github.com/benletchford/systemless/commit/a6afe4889409f9262793b057e5207125f7817245))
+* **catalogue:** withdraw two archives pending redistribution permission ([3a5d51f](https://github.com/benletchford/systemless/commit/3a5d51f06cc3ce63db5b1f0b07aa2060c4980aa4))
+* **disk-image:** keep slashes in the names of files and folders ([81e2367](https://github.com/benletchford/systemless/commit/81e23679b6310d3537db851800dc86849f97d6f7))
+* **gestalt:** report that the Notification Manager is present ([f3de025](https://github.com/benletchford/systemless/commit/f3de025cd815f1f2b1f29774fb107235063dc2be))
+* **mac:** preserve sibling directories in full VISE 3.5 installers ([#5952](https://github.com/benletchford/systemless/issues/5952)) ([6c718cd](https://github.com/benletchford/systemless/commit/6c718cd14729a74385dd5f5d88edfec4fe551e42)), closes [#5951](https://github.com/benletchford/systemless/issues/5951)
+* **ppc:** anchor Shift-clicks to the current single-line dialog selection ([16405d3](https://github.com/benletchford/systemless/commit/16405d32447c5911eca5a8856161ff866d58ff62))
+* **ppc:** blink the insertion caret in modal dialogs ([05b3198](https://github.com/benletchford/systemless/commit/05b319858cab033e823fe0f7cf8012822dad3921))
+* **ppc:** clip arcs to the port's visible and clip regions ([ff68964](https://github.com/benletchford/systemless/commit/ff68964cdaba5284568ef39cb1c0bb8ee0ab668e))
+* **ppc:** clip painted, erased and framed regions to the port ([#9148](https://github.com/benletchford/systemless/issues/9148)) ([06c8964](https://github.com/benletchford/systemless/commit/06c896461132bdfbe30d59014a4343f0265042f9))
+* **ppc:** combine a bit-pattern pen by its bits in Boolean pen modes ([b36ea65](https://github.com/benletchford/systemless/commit/b36ea652c70fc0ccfd7713b2b3ea94dd75df8d0a))
+* **ppc:** correct Chicago 12 percent and ampersand rendering ([ab6811f](https://github.com/benletchford/systemless/commit/ab6811fa041fd19cf5cdd8bb646ed8132fa26bd7))
+* **ppc:** correct Chicago 12 underscore width and spacing ([3c33d62](https://github.com/benletchford/systemless/commit/3c33d62c5bae93b460952d2b238a7f8b6bb1722b))
+* **ppc:** create controls from the loaded control resource ([e498b04](https://github.com/benletchford/systemless/commit/e498b0479deb51552568cb569801da037831977e))
+* **ppc:** deliver and flush posted application events in the OS queue ([ce23c2d](https://github.com/benletchford/systemless/commit/ce23c2de9c219b1b9c9049a5d1e3d438d610a335))
+* **ppc:** distinguish curly braces in the bundled Chicago 12 font ([#9236](https://github.com/benletchford/systemless/issues/9236)) ([7753460](https://github.com/benletchford/systemless/commit/7753460c186a09964fb079117d1c89516600c6b7))
+* **ppc:** drag scroll boxes in dialogs until the button is released ([34484cb](https://github.com/benletchford/systemless/commit/34484cb8a12fcfb96e95e6a47131ff4ea0f25efb))
+* **ppc:** draw framed shapes with the port's pen pattern ([b0d0351](https://github.com/benletchford/systemless/commit/b0d035150e34516cb78fb0deaf1d4808505438bc))
+* **ppc:** draw lines with the port's pen pattern ([#9103](https://github.com/benletchford/systemless/issues/9103)) ([496e197](https://github.com/benletchford/systemless/commit/496e197739e16227ed80406744fbeb06021829cb))
+* **ppc:** draw lists with the definition an application stores in them ([722eccf](https://github.com/benletchford/systemless/commit/722eccf618293d6f54b8266f5c921eefd1764329))
+* **ppc:** draw the Chicago Control-F chevron in text fields ([470d6dd](https://github.com/benletchford/systemless/commit/470d6ddc3b3a533dd57e1bb37e724f86811a8e7c))
+* **ppc:** fill patterned rectangles that span the whole coordinate range ([890fc08](https://github.com/benletchford/systemless/commit/890fc081a3d8dfa9dddd44e1848a061102278cfd))
+* **ppc:** find fonts in opened resource files and original FONT families ([a5aaae5](https://github.com/benletchford/systemless/commit/a5aaae5f5429bc76a5108e9f945d4ed103ef9e29))
+* **ppc:** handle Tab, arrow keys and redrawing in DialogSelect ([#9059](https://github.com/benletchford/systemless/issues/9059)) ([2bd0c24](https://github.com/benletchford/systemless/commit/2bd0c2414286ca2dc0602946bc7edb07fae885e0))
+* **ppc:** implement InterfaceLib InitResources ([719a050](https://github.com/benletchford/systemless/commit/719a0501c55f0d78d1f0157d0543a591f1524d12))
+* **ppc:** implement the LMSetTheMenu low-memory accessor ([0445809](https://github.com/benletchford/systemless/commit/044580936f6c600e6702df54b341cb275e9c9c36))
+* **ppc:** invert glyph strokes under the classic TextEdit caret ([#9268](https://github.com/benletchford/systemless/issues/9268)) ([baeb289](https://github.com/benletchford/systemless/commit/baeb289e7bc43f5fec03a7f12a45ec8f5344d76e))
+* **ppc:** keep the background pattern of each colour port separate ([d808c31](https://github.com/benletchford/systemless/commit/d808c31d62b964fd8b4a0277ecb8f4732e9c6a40))
+* **ppc:** keep the caller's pathname in PBGetFInfo of an open file ([9ec0953](https://github.com/benletchford/systemless/commit/9ec095315c49d90c46f3320382baab1f9a4da3bb))
+* **ppc:** keep visible selections in place during LAutoScroll ([#9150](https://github.com/benletchford/systemless/issues/9150)) ([99a44ec](https://github.com/benletchford/systemless/commit/99a44ec9f5c15dfccfaddee2b93fc427ce581b6c))
+* **ppc:** keep whole words selected when Shift-dragging from the first caret ([9c97e33](https://github.com/benletchford/systemless/commit/9c97e33296a232bfada72dca043e2f90e4a5834b))
+* **ppc:** leave Command-A to application filters in modal dialogs ([29a7b07](https://github.com/benletchford/systemless/commit/29a7b07e11fa0d31ed9c9b61c9dd76c02a488635))
+* **ppc:** let Shift-drags shrink multiword dialog selections ([7a24dbb](https://github.com/benletchford/systemless/commit/7a24dbb29e487f1d17fe6b2f23e1abc24a1b3dfd))
+* **ppc:** list the built-in system font families as resources ([#9053](https://github.com/benletchford/systemless/issues/9053)) ([b104a0a](https://github.com/benletchford/systemless/commit/b104a0aa8f4a3b3b2c4f54f16cf45394cf735721))
+* **ppc:** match bundled Chicago 12 square brackets to Mac OS ([e34be10](https://github.com/benletchford/systemless/commit/e34be10fa65cb479f0835ee1c17f6c62ad8fee18))
+* **ppc:** match Chicago 12 comparison signs to Mac OS ([dc9ff92](https://github.com/benletchford/systemless/commit/dc9ff920bb739d234a42a64bba1723c2d5462b71))
+* **ppc:** match Chicago 12 question marks and spacing to Mac OS ([66331bd](https://github.com/benletchford/systemless/commit/66331bd665a67d4c7494845b06c1a7e52b646095))
+* **ppc:** match Chicago 12 slash shapes and spacing to Mac OS ([5ff95b2](https://github.com/benletchford/systemless/commit/5ff95b2a45e2c9c0b01963e5c10590e9bf82914a))
+* **ppc:** match Chicago 12 vertical bars to Mac OS ([88737e2](https://github.com/benletchford/systemless/commit/88737e2a293eca8d503311ca43fb2c6e5acc2604))
+* **ppc:** match the bundled Chicago 12 at sign to Mac OS ([400ff9a](https://github.com/benletchford/systemless/commit/400ff9a8b280e1c7018c2a415635105307e641a1))
+* **ppc:** match the bundled Chicago 12 dollar sign to Mac OS ([a8ee3b4](https://github.com/benletchford/systemless/commit/a8ee3b49662f48414f390b6c656b1f6c282b7d62))
+* **ppc:** match the bundled Chicago 12 number sign to Mac OS ([ce118e0](https://github.com/benletchford/systemless/commit/ce118e0016e6d952ffb0c5c23f33496370bda46c))
+* **ppc:** match the Chicago 12 equals sign in bundled text rendering ([6f2bf87](https://github.com/benletchford/systemless/commit/6f2bf87364be8e20f088590f43dcfbf53c109c79))
+* **ppc:** match the Chicago 12 plus sign in bundled text rendering ([b8c7eb9](https://github.com/benletchford/systemless/commit/b8c7eb9db6ebaf888b04ffd14ba3d2cd84ed6dff))
+* **ppc:** pace horizontal drag scrolling in modal text fields ([ad3a080](https://github.com/benletchford/systemless/commit/ad3a080d10ef3d8fbadedfa5626c052bd259cdff))
+* **ppc:** pass C strings through getindstring, appendmenu and paramtext ([7b65e73](https://github.com/benletchford/systemless/commit/7b65e735c2df18e5cb4d9534a766a8296d7aacea))
+* **ppc:** prepare definition resources that hold their code as a fragment ([#9095](https://github.com/benletchford/systemless/issues/9095)) ([4e5f646](https://github.com/benletchford/systemless/commit/4e5f6465805d197194196f0eb9f9523c634dac03))
+* **ppc:** preserve adjacent words when dragging a dialog selection ([d224f48](https://github.com/benletchford/systemless/commit/d224f485fa51c9273045ac4ae1cd5881fb748cff))
+* **ppc:** preserve Forward Delete as a glyph in modal text fields ([4364fa2](https://github.com/benletchford/systemless/commit/4364fa24d72260c537f0ac5c38a86228176f86eb))
+* **ppc:** preserve modal text selections on function keys and Control-P ([56ac040](https://github.com/benletchford/systemless/commit/56ac0402592a358ad6157fc938ece2a04842be82))
+* **ppc:** preserve selected words on a rapid dialog Shift-click ([d0165d1](https://github.com/benletchford/systemless/commit/d0165d154c8fc3120ffe25bff4788ad6d954fe9c))
+* **ppc:** preserve the Control-P and function key glyph in dialog fields ([bbe5b5e](https://github.com/benletchford/systemless/commit/bbe5b5e9ed4417128ddf7f179dafae440fd8ba85))
+* **ppc:** preserve word selection on rapid Shift-clicks after dialog drags ([c0219df](https://github.com/benletchford/systemless/commit/c0219df520bad00afe19956f868df406cf2553bb))
+* **ppc:** record text into open pictures and keep hidden-pen text off the screen ([5a4b6ad](https://github.com/benletchford/systemless/commit/5a4b6adeed72f29cd8810d102eb93ea06af6c73a))
+* **ppc:** release the selected word when Shift-dragging past its start ([4607930](https://github.com/benletchford/systemless/commit/460793029966f4dba5c58c44e9883d5f50e146f3))
+* **ppc:** render unhandled Escape in dialog text fields ([f961b02](https://github.com/benletchford/systemless/commit/f961b023f9d3cab8a36de9e9b2a0515744d79de7))
+* **ppc:** resolve MPLibrary multiprocessing imports ([#9226](https://github.com/benletchford/systemless/issues/9226)) ([674b53b](https://github.com/benletchford/systemless/commit/674b53b6d354623856835270a8d35b4097e37b26))
+* **ppc:** resolve the InterfaceLib BlockZeroUncached import ([a557323](https://github.com/benletchford/systemless/commit/a5573237ab4f10e529280e94e59c18934348c07f))
+* **ppc:** restore the six-arm asterisk in bundled Chicago 12 ([#9246](https://github.com/benletchford/systemless/issues/9246)) ([09db022](https://github.com/benletchford/systemless/commit/09db0227206ea53c34613f029f597c32e05430a8))
+* **ppc:** return a basic GrafPort from GetWMgrPort ([#9049](https://github.com/benletchford/systemless/issues/9049)) ([6ad9301](https://github.com/benletchford/systemless/commit/6ad93017bf422ba02657ef31515cdb388d19abcc))
+* **ppc:** return the icon mask region from IconIDToRgn ([dd68f07](https://github.com/benletchford/systemless/commit/dd68f07a8f49170f0a085ae85965a67edbcf9e31))
+* **ppc:** reveal the start of long dialog text on Select All ([115588d](https://github.com/benletchford/systemless/commit/115588d08c88ada9530db0e9ae60dbb6a42fd7aa))
+* **ppc:** scale StdText horizontally and draw through a replaced textProc ([#9047](https://github.com/benletchford/systemless/issues/9047)) ([4c5150b](https://github.com/benletchford/systemless/commit/4c5150bf0322d14b026bbad3a4fadec11baf4ae1))
+* **ppc:** scroll lists when LClick is in their scroll bars ([c7fec05](https://github.com/benletchford/systemless/commit/c7fec05de104c4c395030ff2b570eccce80db523))
+* **ppc:** scroll only the visible part of a window ([dd810c8](https://github.com/benletchford/systemless/commit/dd810c81f72f0521bc3a691a429a32122f3f62b1))
+* **ppc:** scroll overflowing dialog fields during selection drags ([aa233ed](https://github.com/benletchford/systemless/commit/aa233ed4c3ef6b966bf083c8f49d43eab726454a))
+* **ppc:** select to the line ends when dragging above or below dialog text ([ad4f4f6](https://github.com/benletchford/systemless/commit/ad4f4f65b57cf7cfa287caf9643cf2beaf4ca9c1))
+* **ppc:** separate words around literal Forward Delete bytes in TextEdit ([05df9a1](https://github.com/benletchford/systemless/commit/05df9a1ca0288c18b5ee515336bd1e64df2c3d09))
+* **ppc:** toggle Balloon Help without overwriting dialog text ([92702b2](https://github.com/benletchford/systemless/commit/92702b21d4299aff1d9a37cb92b797db9199a02b))
+* **quickdraw:** apply CopyBits XOR modes to colored source pixels ([cc3e455](https://github.com/benletchford/systemless/commit/cc3e4553a8611d0bc582c5a43c212478e8d51fb2))
+* **sane:** return random numbers and follow the rounding direction ([df7426a](https://github.com/benletchford/systemless/commit/df7426a383e4f99190c63e3bd417f35d0d5585ee))
+
+
+### Performance Improvements
+
+* reuse sampled tiles in PowerPC pattern fills ([a2d4872](https://github.com/benletchford/systemless/commit/a2d48721357700d6e750114bd007d50bb1cef01e))
+
+## [0.149.0](https://github.com/benletchford/systemless/compare/v0.148.0...v0.149.0) (2026-12-25)
+
+
+### Features
+
+* **catalogue:** add 'Round'n'Round 1.0 ([#8975](https://github.com/benletchford/systemless/issues/8975)) ([b296e08](https://github.com/benletchford/systemless/commit/b296e083d0f20373840748fecbafa977b15a1c1c))
+* **catalogue:** add 3D Klondike 1.0a ([#8885](https://github.com/benletchford/systemless/issues/8885)) ([6d9a536](https://github.com/benletchford/systemless/commit/6d9a536dd73e81fb65b2fe8232d68786c216c37f))
+* **catalogue:** add Absolute Stocks 1.5 ([#8867](https://github.com/benletchford/systemless/issues/8867)) ([8eb5462](https://github.com/benletchford/systemless/commit/8eb54626f41b90863246c449ab12dbc2456cdad7))
+* **catalogue:** add Beached II 1.1 ([#8883](https://github.com/benletchford/systemless/issues/8883)) ([d6c53d8](https://github.com/benletchford/systemless/commit/d6c53d84f3e694c7fd4783f9f47b07a4f5e331da))
+* **catalogue:** add Block Buster 0.02 ([#8985](https://github.com/benletchford/systemless/issues/8985)) ([03cdf1a](https://github.com/benletchford/systemless/commit/03cdf1acbbba97080fa33a7be91134eb7fd4b28f))
+* **catalogue:** add Bob vs The Aliens 1.2.1 ([#8971](https://github.com/benletchford/systemless/issues/8971)) ([b8e9c2e](https://github.com/benletchford/systemless/commit/b8e9c2e08496262d688fe695a82b98258a9fef63))
+* **catalogue:** add Boxes (Snow College) ([#8879](https://github.com/benletchford/systemless/issues/8879)) ([ca1ed46](https://github.com/benletchford/systemless/commit/ca1ed4668b70a37e7d2a6be30e4e47002e551795))
+* **catalogue:** add Burglar 1.1 ([#8922](https://github.com/benletchford/systemless/issues/8922)) ([b666af0](https://github.com/benletchford/systemless/commit/b666af0b71f3fbb1c98d2ae2d43d21d1ec52edc3))
+* **catalogue:** add Celest 1.01 ([#8871](https://github.com/benletchford/systemless/issues/8871)) ([4a01265](https://github.com/benletchford/systemless/commit/4a012658db6c37bb06a740e38806c35e86350905))
+* **catalogue:** add Connect 4 1.1.8 ([#8873](https://github.com/benletchford/systemless/issues/8873)) ([13e77d3](https://github.com/benletchford/systemless/commit/13e77d371f52a01af5cb8b827dacc6dc8c3dc8bc))
+* **catalogue:** add Crossword Puzzle Thing 1.0 ([#8910](https://github.com/benletchford/systemless/issues/8910)) ([afba280](https://github.com/benletchford/systemless/commit/afba280509102b0f84313ad25f9774cfaf46b09c))
+* **catalogue:** add DevilDarts 2.0 ([#8843](https://github.com/benletchford/systemless/issues/8843)) ([178b3f1](https://github.com/benletchford/systemless/commit/178b3f169a0428fe3b16fd9e7f32f562fd616bcf))
+* **catalogue:** add Digital Wipeout 4.2 ([#8857](https://github.com/benletchford/systemless/issues/8857)) ([3054c89](https://github.com/benletchford/systemless/commit/3054c89dae998d187bc90095d10077fc04be2eb6))
+* **catalogue:** add DonDen ([#8939](https://github.com/benletchford/systemless/issues/8939)) ([92f203d](https://github.com/benletchford/systemless/commit/92f203d483866c21130c2e19008c09f2ef6d21a6))
+* **catalogue:** add Evolutionary War 1.0 ([#8937](https://github.com/benletchford/systemless/issues/8937)) ([ad41911](https://github.com/benletchford/systemless/commit/ad419118b3c2a75719b2956ea512e0d3dcc9c7a9))
+* **catalogue:** add F1GP ([#8897](https://github.com/benletchford/systemless/issues/8897)) ([bc51583](https://github.com/benletchford/systemless/commit/bc5158358938394c2a4908842615b0d7fefafde3))
+* **catalogue:** add Fortune Puzzles 1.2 ([#8912](https://github.com/benletchford/systemless/issues/8912)) ([93d5006](https://github.com/benletchford/systemless/commit/93d50062add1e9ffbcf31d1291e4d8b38f335975))
+* **catalogue:** add Galactica 1.1.2 ([#8892](https://github.com/benletchford/systemless/issues/8892)) ([579f41d](https://github.com/benletchford/systemless/commit/579f41d33621e952b1ff8f9cb1dc9b5d9faa5981))
+* **catalogue:** add Ghostrunner 1.0 ([#8863](https://github.com/benletchford/systemless/issues/8863)) ([054821a](https://github.com/benletchford/systemless/commit/054821a495fb34b99713b4bd2ba243ad4b5c2640))
+* **catalogue:** add HeartQuest 1.0 ([#8899](https://github.com/benletchford/systemless/issues/8899)) ([17ad89a](https://github.com/benletchford/systemless/commit/17ad89a92697bc2f1b2a811f30aac289049a7ca9))
+* **catalogue:** add Juggler 1.8 ([#8973](https://github.com/benletchford/systemless/issues/8973)) ([52d6ce3](https://github.com/benletchford/systemless/commit/52d6ce3249981c707f237af09cc1ea0a1e5c58ee))
+* **catalogue:** add Killer Dice Y2K 1.1 ([#8914](https://github.com/benletchford/systemless/issues/8914)) ([8d84d4f](https://github.com/benletchford/systemless/commit/8d84d4f3d8d3d1a564781c042d9fa5a7c7c7a5a3))
+* **catalogue:** add Life 1.01 ([#8926](https://github.com/benletchford/systemless/issues/8926)) ([c6ee542](https://github.com/benletchford/systemless/commit/c6ee542b245355d5d9f58efdc2921c74b2e4a244))
+* **catalogue:** add MacAttack 1.99 ([#8963](https://github.com/benletchford/systemless/issues/8963)) ([b6158e7](https://github.com/benletchford/systemless/commit/b6158e71255a269a1a430d18729be4a00e84b17f))
+* **catalogue:** add Mildew 1.0 ([#8943](https://github.com/benletchford/systemless/issues/8943)) ([31422cd](https://github.com/benletchford/systemless/commit/31422cd35b74f70d5c933d4e92d533adebf81baa))
+* **catalogue:** add MineSweeper Pro 2.0 beta ([#8839](https://github.com/benletchford/systemless/issues/8839)) ([0e74b0a](https://github.com/benletchford/systemless/commit/0e74b0aa765abb17e5b92310a74ff2c01f6edaad))
+* **catalogue:** add Ocean Bound 1.1 ([#9004](https://github.com/benletchford/systemless/issues/9004)) ([eb41f7e](https://github.com/benletchford/systemless/commit/eb41f7e805949377a89d91174ac1d78d06ceb95c))
+* **catalogue:** add Pseudo Checkers (Snow College) ([#8902](https://github.com/benletchford/systemless/issues/8902)) ([d51ec73](https://github.com/benletchford/systemless/commit/d51ec73bec06ca89c3ccf377b02e6366cc4525a6))
+* **catalogue:** add QuickShot Deluxe 2.03 Demo ([#8934](https://github.com/benletchford/systemless/issues/8934)) ([d619a7e](https://github.com/benletchford/systemless/commit/d619a7e23817a1fb61dccc3079ae5213348e8db5))
+* **catalogue:** add Reaper Arena ([#8949](https://github.com/benletchford/systemless/issues/8949)) ([62a860f](https://github.com/benletchford/systemless/commit/62a860f8b744b82c349d1d3ed3cf36d4f3850f98))
+* **catalogue:** add Roidz 0.9a ([#8969](https://github.com/benletchford/systemless/issues/8969)) ([8922110](https://github.com/benletchford/systemless/commit/8922110c3464acab25fba15c860f4add0441d70d))
+* **catalogue:** add SkyDive 1.0 ([#8920](https://github.com/benletchford/systemless/issues/8920)) ([2bca3b6](https://github.com/benletchford/systemless/commit/2bca3b65111b3381529996651fd7a8ebf3d62d77))
+* **catalogue:** add SmallGame ([#8845](https://github.com/benletchford/systemless/issues/8845)) ([3c2d171](https://github.com/benletchford/systemless/commit/3c2d171497369e6169d6b8c757f492d1daf38521))
+* **catalogue:** add SmallWorm 1.4 ([#8835](https://github.com/benletchford/systemless/issues/8835)) ([f562733](https://github.com/benletchford/systemless/commit/f56273390fb3ff5a7fe6264be7fdf60964312fd7))
+* **catalogue:** add Space Wumpus 1.0 ([#8951](https://github.com/benletchford/systemless/issues/8951)) ([230654f](https://github.com/benletchford/systemless/commit/230654f12efbe33d34ab0c13da5a2918e2f0855f))
+* **catalogue:** add STARFIGHT-FINAL(E) 1.1.0 ([#8894](https://github.com/benletchford/systemless/issues/8894)) ([fe726b7](https://github.com/benletchford/systemless/commit/fe726b78397fdfbbdaf83933a1e8959085bb18d6))
+* **catalogue:** add SUMO 1.0.2 ([#8957](https://github.com/benletchford/systemless/issues/8957)) ([ecff6a3](https://github.com/benletchford/systemless/commit/ecff6a337ef0c9c53ff8afd006eb40a1a1936c1c))
+* **catalogue:** add SuperKeno 2.0 ([#8928](https://github.com/benletchford/systemless/issues/8928)) ([29a5f9a](https://github.com/benletchford/systemless/commit/29a5f9ac2b4e8250d74ae6cca90566beb92fbfc3))
+* **catalogue:** add TicTacToe4D 1.1 ([#8977](https://github.com/benletchford/systemless/issues/8977)) ([000e1fd](https://github.com/benletchford/systemless/commit/000e1fd368b7adaff1fe93087b4bc1d719ffe15b))
+* **catalogue:** add Trinity 1.1 ([#8947](https://github.com/benletchford/systemless/issues/8947)) ([3d260d8](https://github.com/benletchford/systemless/commit/3d260d894d924334285cae282c2d5d5935970d84))
+* **catalogue:** add Word Find 1.5 ([#8961](https://github.com/benletchford/systemless/issues/8961)) ([7c65a6a](https://github.com/benletchford/systemless/commit/7c65a6ae8b4cfba8d6e921e04d56e1f0000b20e7))
+
+
+### Bug Fixes
+
+* **68k:** align popup menus with their buttons and preserve labels ([de57e25](https://github.com/benletchford/systemless/commit/de57e25358f21a4e3c6fc85b9778ebf50e1a52b5))
+* **68k:** allow title bar drags when window controls are fully clipped ([fd92823](https://github.com/benletchford/systemless/commit/fd9282303b03c526ba705f90cd2f2e3475551865))
+* **68k:** allow window drags from the outer right title bar column ([21e7ea3](https://github.com/benletchford/systemless/commit/21e7ea39ce830d70b293e37d41c3dc6f014aadd6))
+* **68k:** create, resolve and delete file ID references ([#9009](https://github.com/benletchford/systemless/issues/9009)) ([39969a2](https://github.com/benletchford/systemless/commit/39969a233809b3049fde271e89b3ae40beedf44c)), closes [#9006](https://github.com/benletchford/systemless/issues/9006)
+* **68k:** draw and track window controls from the first visible title row ([da2ee42](https://github.com/benletchford/systemless/commit/da2ee42fcef79496d2add04bb0491aaecfdddd78))
+* **68k:** handle wide signed scrollbar ranges during thumb drags ([#8955](https://github.com/benletchford/systemless/issues/8955)) ([141fa8a](https://github.com/benletchford/systemless/commit/141fa8a58c1cad0786687c6c7c7a94c13e1534b1))
+* **68k:** highlight scrollbar arrows and pages during action callbacks ([#8917](https://github.com/benletchford/systemless/issues/8917)) ([9e13967](https://github.com/benletchford/systemless/commit/9e1396706f52387f263891f5066b69b7b2e64594))
+* **68k:** highlight the zoom box while tracking the mouse ([5d6e038](https://github.com/benletchford/systemless/commit/5d6e03800d511e5ab4a9c7411c56837001c35c95))
+* **68k:** honor queued mouse releases during scrollbar callbacks ([#8965](https://github.com/benletchford/systemless/issues/8965)) ([0db6e3c](https://github.com/benletchford/systemless/commit/0db6e3c5acd06c31ef3513d2740371269f3e1e5c))
+* **68k:** keep hidden title borders out of game content ([13dd6ed](https://github.com/benletchford/systemless/commit/13dd6edd4271b6ba9e1a158808fcb70d97e12442))
+* **68k:** keep title stripes aligned when dragging under the menu bar ([9abc8f2](https://github.com/benletchford/systemless/commit/9abc8f2e9800d22585df6db22dec1ac85ddaa445))
+* **68k:** keep window title text aligned under the menu bar ([#8990](https://github.com/benletchford/systemless/issues/8990)) ([c9c8bed](https://github.com/benletchford/systemless/commit/c9c8bed561b346b40366a3fbf41a6a48e19c1c0d))
+* **68k:** keep zoom boxes visible in partially obscured title bars ([0df3873](https://github.com/benletchford/systemless/commit/0df3873c6c14916317e1720eb95eec4e43ca80f1))
+* **68k:** preserve descenders in window titles ([77f7c72](https://github.com/benletchford/systemless/commit/77f7c72a5ce90e955e9f40deea0bd17ffb9f6636))
+* **68k:** preserve full title height in window drag previews ([3fdceb3](https://github.com/benletchford/systemless/commit/3fdceb3365851dacd5a185877f9b72dd8886fb7d))
+* **68k:** preserve quick scrollbar drags through modal dialogs ([d5f7de1](https://github.com/benletchford/systemless/commit/d5f7de183975eb2c8ff83435aa0d1040f0179f6d))
+* **68k:** preserve scrollbar thumb previews across dialog repaints ([8d94c4a](https://github.com/benletchford/systemless/commit/8d94c4afbad4cb1f23903da4d9f6ac87897fe311))
+* **68k:** preserve scrollbar values on stationary thumb releases ([#8945](https://github.com/benletchford/systemless/issues/8945)) ([9da1c87](https://github.com/benletchford/systemless/commit/9da1c87a0711d4141b12d3536b04a2c0abb84018))
+* **68k:** preserve the first exposed title row under the menu bar ([#8998](https://github.com/benletchford/systemless/issues/8998)) ([c68cc83](https://github.com/benletchford/systemless/commit/c68cc8369cf0dbea9d5cbe23476be6d32551b798))
+* **68k:** restore the exposed desktop pixel beside document window shadows ([95a2b1a](https://github.com/benletchford/systemless/commit/95a2b1a964f5754e6a154697171475235634a27a))
+* **68k:** synchronize dialog values after scrollbar thumb drags ([5c2394b](https://github.com/benletchford/systemless/commit/5c2394bada33a8481bd525e492faf0a43bf76426))
+* **display:** keep an application's window around a centred page in screenshots ([#9016](https://github.com/benletchford/systemless/issues/9016)) ([b8a61b8](https://github.com/benletchford/systemless/commit/b8a61b841887d35c22de9ca394004b15a5c2410e)), closes [#9014](https://github.com/benletchford/systemless/issues/9014)
+* **ppc:** clear word selections on vertical Shift arrows in dialogs ([51b4c84](https://github.com/benletchford/systemless/commit/51b4c84b9f616eeb17da9078095c23d872d90320))
+* **ppc:** convert direct pixel values back to colours in Index2Color ([#9021](https://github.com/benletchford/systemless/issues/9021)) ([3b7af50](https://github.com/benletchford/systemless/commit/3b7af50e9732e9aa396f3472bef1e00e76c33a01)), closes [#9018](https://github.com/benletchford/systemless/issues/9018)
+* **ppc:** erase revealed content of windows drawn by their own definitions ([#9023](https://github.com/benletchford/systemless/issues/9023)) ([aa30254](https://github.com/benletchford/systemless/commit/aa30254be3cc0513d92375d035d2dcfca225e68a)), closes [#9020](https://github.com/benletchford/systemless/issues/9020)
+* **ppc:** include trailing nonbreaking spaces in word selection ([9d59e37](https://github.com/benletchford/systemless/commit/9d59e372bf5125b9a3926e13f53670d2308df0ca))
+* **ppc:** keep long dialog fields on one line when focus returns ([d84e00d](https://github.com/benletchford/systemless/commit/d84e00ddaf432f3fe05cf5cf12e53586b7868d32))
+* **ppc:** keep nonbreaking spaces with words beside regular spaces ([ffd4dbb](https://github.com/benletchford/systemless/commit/ffd4dbbb287a9997fb79027811690474bba54568))
+* **ppc:** keep single-line dialog text visible after focus changes ([9af5341](https://github.com/benletchford/systemless/commit/9af53414178a2363977df6ef41cf71f4997890cf))
+* **ppc:** keep words selected on Shift-click at the selection start ([80cb209](https://github.com/benletchford/systemless/commit/80cb20960f7e8fad33961ab5b2d7ccf6067fe9d3))
+* **ppc:** preserve dialog double-clicks across arrow navigation ([ccae55a](https://github.com/benletchford/systemless/commit/ccae55abcea82b24f8415c95c8d74baa0970ff42))
+* **ppc:** preserve dialog double-clicks across Select All and empty Backspace ([#8888](https://github.com/benletchford/systemless/issues/8888)) ([a528e6e](https://github.com/benletchford/systemless/commit/a528e6e66c438fb709481a2ded5526298d7eaeee))
+* **ppc:** preserve dialog text after Shift-Left and Shift-Right ([3ea08c2](https://github.com/benletchford/systemless/commit/3ea08c25af9a82b931ad74e2d3e5a472b867cad8))
+* **ppc:** preserve double-click timing after a stationary Shift-click ([aa7568e](https://github.com/benletchford/systemless/commit/aa7568e1a8e7aec21ea8b94eee04911fcf062b86))
+* **ppc:** preserve double-clicks after Forward Delete at the end of text ([5c2ccd0](https://github.com/benletchford/systemless/commit/5c2ccd0aa7eb4095da728236762d0ea334654571))
+* **ppc:** preserve double-clicks when pasting an empty scrap at the caret ([b3c9b6e](https://github.com/benletchford/systemless/commit/b3c9b6ed42dd5ff2d20fc76116f01f2d3f773ffc))
+* **ppc:** preserve single-line dialog text after Shift-Up and Shift-Down ([bb52506](https://github.com/benletchford/systemless/commit/bb52506c3c4872b32bc5d940127143b525984fa3))
+* **ppc:** select control glyphs after nonbreaking spaces ([27cf399](https://github.com/benletchford/systemless/commit/27cf39915c1ed3999ac11bc51300de83a3695e59))
+* **ppc:** select control glyphs before nonbreaking spaces ([0845da8](https://github.com/benletchford/systemless/commit/0845da89ce736370d201c27ca33f36a8e4ddeeea))
+* **ppc:** select leading nonbreaking spaces with the first word ([ad9882c](https://github.com/benletchford/systemless/commit/ad9882c27853bb604148c63d6bce131b5da1b066))
+* **ppc:** select leading punctuation with words across nonbreaking spaces ([e060dc8](https://github.com/benletchford/systemless/commit/e060dc81e39d4d5bc0d1e2bfeb5499b382dbe7e8))
+* **ppc:** select punctuation between nonbreaking spaces with both words ([78f9ffe](https://github.com/benletchford/systemless/commit/78f9ffe1e6168fb2beb0a6d93d13307c8b6af5e4))
+* **ppc:** select punctuation with the following word across a nonbreaking space ([5584a5b](https://github.com/benletchford/systemless/commit/5584a5b7d7fe8f9483228da4b0c1d31232e7ea9f))
+* **ppc:** step past selected dialog text with horizontal arrows ([f3cbff6](https://github.com/benletchford/systemless/commit/f3cbff621f8e6a1004b4cdaadc296ebb6afdab38))
+* **ppc:** widen spaces by the port's SpaceExtra amount ([#9013](https://github.com/benletchford/systemless/issues/9013)) ([8dd5330](https://github.com/benletchford/systemless/commit/8dd53301dd784b03dfa69e74edaa58c6e933b9a9)), closes [#9010](https://github.com/benletchford/systemless/issues/9010)
+
+## [0.148.0](https://github.com/benletchford/systemless/compare/v0.147.0...v0.148.0) (2026-12-23)
+
+
+### Features
+
+* **catalogue:** add Alan's Solitaire 1.0.3 ([#8797](https://github.com/benletchford/systemless/issues/8797)) ([2f6d853](https://github.com/benletchford/systemless/commit/2f6d853317560777f261bdf36f634bde6be4dda6))
+* **catalogue:** add Banachan 1.0 ([#8804](https://github.com/benletchford/systemless/issues/8804)) ([a6eae2a](https://github.com/benletchford/systemless/commit/a6eae2a0bbe6cc80474aaeb6c69b2f95db0615e5))
+* **catalogue:** add Bill the Demon (B&W) ([#8721](https://github.com/benletchford/systemless/issues/8721)) ([2593d98](https://github.com/benletchford/systemless/commit/2593d98e6b0b0c0bdd7d6a5540d2f06f01c954e4))
+* **catalogue:** add Blade 3.5.1 Demo ([#8795](https://github.com/benletchford/systemless/issues/8795)) ([92891c4](https://github.com/benletchford/systemless/commit/92891c4eaa3d3d9a3e7c513e4ec89791e9057a6b))
+* **catalogue:** add Explorer 3.3 ([#8768](https://github.com/benletchford/systemless/issues/8768)) ([608b874](https://github.com/benletchford/systemless/commit/608b87467ebe5649bb1b217dbd9d494ad59c5d5e))
+* **catalogue:** add Flipper 1.2 ([#8742](https://github.com/benletchford/systemless/issues/8742)) ([b80112b](https://github.com/benletchford/systemless/commit/b80112b9a03e7fdd954d0707bec002047c490e91))
+* **catalogue:** add Foobar vs. the DEA 1.1.4 ([#8728](https://github.com/benletchford/systemless/issues/8728)) ([4ecd647](https://github.com/benletchford/systemless/commit/4ecd64711838537cd76954dae9a58af45c479793))
+* **catalogue:** add Gryphon Bricks 1.0 Demo ([#8793](https://github.com/benletchford/systemless/issues/8793)) ([e027253](https://github.com/benletchford/systemless/commit/e02725337b7213083c72f36e3065e6ddae6c1265))
+* **catalogue:** add MacDomino 1.0.0 ([#8808](https://github.com/benletchford/systemless/issues/8808)) ([86baf07](https://github.com/benletchford/systemless/commit/86baf07c4a88110ff7d58f59069d76622def4a4e))
+* **catalogue:** add Machinko 1.0 ([#8810](https://github.com/benletchford/systemless/issues/8810)) ([6a8b15b](https://github.com/benletchford/systemless/commit/6a8b15b2595a6eac65c54b86899e0ec09243bd89))
+* **catalogue:** add Macjong 0.20a ([#8776](https://github.com/benletchford/systemless/issues/8776)) ([e38c60b](https://github.com/benletchford/systemless/commit/e38c60bac2055e8bfff1d5c2c13ec1a6776eb02c))
+* **catalogue:** add MicroWar 1.0b3 ([#8812](https://github.com/benletchford/systemless/issues/8812)) ([4e79466](https://github.com/benletchford/systemless/commit/4e79466c2dc2483c3fc26050bad18ce7d10f5528))
+* **catalogue:** add Missions of the Reliant 2.2 ([#8785](https://github.com/benletchford/systemless/issues/8785)) ([9b3e423](https://github.com/benletchford/systemless/commit/9b3e4237221039811012a7c33f24ca9fb38dc7b0))
+* **catalogue:** add NS-TOWER 2.5 ([#8730](https://github.com/benletchford/systemless/issues/8730)) ([caecc8b](https://github.com/benletchford/systemless/commit/caecc8bb9a7d815aa685d0ee545a8b289f1dfd46))
+* **catalogue:** add Pattris++ 1.01 ([#8732](https://github.com/benletchford/systemless/issues/8732)) ([984b6f4](https://github.com/benletchford/systemless/commit/984b6f4bc13d5bdfd43d081769b1244ae47d4d0c))
+* **catalogue:** add PokerOne 1.0 ([#8762](https://github.com/benletchford/systemless/issues/8762)) ([e7a7a25](https://github.com/benletchford/systemless/commit/e7a7a25cd14e34f76c1b2800a56dd948aa635db2))
+* **catalogue:** add Postman Pat 1.1 ([#8724](https://github.com/benletchford/systemless/issues/8724)) ([6294d6f](https://github.com/benletchford/systemless/commit/6294d6f21b8091b02cf1294b3ceadd4f5424c628))
+* **catalogue:** add Romi 1.7.1 ([#8764](https://github.com/benletchford/systemless/issues/8764)) ([a6e68ee](https://github.com/benletchford/systemless/commit/a6e68ee63a8342bf04106d5bb611d14cfecbdfff))
+* **catalogue:** add Snack Attack 1.0.0 ([#8738](https://github.com/benletchford/systemless/issues/8738)) ([ecd806f](https://github.com/benletchford/systemless/commit/ecd806f81d4570ec9809067e09923edc08cd6122))
+* **catalogue:** add Strategic Overrun 1.0 ([#8783](https://github.com/benletchford/systemless/issues/8783)) ([8b34ca7](https://github.com/benletchford/systemless/commit/8b34ca7580a479c7ef2febe70f7bbfda2b83c9ab))
+* **catalogue:** add Swap 'Em Over 1.5.1 ([#8756](https://github.com/benletchford/systemless/issues/8756)) ([7fc3681](https://github.com/benletchford/systemless/commit/7fc36816597a8f127d619b7c195d7e7a7d6e467d))
+* **catalogue:** add The Bilestoad 0.9e Demo ([#8791](https://github.com/benletchford/systemless/issues/8791)) ([fdaf41a](https://github.com/benletchford/systemless/commit/fdaf41aec95a97fdb744ea3c473a896a93c82f91))
+* **catalogue:** add Waste of Time 1.1 ([#8779](https://github.com/benletchford/systemless/issues/8779)) ([7fe75dc](https://github.com/benletchford/systemless/commit/7fe75dc57e178796342cdf9781b2337fdc5ad074))
+
+
+### Bug Fixes
+
+* **68k:** align themed close boxes with their highlight below the menu bar ([28492a1](https://github.com/benletchford/systemless/commit/28492a10a54ada3d6ffab2d4defb9203037ab658))
+* **68k:** allow window drags from the left title bar border ([4243950](https://github.com/benletchford/systemless/commit/4243950622cca317d66316082c23cd1c9e2183ec))
+* **68k:** clip classic close box strokes to the visible title bar ([4fd0c0d](https://github.com/benletchford/systemless/commit/4fd0c0d653dcfe0846d2c53afd0e5fdee6c749d5))
+* **68k:** clip dragged region outlines to the current port ([e4c8a0f](https://github.com/benletchford/systemless/commit/e4c8a0f7af02c5c11591798f5217ca13932a17ed))
+* **68k:** clip the close-box highlight to the visible title bar ([9b7a607](https://github.com/benletchford/systemless/commit/9b7a607e214e89f91f7a506d3d17721f55ce7f7d))
+* **68k:** hide the window drag outline outside the drop bounds ([47598a9](https://github.com/benletchford/systemless/commit/47598a9eb53dc04f81c2eaecc1a8775ad6c0690d))
+* **68k:** include the right edge of the close box in window tracking ([9641b39](https://github.com/benletchford/systemless/commit/9641b397dd68d1e609fe14e9a3781529550d1a7c))
+* **68k:** invert alternating pixels in window drag outlines ([737bf77](https://github.com/benletchford/systemless/commit/737bf77ea62f734d79a72cc3fe9c63b926034675))
+* **68k:** keep window drag outlines out of the menu bar ([#8719](https://github.com/benletchford/systemless/issues/8719)) ([d066685](https://github.com/benletchford/systemless/commit/d066685a052de4b6a89583a53c0cfdc3bc03d59e))
+* **68k:** preserve underlying pixels in region drag outlines ([a8ded88](https://github.com/benletchford/systemless/commit/a8ded88c84ce48de944cbf5e29aba978817a9506))
+* **68k:** start window drags at the visible title bar edge ([e4f797a](https://github.com/benletchford/systemless/commit/e4f797a67e3ad699aea3b0d7484670335bd1d966))
+* **desktop:** separate saves for resource-only Mac applications ([6a738a1](https://github.com/benletchford/systemless/commit/6a738a15eb35b982a22261979a4f6960778fe8a3))
+* **mac:** track 68k DialogSelect controls through mouse release ([f4f1524](https://github.com/benletchford/systemless/commit/f4f152416b59bbd8474a77ec19194b78096f1b70))
+* **ppc:** honour the pen mode in FrameRect ([3e45d61](https://github.com/benletchford/systemless/commit/3e45d615d1b20f0c3d40669e1accb7a8031374b5))
+* **ppc:** include ≠ and related MacRoman symbols in selection after a nonbreaking space ([c39a0b3](https://github.com/benletchford/systemless/commit/c39a0b3a3fc14c7c475085ca403612abfe5276cc))
+* **ppc:** include dashes, quotes and ellipses after a nonbreaking space ([2bdd878](https://github.com/benletchford/systemless/commit/2bdd8788c76710acfff283a8dca801aa5099b95a))
+* **ppc:** include guillemets and related marks in selection after a nonbreaking space ([5949380](https://github.com/benletchford/systemless/commit/59493809b1b6d6323bb8fc9efef34e24f6407de1))
+* **ppc:** include inverted punctuation after a nonbreaking space in TextEdit selection ([2e004c5](https://github.com/benletchford/systemless/commit/2e004c5a865b2f42ac249c7ca9e10f5343a7b489))
+* **ppc:** let application control definitions track the mouse ([dd09f92](https://github.com/benletchford/systemless/commit/dd09f92af5fc332d522d9014c92a338797974368))
+* **ppc:** select †, • and ¶ after a nonbreaking space in TextEdit ([afe1263](https://github.com/benletchford/systemless/commit/afe12638316b765134e4176e19d4a216e4e9c841))
+* **ppc:** select ¬, √, ≈, ∆ and ÷ after a nonbreaking space in TextEdit ([0358ba1](https://github.com/benletchford/systemless/commit/0358ba129a3b890ad1353d56ab7e6656dd1be7ea))
+* **ppc:** select ∞, ≤ and ≥ after a nonbreaking space in TextEdit ([493ac4e](https://github.com/benletchford/systemless/commit/493ac4edb86447a3ec8a385698927e4efed1b904))
+* **ppc:** select backticks and tildes after nonbreaking spaces ([e8b2718](https://github.com/benletchford/systemless/commit/e8b27181b2793ea3d6b948f341283795b3898e00))
+* **ppc:** select currency signs and periods after nonbreaking spaces ([66abb51](https://github.com/benletchford/systemless/commit/66abb51ef7366c922c2ff51a16a25e033867cb4f))
+* **ppc:** select MacRoman symbols after nonbreaking spaces ([5df9d7f](https://github.com/benletchford/systemless/commit/5df9d7fa656a647c5e6e6a180e84017541f2dc5c))
+* **ppc:** select punctuation after numeric suffixes across nonbreaking spaces ([183aa7f](https://github.com/benletchford/systemless/commit/183aa7f39a7b4e7af295b98a254b9913f2a71b1d))
+
+
+### Code Refactoring
+
+* **ppc-qd3d:** pass object stores and dispatch state directly ([de7fd4f](https://github.com/benletchford/systemless/commit/de7fd4f1086517b0eba7a5e39157946297a2d122))
+
+## [0.147.0](https://github.com/benletchford/systemless/compare/v0.146.0...v0.147.0) (2026-12-22)
+
+
+### Features
+
+* **catalogue:** add Bushfire 1.2.0 ([#8664](https://github.com/benletchford/systemless/issues/8664)) ([f06fdfd](https://github.com/benletchford/systemless/commit/f06fdfdffd53b561dd983a1da82bc993e7d920df))
+* **catalogue:** add Chris's Tic-Tac-Toe 1.0 ([#8701](https://github.com/benletchford/systemless/issues/8701)) ([2040ac1](https://github.com/benletchford/systemless/commit/2040ac1ea1f60874140af6a7e1824b263122236c))
+* **catalogue:** add Gate ([#8677](https://github.com/benletchford/systemless/issues/8677)) ([23770c0](https://github.com/benletchford/systemless/commit/23770c092da2fd6f73cee0bf2180f400cc6ed31d))
+* **catalogue:** add Genetic Wars ([#8630](https://github.com/benletchford/systemless/issues/8630)) ([94714f9](https://github.com/benletchford/systemless/commit/94714f92693089c4b2f2bed256af905e36a86bbd))
+* **catalogue:** add Giza 2.1.7 ([#8616](https://github.com/benletchford/systemless/issues/8616)) ([b353559](https://github.com/benletchford/systemless/commit/b353559956df950ab3bc79cdfd37cea4d8157cc4))
+* **catalogue:** add Jailbreak 1.0 ([#8642](https://github.com/benletchford/systemless/issues/8642)) ([0ebfd36](https://github.com/benletchford/systemless/commit/0ebfd360954719d7f1d2fc6ed248da72807d2641))
+* **catalogue:** add Louis Street Adventure ([#8652](https://github.com/benletchford/systemless/issues/8652)) ([3545058](https://github.com/benletchford/systemless/commit/354505891c1b75e5802469d05a768e1a4b430c3c))
+* **catalogue:** add Macintosh Football Manager 2.2a ([#8638](https://github.com/benletchford/systemless/issues/8638)) ([1792499](https://github.com/benletchford/systemless/commit/1792499cb8afcfb005390c596a44d76a919d4178))
+* **catalogue:** add Mazeworld Abyss 1.5.2 ([#8689](https://github.com/benletchford/systemless/issues/8689)) ([86d505d](https://github.com/benletchford/systemless/commit/86d505d28f3fe9a5692fd6c6ff15c91ec1d1c347))
+* **catalogue:** add Missions of the Reliant 2.2 ([#8611](https://github.com/benletchford/systemless/issues/8611)) ([d5a8dd5](https://github.com/benletchford/systemless/commit/d5a8dd522e283a3156b30028892b50f2e52f6ab7))
+* **catalogue:** add Numerarium 1.1 ([#8699](https://github.com/benletchford/systemless/issues/8699)) ([8948d5e](https://github.com/benletchford/systemless/commit/8948d5e962f901d2d6221d44c8d3ef55c1d00c97))
+* **catalogue:** add Pajatso 2.7 ([#8626](https://github.com/benletchford/systemless/issues/8626)) ([9a56ab8](https://github.com/benletchford/systemless/commit/9a56ab846fae65b35cbc78ea4cf3f9a9a0dc423c))
+* **catalogue:** add Poly-Dol 1.09 ([#8669](https://github.com/benletchford/systemless/issues/8669)) ([8a13ba7](https://github.com/benletchford/systemless/commit/8a13ba7493dcb8521ee765f474cbfde49ab6849c))
+* **catalogue:** add Poly-Off 1.02 ([#8675](https://github.com/benletchford/systemless/issues/8675)) ([da07be9](https://github.com/benletchford/systemless/commit/da07be966e6c445b58724c0d711348f342463943))
+* **catalogue:** add Poly-RC 1.09 ([#8687](https://github.com/benletchford/systemless/issues/8687)) ([422b928](https://github.com/benletchford/systemless/commit/422b92876db0571a3f09d4edd8197d8a23aaec48))
+* **catalogue:** add Risk! II ([#8691](https://github.com/benletchford/systemless/issues/8691)) ([851d740](https://github.com/benletchford/systemless/commit/851d740ecc35452c12d1dfe27cfbbcd5efe3922b))
+* **catalogue:** add SeaDreams 1.1.1 ([#8681](https://github.com/benletchford/systemless/issues/8681)) ([53bf005](https://github.com/benletchford/systemless/commit/53bf0055f735221345ce4fabdc75a5e27aea7014))
+* **catalogue:** add Showwit! 1.0 ([#8656](https://github.com/benletchford/systemless/issues/8656)) ([7f18434](https://github.com/benletchford/systemless/commit/7f18434214ce1fd6d0eed5b3c196171fd02ccd25))
+* **catalogue:** add SideMinder! 1.1 ([#8711](https://github.com/benletchford/systemless/issues/8711)) ([2f57856](https://github.com/benletchford/systemless/commit/2f578564c84e8e7e89a516d78e55b6408db91ceb))
+* **catalogue:** add Simon 1.0 ([#8658](https://github.com/benletchford/systemless/issues/8658)) ([b863207](https://github.com/benletchford/systemless/commit/b863207452a25add04c83749918909d88fec7f8c))
+* **catalogue:** add SuperMind 2.2 ([#8654](https://github.com/benletchford/systemless/issues/8654)) ([b729557](https://github.com/benletchford/systemless/commit/b7295570d5534e249977bdd8829dd80b6811c605))
+* **catalogue:** add Trinity Solitaire ([#8624](https://github.com/benletchford/systemless/issues/8624)) ([3af3850](https://github.com/benletchford/systemless/commit/3af385029b96730d0cacf216b129e4e2445aaed6))
+* **catalogue:** add Trist ([#8713](https://github.com/benletchford/systemless/issues/8713)) ([97a4fa7](https://github.com/benletchford/systemless/commit/97a4fa7f7c24bc479129f591dfb1c167444202ea))
+* **catalogue:** add Yacht-3D 1.1 ([#8707](https://github.com/benletchford/systemless/issues/8707)) ([7a4ee2d](https://github.com/benletchford/systemless/commit/7a4ee2d6163d53a00bc5f2b20d1d6f4a6e2354fa))
+* **catalogue:** add Zonez ([#8666](https://github.com/benletchford/systemless/issues/8666)) ([079166d](https://github.com/benletchford/systemless/commit/079166dc8f4ea6546b7197023a881ae469fee8bc))
+
+
+### Bug Fixes
+
+* **68k:** render Chicago 12 bullets with classic spacing ([cdb76e0](https://github.com/benletchford/systemless/commit/cdb76e0f6f331bb3bc41c333a01adeb37f2ba8a4))
+* **68k:** render Chicago 12 copyright and registered signs with classic spacing ([daa684a](https://github.com/benletchford/systemless/commit/daa684a7ac604e3d96d676fe7f59feabe132bfa9))
+* **68k:** render Chicago 12 curly single quotes with classic spacing ([382af11](https://github.com/benletchford/systemless/commit/382af1130f01cdc73ce0a7548a44ffc3b76288a7))
+* **68k:** render Chicago 12 dashes with classic spacing ([d4057b4](https://github.com/benletchford/systemless/commit/d4057b4c26e78f1ffe1c3910a5d959dca8bf5fb3))
+* **68k:** render Chicago 12 double quotes with classic spacing ([f8c4cb0](https://github.com/benletchford/systemless/commit/f8c4cb0b0dd9ce70debddef239196eb12922ea66))
+* **68k:** render Chicago 12 ellipses with classic spacing ([b84f195](https://github.com/benletchford/systemless/commit/b84f195aa8acd038dfca2d762e262c44d0c5447f))
+* **68k:** render Chicago 12 guillemets with classic spacing ([0d51728](https://github.com/benletchford/systemless/commit/0d517281df0ee27da0b9332567889038250951c3))
+* **68k:** render Chicago 12 pound and yen signs with classic spacing ([58c4328](https://github.com/benletchford/systemless/commit/58c43281e2d2f428681a587272e7ae5ce694bed5))
+* **68k:** render the Mac Roman Apple symbol in Chicago 12 ([3808fbc](https://github.com/benletchford/systemless/commit/3808fbcbc9fc49eecf9c04f3f0cd2214311fd754))
+* **ppc:** give classic code a basic Window Manager port in PowerPC processes ([#8673](https://github.com/benletchford/systemless/issues/8673)) ([44c3aa3](https://github.com/benletchford/systemless/commit/44c3aa343205b10cc8820d6bd773b5fc444a0811))
+* **ppc:** include § and ± after a nonbreaking space in word selection ([3215e2f](https://github.com/benletchford/systemless/commit/3215e2f31391a8017d3ef1a01f582e32f6340d8c))
+* **ppc:** include ®, © and ™ after a nonbreaking space in word selection ([a595cb6](https://github.com/benletchford/systemless/commit/a595cb610cdba73ff09571b0a18a991750478152))
+* **ppc:** include a dollar sign after a nonbreaking space between letters ([ef2b67e](https://github.com/benletchford/systemless/commit/ef2b67e235f71cf3374aeef6f79498b027df7453))
+* **ppc:** include an ASCII slash after a nonbreaking space in word selection ([ea0310f](https://github.com/benletchford/systemless/commit/ea0310f0440c49a1ca5321bd9a003b3cc9bcf8d2))
+* **ppc:** keep Control-J visible in single-line dialog fields ([2a51c58](https://github.com/benletchford/systemless/commit/2a51c580e78cf61eedce8ade6329c428e706e49f))
+* **ppc:** select brackets and symbols after a nonbreaking space in TextEdit ([54a0d4e](https://github.com/benletchford/systemless/commit/54a0d4ef338e3131f97c116790e585835300295b))
+* **ppc:** select embedded control symbols on double-click ([ae8d816](https://github.com/benletchford/systemless/commit/ae8d816fbc1ac614262bad572ccfc448514c0373))
+* **ppc:** select sentence punctuation after a nonbreaking space ([63aafb7](https://github.com/benletchford/systemless/commit/63aafb74cc72fa6b4bee9e91e7415a10cb779ca1))
+* **ppc:** select symbols following a nonbreaking space in TextEdit ([d2d6c83](https://github.com/benletchford/systemless/commit/d2d6c838986f08075cb83e4c86eab065c429c31e))
+
+## [0.146.0](https://github.com/benletchford/systemless/compare/v0.145.0...v0.146.0) (2026-12-21)
+
+
+### Features
+
+* **catalogue:** add Abaccus 1.5 ([#8501](https://github.com/benletchford/systemless/issues/8501)) ([624f391](https://github.com/benletchford/systemless/commit/624f391b85d7456e1a2cc47ff66c463b86700c9a))
+* **catalogue:** add Adventure Island ([#8477](https://github.com/benletchford/systemless/issues/8477)) ([70e7a53](https://github.com/benletchford/systemless/commit/70e7a53c983af741a59184872497938369bf346c))
+* **catalogue:** add Chiral 1.0.4 ([#8547](https://github.com/benletchford/systemless/issues/8547)) ([4ef9b7e](https://github.com/benletchford/systemless/commit/4ef9b7ef060be2faac950c042a6b7f96d5489e95))
+* **catalogue:** add Chocoletters 1.7 ([#8503](https://github.com/benletchford/systemless/issues/8503)) ([38b29d2](https://github.com/benletchford/systemless/commit/38b29d2f60b1ba848ba4f88ccdf06bcff72dbd82))
+* **catalogue:** add CrossCards 1.0 ([#8552](https://github.com/benletchford/systemless/issues/8552)) ([f75c5a5](https://github.com/benletchford/systemless/commit/f75c5a5fc944e3bb449963fa9f67283bd40387cb))
+* **catalogue:** add Dream Wars! 1.0 ([#8572](https://github.com/benletchford/systemless/issues/8572)) ([b5b6d5f](https://github.com/benletchford/systemless/commit/b5b6d5f850ee4409961dd5773931d60ef86aa7ae))
+* **catalogue:** add Fantasy Quest ([#8527](https://github.com/benletchford/systemless/issues/8527)) ([7fa2eff](https://github.com/benletchford/systemless/commit/7fa2effe5e1cde77f91bb203f8fbeaf779f51be9))
+* **catalogue:** add Fungus 2.0 ([#8538](https://github.com/benletchford/systemless/issues/8538)) ([802f4ec](https://github.com/benletchford/systemless/commit/802f4ec8ce8e4eeb5c373298fe7b6fac82bfcac5))
+* **catalogue:** add Ghostrunner 1.0 ([#8566](https://github.com/benletchford/systemless/issues/8566)) ([b2bd6fe](https://github.com/benletchford/systemless/commit/b2bd6fe2de20f53231f65f3a10a829265ff95b7f))
+* **catalogue:** add GnuGo Mac Pack 0.5 ([#8521](https://github.com/benletchford/systemless/issues/8521)) ([7cc1f7c](https://github.com/benletchford/systemless/commit/7cc1f7cb91922d6b7edaae5827dd38a2da74f2b7))
+* **catalogue:** add Gum Fighter ([#8481](https://github.com/benletchford/systemless/issues/8481)) ([009512e](https://github.com/benletchford/systemless/commit/009512e9e55f73d8a8afa6edf08496830e604b1c))
+* **catalogue:** add Gynk's Big Trouble 1.1 ([#8542](https://github.com/benletchford/systemless/issues/8542)) ([8717f35](https://github.com/benletchford/systemless/commit/8717f358a3404e2646145c4f6072c3205edc5b2a))
+* **catalogue:** add HIARCS Championship Chess Demo 1.0 ([#8523](https://github.com/benletchford/systemless/issues/8523)) ([f542d30](https://github.com/benletchford/systemless/commit/f542d30a1aae49e1e5bd5b441d4dccbf613a2c68))
+* **catalogue:** add Lambspam 1.0 ([#8511](https://github.com/benletchford/systemless/issues/8511)) ([e83eca8](https://github.com/benletchford/systemless/commit/e83eca8363d6a453618f7125149425d7c59144b5))
+* **catalogue:** add MacChess 5.0.1 ([#8564](https://github.com/benletchford/systemless/issues/8564)) ([263cb19](https://github.com/benletchford/systemless/commit/263cb19e27d3c81bfde42af9e15363b05ec0ec2d))
+* **catalogue:** add MacDomino 1.0.0 ([#8557](https://github.com/benletchford/systemless/issues/8557)) ([c17713e](https://github.com/benletchford/systemless/commit/c17713e30dc4a17335917238feaea6aa3d93a21f))
+* **catalogue:** add Macjong 0.20a ([#8531](https://github.com/benletchford/systemless/issues/8531)) ([39f8a29](https://github.com/benletchford/systemless/commit/39f8a2967c514a7f10fda18961f45113026fae10))
+* **catalogue:** add MacStones 1.2 ([#8554](https://github.com/benletchford/systemless/issues/8554)) ([f5836e4](https://github.com/benletchford/systemless/commit/f5836e49e72aa96c4569d5837dfa97cf2780798c))
+* **catalogue:** add Mindscope's Word Trilogy 1.0 ([#8497](https://github.com/benletchford/systemless/issues/8497)) ([00f2a2e](https://github.com/benletchford/systemless/commit/00f2a2e9974f360efaaa7ac0d57342fcde6f5481))
+* **catalogue:** add Ms. MacPerson 1.1 ([#8550](https://github.com/benletchford/systemless/issues/8550)) ([72efb69](https://github.com/benletchford/systemless/commit/72efb69f7206252f81b3c0b66021d1089e8b272f))
+* **catalogue:** add On the Edge 3.1 ([#8509](https://github.com/benletchford/systemless/issues/8509)) ([22dc54f](https://github.com/benletchford/systemless/commit/22dc54fea5f5d089a9e5d3b83b7afdfef382e9f0))
+* **catalogue:** add Poly-Kin 1.09 ([#8513](https://github.com/benletchford/systemless/issues/8513)) ([acd75f8](https://github.com/benletchford/systemless/commit/acd75f8fcd7220579f375da1fe4d42c33391b4b6))
+* **catalogue:** add Project Magellan Demo 2.02 ([#8574](https://github.com/benletchford/systemless/issues/8574)) ([beb95cc](https://github.com/benletchford/systemless/commit/beb95cc458cecd3d5d1453639905e415ca69a607))
+* **catalogue:** add Scopa 2.0 ([#8540](https://github.com/benletchford/systemless/issues/8540)) ([8aa5bff](https://github.com/benletchford/systemless/commit/8aa5bffb1cf66b808cbbaacdafc94f72c9370215))
+* **catalogue:** add Squirrel Kombat 1.0 ([#8489](https://github.com/benletchford/systemless/issues/8489)) ([a0a2694](https://github.com/benletchford/systemless/commit/a0a26940c9e1d5613a3c460f96ec5fc745dffaab))
+* **catalogue:** add Unite 2.0 ([#8562](https://github.com/benletchford/systemless/issues/8562)) ([1cc5417](https://github.com/benletchford/systemless/commit/1cc5417b4e0438039c9f34aea685b5609f6f9a7a))
+* **catalogue:** add Vic Kombat 4.1 ([#8491](https://github.com/benletchford/systemless/issues/8491)) ([c2cbe58](https://github.com/benletchford/systemless/commit/c2cbe58ecff34375deb931831c0c7f5dc5f1e848))
+* **catalogue:** add µWar 1.0 ([#8517](https://github.com/benletchford/systemless/issues/8517)) ([19dedeb](https://github.com/benletchford/systemless/commit/19dedebd26ec0e005963baad1d6584bcbc80dc4f))
+* **www:** wire browser WebGPU compute worker for Classic OpenGL ([77d3041](https://github.com/benletchford/systemless/commit/77d3041bd519c1dde339c65caf82a1448ce45f87))
+
+
+### Bug Fixes
+
+* **68k:** keep Control-J visible in single-line modal fields ([1add08d](https://github.com/benletchford/systemless/commit/1add08d9cf7b6bf82ecf60786aaea45b81acb523))
+* **68k:** keep dialog selections on the leading side of glyph midpoints ([0393d6f](https://github.com/benletchford/systemless/commit/0393d6f7304e735874cfdd407ee9f8a163358f47))
+* **68k:** preserve and render control characters in modal text fields ([9fc922f](https://github.com/benletchford/systemless/commit/9fc922feffd69be9b7c076c8cba07452c0d1850e))
+* **68k:** preserve and render Help in modal text fields ([17a7b82](https://github.com/benletchford/systemless/commit/17a7b8266740e04f17cfeff9b1247c4912bafda1))
+* **68k:** preserve and render page keys in modal text fields ([8f74d41](https://github.com/benletchford/systemless/commit/8f74d4139b09a418a71efffd81517e3aae42e8bb))
+* **68k:** preserve Control-Q through Control-Z in modal text fields ([e5e4abd](https://github.com/benletchford/systemless/commit/e5e4abde10acd476bf01c32bd56c08860c77ce38))
+* **68k:** preserve End in modal text fields ([3b0f7a8](https://github.com/benletchford/systemless/commit/3b0f7a8c2bb42337a52682df5458ba03a57f25eb))
+* **68k:** preserve Home in modal text fields ([3e2f86d](https://github.com/benletchford/systemless/commit/3e2f86def10c17c721f00037e48bf1bc4696738a))
+* **68k:** retain Control-B/F/G/N/O symbols in modal fields ([5c35733](https://github.com/benletchford/systemless/commit/5c3573356eb7124e6077ba5e1e5318abfe712297))
+* **68k:** reveal hidden text when dragging past modal field edges ([5b5a1f8](https://github.com/benletchford/systemless/commit/5b5a1f828672e4f621e4f6f05e55b4eb2714b342))
+* **68k:** scroll one-line modal fields to keep typed text visible ([327537d](https://github.com/benletchford/systemless/commit/327537d5ff07b6aaad6e7e4ccfff1529dadd6624))
+* **68k:** scroll overflowing modal text back with the caret ([#8560](https://github.com/benletchford/systemless/issues/8560)) ([de01c88](https://github.com/benletchford/systemless/commit/de01c88990637537a88865b2bb5350f232c7f167))
+* **68k:** select the preceding word on double-click at its right edge ([f395535](https://github.com/benletchford/systemless/commit/f39553500ff498fec2a88e3e058aeac19f14708f))
+* **68k:** show the start of overflowing modal names after focus changes ([c04bdb8](https://github.com/benletchford/systemless/commit/c04bdb850b03122a68f0c4300543e2f5453e199d))
+* **mac:** align the classic 68k modal caret with the insertion point ([dc961da](https://github.com/benletchford/systemless/commit/dc961da8e28656774d23bf4a72c09be92b06c943))
+* **mac:** clip the classic 68k dialog caret to one text line ([9e0c1da](https://github.com/benletchford/systemless/commit/9e0c1da6bc1746472a7f3046d8d6d9d0a7b344fa))
+* **ppc:** include apostrophes after nonbreaking spaces in word selection ([ccb751d](https://github.com/benletchford/systemless/commit/ccb751d920e2ae0f65253b6261ce8318a0f3c8f9))
+* **ppc:** include commas after nonbreaking spaces in TextEdit selections ([5a01dbc](https://github.com/benletchford/systemless/commit/5a01dbcd3e22423cfb20ff56e7b2c4b1cce32b85))
+* **ppc:** include spaced cent and per mille signs in TextEdit selections ([71af8bf](https://github.com/benletchford/systemless/commit/71af8bf9ac2c1cb351fa46146e9ecea987a0a98d))
+* **ppc:** include the fraction slash after a nonbreaking space in word selection ([1e7073d](https://github.com/benletchford/systemless/commit/1e7073d353dcc3626e3a1926822cf903fbc46892))
+* **ppc:** keep dialog carets on the leading edge at glyph midpoints ([47fd5b6](https://github.com/benletchford/systemless/commit/47fd5b6675c1e9a7984425c1206f9d4346778e17))
+* **ppc:** keep the caret visible in long single-line dialog fields ([2c4be5e](https://github.com/benletchford/systemless/commit/2c4be5e8bac6ca2ab8e49445904143cfd4d3272f))
+* **ppc:** preserve Control-A/D/E/K/L characters in modal text fields ([0e67cdb](https://github.com/benletchford/systemless/commit/0e67cdb541dfc41cb876b1939fe5f55b18d45259))
+* **ppc:** preserve Control-B/F/G/N/O symbols in modal fields ([5f761d3](https://github.com/benletchford/systemless/commit/5f761d3b808083daf89e4f4f51070713eb19afae))
+* **ppc:** preserve Control-Q through Control-Z in modal text fields ([4eea4f9](https://github.com/benletchford/systemless/commit/4eea4f956f0c825dcc81b05483d63c36a61a89b4))
+* **ppc:** preserve End in modal text fields ([06e0dbd](https://github.com/benletchford/systemless/commit/06e0dbd526a2318db2b77de96dc1dbdb7646d190))
+* **ppc:** preserve Help in modal text fields ([bcef9b0](https://github.com/benletchford/systemless/commit/bcef9b081a3f1ea6d2d6e09737d55f4c81ea6ba6))
+* **ppc:** preserve Home in modal text fields ([a947a95](https://github.com/benletchford/systemless/commit/a947a9586718a7f30301b388bc2488a62041c331))
+* **ppc:** preserve page keys in modal text fields ([8b56244](https://github.com/benletchford/systemless/commit/8b56244ec14252e7e90cac5f08dd1587e929af3e))
+* **ppc:** select hyphens after nonbreaking spaces in numeric text ([aebfc92](https://github.com/benletchford/systemless/commit/aebfc924ebbeb72f04e7c441e788b3e14d09997a))
+* **ppc:** select percentages with a nonbreaking space in TextEdit ([f8db87b](https://github.com/benletchford/systemless/commit/f8db87b09fa96caa7d6906b78bcd526d225d6a13))
+* **ppc:** select the preceding word at its right edge in dialogs ([3d87b73](https://github.com/benletchford/systemless/commit/3d87b73150d461bf7504b6b1fa43326dbf7ae760))
+* **quicktime:** notify 68k action filters when controller visibility changes ([ae54a17](https://github.com/benletchford/systemless/commit/ae54a178912129d9f2628f0f93b5f0996384014e))
+* **quicktime:** report detached 68k controller bounds and correct visibility selectors ([6a76f9f](https://github.com/benletchford/systemless/commit/6a76f9f0c4966eacd21b527ce7d05841fae95448))
+
+
+### Performance Improvements
+
+* **presentation:** fuse offscreen glyph writes and classify coverage in parallel ([cb99d49](https://github.com/benletchford/systemless/commit/cb99d49b13e56659803c669352adc65d77a79e82))
+* **vfs:** avoid hashing fork contents during boot and startup scans ([ea2eebc](https://github.com/benletchford/systemless/commit/ea2eebcc2b5bf4756504c3953f49079bb595cfcf))
+
+## [0.145.0](https://github.com/benletchford/systemless/compare/v0.144.0...v0.145.0) (2026-12-20)
+
+
+### Features
+
+* **catalogue:** add Agglomeration ([#8390](https://github.com/benletchford/systemless/issues/8390)) ([b10458a](https://github.com/benletchford/systemless/commit/b10458a21e118e2bf395a96ac7d5f23e3eb4c265))
+* **catalogue:** add Anacrostics 1.21 ([#8404](https://github.com/benletchford/systemless/issues/8404)) ([b4cddc8](https://github.com/benletchford/systemless/commit/b4cddc8efb7f641d20fee7293cb64e0144e06599))
+* **catalogue:** add Anubis Casino 1.0.3 ([#8358](https://github.com/benletchford/systemless/issues/8358)) ([d492dba](https://github.com/benletchford/systemless/commit/d492dbadb46e49bc93b89a733417e5bdec6b31be))
+* **catalogue:** add Babel 3.1 ([#8370](https://github.com/benletchford/systemless/issues/8370)) ([c3b2d2a](https://github.com/benletchford/systemless/commit/c3b2d2a7b2c3621fbf1dc0deb46690a879260a28))
+* **catalogue:** add BabyLabyrinth 1.0.5+ ([#8422](https://github.com/benletchford/systemless/issues/8422)) ([feb0a9d](https://github.com/benletchford/systemless/commit/feb0a9d201cf495dc8abac49341c866becc629f0))
+* **catalogue:** add Blit 2! ([#8451](https://github.com/benletchford/systemless/issues/8451)) ([b1c5e36](https://github.com/benletchford/systemless/commit/b1c5e3617fcaafd2b14aae8ce56fdf338287d6d6))
+* **catalogue:** add Blobs Solitaire 1.1 ([#8364](https://github.com/benletchford/systemless/issues/8364)) ([2ff7244](https://github.com/benletchford/systemless/commit/2ff7244a8c3e56340a55220927ea2309b5d1899a))
+* **catalogue:** add Boogers 1.5.2 ([#8410](https://github.com/benletchford/systemless/issues/8410)) ([5a4525e](https://github.com/benletchford/systemless/commit/5a4525ee4440cc624a54cead76e1196c2a595e8e))
+* **catalogue:** add CheckerWarz ([#8455](https://github.com/benletchford/systemless/issues/8455)) ([aebb754](https://github.com/benletchford/systemless/commit/aebb75454ae33b63b3737f1c40d8dbd98628ec97))
+* **catalogue:** add Christminster (Release 3) ([#8378](https://github.com/benletchford/systemless/issues/8378)) ([38c12e0](https://github.com/benletchford/systemless/commit/38c12e08feaf72077ddd9edc5a47da048b978211))
+* **catalogue:** add Click 'N Slide 1.1 ([#8366](https://github.com/benletchford/systemless/issues/8366)) ([53b74db](https://github.com/benletchford/systemless/commit/53b74dbbf91836644902d04414a0d5539950fcdf))
+* **catalogue:** add Daleks ET 2.0 ([#8376](https://github.com/benletchford/systemless/issues/8376)) ([c060c88](https://github.com/benletchford/systemless/commit/c060c880ed2a96f1b149cc4eb008cc4c0ec58353))
+* **catalogue:** add Damage Incorporated Demo ([#8465](https://github.com/benletchford/systemless/issues/8465)) ([9954e85](https://github.com/benletchford/systemless/commit/9954e85bcb83c26dafa4c34792bed744045b8f33))
+* **catalogue:** add Domino 1.4 ([#8412](https://github.com/benletchford/systemless/issues/8412)) ([83a8f87](https://github.com/benletchford/systemless/commit/83a8f872fa8589730fd246f98ca9869bb98b2806))
+* **catalogue:** add Droids 1.5 ([#8414](https://github.com/benletchford/systemless/issues/8414)) ([66176f8](https://github.com/benletchford/systemless/commit/66176f80e4ad23f2dcda6982f7c9f858c961cc7c))
+* **catalogue:** add Duck Quest 1.3 ([#8416](https://github.com/benletchford/systemless/issues/8416)) ([330c0a6](https://github.com/benletchford/systemless/commit/330c0a64a081236dceab153ea4afff1f9a48a656))
+* **catalogue:** add Five Dice 2.2 ([#8362](https://github.com/benletchford/systemless/issues/8362)) ([41a59e4](https://github.com/benletchford/systemless/commit/41a59e43b7ea91a83d5f17c314a8ed7bfc72a7da))
+* **catalogue:** add Geyser 1s41 ([#8380](https://github.com/benletchford/systemless/issues/8380)) ([6ea0195](https://github.com/benletchford/systemless/commit/6ea0195489997d32edd98d9f0a072c61376ece99))
+* **catalogue:** add GnuGo Mac Pack 0.5 ([#8349](https://github.com/benletchford/systemless/issues/8349)) ([1f2ebda](https://github.com/benletchford/systemless/commit/1f2ebda99056149c45bb539d825c095f7082cbc9))
+* **catalogue:** add HeartQuest 1.0 ([#8433](https://github.com/benletchford/systemless/issues/8433)) ([081b0fb](https://github.com/benletchford/systemless/commit/081b0fbcd8208da7e45a92c4e5b935bad989be40))
+* **catalogue:** add HoverSpeeder 1.00(E) ([#8352](https://github.com/benletchford/systemless/issues/8352)) ([4a61fba](https://github.com/benletchford/systemless/commit/4a61fbaa611e0326c47e319d0acbe549a8bf18db))
+* **catalogue:** add Jewel of Arabia 1.6 ([#8345](https://github.com/benletchford/systemless/issues/8345)) ([5d906d8](https://github.com/benletchford/systemless/commit/5d906d8df0d3e394c6bdb210c9ae17fcf59334bd))
+* **catalogue:** add MacSki 1.7 ([#8424](https://github.com/benletchford/systemless/issues/8424)) ([75ca9cc](https://github.com/benletchford/systemless/commit/75ca9cc02654930ff129a5a3055e15c9fb5d3b0b))
+* **catalogue:** add PegLeg Demo ([#8457](https://github.com/benletchford/systemless/issues/8457)) ([24ec957](https://github.com/benletchford/systemless/commit/24ec957c20ce8f16e9d5b574162ad8515832d92d))
+* **catalogue:** add Polybrid 1.09 ([#8382](https://github.com/benletchford/systemless/issues/8382)) ([97e5ee6](https://github.com/benletchford/systemless/commit/97e5ee638ab56f24b581ac25ae2cc6da6367911b))
+* **catalogue:** add Renegade Space Ninja 1.0 ([#8392](https://github.com/benletchford/systemless/issues/8392)) ([cb118e5](https://github.com/benletchford/systemless/commit/cb118e50d87303f4878b52eb2c125bc8565a3be7))
+* **catalogue:** add Screamer Chess 1.0 (build 57) ([#8341](https://github.com/benletchford/systemless/issues/8341)) ([08ab65e](https://github.com/benletchford/systemless/commit/08ab65efb9a6a00c66eb9dc7c2cfb4c4ab460a0e))
+* **catalogue:** add Slabbers 1.0 ([#8427](https://github.com/benletchford/systemless/issues/8427)) ([e1daea3](https://github.com/benletchford/systemless/commit/e1daea343d007b7923e2dcbc30d4cb6717dccfbb))
+* **catalogue:** add Smashing Windows II 1.0 ([#8443](https://github.com/benletchford/systemless/issues/8443)) ([472773f](https://github.com/benletchford/systemless/commit/472773fa11e3186d2ad1bb59e0ed45b501e7603a))
+* **catalogue:** add TheZone 1.5.1 ([#8437](https://github.com/benletchford/systemless/issues/8437)) ([d6cbb07](https://github.com/benletchford/systemless/commit/d6cbb07895c74268e80fa0296694b2b9ea9b4cfe))
+* **catalogue:** add Vector 2.5 ([#8398](https://github.com/benletchford/systemless/issues/8398)) ([ec95979](https://github.com/benletchford/systemless/commit/ec9597961c8d4fe6ffc8cb62456399f5d831f2d0))
+* **catalogue:** add Woden 1.3 ([#8394](https://github.com/benletchford/systemless/issues/8394)) ([c915452](https://github.com/benletchford/systemless/commit/c91545271a71fc5cc93b493351a70940bd794ad9))
+* **catalogue:** add World Championship Checkers Lite 1.0 ([#8347](https://github.com/benletchford/systemless/issues/8347)) ([19cced3](https://github.com/benletchford/systemless/commit/19cced34b7d9d11522ea25199e9c653918f9b713))
+* **catalogue:** add Wrath of the Aliens ([#8461](https://github.com/benletchford/systemless/issues/8461)) ([fc954f7](https://github.com/benletchford/systemless/commit/fc954f759403f2d4d1c9624a18293801a448a83a))
+* **catalogue:** add Zap'T'Balls II 1.0 ([#8441](https://github.com/benletchford/systemless/issues/8441)) ([5906039](https://github.com/benletchford/systemless/commit/59060394e05eeb6c61d4eaec31d082f8d847fa1c))
+* **cli:** start the guest clock at a chosen date with --guest-date ([#8289](https://github.com/benletchford/systemless/issues/8289)) ([0d68f26](https://github.com/benletchford/systemless/commit/0d68f2639b8b9a7b7712c149ab1dc5bbfa6dee58))
+* **launch:** open an application installed in an earlier session ([#8297](https://github.com/benletchford/systemless/issues/8297)) ([63372da](https://github.com/benletchford/systemless/commit/63372da75f09f48df54351dbe54836d70d43b423))
+* **ppc:** implement InterfaceLib:BitShift import ([#8356](https://github.com/benletchford/systemless/issues/8356)) ([db59f57](https://github.com/benletchford/systemless/commit/db59f57cb380dbfd80e3b6b09416358f51bec71c))
+
+
+### Bug Fixes
+
+* **68k:** clear stale modal clipboard text on empty copy or cut ([221673a](https://github.com/benletchford/systemless/commit/221673a0663c0a33853cd482cebbf5141652072d))
+* **68k:** handle clipboard shortcuts in modal text fields ([a4d41ef](https://github.com/benletchford/systemless/commit/a4d41ef6f10ab6ca8917e2c16d356007a742a3e6))
+* **68k:** keep numeric prefixes attached after nonbreaking spaces in modal fields ([4e04222](https://github.com/benletchford/systemless/commit/4e042228d6ff9be5fcbe5317bde2a1568d2e6068))
+* **68k:** keep numeric suffixes attached before nonbreaking spaces in modal fields ([79e20e8](https://github.com/benletchford/systemless/commit/79e20e85599663a65b9640095788e94faf17ad3f))
+* **68k:** keep punctuation with nonbreaking spaces in modal word selections ([8786347](https://github.com/benletchford/systemless/commit/8786347c59325bea60d794a539d3c706e9c64e34))
+* **68k:** preserve Forward Delete in modal text fields ([7915683](https://github.com/benletchford/systemless/commit/79156834dfc02cfcfc62d078221b2d36e7c21a54))
+* **68k:** preserve modal text on Command-Backspace ([#8360](https://github.com/benletchford/systemless/issues/8360)) ([8984a5b](https://github.com/benletchford/systemless/commit/8984a5b2a794f9b0d3a7f8584c00ff1974d27988))
+* **68k:** preserve modal text selection on Command-arrow shortcuts ([#8374](https://github.com/benletchford/systemless/issues/8374)) ([dc593ac](https://github.com/benletchford/systemless/commit/dc593ac5b8e21e19feb325fd3beaf4bcc8e2b562))
+* **68k:** preserve modal text selection on Shift-click after Tab ([bbfda3d](https://github.com/benletchford/systemless/commit/bbfda3dd1b5425380f9f0a0b3e247d3c295de82c))
+* **68k:** replace modal text selections on empty paste ([4954b27](https://github.com/benletchford/systemless/commit/4954b27bcc510943f3f797565017ccf5dc44354e))
+* **68k:** select dollar amounts and percentages in modal dialogs ([0eeefe6](https://github.com/benletchford/systemless/commit/0eeefe61856435153c11cba5232e14d9ba4c8da5))
+* **68k:** select numeric fractions together in modal text fields ([#8384](https://github.com/benletchford/systemless/issues/8384)) ([346a710](https://github.com/benletchford/systemless/commit/346a710f6497a9dbb494b40a879ced4e2c400bf0))
+* **68k:** select per mille signs with numbers in modal dialogs ([ad8997f](https://github.com/benletchford/systemless/commit/ad8997f4421b1fb5af95757210798b604a0de3da))
+* **68k:** select pound, yen and cent amounts in modal dialogs ([d177d6f](https://github.com/benletchford/systemless/commit/d177d6ffeee260426206f8f633fcd71d88abdf62))
+* **68k:** select the MacRoman currency sign with digits in modal dialogs ([de24910](https://github.com/benletchford/systemless/commit/de2491066460ed084cbfb10f8cae8146ee94cb12))
+* **dialog:** find the handle of a retyped last dialog item ([#8295](https://github.com/benletchford/systemless/issues/8295)) ([08214c0](https://github.com/benletchford/systemless/commit/08214c0a26fd4909af17c1426304703e8da272d8))
+* **disk-image:** report HFS catalog file dates for files on mounted images ([#8291](https://github.com/benletchford/systemless/issues/8291)) ([7f8d6f7](https://github.com/benletchford/systemless/commit/7f8d6f76af9c78d9d4248215a4f30223e0671034))
+* **gestalt:** answer the Script Manager version selector on 68K as on PowerPC ([#8287](https://github.com/benletchford/systemless/issues/8287)) ([d13a8d9](https://github.com/benletchford/systemless/commit/d13a8d9f3a346cdc43af07b8336a42835f6187fd))
+* **mac:** keep the 68k modal caret visible near the field edge ([e7584cf](https://github.com/benletchford/systemless/commit/e7584cf080d4c6e95ea6ca4bcfabef81ad5a6ad2))
+* **mac:** preserve ROM85 during 68K application startup ([c1fedcc](https://github.com/benletchford/systemless/commit/c1fedcc0dd8587354abe0b58c2faceeb9054e02d))
+* **mac:** separate literal Forward Delete during 68k modal word selection ([3234c71](https://github.com/benletchford/systemless/commit/3234c711830af1ccaa173ae425a75f0ac191bd81))
+* **memory:** give toolbox-created handles master pointers the Memory Manager can relocate ([#8303](https://github.com/benletchford/systemless/issues/8303)) ([e094b9e](https://github.com/benletchford/systemless/commit/e094b9e696249626071a0861be173888bc7814d7))
+* **memory:** grow nonrelocatable blocks in place by moving unlocked handles ([#8301](https://github.com/benletchford/systemless/issues/8301)) ([951c736](https://github.com/benletchford/systemless/commit/951c73683a6e414dc2b609951b7c2e446438e90a))
+* **mixed-mode:** prepare a fragment resource entered from 68K code ([#8309](https://github.com/benletchford/systemless/issues/8309)) ([1562de3](https://github.com/benletchford/systemless/commit/1562de34fc7034af86535fdc20399a53fe815c5d))
+* **ppc:** add LMGetApFontID and LMSetApFontID ([#8283](https://github.com/benletchford/systemless/issues/8283)) ([9cd5faf](https://github.com/benletchford/systemless/commit/9cd5faf67ca2e813620e18ca22236ae599e7f24c))
+* **ppc:** add LMGetMMU32Bit and seed MMU32Bit for PowerPC apps ([#8285](https://github.com/benletchford/systemless/issues/8285)) ([394eeb1](https://github.com/benletchford/systemless/commit/394eeb1c00df5d47e8e4ccd20edd364b58e5325c))
+* **ppc:** clear stale TextEdit scrap on empty copy or cut ([1ab52b8](https://github.com/benletchford/systemless/commit/1ab52b8e36043d78ffdd0c02cbb272a45676f5ea))
+* **ppc:** clip List Manager cell backgrounds to the list port's regions ([#8313](https://github.com/benletchford/systemless/issues/8313)) ([ed5ff74](https://github.com/benletchford/systemless/commit/ed5ff74a016c917d7ee657941512db3f87c84966))
+* **ppc:** handle clipboard shortcuts in modal text fields ([f381535](https://github.com/benletchford/systemless/commit/f38153511f91d8d39d52d2848044cdcb43bb5978))
+* **ppc:** include hyphens and periods after nonbreaking spaces in word selection ([2fe9aae](https://github.com/benletchford/systemless/commit/2fe9aae1145db4a2af86c0f39db896cf2211ec07))
+* **ppc:** keep embedded nonbreaking spaces inside TextEdit word selections ([7d7e768](https://github.com/benletchford/systemless/commit/7d7e7684a6177fe5124cd3612736b404f44b933e))
+* **ppc:** keep numeric prefixes joined across nonbreaking spaces in TextEdit ([ad5021e](https://github.com/benletchford/systemless/commit/ad5021ee03fcd7192b7ec6550d2df4911173f59d))
+* **ppc:** keep numeric suffixes joined across nonbreaking spaces in TextEdit ([6923e19](https://github.com/benletchford/systemless/commit/6923e1971d426fab6a9609637a6e5f4bf48efc05))
+* **ppc:** keep words joined across consecutive nonbreaking spaces in TextEdit ([4070bd4](https://github.com/benletchford/systemless/commit/4070bd40b2fcf2acbd69f91866ed2ba33e771794))
+* **ppc:** preserve dialog text on Command-Backspace and Command-Forward Delete ([ce7b0f3](https://github.com/benletchford/systemless/commit/ce7b0f3be52506ec5b771ab5c5768595e830c486))
+* **ppc:** preserve modal text selection on Command-arrow shortcuts ([c57964e](https://github.com/benletchford/systemless/commit/c57964eae56ed217a22d643ed51f7dd2bdbb24f0))
+* **ppc:** select dollar amounts and percentages in TextEdit ([e0621e8](https://github.com/benletchford/systemless/commit/e0621e84166388636fccf942712dc9f3bb25e1d2))
+* **ppc:** select numeric fractions as a single word in TextEdit ([d2365b9](https://github.com/benletchford/systemless/commit/d2365b92d539b017602cc8495cc784271e330f90))
+* **ppc:** select per mille signs with numbers in TextEdit ([409ff90](https://github.com/benletchford/systemless/commit/409ff9012d975e2694698bd21d955c9b2a508e06))
+* **ppc:** select pound, yen and cent amounts in TextEdit ([54a3058](https://github.com/benletchford/systemless/commit/54a30581ee35687acefe398687b2558078096cc3))
+* **ppc:** select the MacRoman currency sign with following digits ([c6b4190](https://github.com/benletchford/systemless/commit/c6b419052d8ea44d4c9cede7d236afd15b731333))
+* **ppc:** separate standalone accents in TextEdit word selection ([#8372](https://github.com/benletchford/systemless/issues/8372)) ([1e25d18](https://github.com/benletchford/systemless/commit/1e25d183a1dd135c6198f79547de86b99f303719))
+* **quickdraw:** let a returned bitsProc receive later CopyBits calls ([#8299](https://github.com/benletchford/systemless/issues/8299)) ([687bbd0](https://github.com/benletchford/systemless/commit/687bbd0973d979bf2725c7449a4f63873174c903))
+* **quicktime:** run 68k movie controller action filters ([#8305](https://github.com/benletchford/systemless/issues/8305)) ([4d0e216](https://github.com/benletchford/systemless/commit/4d0e2162e738ad07628b019e879e55e77c2d4f0a))
+* **resource:** keep guest resource maps in step with open files ([#8293](https://github.com/benletchford/systemless/issues/8293)) ([1dd62b2](https://github.com/benletchford/systemless/commit/1dd62b220a1c96a8ca6dc6d1a7f666e1adc74d90))
+* **resource:** replace a mirrored native resource file whose reference number is reused ([#8311](https://github.com/benletchford/systemless/issues/8311)) ([4c0c955](https://github.com/benletchford/systemless/commit/4c0c9556fe553c5efa68a1ec767e33bd71826adb))
+* **vise:** place an installer's US folder at the application folder root ([#8307](https://github.com/benletchford/systemless/issues/8307)) ([1abf43c](https://github.com/benletchford/systemless/commit/1abf43c5f25a990d896ea83e3f2b07b3caabe211))
+* **windows:** report one root layer from LayerDispatch selectors 3 and 6 ([#8281](https://github.com/benletchford/systemless/issues/8281)) ([69aa7f5](https://github.com/benletchford/systemless/commit/69aa7f523a85d5957775a3a2c16de4d1c6a3a182))
+
+
+### Performance Improvements
+
+* **ppc:** speed up memory routing, palette updates and window drawing ([24bf35a](https://github.com/benletchford/systemless/commit/24bf35a28b418df82f00c7fc2706378791318f19))
+* **quickdraw:** speed up MakeITable and coalesce 1bpp PICT rows ([d562eb8](https://github.com/benletchford/systemless/commit/d562eb86f1f2b0ad3bba0814df63991d141e0286))
+
+
+### Code Refactoring
+
+* **ppc:** share dialog creation, teardown and modal alert handling ([8fa96f1](https://github.com/benletchford/systemless/commit/8fa96f1778fde119cd6f6da09d5d89c8c699a1b7))
+
+## [0.144.0](https://github.com/benletchford/systemless/compare/v0.143.0...v0.144.0) (2026-12-18)
+
+
+### Features
+
+* **catalogue:** add 20/WON 1.2 Demo ([#8096](https://github.com/benletchford/systemless/issues/8096)) ([addd2a7](https://github.com/benletchford/systemless/commit/addd2a7f463bfca6e5198111cbe543bc1df36813))
+* **catalogue:** add 3D Klondike 1.0a ([#8162](https://github.com/benletchford/systemless/issues/8162)) ([71ed6fe](https://github.com/benletchford/systemless/commit/71ed6fe390aefc87f6903c2332b240c4aeb163fa))
+* **catalogue:** add 500 Cards 1.4 ([#8203](https://github.com/benletchford/systemless/issues/8203)) ([c2548fb](https://github.com/benletchford/systemless/commit/c2548fb3dbe31a67c459ef61339dbdc65ed16057))
+* **catalogue:** add Alan's Euchre 1.0 ([#8172](https://github.com/benletchford/systemless/issues/8172)) ([fd2ac5d](https://github.com/benletchford/systemless/commit/fd2ac5d9696c75e0438b4af11d012caa5d4eee48))
+* **catalogue:** add AntiQuadra 2.0.2 ([#8098](https://github.com/benletchford/systemless/issues/8098)) ([cbb4a54](https://github.com/benletchford/systemless/commit/cbb4a5436f90d1b229fbce64733312fb986f2e5b))
+* **catalogue:** add Backgammon 2.0.1 ([#8132](https://github.com/benletchford/systemless/issues/8132)) ([aa85be6](https://github.com/benletchford/systemless/commit/aa85be6644e2708472966f49f7df8e5bc4a8824c))
+* **catalogue:** add Bezique 1.0 ([#8201](https://github.com/benletchford/systemless/issues/8201)) ([0bb87e2](https://github.com/benletchford/systemless/commit/0bb87e2f27a869d61a5a3768825c19146cbbca47))
+* **catalogue:** add Bob vs The Aliens 1.2.1 ([#8107](https://github.com/benletchford/systemless/issues/8107)) ([35a1f02](https://github.com/benletchford/systemless/commit/35a1f02eed0b43e0b569ca123be5f819bf45971a))
+* **catalogue:** add Boogaloopers 1.2 ([#8071](https://github.com/benletchford/systemless/issues/8071)) ([b7e3991](https://github.com/benletchford/systemless/commit/b7e3991b976940ce824b8539ca3413add1d29922))
+* **catalogue:** add Burning Monkey Solitaire II ([#8158](https://github.com/benletchford/systemless/issues/8158)) ([cae85ea](https://github.com/benletchford/systemless/commit/cae85ea9183511b756c4998ad3b7bfb96384ce61))
+* **catalogue:** add Card Shell Volume 1 v1.0.1 ([#8213](https://github.com/benletchford/systemless/issues/8213)) ([08932af](https://github.com/benletchford/systemless/commit/08932af815559fda0ded2ce46ef911c4294c08f6))
+* **catalogue:** add Card Shell Volume 2 v1.0.1 ([#8235](https://github.com/benletchford/systemless/issues/8235)) ([eb1891f](https://github.com/benletchford/systemless/commit/eb1891f1d407331a899d0870c514efdb44628881))
+* **catalogue:** add Carte ([#8050](https://github.com/benletchford/systemless/issues/8050)) ([f9adc59](https://github.com/benletchford/systemless/commit/f9adc59ca9d21f119277b1e2acdfe80b3d8e86d5))
+* **catalogue:** add Classic Gin Rummy 3.0 ([#8090](https://github.com/benletchford/systemless/issues/8090)) ([34c8182](https://github.com/benletchford/systemless/commit/34c8182bbe6b870f57b518a1c5d6761053cb1bea))
+* **catalogue:** add Cruciverbalist ([#8256](https://github.com/benletchford/systemless/issues/8256)) ([0ed098a](https://github.com/benletchford/systemless/commit/0ed098ae6ea86aacdf32aa1961fb5ea7692d6f2c))
+* **catalogue:** add Digital Vendetta ([#8150](https://github.com/benletchford/systemless/issues/8150)) ([68a4492](https://github.com/benletchford/systemless/commit/68a4492cc0c89291aa420767086a2f298ce2ffbc))
+* **catalogue:** add FreeCell for Mac 1.0 ([#8113](https://github.com/benletchford/systemless/issues/8113)) ([58cbe07](https://github.com/benletchford/systemless/commit/58cbe07e58be90acf961f18b7053beaa032ef690))
+* **catalogue:** add FreeCell for Macintosh 1.0 ([#8176](https://github.com/benletchford/systemless/issues/8176)) ([d75c7e4](https://github.com/benletchford/systemless/commit/d75c7e43594c701beb00c0bbbf87bf27d2cdd17d))
+* **catalogue:** add Genius 1.4 ([#8105](https://github.com/benletchford/systemless/issues/8105)) ([4b3c375](https://github.com/benletchford/systemless/commit/4b3c375e2b6990e75f40c68b63b54a21c6958eb9))
+* **catalogue:** add GNU Chess 4.0b5 ([#8138](https://github.com/benletchford/systemless/issues/8138)) ([3300ad1](https://github.com/benletchford/systemless/commit/3300ad17a2061270a83f06c85321794e88c8d786))
+* **catalogue:** add Golf 6.0 ([#8174](https://github.com/benletchford/systemless/issues/8174)) ([e82b734](https://github.com/benletchford/systemless/commit/e82b734707a7e547b68f55362c453e08bc63faff))
+* **catalogue:** add Hyper Tic-Tac-Toe 1.0b2 ([#8217](https://github.com/benletchford/systemless/issues/8217)) ([581643f](https://github.com/benletchford/systemless/commit/581643f17cee81a6adb29e6d7852644d4bdd46da))
+* **catalogue:** add Ingemar's Skiing Game 1.0.1u ([#8121](https://github.com/benletchford/systemless/issues/8121)) ([5dfbb56](https://github.com/benletchford/systemless/commit/5dfbb5691a2c37cc2cc7765e01abc6203ebb8ab5))
+* **catalogue:** add Kabu! 0.91b Demo ([#8184](https://github.com/benletchford/systemless/issues/8184)) ([c8bd247](https://github.com/benletchford/systemless/commit/c8bd2473f5d9176297a88dab87f135b08042ba6c))
+* **catalogue:** add Kalaha 1.0 ([#8191](https://github.com/benletchford/systemless/issues/8191)) ([a7876cd](https://github.com/benletchford/systemless/commit/a7876cd9db83bcd24b57c90bd66da6883c36e51c))
+* **catalogue:** add La Brisca ([#8244](https://github.com/benletchford/systemless/issues/8244)) ([98058ae](https://github.com/benletchford/systemless/commit/98058aea8ed91d1943fc0d88cf38b91910007123))
+* **catalogue:** add LandSlide ([#8077](https://github.com/benletchford/systemless/issues/8077)) ([eeeb5a1](https://github.com/benletchford/systemless/commit/eeeb5a1bb7f7628bc19ce07f0b7e4c4222fc3937))
+* **catalogue:** add Luminous Chess ([#8136](https://github.com/benletchford/systemless/issues/8136)) ([d35febc](https://github.com/benletchford/systemless/commit/d35febc87876f7662d69a24a414f21cf74fdd8eb))
+* **catalogue:** add MacLife 2.0 ([#8186](https://github.com/benletchford/systemless/issues/8186)) ([9010efe](https://github.com/benletchford/systemless/commit/9010efef8b4037e3dded15b8417719e834944240))
+* **catalogue:** add MacMasterMind ([#8063](https://github.com/benletchford/systemless/issues/8063)) ([b2074c2](https://github.com/benletchford/systemless/commit/b2074c2d04442f86e214f3f150772ddd2afeb708))
+* **catalogue:** add MacMasterMind ([#8205](https://github.com/benletchford/systemless/issues/8205)) ([bcb27f1](https://github.com/benletchford/systemless/commit/bcb27f18d30c3ce80f7ed249514b97083eb38fa6))
+* **catalogue:** add MacQubic 3.2 ([#8221](https://github.com/benletchford/systemless/issues/8221)) ([fdc5c7a](https://github.com/benletchford/systemless/commit/fdc5c7a0df4799dd7c4fe9057883d1f3a0840903))
+* **catalogue:** add MacTaipei 1.0.0 ([#8160](https://github.com/benletchford/systemless/issues/8160)) ([7ad332f](https://github.com/benletchford/systemless/commit/7ad332f60ee96bce7594ca4a68122acf91ac8add))
+* **catalogue:** add MacTurnover 1.2.2 ([#8065](https://github.com/benletchford/systemless/issues/8065)) ([f0bc42c](https://github.com/benletchford/systemless/commit/f0bc42cb538603cd1087b2092e14088b41ba0cb8))
+* **catalogue:** add Mahjong 1.0.5 ([#8231](https://github.com/benletchford/systemless/issues/8231)) ([1b8a0de](https://github.com/benletchford/systemless/commit/1b8a0de7f90de6451de4d118efbad1367a8eed87))
+* **catalogue:** add Mancala 1.0 ([#8075](https://github.com/benletchford/systemless/issues/8075)) ([2050f62](https://github.com/benletchford/systemless/commit/2050f6211a1c5327c74b64d6fac3299aed94fd17))
+* **catalogue:** add Marienbad 4.2 ([#8087](https://github.com/benletchford/systemless/issues/8087)) ([e16ccda](https://github.com/benletchford/systemless/commit/e16ccdad75aab03d75c0f2df3f048da84ba6eb8e))
+* **catalogue:** add Mr. Mind Game 1.1 ([#8189](https://github.com/benletchford/systemless/issues/8189)) ([1fea511](https://github.com/benletchford/systemless/commit/1fea5112a8a7730981f259a8fcf802e8ad6d9866))
+* **catalogue:** add Naughts & Crosses 4.0 ([#8223](https://github.com/benletchford/systemless/issues/8223)) ([06ceaba](https://github.com/benletchford/systemless/commit/06ceaba6b8d4e99de41a79e62ccac4057cf2ed23))
+* **catalogue:** add Ophiuchus 1.0.0 ([#8123](https://github.com/benletchford/systemless/issues/8123)) ([cbf9bc7](https://github.com/benletchford/systemless/commit/cbf9bc79dbf63f5a948df4a99789fab3d2fe516f))
+* **catalogue:** add Paragon Blackjack 2.2.3 ([#8166](https://github.com/benletchford/systemless/issues/8166)) ([93de978](https://github.com/benletchford/systemless/commit/93de978da837c88cac81ada7179983edc2cf951c))
+* **catalogue:** add Poker 3.0 ([#8053](https://github.com/benletchford/systemless/issues/8053)) ([4213939](https://github.com/benletchford/systemless/commit/42139397fda5802b09c49f60ffcdd4cb29ffcb24))
+* **catalogue:** add Poly-Peg 1.09 ([#8083](https://github.com/benletchford/systemless/issues/8083)) ([6fb12d5](https://github.com/benletchford/systemless/commit/6fb12d50aaea046181b571dd70b8e188c0a5573e))
+* **catalogue:** add Poly-Tile 1.09 ([#8199](https://github.com/benletchford/systemless/issues/8199)) ([2476398](https://github.com/benletchford/systemless/commit/2476398bed454f91d274c16daa1b1368380a389b))
+* **catalogue:** add PolyMine 1.09 ([#8061](https://github.com/benletchford/systemless/issues/8061)) ([1ef638b](https://github.com/benletchford/systemless/commit/1ef638bc8923580a0baee29937e4db0b7d7fecc7))
+* **catalogue:** add RChess 2.2.2 ([#8246](https://github.com/benletchford/systemless/issues/8246)) ([2198cb2](https://github.com/benletchford/systemless/commit/2198cb29400f6d9c09b9f6a40cbe01089aec7ec7))
+* **catalogue:** add Roll the Bones 3.2.0 ([#8144](https://github.com/benletchford/systemless/issues/8144)) ([e77b977](https://github.com/benletchford/systemless/commit/e77b977446e170a9eb50ab087b45fb26215997ba))
+* **catalogue:** add Sentinels of Ceth 1.5 ([#8073](https://github.com/benletchford/systemless/issues/8073)) ([4e32e77](https://github.com/benletchford/systemless/commit/4e32e7786937d4d886210268a102b5f9bfce5d6c))
+* **catalogue:** add Simon Says Deluxe ([#8109](https://github.com/benletchford/systemless/issues/8109)) ([c8ad3e4](https://github.com/benletchford/systemless/commit/c8ad3e48ec7259dafc85a61ea3738be745d10721))
+* **catalogue:** add Space Mercs 0.9.5 ([#8152](https://github.com/benletchford/systemless/issues/8152)) ([251093e](https://github.com/benletchford/systemless/commit/251093e8146fc0a48dcc2a31db4437508518caac))
+* **catalogue:** add Square Wars Plus 1.1.0 ([#8229](https://github.com/benletchford/systemless/issues/8229)) ([faaf13a](https://github.com/benletchford/systemless/commit/faaf13a2eb5a3484ede2ce0c900763b95ae7d18a))
+* **catalogue:** add SuperMind 2.2 ([#8119](https://github.com/benletchford/systemless/issues/8119)) ([db6d50d](https://github.com/benletchford/systemless/commit/db6d50dcfc3b273ec55a678d5dfb1d4dfaec57fe))
+* **catalogue:** add TacTickle 1.0.5 ([#8242](https://github.com/benletchford/systemless/issues/8242)) ([d0f0171](https://github.com/benletchford/systemless/commit/d0f0171e30c56529ba54bfe0d6e0caf099b068bf))
+* **catalogue:** add The Joy Of Hex 1.3.0 ([#8253](https://github.com/benletchford/systemless/issues/8253)) ([6a9b91b](https://github.com/benletchford/systemless/commit/6a9b91be35ca393ffb80ed0f5220044930ee266b))
+* **catalogue:** add Ultimate Blackjack 2.2 ([#8046](https://github.com/benletchford/systemless/issues/8046)) ([f05fd76](https://github.com/benletchford/systemless/commit/f05fd766b691a57d511b52be53eb23a37ac078c7))
+* **catalogue:** add X-Words Deluxe 1.3 ([#8125](https://github.com/benletchford/systemless/issues/8125)) ([4604aba](https://github.com/benletchford/systemless/commit/4604aba0c9adaf653ae4dfde12fa47a6c90c3118))
+
+
+### Bug Fixes
+
+* **68k:** count shift-clicks toward modal word selection ([61a28bb](https://github.com/benletchford/systemless/commit/61a28bbe474c4e3664db720f97859507da9d405f))
+* **68k:** keep words selected across rapid clicks in modal dialogs ([1d5d630](https://github.com/benletchford/systemless/commit/1d5d6304f5973a6afeae942e5297eb03b55623e2))
+* **68k:** match modal double-clicks by text insertion offset ([bd4816c](https://github.com/benletchford/systemless/commit/bd4816cdca9b6eb2d358367a5f439583e320d49f))
+* **68k:** preserve dialog text after division signs and other MacRoman symbols ([a57ee62](https://github.com/benletchford/systemless/commit/a57ee6265fdf234c02400accc10c60a7a12b60d1))
+* **68k:** preserve dialog text after MacRoman symbol boundaries ([#8140](https://github.com/benletchford/systemless/issues/8140)) ([2d3d55e](https://github.com/benletchford/systemless/commit/2d3d55e7374445ac7cb824b372501a45f08afcf0))
+* **68k:** preserve dialog text after standalone acute and diaeresis marks ([169cecf](https://github.com/benletchford/systemless/commit/169cecfb363bfb51dc792dc2223f3c3d9403672d))
+* **68k:** preserve modal double-clicks across key events ([9552f41](https://github.com/benletchford/systemless/commit/9552f4190dfe1955c053184cbca82bc1a7c73ee7))
+* **68k:** preserve modal double-clicks across pointer drags ([ef14004](https://github.com/benletchford/systemless/commit/ef14004b344157195b58600b756602cdc333892a))
+* **68k:** preserve modal text selections on Shift-click at the left edge ([e45194d](https://github.com/benletchford/systemless/commit/e45194d57949c5eca5bfc9c68249ed2255ff4c36))
+* **68k:** respect curly quotes in modal word selection ([9932d26](https://github.com/benletchford/systemless/commit/9932d2669b04bbd24e177e1222b263409672bcab))
+* **68k:** select leading decimal points with digits in modal dialogs ([#8195](https://github.com/benletchford/systemless/issues/8195)) ([5886df7](https://github.com/benletchford/systemless/commit/5886df75200a615cb97386cda4d252e734552142))
+* **68k:** select trailing punctuation and spaces on dialog double-clicks ([5009047](https://github.com/benletchford/systemless/commit/500904701a4bbfb25aac213acb4f249fab8e1153))
+* **68k:** stop dialog word selection at MacRoman math symbols ([#8129](https://github.com/benletchford/systemless/issues/8129)) ([52ca34e](https://github.com/benletchford/systemless/commit/52ca34ef39cba6a900c5212900dab8861344037f))
+* **68k:** stop modal word selection at bullets and ellipses ([#8067](https://github.com/benletchford/systemless/issues/8067)) ([b84b884](https://github.com/benletchford/systemless/commit/b84b884dd382092f7668514b3d63f8904a6071cd))
+* **68k:** stop modal word selection at currency and trademark symbols ([#8116](https://github.com/benletchford/systemless/issues/8116)) ([d6c1671](https://github.com/benletchford/systemless/commit/d6c16716b0f54c766b7e1d742affed6bbe613ac2))
+* **68k:** stop modal word selection at guillemets ([d8b093f](https://github.com/benletchford/systemless/commit/d8b093f2c16433dc7bbf9a412225e9e679e50537))
+* **68k:** stop modal word selection at inverted punctuation ([cb784ee](https://github.com/benletchford/systemless/commit/cb784ee5af8546652c06623a466dc909f87b56d9))
+* **68k:** stop modal word selection at MacRoman dashes ([a81dcd1](https://github.com/benletchford/systemless/commit/a81dcd1e62fb33b3d0d89b8d5e87238bfe8642a5))
+* **ppc:** honor Shift on rapid TextEdit clicks ([c0f315c](https://github.com/benletchford/systemless/commit/c0f315cbab7567eca9c1f97e49c543a7b8d2f71a))
+* **ppc:** interrupt dialog double-clicks on background presses ([08df8b3](https://github.com/benletchford/systemless/commit/08df8b3d857046733cd78d3914c7ea9119bedac5))
+* **ppc:** limit TextEdit hyphen joins to letters ([e0571ac](https://github.com/benletchford/systemless/commit/e0571ac61bb4ad153e5142db855c552212ecdc18))
+* **ppc:** preserve dialog selection direction across background clicks ([f660565](https://github.com/benletchford/systemless/commit/f6605652303747ac4f565280e95456655527ab99))
+* **ppc:** preserve dialog selection direction across ignored keys ([3b1c35d](https://github.com/benletchford/systemless/commit/3b1c35da60cfff806e1b237829b481f1d9450b2c))
+* **ppc:** preserve player name suffixes after MacRoman symbols ([6931bd6](https://github.com/benletchford/systemless/commit/6931bd649d90bbd19f61cb202da786ccd568e652))
+* **ppc:** preserve the dialog selection anchor across Shift-clicks ([#8262](https://github.com/benletchford/systemless/issues/8262)) ([82e6679](https://github.com/benletchford/systemless/commit/82e66797f66a9202cef10395bbe01509293c0005))
+* **ppc:** preserve the moving selection edge after modal text drags ([#8055](https://github.com/benletchford/systemless/issues/8055)) ([eb4d3c5](https://github.com/benletchford/systemless/commit/eb4d3c5bd5a2bdb7742fb52e831786ba3d3556c5))
+* **ppc:** prevent text drags from starting a double-click in dialogs ([2e1adcb](https://github.com/benletchford/systemless/commit/2e1adcb80e05916935b47bc242cd7de67a752781))
+* **ppc:** reset dialog double-click tracking after keyboard navigation ([2f801d2](https://github.com/benletchford/systemless/commit/2f801d2c53537bc0a1887a63c9bf87743d14ce22))
+* **ppc:** respect ASCII punctuation in TextEdit word selection ([#8170](https://github.com/benletchford/systemless/issues/8170)) ([2387a2e](https://github.com/benletchford/systemless/commit/2387a2e189e97eb260f3c2b90579b13e3607ad3d))
+* **ppc:** respect curly quotes in TextEdit word selection ([126c374](https://github.com/benletchford/systemless/commit/126c374034ca9407ea8ac96f246d1495538dfb78))
+* **ppc:** respect nonbreaking spaces in TextEdit word selection ([#8156](https://github.com/benletchford/systemless/issues/8156)) ([38c2c3d](https://github.com/benletchford/systemless/commit/38c2c3d53800ab80a682ad17f23ebbf2749a9e34))
+* **ppc:** select leading decimal points with their digits ([bc24fb5](https://github.com/benletchford/systemless/commit/bc24fb5393e17a9147ff7cbe547758c4e6cc8303))
+* **ppc:** stop TextEdit word selection at currency and trademark symbols ([66b71d9](https://github.com/benletchford/systemless/commit/66b71d95dd12e83bfd79224228c754f4a524c421))
+* **ppc:** stop TextEdit word selection at guillemets ([f01d335](https://github.com/benletchford/systemless/commit/f01d3352c7450a05f250bd3dfcd618f4455fbe90))
+* **ppc:** stop TextEdit word selection at inverted punctuation ([cb3ccff](https://github.com/benletchford/systemless/commit/cb3ccff36956ff26dace8e98ee1e1b73b9fbc756))
+* **ppc:** stop TextEdit word selection at MacRoman bullets, ellipses and dashes ([1ccef11](https://github.com/benletchford/systemless/commit/1ccef1199d16ac8b86e489fb58856fb811c39ab9))
+* **ppc:** stop TextEdit word selection at MacRoman math symbols ([#8142](https://github.com/benletchford/systemless/issues/8142)) ([f333516](https://github.com/benletchford/systemless/commit/f333516e3639fef10c588464d1d79b983f158fb2))
+
+
+### Performance Improvements
+
+* **classic-gl:** reuse dynamic wgpu textures and defer non-clear depth readback ([7c8c44b](https://github.com/benletchford/systemless/commit/7c8c44b9f5cc01cf7ef5134439f4c1c04a2c6be3))
+* **loader:** check ZIP magic first and stop BinHex scans at NUL ([d7d1e66](https://github.com/benletchford/systemless/commit/d7d1e66e8fea62a6cc567c8f7334d08cc3acc1f4))
+* **ppc:** skip ThemeBitmap allocation when dialog frame chrome is clipped or excluded ([ae1ee8d](https://github.com/benletchford/systemless/commit/ae1ee8d3ae5bcc2c20567275dfac4c00fbc9351f))
+* **presentation:** fast-path fixed-width scalar plain screen writes ([df5f2b7](https://github.com/benletchford/systemless/commit/df5f2b7ca34d11e8f0834d26f7701ca79c9f7c86))
+
+
+### Code Refactoring
+
+* **68k:** share dialog control drawing, rectangle updates and modal edit flushing ([af2769c](https://github.com/benletchford/systemless/commit/af2769c2c79ef41f50186dbd919819271886abce))
+* **ppc:** share window lifecycle and outline helpers ([92709e4](https://github.com/benletchford/systemless/commit/92709e45c944289e15d47ff4dbe2fd9fe51ed162))
+
+## [0.143.0](https://github.com/benletchford/systemless/compare/v0.142.0...v0.143.0) (2026-12-16)
+
+
+### Features
+
+* **catalogue:** add 500 Supreme 1.0 ([#8009](https://github.com/benletchford/systemless/issues/8009)) ([4b3bf58](https://github.com/benletchford/systemless/commit/4b3bf5879742ff031619dc4e1fdb0161de83b010))
+* **catalogue:** add AntiQuadra 2.0.2 ([#8024](https://github.com/benletchford/systemless/issues/8024)) ([e42154e](https://github.com/benletchford/systemless/commit/e42154ebaeae6e5147a60980981781240a277f77))
+* **catalogue:** add BattleTanks 2.12 ([#7929](https://github.com/benletchford/systemless/issues/7929)) ([9ef6705](https://github.com/benletchford/systemless/commit/9ef67056c5f419de9db5b2950a6686928231efec))
+* **catalogue:** add BOOM 1.1 ([#7948](https://github.com/benletchford/systemless/issues/7948)) ([190f18d](https://github.com/benletchford/systemless/commit/190f18d77b4456d0a884d6c556d4a1dfce22786c))
+* **catalogue:** add Bunny Killer II 2.1.1 ([#7987](https://github.com/benletchford/systemless/issues/7987)) ([2b9e87c](https://github.com/benletchford/systemless/commit/2b9e87c4dd1dc834afb91653b77bad8b27a6c5a3))
+* **catalogue:** add Burning Monkey Solitaire ([#7950](https://github.com/benletchford/systemless/issues/7950)) ([918d5b1](https://github.com/benletchford/systemless/commit/918d5b1316217f063db0ac81bb98c499c699d81e))
+* **catalogue:** add CatchEm ([#7977](https://github.com/benletchford/systemless/issues/7977)) ([9e3dc36](https://github.com/benletchford/systemless/commit/9e3dc36bdc7f9c5ea102c668fdd010b10f419a05))
+* **catalogue:** add Clash of the Dark ([#7990](https://github.com/benletchford/systemless/issues/7990)) ([6cb4416](https://github.com/benletchford/systemless/commit/6cb4416a2216dbf8b2bada097c35f7dd9269a878))
+* **catalogue:** add CrossPuzzler 1.10 Demo ([#7937](https://github.com/benletchford/systemless/issues/7937)) ([5cb6826](https://github.com/benletchford/systemless/commit/5cb682662debab8597e613c40768bc1b01426e0e))
+* **catalogue:** add Cryptix 1.1.1 ([#7917](https://github.com/benletchford/systemless/issues/7917)) ([a810561](https://github.com/benletchford/systemless/commit/a810561e943a5def3e2e2eb8f23cf5adc8be6855))
+* **catalogue:** add Cryptogrammer 1.1.2 ([#7935](https://github.com/benletchford/systemless/issues/7935)) ([b702b94](https://github.com/benletchford/systemless/commit/b702b94f37d9c402bd47b83a6b088435f2cd9db0))
+* **catalogue:** add Despair 1.4 ([#7942](https://github.com/benletchford/systemless/issues/7942)) ([11303f4](https://github.com/benletchford/systemless/commit/11303f402639093672cb2bf066bb64a84faf3f20))
+* **catalogue:** add Eliza 6.0 ([#7911](https://github.com/benletchford/systemless/issues/7911)) ([bd9da79](https://github.com/benletchford/systemless/commit/bd9da795909039f256aae46217d941be53e0c03d))
+* **catalogue:** add Enigma 1.3 ([#7994](https://github.com/benletchford/systemless/issues/7994)) ([6c96cb7](https://github.com/benletchford/systemless/commit/6c96cb705a0a6298efc9a3b7fb70427d7be64f9f))
+* **catalogue:** add GopherGolf 3.1.0 ([#7960](https://github.com/benletchford/systemless/issues/7960)) ([5624aa2](https://github.com/benletchford/systemless/commit/5624aa22475e5a10ec57cf92864629f5ecfca260))
+* **catalogue:** add Gridz 1.0 Demo ([#7939](https://github.com/benletchford/systemless/issues/7939)) ([e2353c3](https://github.com/benletchford/systemless/commit/e2353c371bb0ca447b009e98137eb79ac1760fe7))
+* **catalogue:** add Guessword 1.5 ([#7908](https://github.com/benletchford/systemless/issues/7908)) ([e6b3d4e](https://github.com/benletchford/systemless/commit/e6b3d4e88e809ae534effd3845f4e697c8a43a65))
+* **catalogue:** add Hexx! 1.2 ([#8003](https://github.com/benletchford/systemless/issues/8003)) ([ef3236c](https://github.com/benletchford/systemless/commit/ef3236c32692b840fceb0d6679cf5865dedd2c89))
+* **catalogue:** add HoldemMaster 1.1 Demo ([#8040](https://github.com/benletchford/systemless/issues/8040)) ([66d203e](https://github.com/benletchford/systemless/commit/66d203e1853b707d4b32b0cfcf7897e3283d9bc7))
+* **catalogue:** add Line Up! 2.0.2 ([#8007](https://github.com/benletchford/systemless/issues/8007)) ([3172caf](https://github.com/benletchford/systemless/commit/3172caf13c4cb95fb70668c3b1a1741b027a49a2))
+* **catalogue:** add Macman Classic Pro 1.0 ([#7958](https://github.com/benletchford/systemless/issues/7958)) ([14c2444](https://github.com/benletchford/systemless/commit/14c2444369f74ab78b4394e07e5b2098775b1fe5))
+* **catalogue:** add MacQubic 3.2 ([#8034](https://github.com/benletchford/systemless/issues/8034)) ([e5495e4](https://github.com/benletchford/systemless/commit/e5495e4f930e0ee37c0da59911ad9b803b0e5973))
+* **catalogue:** add Manic Minefields 1.3.1 ([#8011](https://github.com/benletchford/systemless/issues/8011)) ([9b90f7b](https://github.com/benletchford/systemless/commit/9b90f7bd8fcbbfb8ee20462a24e1dec9bf1ab596))
+* **catalogue:** add Mantra II 1.02 ([#7952](https://github.com/benletchford/systemless/issues/7952)) ([9e1a837](https://github.com/benletchford/systemless/commit/9e1a837db747c4262679c197a1a0656d0b3809dc))
+* **catalogue:** add Montana 2.1 ([#8036](https://github.com/benletchford/systemless/issues/8036)) ([6c7836d](https://github.com/benletchford/systemless/commit/6c7836d4ffd446f308b0f94b2729f502fe7c8eba))
+* **catalogue:** add Paragon Baccarat 1.1 ([#7927](https://github.com/benletchford/systemless/issues/7927)) ([2746c87](https://github.com/benletchford/systemless/commit/2746c87bacf2f9be7187605b6523dada2c6c7649))
+* **catalogue:** add Pegged 2.13 ([#7964](https://github.com/benletchford/systemless/issues/7964)) ([2d7bb65](https://github.com/benletchford/systemless/commit/2d7bb65b75f549fc5abcc6771ad835ce4dadeba0))
+* **catalogue:** add Progression Solitaire 1.7 ([#7992](https://github.com/benletchford/systemless/issues/7992)) ([04e390e](https://github.com/benletchford/systemless/commit/04e390e3fd1c882f68cae623596a98fa0cee7331))
+* **catalogue:** add SkyDive 1.0 ([#7971](https://github.com/benletchford/systemless/issues/7971)) ([e014f48](https://github.com/benletchford/systemless/commit/e014f48702cd65cd374e61e4c32114c8b9260400))
+* **catalogue:** add Soldiers of the Sun 3.0 ([#7975](https://github.com/benletchford/systemless/issues/7975)) ([3aa4d7b](https://github.com/benletchford/systemless/commit/3aa4d7b88590a2d0b2f4d91c2a1931d9cb2d0f9d))
+* **catalogue:** add Solitaire House 1.0 ([#8028](https://github.com/benletchford/systemless/issues/8028)) ([f502acd](https://github.com/benletchford/systemless/commit/f502acdb5d10a164ec7b24ffa152d466778b1f61))
+* **catalogue:** add SpoydWorks Solitaire 2.0.2 ([#8038](https://github.com/benletchford/systemless/issues/8038)) ([e3edb7c](https://github.com/benletchford/systemless/commit/e3edb7c56921b95eb53cdee203d8ed1851703dc5))
+* **catalogue:** add Video Poker 5000 1.1 ([#8017](https://github.com/benletchford/systemless/issues/8017)) ([154f613](https://github.com/benletchford/systemless/commit/154f61352188a7e7fa3e5c1472ed10b7b76db411))
+* **catalogue:** add Virtual Pong 1.0 ([#7967](https://github.com/benletchford/systemless/issues/7967)) ([2243de8](https://github.com/benletchford/systemless/commit/2243de82a6420248f0ce589b55013a0b05bed738))
+* **catalogue:** add Wheel of Fortune ([#8019](https://github.com/benletchford/systemless/issues/8019)) ([7746d14](https://github.com/benletchford/systemless/commit/7746d14a273e529b3598d94df0f16213f05411f9))
+
+
+### Bug Fixes
+
+* **68k:** extend modal text selections by word on double-click drag ([5b66a5d](https://github.com/benletchford/systemless/commit/5b66a5d976b4a83ce3a2e219851f2ea5b02c6ff1))
+* **68k:** preserve text across symbol boundaries in modal word selection ([b039963](https://github.com/benletchford/systemless/commit/b039963037029b169cab5e536d06c9a0cbcdb942))
+* **68k:** preserve the next word when a modal word drag ends on a space ([83cff0c](https://github.com/benletchford/systemless/commit/83cff0c4f8b6fef73cba0b5d0473365204ac4084))
+* **68k:** respect punctuation neighbors in modal word selection ([86a2eb6](https://github.com/benletchford/systemless/commit/86a2eb65d29fc25ffaab5b6f8c19e5404195a68e))
+* **68k:** select spaces and word edges on modal double-clicks ([#7956](https://github.com/benletchford/systemless/issues/7956)) ([de07655](https://github.com/benletchford/systemless/commit/de076554698e926a1d4fbe09bc0cc1c245d62765))
+* **68k:** select words on double-click in modal text fields ([7a35b40](https://github.com/benletchford/systemless/commit/7a35b4070b8314d2390a172cd9514d430c1e38ff))
+* **68k:** stop modal word selection at nonnumeric commas ([ee026ff](https://github.com/benletchford/systemless/commit/ee026ff26e43ea4a9db3ee4fe8afa8ba52f258d2))
+* **68k:** stop modal word selection at slashes ([2b507fb](https://github.com/benletchford/systemless/commit/2b507fb87fa7aad9e855e9ba1b25a0593e5f61a3))
+* **68k:** stop modal word selections at punctuation separators ([967103b](https://github.com/benletchford/systemless/commit/967103b85cdf5e82b883efe247435d9967fbd409))
+* **68k:** track Shift-drag selections in modal text fields ([9d9dceb](https://github.com/benletchford/systemless/commit/9d9dcebd4fd5c7ce7f868f2e910e255cd428baf7))
+* **launcher:** name programs when a launch fails ([#8020](https://github.com/benletchford/systemless/issues/8020)) ([3e2d9be](https://github.com/benletchford/systemless/commit/3e2d9beced57be3e14363475aa2c8f73faf23098))
+* **mac:** center legacy open dialogs at the zero origin ([cd74877](https://github.com/benletchford/systemless/commit/cd74877dbebb98126b310623d90b4bad59d0e85b))
+* **ppc:** extend modal text selections by word on double-click drag ([b4e30ac](https://github.com/benletchford/systemless/commit/b4e30acbdf719823c27459f10d9025a1b2ac7679))
+* **ppc:** extend modal text selections with Shift-Left and Shift-Right ([ba54761](https://github.com/benletchford/systemless/commit/ba54761116f93235547049f5651e4ad03c3b1217))
+* **ppc:** reset TextEdit double-click timing after text replacement ([668a545](https://github.com/benletchford/systemless/commit/668a5454432956ca98492c55f782503312daf826))
+* **ppc:** select commas separately in TextEdit unless they join digits ([942074d](https://github.com/benletchford/systemless/commit/942074d6918e1675fe8b79df40f16744d2b3a983))
+* **ppc:** select contiguous spaces on TextEdit double-clicks ([d6089c9](https://github.com/benletchford/systemless/commit/d6089c9c2a50db5ec58cc03e7b700d5cced13dfa))
+* **ppc:** select each slash separately in TextEdit ([29abde8](https://github.com/benletchford/systemless/commit/29abde8b41926ee59fc356cc4b0385c6d4a2fac4))
+* **ppc:** select words on double-click in modal text fields ([9cc0dc1](https://github.com/benletchford/systemless/commit/9cc0dc124bb65cdc40d817a147c0037f8188d767))
+* **ppc:** stop TextEdit word selections at punctuation separators ([4304f39](https://github.com/benletchford/systemless/commit/4304f39b65a1253b6e7a6aad65deb20a1954bb15))
+* **ppc:** track drag selections in modal text fields ([cbca784](https://github.com/benletchford/systemless/commit/cbca784805b9b385f51208f016252fbfd78991a7))
+* **ppc:** track Shift-drag selections in modal text fields ([381a07f](https://github.com/benletchford/systemless/commit/381a07f40a3571653181e4ed26e933fa506080ec))
+
+
+### Performance Improvements
+
+* **classic-gl:** keep double-buffered color targets resident and defer swap depth readback ([#7921](https://github.com/benletchford/systemless/issues/7921)) ([b728f95](https://github.com/benletchford/systemless/commit/b728f95a9179b0e8a6f3b3c71f063427ca835c92))
+* **presentation:** speed up short plain screen writes ([794ab43](https://github.com/benletchford/systemless/commit/794ab43ac156c896cde4296768544698126470ee))
+* **vise:** accelerate word-aligned DEFLATE decoding ([16146ca](https://github.com/benletchford/systemless/commit/16146caf0d7cb7aef07f03bdadcd3cce200a10e7))
+
+## [0.142.0](https://github.com/benletchford/systemless/compare/v0.141.0...v0.142.0) (2026-12-16)
+
+
+### Features
+
+* **catalogue:** add 3D Brick Bash! 2.0 ([#7807](https://github.com/benletchford/systemless/issues/7807)) ([bee11dc](https://github.com/benletchford/systemless/commit/bee11dc2a3c6d78571675d0301b66ce962eba7b1))
+* **catalogue:** add 500 Cards 1.4 ([#7879](https://github.com/benletchford/systemless/issues/7879)) ([0a7fb71](https://github.com/benletchford/systemless/commit/0a7fb71bd2f442bbf47c33545903fb05b7a9e07f))
+* **catalogue:** add AmoebArena Demo ([#7883](https://github.com/benletchford/systemless/issues/7883)) ([0d8811a](https://github.com/benletchford/systemless/commit/0d8811aecb2131b550b9187895b88a2db5421f0d))
+* **catalogue:** add Awesome BlackJack 1.5 ([#7829](https://github.com/benletchford/systemless/issues/7829)) ([e15f687](https://github.com/benletchford/systemless/commit/e15f68795e0e583cb488bf0f35d9f749671ca29b))
+* **catalogue:** add aWorm 1.0.2 ([#7813](https://github.com/benletchford/systemless/issues/7813)) ([0200730](https://github.com/benletchford/systemless/commit/0200730a969fee920d8089780ae0e6da505101b9))
+* **catalogue:** add Battuere 1.0 ([#7890](https://github.com/benletchford/systemless/issues/7890)) ([9b0c780](https://github.com/benletchford/systemless/commit/9b0c780274539538c2781408640ee4592946d392))
+* **catalogue:** add Boxcars Casino 1.0b ([#7881](https://github.com/benletchford/systemless/issues/7881)) ([516e35b](https://github.com/benletchford/systemless/commit/516e35b06db89d38f06df94bc04066631e935d46))
+* **catalogue:** add Carotto 1.0.4 ([#7805](https://github.com/benletchford/systemless/issues/7805)) ([838b2f0](https://github.com/benletchford/systemless/commit/838b2f05ea3aa28ac08826b06e55e7e760eb8cc1))
+* **catalogue:** add ChessMate 6.3.5 ([#7827](https://github.com/benletchford/systemless/issues/7827)) ([a403958](https://github.com/benletchford/systemless/commit/a4039586ebae96a6335b6c6200746020c4691cc2))
+* **catalogue:** add Chinese Chess Pro 1.0.1 ([#7801](https://github.com/benletchford/systemless/issues/7801)) ([a567d08](https://github.com/benletchford/systemless/commit/a567d08c08bccf485da133da4966af99d1cb7b22))
+* **catalogue:** add Columns PowerPC ([#7795](https://github.com/benletchford/systemless/issues/7795)) ([4e07717](https://github.com/benletchford/systemless/commit/4e07717082dfb8d000358096ed640fd1b5a5d94c))
+* **catalogue:** add Cube Strategy 2.3 ([#7855](https://github.com/benletchford/systemless/issues/7855)) ([9743a09](https://github.com/benletchford/systemless/commit/9743a09513b9a4f8978936804b003ac2b7d82cb6))
+* **catalogue:** add Double 1.1 ([#7839](https://github.com/benletchford/systemless/issues/7839)) ([13fadea](https://github.com/benletchford/systemless/commit/13fadea430188ebf4f541f2aa06bec285fe67465))
+* **catalogue:** add Dr. Max 1.0 ([#7815](https://github.com/benletchford/systemless/issues/7815)) ([ad3a539](https://github.com/benletchford/systemless/commit/ad3a539c090945006f5574bc94dafaa7d840a684))
+* **catalogue:** add Etoile 2.0 ([#7869](https://github.com/benletchford/systemless/issues/7869)) ([df903ae](https://github.com/benletchford/systemless/commit/df903aeecf981994cc597996f95ff74a19aed637))
+* **catalogue:** add Fortune Hangman 1.0 ([#7896](https://github.com/benletchford/systemless/issues/7896)) ([46c9abe](https://github.com/benletchford/systemless/commit/46c9abe3297d7fd5088100237afbbab3a0d005dd))
+* **catalogue:** add Game of Kalah ([#7849](https://github.com/benletchford/systemless/issues/7849)) ([fb3ffa4](https://github.com/benletchford/systemless/commit/fb3ffa49e309775fd52b2ba7b8d69762d0d4b515))
+* **catalogue:** add GnuChessMac 4.0 ([#7859](https://github.com/benletchford/systemless/issues/7859)) ([68d4f8f](https://github.com/benletchford/systemless/commit/68d4f8ff85a9a7e4d6be7a6da73e054c32175b23))
+* **catalogue:** add GoldPusher 1.4 ([#7817](https://github.com/benletchford/systemless/issues/7817)) ([70de83c](https://github.com/benletchford/systemless/commit/70de83cd0adfebe8e1dcfb19bf96b5fbca734c82))
+* **catalogue:** add Macjong 0.20 ([#7892](https://github.com/benletchford/systemless/issues/7892)) ([931fcbf](https://github.com/benletchford/systemless/commit/931fcbfa52e5aa8ce5b31c8fcb71534f874ba00b))
+* **catalogue:** add MacPatience 2.01 ([#7841](https://github.com/benletchford/systemless/issues/7841)) ([b0e9bc6](https://github.com/benletchford/systemless/commit/b0e9bc611cf852a1b0aa36739d9ddc206978d3f7))
+* **catalogue:** add MacQubic 3.2 ([#7851](https://github.com/benletchford/systemless/issues/7851)) ([1546f27](https://github.com/benletchford/systemless/commit/1546f27f780c528d1fe3ba439d22488755986016))
+* **catalogue:** add MacSnails ([#7867](https://github.com/benletchford/systemless/issues/7867)) ([2ece868](https://github.com/benletchford/systemless/commit/2ece86833a05b79bac1d2e9f6114d5eed6cb7db5))
+* **catalogue:** add Mazeworld 1.0.3 ([#7863](https://github.com/benletchford/systemless/issues/7863)) ([99a3d84](https://github.com/benletchford/systemless/commit/99a3d844b5d9317d3eb730e16f4675d08ac6c75e))
+* **catalogue:** add Monte Carlo Solitaire 1.0 ([#7871](https://github.com/benletchford/systemless/issues/7871)) ([80efbdd](https://github.com/benletchford/systemless/commit/80efbdd0f2532b65732bd0ab452da120670659e2))
+* **catalogue:** add Poing! 1.1 ([#7784](https://github.com/benletchford/systemless/issues/7784)) ([1f66a35](https://github.com/benletchford/systemless/commit/1f66a354c560964bb41d47dba7c2e116be7aa8de))
+* **catalogue:** add Poker Solitaire 0.9B ([#7877](https://github.com/benletchford/systemless/issues/7877)) ([c14b6b1](https://github.com/benletchford/systemless/commit/c14b6b153b92a13b2969e1e33edbcdbb22d64dce))
+* **catalogue:** add Poor Man's Solitaire 2.2 ([#7837](https://github.com/benletchford/systemless/issues/7837)) ([d4e0941](https://github.com/benletchford/systemless/commit/d4e09418c715f7a9ed74baa4fc13e1d69e678a17))
+* **catalogue:** add SCS Mines 1.0 ([#7823](https://github.com/benletchford/systemless/issues/7823)) ([02fc86e](https://github.com/benletchford/systemless/commit/02fc86e6fbaface498293982aaf89bc14be1b7a8))
+* **catalogue:** add Sphaera 1.0 ([#7793](https://github.com/benletchford/systemless/issues/7793)) ([8efde8c](https://github.com/benletchford/systemless/commit/8efde8c3167eb20a0d287a3db7fd3373c2b8e0b2))
+* **catalogue:** add Spider 1.3 ([#7831](https://github.com/benletchford/systemless/issues/7831)) ([c0c0c58](https://github.com/benletchford/systemless/commit/c0c0c585172ee85b5c309e30509781fb5b7c86b1))
+* **catalogue:** add Star Flick 1.0.3 ([#7819](https://github.com/benletchford/systemless/issues/7819)) ([83f2a19](https://github.com/benletchford/systemless/commit/83f2a19b30cddd42583eeb5a03fbd8ca72a79fce))
+
+
+### Bug Fixes
+
+* **68k:** accept MacRoman characters in modal text fields ([8e649c6](https://github.com/benletchford/systemless/commit/8e649c6409f292364c5e909efe78a0290688c61f))
+* **68k:** extend modal text selections on Shift-click ([ae97de2](https://github.com/benletchford/systemless/commit/ae97de26aa9daaf8c9db4d98e81867d356869dcd))
+* **68k:** handle Up and Down in single-line modal text fields ([02e4f6c](https://github.com/benletchford/systemless/commit/02e4f6c66beff6a823e505a30f4618f9a6179d40))
+* **68k:** hit-test custom controls at the mouse-up position ([#7799](https://github.com/benletchford/systemless/issues/7799)) ([6ada956](https://github.com/benletchford/systemless/commit/6ada956ccdef0c6cdf4a9ba92fb82723918a26c5))
+* **68k:** move the caret and edit at its position in modal dialogs ([e43d7ba](https://github.com/benletchford/systemless/commit/e43d7ba77a2307b76d4c53590d18b236fb2cf101))
+* **68k:** place the caret at the click in modal text fields ([7c7201b](https://github.com/benletchford/systemless/commit/7c7201b2c14df965fa7965cc64e6c1f6adf3e187))
+* **68k:** preserve classic checkbox and radio button frames while pressed ([#7811](https://github.com/benletchford/systemless/issues/7811)) ([5becd72](https://github.com/benletchford/systemless/commit/5becd72722a499dd7e499bb766b5c02d6e6b3ab0))
+* **68k:** preserve classic modal checkbox and radio frames during presses ([132504b](https://github.com/benletchford/systemless/commit/132504bc2bdd983bad5a730206f0fd0ed00a00ec))
+* **68k:** select popup items at the mouse-up position ([#7786](https://github.com/benletchford/systemless/issues/7786)) ([03cf7c0](https://github.com/benletchford/systemless/commit/03cf7c06999ab7ad1d9b992d827e9390e745d6a5))
+* **68k:** track drag selections in modal text fields ([8251dbd](https://github.com/benletchford/systemless/commit/8251dbd97ad7554bb1d93dd5807c18d7a7f783c1))
+* **catalogue:** force HTTP/1.1 for R2 uploads ([#7900](https://github.com/benletchford/systemless/issues/7900)) ([92094b4](https://github.com/benletchford/systemless/commit/92094b4cc0362d537a1992dc951411cf5a2c9766))
+* **ppc:** accept MacRoman characters in modal text fields ([52c5e72](https://github.com/benletchford/systemless/commit/52c5e723a996a173eebb2a8d79450d96eec9f840))
+* **ppc:** delete the character after the caret on Forward Delete ([#7845](https://github.com/benletchford/systemless/issues/7845)) ([87a7dfd](https://github.com/benletchford/systemless/commit/87a7dfdb6420e16fc2e5920919a3989eca62e79b))
+* **ppc:** extend single-line modal selections with Shift-Up and Shift-Down ([3fc3f55](https://github.com/benletchford/systemless/commit/3fc3f55d6ba64ef7be319cf60c204e64fe684882))
+* **ppc:** handle left and right arrows in modal dialog text fields ([186896d](https://github.com/benletchford/systemless/commit/186896d3aabec6c3704d95b1d3c8fde01f451c46))
+* **ppc:** keep unhandled Command shortcuts out of modal text fields ([1a5512b](https://github.com/benletchford/systemless/commit/1a5512b660c8c71b0c5fe352c706bc705aa468ce))
+* **ppc:** move the caret with Up and Down in single-line modal fields ([#7861](https://github.com/benletchford/systemless/issues/7861)) ([34e6c1b](https://github.com/benletchford/systemless/commit/34e6c1b63af14603086808dbc4ef23c8125aa436))
+* **ppc:** preserve classic checkbox frames while pressed ([5213a25](https://github.com/benletchford/systemless/commit/5213a2565dc8bb3322c7d2d4a40951c1d111cf6c))
+* **ppc:** preserve classic radio button frames while pressed ([addc715](https://github.com/benletchford/systemless/commit/addc715f69ab98a9aa2c7ac7ff3ae3d46b55453a))
+* **ppc:** preserve the thumb grab point in modal dialog sliders ([#7809](https://github.com/benletchford/systemless/issues/7809)) ([00996e5](https://github.com/benletchford/systemless/commit/00996e5da09ad62fe3147d92c2a27049037ab1c2))
+* **ppc:** show the selection immediately after Command-A in modal fields ([#7873](https://github.com/benletchford/systemless/issues/7873)) ([f976c17](https://github.com/benletchford/systemless/commit/f976c17ff4d5a342ee3d018c5b7be5ed4008a076))
+
+
+### Performance Improvements
+
+* **classic_gl:** optimize software rasterization and texture uploads ([6d3b782](https://github.com/benletchford/systemless/commit/6d3b782170dbbd7bbb346c98f02ef0946b82e35f))
+* **idle:** admit paired self-posted application events to idle cycles ([5c03c3d](https://github.com/benletchford/systemless/commit/5c03c3d1e8930aed05cab1ac3d4ba80f07540fef))
+* **runner:** skip exact trapless 68K spin loops in RAM ([d3ce6e6](https://github.com/benletchford/systemless/commit/d3ce6e6bce7807b3528f2ede5fac756ed62d9cf9))
+
+
+### Code Refactoring
+
+* **idle:** replace TickCount spin templates with a bounded evaluator ([52ffd28](https://github.com/benletchford/systemless/commit/52ffd28331e0aeb6357eda075a397d65cdb06b8f))
+* **ppc:** dispatch supported imports directly by target ([921d86a](https://github.com/benletchford/systemless/commit/921d86ac317ab84158b36cf2d8f7cdf5b206f5ba))
+
+## [0.141.0](https://github.com/benletchford/systemless/compare/v0.140.0...v0.141.0) (2026-12-15)
+
+
+### Features
+
+* **catalogue:** add 3-D Cannon ([#7736](https://github.com/benletchford/systemless/issues/7736)) ([fa7549b](https://github.com/benletchford/systemless/commit/fa7549b11b96c10c5b45be3c45e92718af45f8e1))
+* **catalogue:** add Borscht Raider 1.0 ([#7745](https://github.com/benletchford/systemless/issues/7745)) ([829aa2f](https://github.com/benletchford/systemless/commit/829aa2ff78a9ce0626110a0efcde8fe750dbafd0))
+* **catalogue:** add Brix 1.0.2 ([#7765](https://github.com/benletchford/systemless/issues/7765)) ([f1799df](https://github.com/benletchford/systemless/commit/f1799df0aae0d8877df16bdd5f71508a1a82543a))
+* **catalogue:** add Chirac Attack 3.00 ([#7738](https://github.com/benletchford/systemless/issues/7738)) ([e12b8e6](https://github.com/benletchford/systemless/commit/e12b8e6cffa5bb65378fd27c3d2e870ecd8bf883))
+* **catalogue:** add Chris's Tic-Tac-Toe 1.0 ([#7749](https://github.com/benletchford/systemless/issues/7749)) ([de43725](https://github.com/benletchford/systemless/commit/de4372548d849f83675783b5e8345c6780fed81f))
+* **catalogue:** add Connect 4 1.1.5 ([#7751](https://github.com/benletchford/systemless/issues/7751)) ([6fd0b94](https://github.com/benletchford/systemless/commit/6fd0b94a8e2976418d5d98956c62cdd19ef7a4b2))
+* **catalogue:** add Dart Board 1.05 ([#7726](https://github.com/benletchford/systemless/issues/7726)) ([fc1d170](https://github.com/benletchford/systemless/commit/fc1d170389c5f005732d280feaaf3404c2f12f48))
+* **catalogue:** add Flipper 1.2 ([#7708](https://github.com/benletchford/systemless/issues/7708)) ([488ef76](https://github.com/benletchford/systemless/commit/488ef76ed1bc558ec8dd8afb8c52bf58a79ce6e4))
+* **catalogue:** add Gallery 3.0 ([#7761](https://github.com/benletchford/systemless/issues/7761)) ([d46072f](https://github.com/benletchford/systemless/commit/d46072fdb453fd27cd25b878017f6e906e625130))
+* **catalogue:** add Gravity Balls 1.0 ([#7722](https://github.com/benletchford/systemless/issues/7722)) ([e3daf64](https://github.com/benletchford/systemless/commit/e3daf64523df02601582af9153de4628b03aa213))
+* **catalogue:** add GROTIC 3.2 ([#7772](https://github.com/benletchford/systemless/issues/7772)) ([be9091a](https://github.com/benletchford/systemless/commit/be9091a816b7abeced323e7df81d3afc7180b552))
+* **catalogue:** add Invasion of the Goofy Aliens 1.0.1 ([#7719](https://github.com/benletchford/systemless/issues/7719)) ([256b170](https://github.com/benletchford/systemless/commit/256b170e7bfb9744cc28c3229352b72fb4d54af1))
+* **catalogue:** add Kaz's Checkers 1.0 ([#7759](https://github.com/benletchford/systemless/issues/7759)) ([13c3142](https://github.com/benletchford/systemless/commit/13c3142602b1a46e2b10c291aae07bf582de4e5e))
+* **catalogue:** add King's Corner 1.0.1 ([#7711](https://github.com/benletchford/systemless/issues/7711)) ([b379e0a](https://github.com/benletchford/systemless/commit/b379e0a1ef593f285669e5e4b85709a84791772a))
+* **catalogue:** add MacPipes 2.2.4 ([#7717](https://github.com/benletchford/systemless/issues/7717)) ([6898a7a](https://github.com/benletchford/systemless/commit/6898a7aa9ad9fb00485d1ce652d90de025ca6dfd))
+* **catalogue:** add Mille Bornes 1.2.1 ([#7747](https://github.com/benletchford/systemless/issues/7747)) ([922a219](https://github.com/benletchford/systemless/commit/922a219c364debdfa86e4ac4e7890630eea5ca36))
+* **catalogue:** add Ping Pong Deluxe ([#7776](https://github.com/benletchford/systemless/issues/7776)) ([df646e3](https://github.com/benletchford/systemless/commit/df646e318b53dde39472112bebc74c1d1a47b151))
+* **catalogue:** add Qrax 1.4 ([#7782](https://github.com/benletchford/systemless/issues/7782)) ([e27edb7](https://github.com/benletchford/systemless/commit/e27edb79b671e608a142884a8774a21890278b2c))
+* **catalogue:** add Space Gypsy 1.0.1 ([#7780](https://github.com/benletchford/systemless/issues/7780)) ([02d5ddf](https://github.com/benletchford/systemless/commit/02d5ddfc6f630b2b2398b155e3ce683bc967ccca))
+* **catalogue:** add SpaceInvader! 1.04 ([#7763](https://github.com/benletchford/systemless/issues/7763)) ([6d7eea0](https://github.com/benletchford/systemless/commit/6d7eea06425297ccc564d315a9d887ac5fc320d6))
+* **catalogue:** add Super Ships II 1.0.0 ([#7734](https://github.com/benletchford/systemless/issues/7734)) ([bb7b4c2](https://github.com/benletchford/systemless/commit/bb7b4c21f3497a95bac29b0fcb44f82b17541ae6))
+* **classic_gl:** add optional wgpu rendering with framebuffer readback ([c4c2f00](https://github.com/benletchford/systemless/commit/c4c2f00166d7e3e5f4171190251c656ee163cce0))
+
+
+### Bug Fixes
+
+* **68k:** commit scroll arrow and page clicks on release ([69e6cc4](https://github.com/benletchford/systemless/commit/69e6cc46c061eb319f6cba8a2902d2afe742bd08))
+* **68k:** end scrollbar thumb drags at the queued release position ([88fa649](https://github.com/benletchford/systemless/commit/88fa649b4aa06c511dda2fe66d89403c52086957))
+* **68k:** end TextEdit selections at the mouse release point ([73d0466](https://github.com/benletchford/systemless/commit/73d0466c7b00c26e4a7ba63cdf72a66bba1786e2))
+* **68k:** finish menu tracking on release before the next press ([17f8b56](https://github.com/benletchford/systemless/commit/17f8b563881abcf91e378ffe597c49babbe23256))
+* **68k:** finish window and region tracking on the first release ([65fed2d](https://github.com/benletchford/systemless/commit/65fed2d945e6cea25ecabc66b7f2d24372c1ebb1))
+* **ppc:** cancel scroll bar steps released outside the pressed part ([813c1dc](https://github.com/benletchford/systemless/commit/813c1dcd3fe6b33e34a996915e7bb26f51f28150)), closes [#7712](https://github.com/benletchford/systemless/issues/7712)
+* **ppc:** commit slider drags at the queued mouse release point ([ca7aa0e](https://github.com/benletchford/systemless/commit/ca7aa0eca8e1295377acbeedab0313ea76d096d8)), closes [#7729](https://github.com/benletchford/systemless/issues/7729)
+* **ppc:** highlight scroll bar arrows and pages during tracking ([#7742](https://github.com/benletchford/systemless/issues/7742)) ([fcf40d9](https://github.com/benletchford/systemless/commit/fcf40d911d11c5d8df7c0f065f8f8606de45661a))
+* **ppc:** preserve classic push button frames while pressed ([#7769](https://github.com/benletchford/systemless/issues/7769)) ([6f8b804](https://github.com/benletchford/systemless/commit/6f8b804b66e405bbd0f60703a61627316b94a204))
+* **ppc:** preview scroll box movement during dragging ([#7753](https://github.com/benletchford/systemless/issues/7753)) ([00fc9e7](https://github.com/benletchford/systemless/commit/00fc9e74a75215c1aa6d427a2b1964c7d0a3b48b))
+* **ppc:** track scroll bar thumbs through mouse release ([86072ea](https://github.com/benletchford/systemless/commit/86072eaa4ec50e201c1b0162f8ccdce5fda093b4)), closes [#7700](https://github.com/benletchford/systemless/issues/7700)
+
+## [0.140.0](https://github.com/benletchford/systemless/compare/v0.139.0...v0.140.0) (2026-12-14)
+
+
+### Features
+
+* **catalogue:** add 16 Marbles 1.0 ([#7686](https://github.com/benletchford/systemless/issues/7686)) ([916fd03](https://github.com/benletchford/systemless/commit/916fd034cfeb86d3e1aef41b3462ad7ca5dd4454))
+* **catalogue:** add Alan's Solitaire 1.0.6 ([#7587](https://github.com/benletchford/systemless/issues/7587)) ([d17eef1](https://github.com/benletchford/systemless/commit/d17eef1f53bfd55fdeb9c3c31841011a36db6a71))
+* **catalogue:** add Allgood Spite and Malice 3.0 ([#7697](https://github.com/benletchford/systemless/issues/7697)) ([96de775](https://github.com/benletchford/systemless/commit/96de775bf2e7f47fe9b5882ecef929e5763f9de9))
+* **catalogue:** add Balloon Man 2.0.1 ([#7662](https://github.com/benletchford/systemless/issues/7662)) ([5f76534](https://github.com/benletchford/systemless/commit/5f76534a8377506809258abfd558ee5a02f58f1e))
+* **catalogue:** add BattleTanks 2.12.1 ([#7630](https://github.com/benletchford/systemless/issues/7630)) ([9f81f4c](https://github.com/benletchford/systemless/commit/9f81f4c8cc226f8710384b809022117223655dfe))
+* **catalogue:** add Bezique 1.0 ([#7673](https://github.com/benletchford/systemless/issues/7673)) ([df9fd27](https://github.com/benletchford/systemless/commit/df9fd27de0850acc519fff1eb8693be9bfbf272d))
+* **catalogue:** add Breaker 1.5.0 ([#7652](https://github.com/benletchford/systemless/issues/7652)) ([0efb3d2](https://github.com/benletchford/systemless/commit/0efb3d25fc8567b20600a2057e918740f3174d2e))
+* **catalogue:** add Burbank Rummy 1.2 ([#7589](https://github.com/benletchford/systemless/issues/7589)) ([8a29263](https://github.com/benletchford/systemless/commit/8a2926303acc9824065f842453f1622a63f8f52b))
+* **catalogue:** add Casino BlackJack ([#7603](https://github.com/benletchford/systemless/issues/7603)) ([56ecf8c](https://github.com/benletchford/systemless/commit/56ecf8c5a82f8de199d533e5775d2b2ea3b9512f))
+* **catalogue:** add Catch The Buzz 2.0 ([#7656](https://github.com/benletchford/systemless/issues/7656)) ([85e3fc3](https://github.com/benletchford/systemless/commit/85e3fc3ce6437c1748684e1123a4cdf6c02371c2))
+* **catalogue:** add Chinese Tiles 1.11 ([#7609](https://github.com/benletchford/systemless/issues/7609)) ([3d26001](https://github.com/benletchford/systemless/commit/3d26001c66133469c75f188ecb13b082c7d3a286))
+* **catalogue:** add ColorMind 1.0 ([#7628](https://github.com/benletchford/systemless/issues/7628)) ([53fce76](https://github.com/benletchford/systemless/commit/53fce762d6d6f752b2cb86d60de5561d99a5bdd2))
+* **catalogue:** add ColorMind 1.0 ([#7679](https://github.com/benletchford/systemless/issues/7679)) ([6e5ed11](https://github.com/benletchford/systemless/commit/6e5ed11ee6f0f95c11447735da14ad3792f151e3))
+* **catalogue:** add Critical Mass ([#7575](https://github.com/benletchford/systemless/issues/7575)) ([5d50f6f](https://github.com/benletchford/systemless/commit/5d50f6fb1d48685bcbc9e102f0e371ed286fabaa))
+* **catalogue:** add Diagonal 2.2 ([#7703](https://github.com/benletchford/systemless/issues/7703)) ([84a267c](https://github.com/benletchford/systemless/commit/84a267c4aa2929bacc21185a799ad8f7c1bbcca4))
+* **catalogue:** add Dirty Dozen 1.0.1 ([#7688](https://github.com/benletchford/systemless/issues/7688)) ([2489e0d](https://github.com/benletchford/systemless/commit/2489e0dc670546e58026589e54d2c1ae66c8a741))
+* **catalogue:** add Dragon 1.0.3 ([#7612](https://github.com/benletchford/systemless/issues/7612)) ([6424e6c](https://github.com/benletchford/systemless/commit/6424e6cf25f133d65002fb039c9346cbbcd9f782))
+* **catalogue:** add Draw Porker ([#7601](https://github.com/benletchford/systemless/issues/7601)) ([27a8349](https://github.com/benletchford/systemless/commit/27a8349339e00590f9c27942d2c24fcb79c8e2d6))
+* **catalogue:** add Egyptian Solitaire 1.0.1 ([#7595](https://github.com/benletchford/systemless/issues/7595)) ([3ca717f](https://github.com/benletchford/systemless/commit/3ca717f066370de2c6f9559b87ec70d84b9a9695))
+* **catalogue:** add Ergo 1.0 ([#7614](https://github.com/benletchford/systemless/issues/7614)) ([8cdd26d](https://github.com/benletchford/systemless/commit/8cdd26d62b81da4bf426bc13539765e07a70ac86))
+* **catalogue:** add Escape! 2.1 ([#7634](https://github.com/benletchford/systemless/issues/7634)) ([835601f](https://github.com/benletchford/systemless/commit/835601f759cdf88ead1f372481b6e7bdaf48f86a))
+* **catalogue:** add FiveStones 2.4 ([#7578](https://github.com/benletchford/systemless/issues/7578)) ([fd7ea92](https://github.com/benletchford/systemless/commit/fd7ea92ccd768ac71f8652129b860fb945880e0c))
+* **catalogue:** add Flippant 1.0 ([#7683](https://github.com/benletchford/systemless/issues/7683)) ([06e73ca](https://github.com/benletchford/systemless/commit/06e73ca25bd5ab3d87cf981c86055a09c25b9c24))
+* **catalogue:** add FreeCell for Mac 1.0 ([#7591](https://github.com/benletchford/systemless/issues/7591)) ([1c67a8d](https://github.com/benletchford/systemless/commit/1c67a8ddb59d15f1e7198df18aae0dc56545ef77))
+* **catalogue:** add GNU Shogi 1.1E ([#7616](https://github.com/benletchford/systemless/issues/7616)) ([a2bd8a3](https://github.com/benletchford/systemless/commit/a2bd8a3537c70a3292a56eb74827eb4f8d530cf3))
+* **catalogue:** add Hearts 2.0 ([#7694](https://github.com/benletchford/systemless/issues/7694)) ([e58db9c](https://github.com/benletchford/systemless/commit/e58db9cb74346e2809906c204adbfcb089155cac))
+* **catalogue:** add Hearts Deluxe 5.0 ([#7584](https://github.com/benletchford/systemless/issues/7584)) ([15e9cda](https://github.com/benletchford/systemless/commit/15e9cdadad4c3d441523c7b0e864f57faceee68d))
+* **catalogue:** add MacGnuGo 0.5 ([#7699](https://github.com/benletchford/systemless/issues/7699)) ([1072b44](https://github.com/benletchford/systemless/commit/1072b4464ea3cd349fb8cdd4d845584a75e9f9d4))
+* **catalogue:** add MacPente 2.0 ([#7624](https://github.com/benletchford/systemless/issues/7624)) ([6d3979b](https://github.com/benletchford/systemless/commit/6d3979bf954811028afe07b54fa615c1d80e0d58))
+* **catalogue:** add MetaPong 1.0r2 ([#7660](https://github.com/benletchford/systemless/issues/7660)) ([2bc1c96](https://github.com/benletchford/systemless/commit/2bc1c966b83942a176f67b6be872d73cf0bd8476))
+* **catalogue:** add Pinochle 2.0 ([#7599](https://github.com/benletchford/systemless/issues/7599)) ([6821364](https://github.com/benletchford/systemless/commit/682136461fbdc6cdd52f97adbd5e1a1ad52f13a2))
+* **catalogue:** add Polytris 1.09 ([#7670](https://github.com/benletchford/systemless/issues/7670)) ([65560dc](https://github.com/benletchford/systemless/commit/65560dc1a1fe0331199c3d13732a287fc72fd37d))
+* **catalogue:** add Quarto! 1.01r ([#7618](https://github.com/benletchford/systemless/issues/7618)) ([6e749e1](https://github.com/benletchford/systemless/commit/6e749e182af63cdf2a57a3238c2a62a8b765238e))
+* **catalogue:** add Short Circuit 1.3 ([#7664](https://github.com/benletchford/systemless/issues/7664)) ([5d1b1be](https://github.com/benletchford/systemless/commit/5d1b1be2bcc83572468b617f447507a3c713356c))
+* **catalogue:** add SimpleTetris 1.0 ([#7675](https://github.com/benletchford/systemless/issues/7675)) ([36719b0](https://github.com/benletchford/systemless/commit/36719b0901d9c7b648177be02ef2d4fab6bcd81b))
+* **catalogue:** add Spacestation Pheta 2.7 ([#7638](https://github.com/benletchford/systemless/issues/7638)) ([8cc6ebb](https://github.com/benletchford/systemless/commit/8cc6ebb5eda2dc06004d9bb8721d0480c40eded1))
+* **catalogue:** add Squish 2.6.2 ([#7650](https://github.com/benletchford/systemless/issues/7650)) ([0a96474](https://github.com/benletchford/systemless/commit/0a9647426872c91c8e1caf83d360290aefd7f0c6))
+
+
+### Bug Fixes
+
+* **68k:** bind popup controls to the loaded menu ID and item count ([9574464](https://github.com/benletchford/systemless/commit/95744642e3f63ff9ac9f850ecb7f3e1334e5829c))
+* **68k:** finish button tracking on release before a second press ([7eb3afa](https://github.com/benletchford/systemless/commit/7eb3afa468da4607ff81706915b3057b7e058406))
+* **68k:** finish close box tracking on release before a second press ([0183978](https://github.com/benletchford/systemless/commit/01839786fa1f74abe0d541f6435c083be3c1eccf))
+* **68k:** select modal popup rows at the mouse release point ([239130a](https://github.com/benletchford/systemless/commit/239130a037a3946738f592508203239132444f96))
+* **68k:** use mouse-up coordinates for close box tracking ([a7f0777](https://github.com/benletchford/systemless/commit/a7f077736f340504ae392726384c88bdde38d9e6))
+* **68k:** use mouse-up coordinates for menu selection ([2abfc63](https://github.com/benletchford/systemless/commit/2abfc63937794d5e8a444a5c045378bfb6efb218))
+* **68k:** use mouse-up coordinates for region drags ([6acd848](https://github.com/benletchford/systemless/commit/6acd84842a1a9565cbc9569a746d42299272e04f))
+* **68k:** use mouse-up coordinates for retained window drags ([db0731d](https://github.com/benletchford/systemless/commit/db0731df4f3ea5df4002619d0c17fe36662ffe72))
+* **68k:** use mouse-up coordinates for retained window resizing ([811c409](https://github.com/benletchford/systemless/commit/811c40930100adf48e441980a6c64364075e691b))
+* **68k:** use mouse-up coordinates for tracked simple controls ([6646d48](https://github.com/benletchford/systemless/commit/6646d48386ffe07fa301c50954cebdc3632463ff))
+* **68k:** use mouse-up coordinates for window zoom boxes ([acbbf01](https://github.com/benletchford/systemless/commit/acbbf01283c574d79888f5de0563fb07b0c67392))
+* **68k:** use release coordinates for tracked modal buttons ([8ad6961](https://github.com/benletchford/systemless/commit/8ad69617259f709258f7c88cc77a3813ba8cb5ce))
+* **68k:** use theme colors for pressed dialog choices ([86a967e](https://github.com/benletchford/systemless/commit/86a967e1e2b6da0d502d9dccec3ce7a21e3dcd62))
+* **ppc:** cancel checkbox and radio clicks released outside ([236e421](https://github.com/benletchford/systemless/commit/236e421a1c91e28dbc4dc7ce1e34faed4284b5a4))
+* **ppc:** cancel push button clicks released outside the control ([598fe6a](https://github.com/benletchford/systemless/commit/598fe6a0bb80708fa6d5425740fa45be1f09b65e))
+* **ppc:** end TextEdit selections at the mouse release point ([1739681](https://github.com/benletchford/systemless/commit/17396819c5c30d86e6426c6237174f48a33f4620))
+* **ppc:** track modal checkboxes and radio buttons until release ([b55d8c4](https://github.com/benletchford/systemless/commit/b55d8c443d1958dc55714fde892c59fa189dcc0d))
+* **ppc:** use mouse-up coordinates for standard window close boxes ([e5ad711](https://github.com/benletchford/systemless/commit/e5ad711285392eb1c18563d6e04e36c567191e62))
+* **ppc:** use mouse-up coordinates for tracked modal buttons ([#7605](https://github.com/benletchford/systemless/issues/7605)) ([7da9973](https://github.com/benletchford/systemless/commit/7da99732a09be491692b31eb760272ef6b5d12f1))
+* **ppc:** use mouse-up coordinates for tracked push buttons ([#7620](https://github.com/benletchford/systemless/issues/7620)) ([e5d8da6](https://github.com/benletchford/systemless/commit/e5d8da666b7d8e2c4de555b2ae0c98a6264bcda0))
+* **ppc:** use mouse-up coordinates when dragging windows ([67d1330](https://github.com/benletchford/systemless/commit/67d133063aebc68ddcbe7a52eec985664227f3b0))
+* **ppc:** use mouse-up coordinates when resizing windows ([f2a4287](https://github.com/benletchford/systemless/commit/f2a42876945b5dfe5575187248c9c1ac482177d6))
+* **ppc:** use mouse-up coordinates when resuming menu tracking ([5a703cd](https://github.com/benletchford/systemless/commit/5a703cd0d9d429e3dc117a52175e195e589f75f7))
+* **ppc:** wait for mouse-up before accepting window zooms ([dfe83cb](https://github.com/benletchford/systemless/commit/dfe83cb192a5828c3057320adcc5c0d2ed113b21))
+* **quickdraw:** draw function and end key glyphs with system font metrics ([9df9c58](https://github.com/benletchford/systemless/commit/9df9c583c317965c723b0d48daf171b73843eaeb))
+* **trap:** retire Pascal Toolbox and self-patching LoadSeg native trap calls ([96a7e4c](https://github.com/benletchford/systemless/commit/96a7e4ccd449caede2e9c7124c69c313a78d05cf))
+
+
+### Performance Improvements
+
+* **idle:** admit null-event DialogSelect in exact idle-cycle proofs ([9481984](https://github.com/benletchford/systemless/commit/9481984a775f71cc80cfdc0cafa8728379a839b3))
+* **idle:** skip empty FlushEvents while preserving host input boundaries ([#7625](https://github.com/benletchford/systemless/issues/7625)) ([6f86f17](https://github.com/benletchford/systemless/commit/6f86f17a3b4806574ed8eb8b3b0b285a3b7ea1af))
+* **memory:** add data_lookup fast path to GuestAddressSpace read_u64_be and write_u64_be ([#7644](https://github.com/benletchford/systemless/issues/7644)) ([9257364](https://github.com/benletchford/systemless/commit/9257364d7796780d224447694f68fdaeeba0f6ac))
+* **presentation:** compact screen and ink storage and reuse row buffers ([#7626](https://github.com/benletchford/systemless/issues/7626)) ([93e9e4f](https://github.com/benletchford/systemless/commit/93e9e4f8a7c44e6bb900bba9cbfa33fd843b22a5))
+
+
+### Code Refactoring
+
+* **ppc:** encapsulate QuickDraw 3D state in PpcQd3dState ([#7201](https://github.com/benletchford/systemless/issues/7201)) ([cf07907](https://github.com/benletchford/systemless/commit/cf079077a0d34f718a24fd90a78798cf37b8700f))
+* **process:** deduplicate SharedProcessValue wrapper boilerplate ([987b30d](https://github.com/benletchford/systemless/commit/987b30dc793a46a68cfe99b48d435b0ae11c0fbe))
+* **toolbox:** drop unreachable Pack1 arms and unify Standard File list drawing ([#7643](https://github.com/benletchford/systemless/issues/7643)) ([47536f4](https://github.com/benletchford/systemless/commit/47536f453c6dbc4ef9fc9defcd3fc9c7ae7816bc))
+
+## [0.139.0](https://github.com/benletchford/systemless/compare/v0.138.0...v0.139.0) (2026-12-13)
+
+
+### Features
+
+* **catalogue:** add Avalon 2029 ([#7570](https://github.com/benletchford/systemless/issues/7570)) ([e6f54d8](https://github.com/benletchford/systemless/commit/e6f54d81a93ea3f8a3e5f6c43d5008f3048df7b8))
+* **catalogue:** add Bakudanjin Demo ([#7526](https://github.com/benletchford/systemless/issues/7526)) ([043581d](https://github.com/benletchford/systemless/commit/043581dba5f2fead01b7f46b0c43f0c871ebfe60))
+* **catalogue:** add Blood Bath at Red Falls Demo ([#7510](https://github.com/benletchford/systemless/issues/7510)) ([0887ef2](https://github.com/benletchford/systemless/commit/0887ef22c0d6ad00a7f7b01d3baf247c2915dc1b))
+* **catalogue:** add Bob vs The Aliens ([#7559](https://github.com/benletchford/systemless/issues/7559)) ([929f381](https://github.com/benletchford/systemless/commit/929f381adae73d0519e838f0a56c46fee8dad8bc))
+* **catalogue:** add bonYx ([#7555](https://github.com/benletchford/systemless/issues/7555)) ([bf4b1fc](https://github.com/benletchford/systemless/commit/bf4b1fce674eff2841947cb539938f495771a06c))
+* **catalogue:** add Boogaloopers 1.2 ([#7496](https://github.com/benletchford/systemless/issues/7496)) ([83cdfe9](https://github.com/benletchford/systemless/commit/83cdfe9ad14c7cdf98803270083b043245fb7891))
+* **catalogue:** add Brickles Deluxe ([#7536](https://github.com/benletchford/systemless/issues/7536)) ([de1d172](https://github.com/benletchford/systemless/commit/de1d172e64dcd411210bcadf69202243af6c6d1d))
+* **catalogue:** add Chaos Castle ([#7534](https://github.com/benletchford/systemless/issues/7534)) ([8bf8a74](https://github.com/benletchford/systemless/commit/8bf8a7481c7112c31f9cee15e0a54934ca23545e))
+* **catalogue:** add Colibricks ([#7547](https://github.com/benletchford/systemless/issues/7547)) ([3a0ec46](https://github.com/benletchford/systemless/commit/3a0ec4658f5ea0f644a5152b5c9cfc3bf35964f8))
+* **catalogue:** add Columns ([#7551](https://github.com/benletchford/systemless/issues/7551)) ([2c5cfcb](https://github.com/benletchford/systemless/commit/2c5cfcb9dbcbbe284e0a5a4e0fa6e2eb412ef4a0))
+* **catalogue:** add CrazyCar ([#7538](https://github.com/benletchford/systemless/issues/7538)) ([500bb50](https://github.com/benletchford/systemless/commit/500bb508ce08c97a17c902d3a86db65c280aea07))
+* **catalogue:** add Dominoes 3.1 ([#7572](https://github.com/benletchford/systemless/issues/7572)) ([7bdb713](https://github.com/benletchford/systemless/commit/7bdb713824051ed0ba5b0a18d5d68fd23136b1c7))
+* **catalogue:** add HIARCS Chess Demo ([#7522](https://github.com/benletchford/systemless/issues/7522)) ([2f8563c](https://github.com/benletchford/systemless/commit/2f8563cf6d223ebd846f87531b5e986ae6d0f8ea))
+* **catalogue:** add Jigsaw Deluxe Demo ([#7505](https://github.com/benletchford/systemless/issues/7505)) ([82cef52](https://github.com/benletchford/systemless/commit/82cef52c714cf2f1b3e9257096405e5859cfbbad))
+* **catalogue:** add Moonvasion Demo ([#7512](https://github.com/benletchford/systemless/issues/7512)) ([9c9f269](https://github.com/benletchford/systemless/commit/9c9f269075a9c58c76c51ea88ce079b2bc7a1dc1))
+* **catalogue:** add Nort ([#7561](https://github.com/benletchford/systemless/issues/7561)) ([f8f7f8b](https://github.com/benletchford/systemless/commit/f8f7f8bc3dd5ac60e3588c282ac0e5acefa51bad))
+* **catalogue:** add Outpost Nexus ([#7563](https://github.com/benletchford/systemless/issues/7563)) ([bdc4b60](https://github.com/benletchford/systemless/commit/bdc4b602dd2c7a90e02074f2261f3f2e7da313ed))
+* **catalogue:** add Pong Kombat 3 ([#7528](https://github.com/benletchford/systemless/issues/7528)) ([16fc8ad](https://github.com/benletchford/systemless/commit/16fc8ad880051247357203c74b4a2668a8d64fa0))
+* **catalogue:** add Pro Pinball: The Web Demo ([#7501](https://github.com/benletchford/systemless/issues/7501)) ([3160401](https://github.com/benletchford/systemless/commit/316040198fd6d90cd07f61134292f39c3f7f8c5e))
+* **catalogue:** add Shadow Wraith Demo ([#7499](https://github.com/benletchford/systemless/issues/7499)) ([72f29a1](https://github.com/benletchford/systemless/commit/72f29a1575e044d1e2a7a41239c9d47c6e8ee08a))
+* **catalogue:** add Snavely! ([#7545](https://github.com/benletchford/systemless/issues/7545)) ([8be46a7](https://github.com/benletchford/systemless/commit/8be46a77fafe4897a8eb97f87707e5d52b610588))
+* **catalogue:** add The Bilestoad Demo ([#7520](https://github.com/benletchford/systemless/issues/7520)) ([029e8b4](https://github.com/benletchford/systemless/commit/029e8b4bf292909fa0fc8ecf6e828df014754e32))
+* **catalogue:** add Tronish ([#7549](https://github.com/benletchford/systemless/issues/7549)) ([8e0a9a7](https://github.com/benletchford/systemless/commit/8e0a9a78ea4dee664c9d495679aefd3a888781ef))
+* **catalogue:** add Tubular Worlds Demo ([#7514](https://github.com/benletchford/systemless/issues/7514)) ([57e62a6](https://github.com/benletchford/systemless/commit/57e62a65370604933561b96ac047bb765af68515))
+
+
+### Bug Fixes
+
+* **68k:** dim inactive checkbox borders and marks in 256 colors ([d1449eb](https://github.com/benletchford/systemless/commit/d1449eb1ba3b24d024824dd60e17b1ea28474e84))
+* **68k:** dim inactive scrollbar arrows and dividers in 256 colors ([950b1db](https://github.com/benletchford/systemless/commit/950b1db2168af19546e2d1a8f8a534bd306b66e4))
+* **68k:** draw continuous gray frames on disabled 8-bit push buttons ([#7530](https://github.com/benletchford/systemless/issues/7530)) ([4ec6063](https://github.com/benletchford/systemless/commit/4ec6063d911498128a80eaeabe38dfd532269166))
+* **68k:** preserve dialog artwork while tracking radio buttons and checkboxes ([#7543](https://github.com/benletchford/systemless/issues/7543)) ([a88bffe](https://github.com/benletchford/systemless/commit/a88bffe6b420c612bf69bad0345e9e1f56a97d7e))
+* **68k:** preserve inactive button lettering in 256 colors ([0d87053](https://github.com/benletchford/systemless/commit/0d870534defe785a56dc491b04dc5f15bc5fcc8f))
+* **68k:** preserve rounded dialog button frames during presses ([#7557](https://github.com/benletchford/systemless/issues/7557)) ([6a41082](https://github.com/benletchford/systemless/commit/6a410827fab6944e67dd266b12bc3000c7980430))
+* **68k:** preserve the background around pressed classic radio buttons ([#7568](https://github.com/benletchford/systemless/issues/7568)) ([fd79788](https://github.com/benletchford/systemless/commit/fd797884f65e13cddeaf0d28ef5262c362dafda3))
+* **catalogue:** fit Chaos Overlords Demo to the city and menu bar ([5032b24](https://github.com/benletchford/systemless/commit/5032b24e7e656b44f5c74ac6cdc0ddee630e3c71))
+* **catalogue:** fit Hoyle Board Games Demo to its framed board and menu bar ([5a07c42](https://github.com/benletchford/systemless/commit/5a07c42f58505985e5cfec34d5fd2769b079060e))
+* **catalogue:** fit Seismic Duck to its framed window and menu bar ([fa13543](https://github.com/benletchford/systemless/commit/fa13543b5b1c37fec62d07c153b323d48210728d))
+* **catalogue:** launch Shadow Wraith Demo at 640x480 in 256 colors ([5a9d1ed](https://github.com/benletchford/systemless/commit/5a9d1ed8fc9bcb6db23a26314d8b48731a6b101f))
+* **catalogue:** launch The Dig Demo at 640x480 ([28fd5b8](https://github.com/benletchford/systemless/commit/28fd5b812e5f4f77252c5ebdc1443847f19e5f94))
+* **catalogue:** restore the Gridz Demo menu bar during gameplay ([3a2f501](https://github.com/benletchford/systemless/commit/3a2f50100a789a282148f18551503bf686ff06c1))
+* **ppc:** track modal push buttons until mouse release ([d1c8642](https://github.com/benletchford/systemless/commit/d1c86424ea22caebb8b756f31bec773e88c08852))
+
+
+### Performance Improvements
+
+* **mac:** accelerate desktop painting checks and skip direct-color no-ops ([#7265](https://github.com/benletchford/systemless/issues/7265)) ([013951e](https://github.com/benletchford/systemless/commit/013951e2acaddcbd87ed8c101e265673076bae30))
+* **ppc:** clip and batch row spans in ppc_blit_theme_bitmap_excluding_rect ([#7260](https://github.com/benletchford/systemless/issues/7260)) ([1389fac](https://github.com/benletchford/systemless/commit/1389facbbe140334e95ab175f31c63a4f76e36e9))
+* **ppc:** keep a TickCount wait detected across idle EventAvail polls ([#7208](https://github.com/benletchford/systemless/issues/7208)) ([8bcdd92](https://github.com/benletchford/systemless/commit/8bcdd9252ca05ce3a0e6dbd15e9970e64e8f3986))
+* **quickdraw:** skip 8bpp CLUT decoding when ColorTables match ([#7164](https://github.com/benletchford/systemless/issues/7164)) ([6c45b3b](https://github.com/benletchford/systemless/commit/6c45b3ba4f76d952baa9ae47722e0d7906526abe))
+* **quickdraw:** skip dead glyph CLUT decode and lazy-load shape CLUT ([#7269](https://github.com/benletchford/systemless/issues/7269)) ([81f217b](https://github.com/benletchford/systemless/commit/81f217b6976e994974487851fd513d475ad9445d))
+
+
+### Code Refactoring
+
+* **idle:** hand off active probe write journal to virtual_idle in place ([#7215](https://github.com/benletchford/systemless/issues/7215)) ([ed292c8](https://github.com/benletchford/systemless/commit/ed292c8828fb19f4c7644173b666e033744064bc))
+* **ppc:** deduplicate interrupt callback execution trampoline ([#7268](https://github.com/benletchford/systemless/issues/7268)) ([d115157](https://github.com/benletchford/systemless/commit/d115157fc06f0abb2f49921685e7638967ae404d))
+* **ppc:** deduplicate menu tracking teardown, pane bounds, and handle lookups ([#7262](https://github.com/benletchford/systemless/issues/7262)) ([4e51db8](https://github.com/benletchford/systemless/commit/4e51db820e999aa6dd2ff828dbfbb5ba3ee01fb0))
+* **ppc:** deduplicate Mixed Mode descriptor dispatch and stack-arg parsing ([#7259](https://github.com/benletchford/systemless/issues/7259)) ([8bcdb87](https://github.com/benletchford/systemless/commit/8bcdb87b4a2c95b5c68855569dad67228fc6c8d4))
+* **ppc:** deduplicate QD3D TriMesh attribute list readers ([#7264](https://github.com/benletchford/systemless/issues/7264)) ([30ea0fb](https://github.com/benletchford/systemless/commit/30ea0fb20334344a6389c592d0dc51750da75e1a))
+* **ppc:** deduplicate QuickTime atom walkers and frame pixel run flush ([#7274](https://github.com/benletchford/systemless/issues/7274)) ([afc5f55](https://github.com/benletchford/systemless/commit/afc5f55e26294c16b26a65fe17bb4dc2941fe3f2))
+
+## [0.138.0](https://github.com/benletchford/systemless/compare/v0.137.0...v0.138.0) (2026-12-13)
+
+
+### Features
+
+* **catalogue:** add Blox Arcade 1.0.2 ([#7484](https://github.com/benletchford/systemless/issues/7484)) ([bfb056d](https://github.com/benletchford/systemless/commit/bfb056d4475decf5bf340d9b629c854fdd20d05c))
+* **catalogue:** add Columns III 1.0 ([#7490](https://github.com/benletchford/systemless/issues/7490)) ([16c2277](https://github.com/benletchford/systemless/commit/16c2277fa36ae67cde37fcf61474cd2437fec2e4))
+* **catalogue:** add Dr. Max 1.0 ([#7488](https://github.com/benletchford/systemless/issues/7488)) ([675a189](https://github.com/benletchford/systemless/commit/675a189d6c55d86cdb32e1e05c432de08db6e3e4))
+* **catalogue:** add Galaxus 1.0.5 ([#7477](https://github.com/benletchford/systemless/issues/7477)) ([f8eea45](https://github.com/benletchford/systemless/commit/f8eea4535c184a0cea5901ff982cb2f8b2a2d42d))
+
+
+### Bug Fixes
+
+* **68k:** dim unavailable push-button titles in 256 colors ([#7483](https://github.com/benletchford/systemless/issues/7483)) ([546e7e0](https://github.com/benletchford/systemless/commit/546e7e0f9296d9c703293948abfef724ecf54089))
+* **catalogue:** launch X-Wing Demo at 640x480 ([#7480](https://github.com/benletchford/systemless/issues/7480)) ([1604d5a](https://github.com/benletchford/systemless/commit/1604d5a9e7a9a64dec99cc07902e1f8f82dad992))
+
+
+### Performance Improvements
+
+* **www:** fetch popularity rankings before wasm loads and avoid A-Z flash ([#7486](https://github.com/benletchford/systemless/issues/7486)) ([dd2f2e9](https://github.com/benletchford/systemless/commit/dd2f2e9c5f5488d5f9d7cc8fe29885715ec4fa4b))
+
+## [0.137.0](https://github.com/benletchford/systemless/compare/v0.136.0...v0.137.0) (2026-12-13)
+
+
+### Features
+
+* **catalogue:** add Breaker 1.5.0 ([#7463](https://github.com/benletchford/systemless/issues/7463)) ([68347de](https://github.com/benletchford/systemless/commit/68347dee2d65df7ee29e7b126aef8c38f2a8cceb))
+* **catalogue:** add Burning Rubber 1.2.3 ([#7453](https://github.com/benletchford/systemless/issues/7453)) ([0dac60d](https://github.com/benletchford/systemless/commit/0dac60d79e714168fe918299557693c0b05021b6))
+* **catalogue:** add Chaos Galaga 1.2 ([#7460](https://github.com/benletchford/systemless/issues/7460)) ([138e300](https://github.com/benletchford/systemless/commit/138e30059892ed5913fcdd125c66df81dc86cc02))
+* **catalogue:** add Cobra Gunship 1.2 ([#7475](https://github.com/benletchford/systemless/issues/7475)) ([0ad2dfe](https://github.com/benletchford/systemless/commit/0ad2dfea073ffc7ea9bcfdde8e425ce79939f213))
+* **catalogue:** add Cyclone II 1.0.2 ([#7465](https://github.com/benletchford/systemless/issues/7465)) ([b31a6d4](https://github.com/benletchford/systemless/commit/b31a6d40602008c4b8f4ebbabff2ac943c2f0af8))
+* **catalogue:** add Eagle Strike 1.03 ([#7470](https://github.com/benletchford/systemless/issues/7470)) ([33e59ec](https://github.com/benletchford/systemless/commit/33e59ec17b84bcfaaea73d6cc82b867d7cce8a9b))
+* **catalogue:** add Tron 96 ([#7449](https://github.com/benletchford/systemless/issues/7449)) ([e452b35](https://github.com/benletchford/systemless/commit/e452b355fe359bd9e3c11f3dfc47d64470da0606))
+
+
+### Bug Fixes
+
+* **68k:** dim inactive radio indicators in 256-color dialogs ([#7472](https://github.com/benletchford/systemless/issues/7472)) ([83f9e70](https://github.com/benletchford/systemless/commit/83f9e70d01eddfaae914861ce1995bbef8cfd645))
+* **68k:** preserve background colors when revealing hidden dialogs ([#7459](https://github.com/benletchford/systemless/issues/7459)) ([c57b4c8](https://github.com/benletchford/systemless/commit/c57b4c8140c226308679f1b17a756cc48077eaac))
+* **catalogue:** launch King of Dragon Pass demo at 640x480 ([#7468](https://github.com/benletchford/systemless/issues/7468)) ([de2c7d7](https://github.com/benletchford/systemless/commit/de2c7d7458590555e59c1bfefb48ac4c1bd14aeb))
+* **catalogue:** start the PowerPC Freddi Fish demo at 640×480 in 256 colours ([#7456](https://github.com/benletchford/systemless/issues/7456)) ([179cf6d](https://github.com/benletchford/systemless/commit/179cf6dcacba43dadccfb624d0b4c128595fdf35))
+* **file:** update indexed catalog membership when moving a file ([#7451](https://github.com/benletchford/systemless/issues/7451)) ([8352e09](https://github.com/benletchford/systemless/commit/8352e092e0310342dda8f4a206699734200d3d5f))
+* **frontend:** surface guest shutdown and restart at the session boundary ([#7461](https://github.com/benletchford/systemless/issues/7461)) ([6533a7e](https://github.com/benletchford/systemless/commit/6533a7e09e548c47011cd67aeb0a9bb0e96defe9))
+* **idle:** watch full unaligned idle-counter span and ignore disjoint hits ([#7244](https://github.com/benletchford/systemless/issues/7244)) ([b20862a](https://github.com/benletchford/systemless/commit/b20862a0120e0e4e180ae14db50f4ef362e666be))
+* **quickdraw:** repaint exposed desktop pixels on SetDeskCPat ([#7454](https://github.com/benletchford/systemless/issues/7454)) ([13a1def](https://github.com/benletchford/systemless/commit/13a1defc374f696fcf7c5b9c37d7c260b3d82ab7))
+
+
+### Performance Improvements
+
+* **event:** fast-path unchanged OS event queue reconciliation ([#7154](https://github.com/benletchford/systemless/issues/7154)) ([230a9b9](https://github.com/benletchford/systemless/commit/230a9b964ef149542c089e1488d5ca726e60380a))
+* **idle:** admit QuickDraw Point ops to idle cycle journal ([#7247](https://github.com/benletchford/systemless/issues/7247)) ([d9ebb5a](https://github.com/benletchford/systemless/commit/d9ebb5af9bfecfb2dc085334b4e472c53cb4f6aa))
+* **idle:** admit same-tick no-op MoviesTask calls to exact idle-cycle proofs ([#7162](https://github.com/benletchford/systemless/issues/7162)) ([ed2f1d7](https://github.com/benletchford/systemless/commit/ed2f1d75ebdc46aabd58dab5a2f20b743efaa9de))
+* **idle:** release stale same-tick poll anchor after repeated other-site arrivals ([#7163](https://github.com/benletchford/systemless/issues/7163)) ([217be5b](https://github.com/benletchford/systemless/commit/217be5b72c05c87cad3c9e6ddfe98408604ac221))
+* **memory:** filter writable code retirement to 64-byte lines and inline PageIndex checks ([#7261](https://github.com/benletchford/systemless/issues/7261)) ([d198b4c](https://github.com/benletchford/systemless/commit/d198b4cb9442754860ad00b946f5d8098e6fd1b9))
+* **memory:** retain probe fast paths and refresh the store filter on overflow ([#7181](https://github.com/benletchford/systemless/issues/7181)) ([f1b95f3](https://github.com/benletchford/systemless/commit/f1b95f3e75449b4ecf97bc858dec7addf51ab65d))
+* **ppc:** index VFS resources by type and ID ([#7242](https://github.com/benletchford/systemless/issues/7242)) ([bb28bb0](https://github.com/benletchford/systemless/commit/bb28bb045bb8303bb50c466100e5f078f15ebb99))
+* **ppc:** iterate horizontal mask spans in indexed8-to-RGB555 CopyBits ([#7270](https://github.com/benletchford/systemless/issues/7270)) ([1e5e813](https://github.com/benletchford/systemless/commit/1e5e81394cff197591da61fe5cd549aeaacec99d))
+* **presentation:** bulk-update plain on-screen write_bytes spans ([#7249](https://github.com/benletchford/systemless/issues/7249)) ([7ae8f0b](https://github.com/benletchford/systemless/commit/7ae8f0b4688c4c7f142b5d75e9f01388b59ad90a))
+* **presentation:** fast-path plain screen runs, identity palettes, and CopyBits scratch ([#7243](https://github.com/benletchford/systemless/issues/7243)) ([9c79901](https://github.com/benletchford/systemless/commit/9c799013b6b36ee2a2664f5ee4bf7b6b4aa10385))
+* **www:** lazy-load library thumbnails and skip off-screen card rendering ([#7473](https://github.com/benletchford/systemless/issues/7473)) ([d0be9ed](https://github.com/benletchford/systemless/commit/d0be9ed3e5b349f587ec52af419287cd207fa7c5))
+
+
+### Code Refactoring
+
+* **ppc:** deduplicate QD3D typed light property accessors ([#7273](https://github.com/benletchford/systemless/issues/7273)) ([7113c03](https://github.com/benletchford/systemless/commit/7113c03407b114cc79f7b89e8f49ea3c83189e1c))
+
+## [0.136.0](https://github.com/benletchford/systemless/compare/v0.135.0...v0.136.0) (2026-12-13)
+
+
+### Features
+
+* **catalogue:** add Allgood Solitaire 3.1 ([#7433](https://github.com/benletchford/systemless/issues/7433)) ([45cd3d6](https://github.com/benletchford/systemless/commit/45cd3d66e23e79d45b753aa97852c8f171717516))
+* **catalogue:** add Backgammon ([#7439](https://github.com/benletchford/systemless/issues/7439)) ([f6cc9ff](https://github.com/benletchford/systemless/commit/f6cc9ffb98aea24b3563b821c249f86f13a9e1e5))
+* **catalogue:** add Battleship 2.0.2 ([#7435](https://github.com/benletchford/systemless/issues/7435)) ([743576b](https://github.com/benletchford/systemless/commit/743576b04f366b5c2b7f2db771cc6e0bdbff1089))
+* **catalogue:** add Blackjack Deluxe 2.4.3 ([#7427](https://github.com/benletchford/systemless/issues/7427)) ([2424728](https://github.com/benletchford/systemless/commit/2424728fbc4010719ca3d81996643ab4984e37ec))
+* **catalogue:** add Canfield 6.0 ([#7425](https://github.com/benletchford/systemless/issues/7425)) ([87efc1d](https://github.com/benletchford/systemless/commit/87efc1de11dddbd87fad5db00e51f19d802b645a))
+* **catalogue:** add Caribbean Stud Poker 1.0 ([#7419](https://github.com/benletchford/systemless/issues/7419)) ([b779430](https://github.com/benletchford/systemless/commit/b7794301967ae9f5a1c612a38580e06baad500db))
+* **catalogue:** add Classic Gin Rummy 3.0 ([#7383](https://github.com/benletchford/systemless/issues/7383)) ([e3b44bc](https://github.com/benletchford/systemless/commit/e3b44bc8c04e46a9bcd9c068104d2d14dc3c244f))
+* **catalogue:** add ColorFall 1.11 ([#7393](https://github.com/benletchford/systemless/issues/7393)) ([e088ba5](https://github.com/benletchford/systemless/commit/e088ba5987abb52be27b24f3625a2ec8b0b7ad10))
+* **catalogue:** add ColorMind 1.0 ([#7409](https://github.com/benletchford/systemless/issues/7409)) ([89ab426](https://github.com/benletchford/systemless/commit/89ab426b8f591c8df2b39f94a7007401eb5d1468))
+* **catalogue:** add Crafty Chess 9.30 ([#7368](https://github.com/benletchford/systemless/issues/7368)) ([81fc966](https://github.com/benletchford/systemless/commit/81fc966f69aa7c7f9fe5725682be1642f81218a6))
+* **catalogue:** add Cribbage 2.6 ([#7411](https://github.com/benletchford/systemless/issues/7411)) ([72c57d1](https://github.com/benletchford/systemless/commit/72c57d1b8a1c42c814c6bbc5f1c65000cd87c173))
+* **catalogue:** add DevilDarts 2.0 ([#7447](https://github.com/benletchford/systemless/issues/7447)) ([e71650b](https://github.com/benletchford/systemless/commit/e71650b216ecc1abf471db5a0303efe545220f2a))
+* **catalogue:** add Euchre 5.4 ([#7417](https://github.com/benletchford/systemless/issues/7417)) ([430c025](https://github.com/benletchford/systemless/commit/430c02519682a37e02be2a53033e54ca22642237))
+* **catalogue:** add Galactic Empire 2.03 ([#7385](https://github.com/benletchford/systemless/issues/7385)) ([e1c4751](https://github.com/benletchford/systemless/commit/e1c47519d90947135325e49373cd5434027164da))
+* **catalogue:** add Golf 6.0 ([#7441](https://github.com/benletchford/systemless/issues/7441)) ([bb4bc9d](https://github.com/benletchford/systemless/commit/bb4bc9dad62323444e6fe06d245c3aa2961259c5))
+* **catalogue:** add Peg Solitaire 1.11 ([#7399](https://github.com/benletchford/systemless/issues/7399)) ([a0f6b51](https://github.com/benletchford/systemless/commit/a0f6b51e68239d24f1a9377ed32abc2e9c7e4947))
+* **catalogue:** add Pentominoes 2.0 ([#7405](https://github.com/benletchford/systemless/issues/7405)) ([b054e63](https://github.com/benletchford/systemless/commit/b054e63b6c8ddd1205fc5de51b0abce45aaf6932))
+* **catalogue:** add Reversi Unlimited 1.0.0 ([#7379](https://github.com/benletchford/systemless/issues/7379)) ([6a49039](https://github.com/benletchford/systemless/commit/6a49039b07456ef3df9bd8746dbf3e642870dd27))
+* **catalogue:** add SCS Snake 1.3.1 ([#7377](https://github.com/benletchford/systemless/issues/7377)) ([02eebdf](https://github.com/benletchford/systemless/commit/02eebdfeb7b26ba58a6665bd70bb30456978bc9a))
+* **catalogue:** add Star Chaos 1.3 ([#7371](https://github.com/benletchford/systemless/issues/7371)) ([e5dd850](https://github.com/benletchford/systemless/commit/e5dd850c385aa7a753fc78ca0ca654873c580c9c))
+* **catalogue:** add Super Mac Freecell 1.5 ([#7391](https://github.com/benletchford/systemless/issues/7391)) ([0afaee2](https://github.com/benletchford/systemless/commit/0afaee260730c0770aa67d67734d119f11fa2d55))
+
+
+### Bug Fixes
+
+* **68k:** clip classic control titles to their bounds ([59f77fe](https://github.com/benletchford/systemless/commit/59f77fe3a26fb5274afc90cbe357e0628cd319f5))
+* **68k:** draw classic control titles in the owning window font ([9907b72](https://github.com/benletchford/systemless/commit/9907b722d648caf60b5d981626d179fef3650725))
+* **68k:** honor the window clip when drawing size boxes ([c95636c](https://github.com/benletchford/systemless/commit/c95636c18bb96fd1670436876dd0972d72323e09))
+* **68k:** preserve foreground windows during dialog redraws ([2846fe4](https://github.com/benletchford/systemless/commit/2846fe4d83da1460a33746e9ec097ac30cd33fce))
+* **68k:** redraw dialog pictures replaced by SetDItem ([46475ed](https://github.com/benletchford/systemless/commit/46475ed96038cb96e9537ed35baf920f00d25561))
+* **68k:** render dice from transposed bitmap bounds ([95f7853](https://github.com/benletchford/systemless/commit/95f78536f00fc7c680c3e30d4b8146a079cc557c))
+* **68k:** repaint window pictures when updates are masked ([be916ae](https://github.com/benletchford/systemless/commit/be916ae303dc4d6cde238668e9b9934b43778a5d))
+* **68k:** restore the TextEdit showcase rendering checks ([1abb84b](https://github.com/benletchford/systemless/commit/1abb84b5fdf2ad491135771332fedd84d4dc15e1))
+* **68k:** return the default auxiliary control record ([0e34d51](https://github.com/benletchford/systemless/commit/0e34d51e15d3e58a1284781072d3f75907d9c7a0))
+* **68k:** skip drawing empty dialog buttons ([8bae70a](https://github.com/benletchford/systemless/commit/8bae70aa2d2247c9f68d6b8f91286e30c6759b89))
+* **catalogue:** correct Domain PowerPC compatibility ([b915d55](https://github.com/benletchford/systemless/commit/b915d55d05b5848ea268f748760a2a00a852c660))
+* **catalogue:** fit Duke Nukem 3D Demo to its original 640x480 display ([e161a4d](https://github.com/benletchford/systemless/commit/e161a4d13b8d7f23faea3b95d5ee01c2034acffa))
+* **catalogue:** fit Flight Unlimited to its cockpit display ([37f2b3a](https://github.com/benletchford/systemless/commit/37f2b3ade58cf9b4c9c6f778fb265e2654d583b4))
+* **catalogue:** fit Gorilla Warfare Demo to a 640x480 display ([df9d882](https://github.com/benletchford/systemless/commit/df9d882edfc3e0633383c3d51237350baa3378b2))
+* **catalogue:** fit Postal Demo to its original 640x480 display ([e4124a9](https://github.com/benletchford/systemless/commit/e4124a91a730cef456011d88472b62178576bb13))
+* **catalogue:** fit Prime Target Demo to a 640x480 display ([1d3dbbf](https://github.com/benletchford/systemless/commit/1d3dbbfa4eb5f3d54daac91070189674429f5ffd))
+* **catalogue:** fit Putt-Putt Saves the Zoo Demo to its 256-color display ([#7421](https://github.com/benletchford/systemless/issues/7421)) ([9cee7d6](https://github.com/benletchford/systemless/commit/9cee7d693614a3f1adfac1ddb1580f4181b600d9))
+* **catalogue:** fit Shadow Warrior Demo below its menu bar ([ed61eb8](https://github.com/benletchford/systemless/commit/ed61eb8be7349eb27193a2333f0649f9031819ac))
+* **catalogue:** fit StuntCopter to its playfield and menu bar ([c0937af](https://github.com/benletchford/systemless/commit/c0937afd3acea217810e5c05ef11d725988ad498))
+* **catalogue:** fit Terminal Velocity Demo to its playfield and menu bar ([6a8d195](https://github.com/benletchford/systemless/commit/6a8d1950e173f9b99b4481fa990395a7c8e04f48))
+
+## [0.135.0](https://github.com/benletchford/systemless/compare/v0.134.0...v0.135.0) (2026-12-12)
+
+
+### Features
+
+* **catalogue:** add Beached II ([#7350](https://github.com/benletchford/systemless/issues/7350)) ([607e601](https://github.com/benletchford/systemless/commit/607e60150e9d23ae4c2022fab69497f64ab3a701))
+* **catalogue:** add GnuChessMac 4.0 ([#7357](https://github.com/benletchford/systemless/issues/7357)) ([14272db](https://github.com/benletchford/systemless/commit/14272db1a7aae5bca36cf56b78852dc250a21e51))
+* **catalogue:** add MacPipes 2.2.3 ([#7359](https://github.com/benletchford/systemless/issues/7359)) ([f1e9981](https://github.com/benletchford/systemless/commit/f1e99812db649ef80eda9ecc8972bcbd5863ed0f))
+* **catalogue:** add Rescue! ([#7353](https://github.com/benletchford/systemless/issues/7353)) ([d7b8c6f](https://github.com/benletchford/systemless/commit/d7b8c6f36019b5cef400dd63ebf8bb32a532d97b))
+* **catalogue:** enable MacPipes 2.2.3 browser launch ([#7366](https://github.com/benletchford/systemless/issues/7366)) ([cc132dd](https://github.com/benletchford/systemless/commit/cc132ddb0107d0c1e83ffb9ab4adf42371277c10))
+
+
+### Bug Fixes
+
+* **68k:** use classic TextEdit box line metrics ([1460a24](https://github.com/benletchford/systemless/commit/1460a242a4f245deb998cbf3095b64a09840470b))
+* **catalogue:** enable browser launch for 21 recent additions ([#7365](https://github.com/benletchford/systemless/issues/7365)) ([bf53304](https://github.com/benletchford/systemless/commit/bf5330479ba8d874ce18cba2d05fc9b4f3ae42df))
+* **catalogue:** fit Quake Demo to a 640x480 display ([24f7c57](https://github.com/benletchford/systemless/commit/24f7c57404c1ffbad2487fa2d574c25100ca4bd2))
+
+## [0.134.0](https://github.com/benletchford/systemless/compare/v0.133.0...v0.134.0) (2026-12-12)
+
+
+### Features
+
+* **catalogue:** add Connect 4 ([#7334](https://github.com/benletchford/systemless/issues/7334)) ([270ae27](https://github.com/benletchford/systemless/commit/270ae2759ce1c3b9174ade1c0eac1a38c20e110d))
+* **catalogue:** add Glypha III ([#7332](https://github.com/benletchford/systemless/issues/7332)) ([7e50064](https://github.com/benletchford/systemless/commit/7e50064da094bcb6c28f3c469489cf93954a1c51))
+* **catalogue:** add Lites Out ([#7323](https://github.com/benletchford/systemless/issues/7323)) ([5e11567](https://github.com/benletchford/systemless/commit/5e11567185983173a83afef036b1f06e25d9daf1))
+* **catalogue:** add Macintosh Minesweeper ([#7326](https://github.com/benletchford/systemless/issues/7326)) ([f7deab5](https://github.com/benletchford/systemless/commit/f7deab576a51a9f219db0198e3da988ab5001276))
+* **catalogue:** add PacMac Deluxe ([#7342](https://github.com/benletchford/systemless/issues/7342)) ([144d737](https://github.com/benletchford/systemless/commit/144d73715ae2a8e5fcab4e618152e43aa40526f5))
+* **catalogue:** add Space Debris ([#7344](https://github.com/benletchford/systemless/issues/7344)) ([1be70e1](https://github.com/benletchford/systemless/commit/1be70e11e5e6f84d385f90f84402ed2c051cc72c))
+
+
+### Bug Fixes
+
+* **68k:** apply port colors to masked bitmaps ([4477104](https://github.com/benletchford/systemless/commit/4477104acba562da4d8daed95293ba0738c9d995))
+* **68k:** preserve artwork behind untitled dialog controls ([3babcdc](https://github.com/benletchford/systemless/commit/3babcdce60f68114639468607ece58782f206639))
+* **68k:** report the default sound output format ([#7348](https://github.com/benletchford/systemless/issues/7348)) ([f55a1ec](https://github.com/benletchford/systemless/commit/f55a1ecdc7b4b1574f790a7ad22967c08c698cdd))
+* **68k:** skip redundant QuickDraw color table reads ([0abc5eb](https://github.com/benletchford/systemless/commit/0abc5eb9c0dac2abec8f91a036c021491bf93c0c))
+* **catalogue:** fit Icebreaker Demo to its playfield and menu bar ([480e0fc](https://github.com/benletchford/systemless/commit/480e0fc0d63aaf2909c37e1e6228c84d1e2a77ce))
+* **catalogue:** fit Lode Runner 2 Demo to its playfield and menu bar ([9b70370](https://github.com/benletchford/systemless/commit/9b70370e85343af08cfd632eb10a79be082d709f))
+* **catalogue:** start ShadowWraith Demo in 256 colors ([79df281](https://github.com/benletchford/systemless/commit/79df281a235e4b821f78a7fd7a1d6aaaa9dfa2b5))
+* **ppc:** resolve LMGetCaretTime import ([#7340](https://github.com/benletchford/systemless/issues/7340)) ([af0454c](https://github.com/benletchford/systemless/commit/af0454ca3b7c44704ba552b66e22559197d37955))
+
+## [0.133.0](https://github.com/benletchford/systemless/compare/v0.132.0...v0.133.0) (2026-12-11)
+
+
+### Features
+
+* **catalogue:** add 3 in Three ([#7317](https://github.com/benletchford/systemless/issues/7317)) ([b508746](https://github.com/benletchford/systemless/commit/b508746b084c21c88eb071780dfdbac91fafcd1f))
+* **catalogue:** add Columns Max ([#7308](https://github.com/benletchford/systemless/issues/7308)) ([48e4a0e](https://github.com/benletchford/systemless/commit/48e4a0e2f1ef5a23201486773ecf3f7454a18181))
+* **catalogue:** add Galactica 1.1.2 ([#7294](https://github.com/benletchford/systemless/issues/7294)) ([791241d](https://github.com/benletchford/systemless/commit/791241d9710f449bec1db12b155399b99eae3d6e))
+* **catalogue:** add Jewelbox ([#7296](https://github.com/benletchford/systemless/issues/7296)) ([d8a08f5](https://github.com/benletchford/systemless/commit/d8a08f512aff614452bb7d4ac3214aa962d70cbc))
+* **catalogue:** add Klondike ([#7315](https://github.com/benletchford/systemless/issues/7315)) ([3a0b055](https://github.com/benletchford/systemless/commit/3a0b0558cd9c2d93950ba413b6bbf198744c8268))
+* **catalogue:** add Mac Invaders ([#7310](https://github.com/benletchford/systemless/issues/7310)) ([204b3e1](https://github.com/benletchford/systemless/commit/204b3e17acfe20f098c3d7d86b93c57c087f0319))
+* **catalogue:** add MacSki 1.7.2 ([#7282](https://github.com/benletchford/systemless/issues/7282)) ([17f64cb](https://github.com/benletchford/systemless/commit/17f64cb94bd21d3aabde8fb3aee362e260e482ee))
+* **catalogue:** add Mars Rising 1.0.2 ([#7279](https://github.com/benletchford/systemless/issues/7279)) ([35f4aa6](https://github.com/benletchford/systemless/commit/35f4aa63a9679ba8ea028a77b2766f5f32aba55d))
+* **catalogue:** add Pac the Man ([#7302](https://github.com/benletchford/systemless/issues/7302)) ([f1d6a32](https://github.com/benletchford/systemless/commit/f1d6a32ee05aeadc6cf951c53779bdb7e9a1ad43))
+* **catalogue:** add Tetris Max ([#7300](https://github.com/benletchford/systemless/issues/7300)) ([8e00fa4](https://github.com/benletchford/systemless/commit/8e00fa4236c2465ccada374c0e9442d17f616402))
+* **catalogue:** add The Tomb of the TaskMaker 1.0 ([#7284](https://github.com/benletchford/systemless/issues/7284)) ([f143ebe](https://github.com/benletchford/systemless/commit/f143ebe3b0fa6e93559877b1977a9cae0f834465))
+
+
+### Bug Fixes
+
+* **68k:** preserve foreground pixels when creating a full-screen backdrop ([d4f68b2](https://github.com/benletchford/systemless/commit/d4f68b22d0fa07a86a8416db49c4ac8a492c4e05))
+* **68k:** read Pack6 date and time arguments as bytes ([a6e69f4](https://github.com/benletchford/systemless/commit/a6e69f4fcdb9dbe4a0bcda713bcc1d73a9ab2c53))
+* **catalogue:** configure Terminal Velocity Demo for 256 colors ([ec9891f](https://github.com/benletchford/systemless/commit/ec9891f780d31ab934faee679cc2c2f9fcec70be))
+* **catalogue:** document Age of Empires demo movement controls ([30bc4b1](https://github.com/benletchford/systemless/commit/30bc4b1cfd077060906e86f2192f7c1691c56feb))
+* **catalogue:** fit Absolute Zero Demo to its cockpit display ([e07ad7a](https://github.com/benletchford/systemless/commit/e07ad7adfef3bfb3775f2bc76c950f7216d3d870))
+* **catalogue:** fit Alley 19 Bowling Demo to its native display ([25d3284](https://github.com/benletchford/systemless/commit/25d3284c86ce1a4d25338c56c46339c0e82b6d0b))
+* **catalogue:** fit Myth II Demo to its native display ([97d3f84](https://github.com/benletchford/systemless/commit/97d3f84d768808a3a31bd5a36da8b4e78c7ece29))
+* **catalogue:** start Shadow Warrior Demo in 256 colors ([bfb7e8a](https://github.com/benletchford/systemless/commit/bfb7e8a722848a2d1f66a3d0cf6fd490ec0362c6))
+* **idle:** compare total pending native trap call count in PassRecorder ([af43955](https://github.com/benletchford/systemless/commit/af43955470fc8dce642399e9acf7b83106c52cd5))
+* **quickdraw:** scroll 68k classic windows at eight-bit depth ([51db459](https://github.com/benletchford/systemless/commit/51db459e52a10ce281619a84db0944a7f99fad6b))
+* **quickdraw:** scroll rectangles through CopyBits like the ROM ([#7290](https://github.com/benletchford/systemless/issues/7290)) ([c816aa2](https://github.com/benletchford/systemless/commit/c816aa229c724b18506bdfb7129ff1c3dcfefaa1))
+
+
+### Performance Improvements
+
+* **memory:** cache the sound tracing flag ([e36ada4](https://github.com/benletchford/systemless/commit/e36ada47a9106ceddde0383797d2d71ed9d2570f))
+
+## [0.132.0](https://github.com/benletchford/systemless/compare/v0.131.0...v0.132.0) (2026-12-11)
+
+
+### Features
+
+* **catalogue:** add Slithereens 1.0 ([#7277](https://github.com/benletchford/systemless/issues/7277)) ([e6c962d](https://github.com/benletchford/systemless/commit/e6c962d2d062d502a6a39c5220d8720f8f084a70))
+
+
+### Bug Fixes
+
+* **catalogue:** launch Please, Shoot Me! in 256 colors ([#7258](https://github.com/benletchford/systemless/issues/7258)) ([a86f6ce](https://github.com/benletchford/systemless/commit/a86f6ce4cca28cd6de9a006c5378dc9928921885))
+* **controls:** redraw 68k controls when SetCtlMin or SetCtlMax changes their range ([#7176](https://github.com/benletchford/systemless/issues/7176)) ([40a7c57](https://github.com/benletchford/systemless/commit/40a7c573be097a513a5b45662a7ec0fe80a2334d))
+* **controls:** skip 68k HiliteControl redraw when the state is unchanged ([#7226](https://github.com/benletchford/systemless/issues/7226)) ([3a289ed](https://github.com/benletchford/systemless/commit/3a289ed96fc040ddff1892390db1e5aac9d2a118))
+* **devices:** fail 68k reads on empty driver units without running the completion ([#7186](https://github.com/benletchford/systemless/issues/7186)) ([20d3861](https://github.com/benletchford/systemless/commit/20d3861d9e814ebcc48ffc11ffd2ca89edce1485))
+* **dialog:** draw keys typed into 68k DialogSelect edit text items ([#7230](https://github.com/benletchford/systemless/issues/7230)) ([53d4b9f](https://github.com/benletchford/systemless/commit/53d4b9f14e42ee420ac48f215985369212360472))
+* **dialog:** draw the default ring for 68k push buttons marked default by control data ([#7220](https://github.com/benletchford/systemless/issues/7220)) ([6ea1fbe](https://github.com/benletchford/systemless/commit/6ea1fbe80f047bf2dfa6ebc9af11905c97cc4ff3))
+* **dialog:** return released 68k ModalDialog buttons before the next filter event ([#7238](https://github.com/benletchford/systemless/issues/7238)) ([bc94228](https://github.com/benletchford/systemless/commit/bc942287e8d63cfbfe09ea3f39c7c057da5ffc24))
+* **dialog:** return text items of 68k control-hierarchy dialogs as controls ([#7218](https://github.com/benletchford/systemless/issues/7218)) ([8feff90](https://github.com/benletchford/systemless/commit/8feff90f36f090e04358cc53a477154183b23d63))
+* **dialogs:** invalidate the area 68k ShortenDITL erases so user items redraw ([#7167](https://github.com/benletchford/systemless/issues/7167)) ([2ad9090](https://github.com/benletchford/systemless/commit/2ad909055940d8579dda6e2afcae6c4988230d83))
+* **dialogs:** keep the DLOG close box and refCon in 68k GetNewDialog ([#7174](https://github.com/benletchford/systemless/issues/7174)) ([915ba09](https://github.com/benletchford/systemless/commit/915ba09e225f37f82ba8afacfe244dd793e9083e))
+* **events:** skip rewriting an unchanged OS event queue mirror past its node limit ([#7146](https://github.com/benletchford/systemless/issues/7146)) ([32879a4](https://github.com/benletchford/systemless/commit/32879a49806cafb97cbdbdcd9a02ae5b7f37a7ca))
+* **files:** dim documents in the 68k Standard File save list ([#7171](https://github.com/benletchford/systemless/issues/7171)) ([67a447c](https://github.com/benletchford/systemless/commit/67a447ce7ec1d325349bc85598dd5188f1a96999))
+* **files:** end directory-by-ID catalog lookups at the root parent ([#7151](https://github.com/benletchford/systemless/issues/7151)) ([49275ee](https://github.com/benletchford/systemless/commit/49275ee8d88d3a58c9d60351db5e7448e2cb3fb6))
+* **files:** select 68k Standard File entries by typing their names ([#7169](https://github.com/benletchford/systemless/issues/7169)) ([08ea12e](https://github.com/benletchford/systemless/commit/08ea12e77aa5c4db98836f795677c005f89bf8a3))
+* **icons:** draw selected icons in reverse video on one-bit screens ([#7217](https://github.com/benletchford/systemless/issues/7217)) ([475dc94](https://github.com/benletchford/systemless/commit/475dc94140fb9f6af0673631b89688a64858b274))
+* **input:** keep the guest mouse position on stationary clicks ([#7207](https://github.com/benletchford/systemless/issues/7207)) ([8167631](https://github.com/benletchford/systemless/commit/816763111c019ce07c01d451cee3c285fa7b77cb))
+* **pict:** fill every destination pixel when enlarging 1-, 2- and 16-bit pictures ([#7256](https://github.com/benletchford/systemless/issues/7256)) ([c6abc36](https://github.com/benletchford/systemless/commit/c6abc36cea0c8b1294bfcc3dfb8957801a1ecd4f))
+* **pict:** fill every destination pixel when enlarging direct-colour pictures ([#7240](https://github.com/benletchford/systemless/issues/7240)) ([a66e71a](https://github.com/benletchford/systemless/commit/a66e71a261add37f1e9b0263424403f0fae4c604))
+* **pict:** OR together source pixels when shrinking 1-bit pictures ([#7267](https://github.com/benletchford/systemless/issues/7267)) ([7d51ff7](https://github.com/benletchford/systemless/commit/7d51ff762b4c6287c78e9f89692387b993ae6c2a))
+* **ppc:** answer inZoomOut for zoom boxes away from the standard state ([#7153](https://github.com/benletchford/systemless/issues/7153)) ([8d5a706](https://github.com/benletchford/systemless/commit/8d5a706870b471faf7c5fdb8d8c9852a2921207f))
+* **ppc:** clip InvertRect to the port's visible and clip regions ([#7133](https://github.com/benletchford/systemless/issues/7133)) ([4825d69](https://github.com/benletchford/systemless/commit/4825d699b98ed3acfc7fd9ea415b50493f1c7851))
+* **ppc:** clip windows behind new dialogs out of their visRgns ([#7252](https://github.com/benletchford/systemless/issues/7252)) ([5690817](https://github.com/benletchford/systemless/commit/5690817d586511053b29784a2fbb29baa2fd18bc))
+* **ppc:** dim application menu titles while a Standard File dialog is open ([#7199](https://github.com/benletchford/systemless/issues/7199)) ([b626c19](https://github.com/benletchford/systemless/commit/b626c194109cf4d5bd025a773977560f6a542576))
+* **ppc:** dim documents in the Standard File save list ([#7125](https://github.com/benletchford/systemless/issues/7125)) ([ba5bbda](https://github.com/benletchford/systemless/commit/ba5bbdaf9519086e4cb6ba1272752e0e13a92e56))
+* **ppc:** draw dialog picture and text items over controls ([#7180](https://github.com/benletchford/systemless/issues/7180)) ([fdbf8b5](https://github.com/benletchford/systemless/commit/fdbf8b5f711252ddc17aba01a9eba37f359b3599))
+* **ppc:** draw folder and disk icons beside Standard File locations ([#7206](https://github.com/benletchford/systemless/issues/7206)) ([135e1bd](https://github.com/benletchford/systemless/commit/135e1bd5c50571a112bbdcaecc0be713a8f56048))
+* **ppc:** draw lists through their application LDEF ([#7136](https://github.com/benletchford/systemless/issues/7136)) ([930c217](https://github.com/benletchford/systemless/commit/930c21790ed3b9292be011e8f69810a1851f2c9b))
+* **ppc:** draw standard control titles in the low-memory system font ([#7212](https://github.com/benletchford/systemless/issues/7212)) ([209e2a4](https://github.com/benletchford/systemless/commit/209e2a4ce9a6fcf615d5f9d9f28b2a6dc08b62c4))
+* **ppc:** draw useWFont popup controls in the window font ([#7214](https://github.com/benletchford/systemless/issues/7214)) ([3b382f4](https://github.com/benletchford/systemless/commit/3b382f4f73ebef9de44dede44de115b567387f2d))
+* **ppc:** erase popup control title areas to the port background ([#7229](https://github.com/benletchford/systemless/issues/7229)) ([1ff5732](https://github.com/benletchford/systemless/commit/1ff573242797be681a22970cc3db2ba8ac292404))
+* **ppc:** hit-test icon suite masks for PtInIconSuite ([#7144](https://github.com/benletchford/systemless/issues/7144)) ([a4893d0](https://github.com/benletchford/systemless/commit/a4893d04e8d6ea66203ad6ee6641976139f9f096))
+* **ppc:** invalidate the area ShortenDITL erases so user items redraw ([#7147](https://github.com/benletchford/systemless/issues/7147)) ([c84138f](https://github.com/benletchford/systemless/commit/c84138fbb0cf6790f279138f78713ddee158e665))
+* **ppc:** justify and clip popup control titles like the popup CDEF ([#7224](https://github.com/benletchford/systemless/issues/7224)) ([0eae5de](https://github.com/benletchford/systemless/commit/0eae5ded1e66f490a7b0683f21dc8cc803b07928))
+* **ppc:** let locked empty handles move when SetHandleSize grows them ([#7161](https://github.com/benletchford/systemless/issues/7161)) ([4be7128](https://github.com/benletchford/systemless/commit/4be71282867d9abacb7c5f5d93088fa195e38968))
+* **ppc:** open useWFont popup menus in the window font ([#7222](https://github.com/benletchford/systemless/issues/7222)) ([c436a66](https://github.com/benletchford/systemless/commit/c436a66f9c9fc654fe52de694a5d672c4b4399a9))
+* **ppc:** park long file completion routines until they return ([#7272](https://github.com/benletchford/systemless/issues/7272)) ([a42359a](https://github.com/benletchford/systemless/commit/a42359a655eff9b051721baae65ecdd470e22836))
+* **ppc:** post activate events from SelectWindow ([#7184](https://github.com/benletchford/systemless/issues/7184)) ([1f7cf48](https://github.com/benletchford/systemless/commit/1f7cf486f2e5121ff0740a32852d542858bb8baf))
+* **ppc:** post update events for regions PaintOne and PaintBehind invalidate ([#7245](https://github.com/benletchford/systemless/issues/7245)) ([522c3a0](https://github.com/benletchford/systemless/commit/522c3a07fd39b7c40b05c6c3231c64dc746b5321))
+* **ppc:** read ModalDialog events by priority and stamp no item on activate ([#7192](https://github.com/benletchford/systemless/issues/7192)) ([1a7dc43](https://github.com/benletchford/systemless/commit/1a7dc435eb460fa1fce102d815666e2047a5e3f1))
+* **ppc:** read the Time global for GetDateTime and friends ([#7188](https://github.com/benletchford/systemless/issues/7188)) ([a283664](https://github.com/benletchford/systemless/commit/a283664db83585a59437102e6ddc10c3558a2ded))
+* **ppc:** repaint only the caret line on a TEIdle blink ([#7128](https://github.com/benletchford/systemless/issues/7128)) ([e05a9d0](https://github.com/benletchford/systemless/commit/e05a9d03194e2dd188973d84e67ca78f790afcb2))
+* **ppc:** size pop-up boxes from the font like the popup CDEF ([#7138](https://github.com/benletchford/systemless/issues/7138)) ([137f3a0](https://github.com/benletchford/systemless/commit/137f3a0aba71cc09cd4b2b4676dabe94b8099f9b))
+* **ppc:** skip update events when window exposure misses the content ([#7157](https://github.com/benletchford/systemless/issues/7157)) ([e2fe20a](https://github.com/benletchford/systemless/commit/e2fe20ad30e3810bfc802ac56b3f15c0dd81ab81))
+* **ppc:** track slider drags in ModalDialog ([#7130](https://github.com/benletchford/systemless/issues/7130)) ([be087d3](https://github.com/benletchford/systemless/commit/be087d3db79c88dd14ff2c7f7cacbb77d7c0217c))
+* **ppc:** write region results into fixed system regions like GrayRgn ([#7142](https://github.com/benletchford/systemless/issues/7142)) ([1f9f291](https://github.com/benletchford/systemless/commit/1f9f2918ab212ae6eb8b3dc6b4150be0c6c9ca17))
+* **quickdraw:** compute 68k CalcCMask, SeedCFill and CalcMask masks ([#7190](https://github.com/benletchford/systemless/issues/7190)) ([66a50e9](https://github.com/benletchford/systemless/commit/66a50e924cc431e9de36ce386c8841fca35eede3))
+* **quickdraw:** size 68k MakeRGBPat pattern data before writing it ([#7203](https://github.com/benletchford/systemless/issues/7203)) ([bc36484](https://github.com/benletchford/systemless/commit/bc3648448fcb3ee5cff5cde671cad20b238cbd83))
+* **quicktime:** enumerate 68k movie tracks and pop their Pascal arguments ([#7140](https://github.com/benletchford/systemless/issues/7140)) ([504136a](https://github.com/benletchford/systemless/commit/504136a1704fa39f6ccd5b165d96af1e27b934ca))
+* track 68k modal checkbox and radio clicks through release ([5220ba5](https://github.com/benletchford/systemless/commit/5220ba59fa404fc735df9419530245c826d6be35))
+* **window:** drag the outline of non-rectangular regions in DragGrayRgn ([#7195](https://github.com/benletchford/systemless/issues/7195)) ([a154170](https://github.com/benletchford/systemless/commit/a15417057cd5d6dd700cb43fb241554c5e67b6b2))
+* **window:** restore the caller port after creating a window ([#7210](https://github.com/benletchford/systemless/issues/7210)) ([7feeaca](https://github.com/benletchford/systemless/commit/7feeaca2766275bae267d122489cace9176c1100))
+* **window:** run DragGrayRgn action procedures and DragHook while tracking ([#7193](https://github.com/benletchford/systemless/issues/7193)) ([2115488](https://github.com/benletchford/systemless/commit/21154881e3a879a8962284599e8bd5116378aaf9))
+* **windows:** answer the 68k window collapse queries instead of halting ([#7178](https://github.com/benletchford/systemless/issues/7178)) ([d1ee5bf](https://github.com/benletchford/systemless/commit/d1ee5bf571c45e69291d978bba7f7c28f139e552))
+* **windows:** zoom 68k windows through the move and size paths ([#7159](https://github.com/benletchford/systemless/issues/7159)) ([97c21c8](https://github.com/benletchford/systemless/commit/97c21c86d88c38eb9a89fa42e9b7164bf6ff2578))
+
+
+### Performance Improvements
+
+* **idle:** reduce virtual-idle recording and batch-watch overhead ([3f517ab](https://github.com/benletchford/systemless/commit/3f517aba6a3adcef46fbb5ff7c0f54a3fe0d38c1))
+* **idle:** void a write probe after too many stores ([bfde9c4](https://github.com/benletchford/systemless/commit/bfde9c4710f8c0126b885dcacfaf56b6df7605cc))
+* **ppc:** stop repainting the idle Standard File save dialog ([#7173](https://github.com/benletchford/systemless/issues/7173)) ([b7da57f](https://github.com/benletchford/systemless/commit/b7da57feffbbdf36db1edb15f949893300079280))
+
+## [0.131.0](https://github.com/benletchford/systemless/compare/v0.130.0...v0.131.0) (2026-12-07)
+
+
+### Features
+
+* **desktop:** report GPU execution time for compact Metal submissions ([1b659c9](https://github.com/benletchford/systemless/commit/1b659c90ef5ebfe25aa38cd5e396f143fbfc33d8))
+* **mac:** expose guest system settings to frontends ([ec66abe](https://github.com/benletchford/systemless/commit/ec66abe3faf6999769c4f597ebebabefba452bac))
+* **mac:** round-trip Finder layout in host snapshots ([3659240](https://github.com/benletchford/systemless/commit/365924054a884e4d0aac1f519a93dc6099af61ee))
+
+
+### Bug Fixes
+
+* **desktop:** let a two-tick catch-up frame run two whole ticks ([#7086](https://github.com/benletchford/systemless/issues/7086)) ([d0a5c79](https://github.com/benletchford/systemless/commit/d0a5c792a5784b2071ba489137ab16b97b1fd2c0))
+* **mac:** preserve Finder layout in catalog parameter blocks ([3d3a818](https://github.com/benletchford/systemless/commit/3d3a818f2ee3d3c0da3fb61b34232b6f2d9e1ae1))
+* **mac:** preserve write provenance for tracked RAM stores ([#7100](https://github.com/benletchford/systemless/issues/7100)) ([a5e8477](https://github.com/benletchford/systemless/commit/a5e84771cac2b1e03c39e1411c2c57c79bb989c4))
+* **mac:** stop indexed catalog lookup at the selected directory ([dcb7473](https://github.com/benletchford/systemless/commit/dcb7473860eaa4a22306ae235a7c95545695aef1))
+* **ppc:** bind CallComponentUPP as data that CallUniversalProc answers ([#7059](https://github.com/benletchford/systemless/issues/7059)) ([31b5e86](https://github.com/benletchford/systemless/commit/31b5e86dedf69ac412c3da37362c8170f26a6add))
+* **ppc:** catch a sound callback returning to the instruction a batch starts on ([#7114](https://github.com/benletchford/systemless/issues/7114)) ([9539f11](https://github.com/benletchford/systemless/commit/9539f116c0bd094627d8b2d004b8555186555be6))
+* **ppc:** clip list cell text to the list view ([#7089](https://github.com/benletchford/systemless/issues/7089)) ([d602957](https://github.com/benletchford/systemless/commit/d602957f2c1a807ffa0034817ec6f2c7611aa855))
+* **ppc:** draw icon-suite menu titles as their small icon ([#7074](https://github.com/benletchford/systemless/issues/7074)) ([667c47b](https://github.com/benletchford/systemless/commit/667c47b96c1e4fa62cb1121640f555e70f49d26a))
+* **ppc:** erase each redrawn line strip in TEUpdate ([#7116](https://github.com/benletchford/systemless/issues/7116)) ([8426c08](https://github.com/benletchford/systemless/commit/8426c081be9c9238c97f667ac770276254e15c8b))
+* **ppc:** erase scrolling menu indicator rows to the menu background ([#7110](https://github.com/benletchford/systemless/issues/7110)) ([a649f38](https://github.com/benletchford/systemless/commit/a649f380ae200e1d41c7cfb5ebac29d7e0470f0d))
+* **ppc:** frame and erase dialogs created visible ([#7080](https://github.com/benletchford/systemless/issues/7080)) ([4079ba4](https://github.com/benletchford/systemless/commit/4079ba492b95c056bbd912f1b776a43e8754b439))
+* **ppc:** hide the menu bar while a DrawSprocket context is active ([#7123](https://github.com/benletchford/systemless/issues/7123)) ([038649b](https://github.com/benletchford/systemless/commit/038649b9a35c943b7efedae501399450b6d38d23))
+* **ppc:** open and track pop-up control menus from DialogSelect and ModalDialog ([#7069](https://github.com/benletchford/systemless/issues/7069)) ([29ca85d](https://github.com/benletchford/systemless/commit/29ca85dea00054589bd0040c9836a8d486341591))
+* **ppc:** open pop-up control menus at least as wide as the pop-up box ([#7071](https://github.com/benletchford/systemless/issues/7071)) ([3ed16a4](https://github.com/benletchford/systemless/commit/3ed16a454ea5cbbdd4f3471ed5851fc65fa41e37))
+* **ppc:** release disposed GWorld storage for 68K callees in PowerPC processes ([#7120](https://github.com/benletchford/systemless/issues/7120)) ([c811da8](https://github.com/benletchford/systemless/commit/c811da8274c64886ad777335ddcc91e43e37eb58))
+* **ppc:** reopen standard file dialogs in the last folder shown ([#7104](https://github.com/benletchford/systemless/issues/7104)) ([168e770](https://github.com/benletchford/systemless/commit/168e7707a24d31cef025556405f4af9c61ea72f4))
+* **ppc:** repaint the host matte when classic drawing overwrites it ([#7076](https://github.com/benletchford/systemless/issues/7076)) ([412dccf](https://github.com/benletchford/systemless/commit/412dccfd148be25daf158129edb36610feb972e5))
+* **ppc:** report channelBusy for SndStartFilePlay on a channel already playing a file ([#7078](https://github.com/benletchford/systemless/issues/7078)) ([4f78e4d](https://github.com/benletchford/systemless/commit/4f78e4d23359eca70372935ae1832d085949fb47))
+* **ppc:** select Standard File entries by typing their names ([#7108](https://github.com/benletchford/systemless/issues/7108)) ([8033138](https://github.com/benletchford/systemless/commit/8033138cad53dfde938307c07c156df3c08f4fbf))
+* **ppc:** suspend for the Finder and resume on the next user event ([#7091](https://github.com/benletchford/systemless/issues/7091)) ([f7b271d](https://github.com/benletchford/systemless/commit/f7b271d4421d13ed7f7b745060dfe6d10e2f81fd))
+* **ppc:** take the TextEdit length from hText in TECalText ([#7118](https://github.com/benletchford/systemless/issues/7118)) ([fe6e5b9](https://github.com/benletchford/systemless/commit/fe6e5b96bd42f6d94c028277a821a73b3224409a))
+* **ppc:** treat Appearance pop-up buttons as pop-up controls ([#7064](https://github.com/benletchford/systemless/issues/7064)) ([3057549](https://github.com/benletchford/systemless/commit/3057549b09517bd7e9e0a3e6995ad0f250b940fc))
+* **quickdraw:** use measured Chicago 12 character advances ([012b84e](https://github.com/benletchford/systemless/commit/012b84e0cc4bcc0562d0a599957c47a5a20e310a))
+* **runner:** end a slice at the tick cap when a parked wait wakes there ([#7095](https://github.com/benletchford/systemless/issues/7095)) ([c9a35e5](https://github.com/benletchford/systemless/commit/c9a35e5961931cd4f88172f0a081d8e9d6839085))
+* **sound:** end frontend audio slices where a playing buffer runs out ([#7094](https://github.com/benletchford/systemless/issues/7094)) ([9cdace0](https://github.com/benletchford/systemless/commit/9cdace010982e4cbdede357ccce596dbc2500afc))
+* **sound:** finish a sound callback before mixing the next audio chunk ([#7112](https://github.com/benletchford/systemless/issues/7112)) ([8cdd3a5](https://github.com/benletchford/systemless/commit/8cdd3a5dbe734fff4fa4dfaadfd38cec3812329b))
+* **text:** break StyledLineBreak lines after carriage returns ([#7098](https://github.com/benletchford/systemless/issues/7098)) ([d36bf32](https://github.com/benletchford/systemless/commit/d36bf323754ade018d034f20f0cce472ec3e5ef7))
+
+
+### Performance Improvements
+
+* **file:** print the PBRead trace line only when asked ([42fac3d](https://github.com/benletchford/systemless/commit/42fac3d986d9e079ae7bb142dec14519833d9314))
+* **ppc:** draw a full-canvas PowerPC main screen straight into the host screen ([#7032](https://github.com/benletchford/systemless/issues/7032)) ([e736d5c](https://github.com/benletchford/systemless/commit/e736d5c69f34bbe3dda0540a817336ac3dd9a34e))
+* **ppc:** keep a TickCount wait detected across input polls and idle movie service ([439e054](https://github.com/benletchford/systemless/commit/439e054a042fd2bf8ce8b3147cc7d8b7fe9e74e8))
+* **runner:** keep idle-cycle proofs across PtInRgn hit tests ([#7101](https://github.com/benletchford/systemless/issues/7101)) ([f73e493](https://github.com/benletchford/systemless/commit/f73e493b2b75df16cfa28ff95d7db81bce238911))
+* **runner:** let the idle-cycle prover anchor on Microseconds polls ([#7096](https://github.com/benletchford/systemless/issues/7096)) ([45344a3](https://github.com/benletchford/systemless/commit/45344a3a4b59075f7a9242c741b8d38e8e74592a))
+
+
+### Code Refactoring
+
+* **quickdraw:** decode region rows in one shared routine for 68K and PowerPC ([7b38cdc](https://github.com/benletchford/systemless/commit/7b38cdc997c0f0453ffdfd24d13f4bb6ff2b2248))
+
+## [0.130.0](https://github.com/benletchford/systemless/compare/v0.129.2...v0.130.0) (2026-12-04)
+
+
+### Features
+
+* **drag:** implement the 68K Drag Manager dispatch ([#6892](https://github.com/benletchford/systemless/issues/6892)) ([aec4952](https://github.com/benletchford/systemless/commit/aec4952034c6e96024ce706b7f2c1b7f40cbc15d))
+* **events:** publish the OS event queue at the low-memory EventQueue header ([#6866](https://github.com/benletchford/systemless/issues/6866)) ([29205f1](https://github.com/benletchford/systemless/commit/29205f1f5085eb8b0b2e37ab1dd288cc1203f9ca))
+* expose directory snapshots for persistent guest volumes ([28e1e13](https://github.com/benletchford/systemless/commit/28e1e138b854ddf832ab125dd59bc047b82fe49d))
+* expose guest shutdown requests to host runners ([86c216f](https://github.com/benletchford/systemless/commit/86c216fbcba396dab01888b85915bc5c5c086552))
+* **gestalt:** implement the 68K Gestalt value dispatch ([#6896](https://github.com/benletchford/systemless/issues/6896)) ([f700156](https://github.com/benletchford/systemless/commit/f700156baa00af12dd031a2277aabbb7646b9eea))
+* **launch:** honor FinderName on application exit ([77a5d24](https://github.com/benletchford/systemless/commit/77a5d24e831d1d7aa643d2293d6c035c7ce2a4c0))
+* **memory:** allocate in heap zones created with InitZone ([#6876](https://github.com/benletchford/systemless/issues/6876)) ([7568707](https://github.com/benletchford/systemless/commit/75687075e6e8b454d292219f81b0dba47cfc2971))
+* **menus:** store menu item command IDs and modifiers through _MenuDispatch ([#6900](https://github.com/benletchford/systemless/issues/6900)) ([76dcc45](https://github.com/benletchford/systemless/commit/76dcc45dacba7b519551a6d54d0f4d896e517234))
+* **metal:** verify compact frames against the CPU coverage oracle ([b3f42f8](https://github.com/benletchford/systemless/commit/b3f42f8c63086a74ce2a6d673f51582028bb8b94))
+* support an optional session extended PRAM image ([63a6799](https://github.com/benletchford/systemless/commit/63a6799505d9cc1e61f13fcad37494821b042727))
+* **textedit:** implement TEGetHiliteRgn ([#6898](https://github.com/benletchford/systemless/issues/6898)) ([14c21be](https://github.com/benletchford/systemless/commit/14c21bedf54410a79837e3bc2f302c543d5b6cdf))
+
+
+### Bug Fixes
+
+* **alias:** implement GetAliasInfo, NewAliasMinimal, UpdateAlias, MatchAlias and FollowFinderAlias ([#6894](https://github.com/benletchford/systemless/issues/6894)) ([446977a](https://github.com/benletchford/systemless/commit/446977ab9e71b7bb0028bdc020449ebb45284e2b))
+* **cfm:** pop the 68K fragment-loading frames and report the missing library ([#6890](https://github.com/benletchford/systemless/issues/6890)) ([543043c](https://github.com/benletchford/systemless/commit/543043c7ae6b75e2ae55ede255624ff9dc5e0427))
+* **collections:** take the Collection Manager routine number from MOVEQ glue ([#6884](https://github.com/benletchford/systemless/issues/6884)) ([03db8e1](https://github.com/benletchford/systemless/commit/03db8e11921991712513a53c8c9d713ec653e757))
+* **control:** pace held scrollbar actions in guest ticks ([b744588](https://github.com/benletchford/systemless/commit/b7445883f7286cad154438eaddfb3c1fab125c3f))
+* **dialog:** space static text lines by the classic font line height ([3d2a6b9](https://github.com/benletchford/systemless/commit/3d2a6b9c3ddc3cc94382862fc731895ebe294cde))
+* **display:** keep a flat desktop around a dialog smaller than the compact-Mac viewport ([#6948](https://github.com/benletchford/systemless/issues/6948)) ([c1267ec](https://github.com/benletchford/systemless/commit/c1267eca0407bf52bb661596a99ddfaec6f075b4))
+* **events:** deliver edits made through PPostEvent queue elements ([#6859](https://github.com/benletchford/systemless/issues/6859)) ([d87defc](https://github.com/benletchford/systemless/commit/d87defc0f6272999883cf401236132e6ad5ae20d))
+* **events:** return application-defined events from GetOSEvent and OSEventAvail ([#6868](https://github.com/benletchford/systemless/issues/6868)) ([c1e44a2](https://github.com/benletchford/systemless/commit/c1e44a2cb258eec08967ebf834998fcd622481dc))
+* **files:** delete empty directories with PBDelete and never a file inside a folder ([#6871](https://github.com/benletchford/systemless/issues/6871)) ([e08a947](https://github.com/benletchford/systemless/commit/e08a94763f4290f5f40a4984fa84753a9cfe51b2))
+* **files:** discard the open resource fork backing when a file is deleted ([#6880](https://github.com/benletchford/systemless/issues/6880)) ([624b420](https://github.com/benletchford/systemless/commit/624b4201a5d7cf522b1f33b5e36a0737274ab7a0))
+* **files:** enforce volume locks when mutating open forks ([e3ce5fe](https://github.com/benletchford/systemless/commit/e3ce5fe44c4d1643c846d328e7fe994e7c7f52a7))
+* **files:** enumerate open forks for indexed 68K PBGetFCBInfo ([#6853](https://github.com/benletchford/systemless/issues/6853)) ([437050f](https://github.com/benletchford/systemless/commit/437050f0d63969130ccff4941dd92b13ef51d1d1))
+* **files:** fill the PBHGetVolParms attributes buffer from one shared File Manager answer on 68K and PowerPC ([#6912](https://github.com/benletchford/systemless/issues/6912)) ([b50dda8](https://github.com/benletchford/systemless/commit/b50dda84a378245dfc170e43b9b17b6c88b19156))
+* **files:** keep a PBGetCatInfo caller's name on 68K as on PowerPC, through one shared rule ([#6916](https://github.com/benletchford/systemless/issues/6916)) ([eb89358](https://github.com/benletchford/systemless/commit/eb89358b94207d3356443d570712df1a3fe15ebd))
+* **files:** let 68K PBDelete accept partial and full pathnames ([#6920](https://github.com/benletchford/systemless/issues/6920)) ([5b7ea65](https://github.com/benletchford/systemless/commit/5b7ea6564cb4a845bf5ed6ff78d0c754401791b6))
+* **files:** open the empty resource fork of a file without resource data on 68K and PowerPC ([#6914](https://github.com/benletchford/systemless/issues/6914)) ([66871e0](https://github.com/benletchford/systemless/commit/66871e062eb5fdae643e334864c7690956092e14))
+* **files:** publish the System file as a complete catalog entry so folder walks terminate ([#6925](https://github.com/benletchford/systemless/issues/6925)) ([42fe699](https://github.com/benletchford/systemless/commit/42fe699836294509b996b35d6b7f51ab52314406))
+* **files:** resolve 68k file operations in the requested directory ([bea3196](https://github.com/benletchford/systemless/commit/bea319667accf809237aeb7d8a034043750f1c82))
+* **launch:** preserve installer media when staging boot volume copies ([696a1d4](https://github.com/benletchford/systemless/commit/696a1d49a1ae79e30347795a6f33ae2ae8c942e0))
+* **memory:** report HSetState results in D0 and MemErr ([#6860](https://github.com/benletchford/systemless/issues/6860)) ([1a92df2](https://github.com/benletchford/systemless/commit/1a92df29ffe85fed7f162bf943950a934b945e0c))
+* **ppc:** bind LMGetMainDevice to GetMainDevice ([00dd360](https://github.com/benletchford/systemless/commit/00dd36077d83b52d8d6db87f86f295b03d3551c5))
+* **ppc:** build file control blocks for file opens ([39adb59](https://github.com/benletchford/systemless/commit/39adb5959ce0d273676221f70f32ae015c87607b))
+* **ppc:** carry window content bits when DragWindow moves a window ([#7023](https://github.com/benletchford/systemless/issues/7023)) ([1439a99](https://github.com/benletchford/systemless/commit/1439a99844f7cfbf412bd385211b928fc7f15d26))
+* **ppc:** clip CalcVisBehind visible regions to the live GrayRgn ([#6993](https://github.com/benletchford/systemless/issues/6993)) ([4ad0a58](https://github.com/benletchford/systemless/commit/4ad0a58189d5f485af3c7df20ab7987f85e3b8f9))
+* **ppc:** clip window titles to the visible title bar ([#6995](https://github.com/benletchford/systemless/issues/6995)) ([91ce363](https://github.com/benletchford/systemless/commit/91ce3637d386a2de609b599f240b422d86ddbdfc))
+* **ppc:** colour-map CopyBits sources whose device-flagged table came from a clut resource ([#6971](https://github.com/benletchford/systemless/issues/6971)) ([d2f9899](https://github.com/benletchford/systemless/commit/d2f98997a4fbb21de3ad649481db33ca6f3578d0))
+* **ppc:** dim standard buttons, checkboxes and radio buttons that HiliteControl(255) makes inactive ([#6954](https://github.com/benletchford/systemless/issues/6954)) ([e3a416c](https://github.com/benletchford/systemless/commit/e3a416cfab922412231039eef9398c87c7c65eb0))
+* **ppc:** draw 68K icon-button CDEFs from the native resource chain ([#6981](https://github.com/benletchford/systemless/issues/6981)) ([152e290](https://github.com/benletchford/systemless/commit/152e29062a8c492a98a0977b2cc71af1b6b9b359))
+* **ppc:** draw and track Appearance slider controls ([#6979](https://github.com/benletchford/systemless/issues/6979)) ([c772ff0](https://github.com/benletchford/systemless/commit/c772ff0050e397a665e5b64df61dafaa3179b280))
+* **ppc:** draw Appearance tab controls and select the clicked tab ([#7051](https://github.com/benletchford/systemless/issues/7051)) ([ec91cb0](https://github.com/benletchford/systemless/commit/ec91cb0992c7d75cb931eccdcded03c2867165ff))
+* **ppc:** draw nothing for user pane controls without a draw procedure ([#6965](https://github.com/benletchford/systemless/issues/6965)) ([30ed8b1](https://github.com/benletchford/systemless/commit/30ed8b1334e0158c30c288b14d9b368c73bbed11))
+* **ppc:** draw standard controls with a normal pen ([#6931](https://github.com/benletchford/systemless/issues/6931)) ([53590dc](https://github.com/benletchford/systemless/commit/53590dc320573e3f5835c6ae6ca69b7d274dd301))
+* **ppc:** draw the TextEdit caret after trailing spaces ([#6918](https://github.com/benletchford/systemless/issues/6918)) ([b1a5b45](https://github.com/benletchford/systemless/commit/b1a5b4500f3f873b62f6b109036c653f43ccec0e))
+* **ppc:** erase and carry window content that SizeWindow and MoveWindow expose ([#6940](https://github.com/benletchford/systemless/issues/6940)) ([6818284](https://github.com/benletchford/systemless/commit/6818284d594517360ea0b18a8b24ffff64625db7))
+* **ppc:** erase hidden dialog items and move their controls offscreen ([#7037](https://github.com/benletchford/systemless/issues/7037)) ([40f6afd](https://github.com/benletchford/systemless/commit/40f6afd233fb4df97d805ba549462feec38d92ab))
+* **ppc:** erase items removed by ShortenDITL in the dialog content colour ([#7057](https://github.com/benletchford/systemless/issues/7057)) ([dd3cab0](https://github.com/benletchford/systemless/commit/dd3cab0ad5cf056ada411ebf959eea723b05b7a7))
+* **ppc:** erase replaced dialog item text with the dctb content colour ([#6988](https://github.com/benletchford/systemless/issues/6988)) ([bccf1b7](https://github.com/benletchford/systemless/commit/bccf1b71f35f90461e3288d64ed460b9eb1dd03e))
+* **ppc:** give read-only resource fork reopens their own refnum ([#6967](https://github.com/benletchford/systemless/issues/6967)) ([f6ae45d](https://github.com/benletchford/systemless/commit/f6ae45d987b77ea0ab44434da31854dc40d2b148))
+* **ppc:** highlight the standard file folder menu row under the pointer ([#6929](https://github.com/benletchford/systemless/issues/6929)) ([31d37a5](https://github.com/benletchford/systemless/commit/31d37a5ba2bb894f2d78cd8aecfcf7265570ed91))
+* **ppc:** honour the pen mode when drawing lines ([#6927](https://github.com/benletchford/systemless/issues/6927)) ([c308bb2](https://github.com/benletchford/systemless/commit/c308bb21d073e662f0d913e95f76f0c0492fef7e))
+* **ppc:** keep animated palette colours set before activation ([#6933](https://github.com/benletchford/systemless/issues/6933)) ([c874185](https://github.com/benletchford/systemless/commit/c874185bf170bedb1cfe94e550e73aacbdd04611))
+* **ppc:** keep group box titles inside the control and break the frame around them ([#6977](https://github.com/benletchford/systemless/issues/6977)) ([542e72c](https://github.com/benletchford/systemless/commit/542e72ceb23e437d88c2cc3aa6e9ab20a066933d))
+* **ppc:** list the Finder in the PowerPC process list ([#7001](https://github.com/benletchford/systemless/issues/7001)) ([2f016cc](https://github.com/benletchford/systemless/commit/2f016ccb8686843301f9652f0697eca9ed18ab1a))
+* **ppc:** make the application map current after closing the top resource file ([#7055](https://github.com/benletchford/systemless/issues/7055)) ([29f30f6](https://github.com/benletchford/systemless/commit/29f30f62f9ecb8bb9d53bb207ff89fdbc873a898))
+* **ppc:** pin the mouse to the screen bounds ([#7025](https://github.com/benletchford/systemless/issues/7025)) ([9b8b0be](https://github.com/benletchford/systemless/commit/9b8b0be7cae1d742a67f18dc9e5582cc271f7e0e))
+* **ppc:** play direct-colour Animation movies through empty-rect controllers ([#7030](https://github.com/benletchford/systemless/issues/7030)) ([f1f23cd](https://github.com/benletchford/systemless/commit/f1f23cd7bf846349c17fffe3cc5b8e94d6afdb1f))
+* **ppc:** plot the standard icon in Stop, Note and Caution alerts ([#7041](https://github.com/benletchford/systemless/issues/7041)) ([bb53dcf](https://github.com/benletchford/systemless/commit/bb53dcf616e40d0072f2cfbff237d7c9a1e1187c))
+* **ppc:** position parent-relative dialogs over the front window ([#6999](https://github.com/benletchford/systemless/issues/6999)) ([3202a88](https://github.com/benletchford/systemless/commit/3202a88545410d5f649a8869905a8cac83607db9))
+* **ppc:** preserve paused 68k frames across interrupt-time calls ([8975ce9](https://github.com/benletchford/systemless/commit/8975ce9236b33677e093322a86641bb9d37c6d9c))
+* **ppc:** preserve resource selections across mixed-mode calls ([3860b6e](https://github.com/benletchford/systemless/commit/3860b6e5a47493be14b8d32c04ba23d05fc181c8))
+* **ppc:** redraw application-definition frames that a removed or moved window uncovers, clipped by ClipAbove ([#6908](https://github.com/benletchford/systemless/issues/6908)) ([4afdd65](https://github.com/benletchford/systemless/commit/4afdd65745039c62df9f13fe207768759f3d0dc8))
+* **ppc:** resolve fopen relative to the default directory ([ef31177](https://github.com/benletchford/systemless/commit/ef31177351e9729da0c59e03350812de34925986))
+* **ppc:** resolve fsspecs that carry working directory refnums ([#7006](https://github.com/benletchford/systemless/issues/7006)) ([706a7e0](https://github.com/benletchford/systemless/commit/706a7e0819ff7d05461b53d1fef58e8adc93f324))
+* **ppc:** resolve full pathnames when deleting files by name ([#7017](https://github.com/benletchford/systemless/issues/7017)) ([78eedc2](https://github.com/benletchford/systemless/commit/78eedc2b75295c0bf8f784a8b6bb972e5364879d))
+* **ppc:** retain and dispatch the window definition handle ([bbdfec5](https://github.com/benletchford/systemless/commit/bbdfec5b308c678c1d3101a167a62e4af5a23807))
+* **ppc:** return noErr from the Communications Toolbox init routines ([#7028](https://github.com/benletchford/systemless/issues/7028)) ([14cb419](https://github.com/benletchford/systemless/commit/14cb41962c0b783689b822d67f2e2977a9a20190))
+* **ppc:** scale InputSprocket mouse deltas to the units retail games expect ([#6936](https://github.com/benletchford/systemless/issues/6936)) ([6cc5961](https://github.com/benletchford/systemless/commit/6cc5961965488e6be7f0980d73570bdb4231c031))
+* **ppc:** skip frame redraw for windows that were just closed ([#7011](https://github.com/benletchford/systemless/issues/7011)) ([9bc1cb0](https://github.com/benletchford/systemless/commit/9bc1cb0b2d1a5fdf70239e33b33d7ab9a36356f2))
+* **ppc:** store the system font family and size set through low memory ([#7053](https://github.com/benletchford/systemless/issues/7053)) ([f24e111](https://github.com/benletchford/systemless/commit/f24e11164de77fdf2c2761785d0e23a188a6d613))
+* **ppc:** track slider thumbs to the mouse release point ([#7004](https://github.com/benletchford/systemless/issues/7004)) ([fa681a4](https://github.com/benletchford/systemless/commit/fa681a4df7651afabed95088d8a33ee5ed96ed27))
+* **ppc:** treat statText items in control-hierarchy dialogs as static text controls ([#6963](https://github.com/benletchford/systemless/issues/6963)) ([a28cced](https://github.com/benletchford/systemless/commit/a28cced6d5ab40adbfe9737995f88f4456385076))
+* preserve guest mouse coordinates across application handoff ([56e38e1](https://github.com/benletchford/systemless/commit/56e38e1089ad2578f4acd491399048ffd391b8d5))
+* preserve system input settings and speaker volume across handoff ([2a59541](https://github.com/benletchford/systemless/commit/2a595414b46d29347ca05f3dd72f4fd815e463bb))
+* **process:** implement the private GetActiveTaskInfo OSDispatch selector ([#6910](https://github.com/benletchford/systemless/issues/6910)) ([27b47a3](https://github.com/benletchford/systemless/commit/27b47a39a2ea3733b9439059fead695d1df868b2))
+* **quickdraw:** record the fill pattern in the port fillPat ([#6864](https://github.com/benletchford/systemless/issues/6864)) ([dc9b3c0](https://github.com/benletchford/systemless/commit/dc9b3c09df64da69d27bbf1f52374e18aa8c6ff4))
+* **quickdraw:** round MapPt, MapRect and MapPoly coordinates like the ROM ([#6862](https://github.com/benletchford/systemless/issues/6862)) ([37229b4](https://github.com/benletchford/systemless/commit/37229b445c3c9120227f756c51c565daaefdbebf))
+* **resources:** create new resource files in the default directory ([#6904](https://github.com/benletchford/systemless/issues/6904)) ([9a33023](https://github.com/benletchford/systemless/commit/9a330235c4092562d688d349144cfba53186943d))
+* **resources:** fail OpenResFile on an empty resource fork with eofErr ([#6874](https://github.com/benletchford/systemless/issues/6874)) ([74209b2](https://github.com/benletchford/systemless/commit/74209b2b7d9d4f3b562465630f816ea38e1a7142))
+* **resources:** write attributes set with SetResAttrs when the file is updated ([#6902](https://github.com/benletchford/systemless/issues/6902)) ([5cb8c2e](https://github.com/benletchford/systemless/commit/5cb8c2e0b0b29a0d82956173e78fe581e31b409f))
+* **sound:** deliver 68k doublebacks at interrupt time ([29ccc75](https://github.com/benletchford/systemless/commit/29ccc75d7eee524808e79c3c8b00a5b4d5e8408d))
+* **textedit:** measure unstyled 68K TERec layout with record txFace ([#6969](https://github.com/benletchford/systemless/issues/6969)) ([aca4fef](https://github.com/benletchford/systemless/commit/aca4fefb37d2f5c38e5062e83acbcf165f38dd9d))
+* **toolbox:** implement the Pack6 TypeSelect routines and their stack frames ([#6886](https://github.com/benletchford/systemless/issues/6886)) ([bbfc6d3](https://github.com/benletchford/systemless/commit/bbfc6d3368da37c08e1abae99799aeedd9219631))
+* **toolbox:** pop the correct frames for Script Manager and List Manager routines ([#6882](https://github.com/benletchford/systemless/issues/6882)) ([0106de2](https://github.com/benletchford/systemless/commit/0106de229e31329f8c489bacd4f3567e165fef87))
+* **toolbox:** pop the PickColor and NPickColor frames ([#6888](https://github.com/benletchford/systemless/issues/6888)) ([0ed9047](https://github.com/benletchford/systemless/commit/0ed9047b8a69b8e979f5019aec1b3bb5a5d1780b))
+* **toolbox:** reduce BitShift counts modulo 64 like the ROM ([#6856](https://github.com/benletchford/systemless/issues/6856)) ([313f8a6](https://github.com/benletchford/systemless/commit/313f8a616b8ca76cacb39f40e2b23970e51db6b9))
+* **vise:** read VISE 3.5 Lite catalog parents as nesting depths ([6aed713](https://github.com/benletchford/systemless/commit/6aed713e9bbe5ffb33b2d4645a1d4d26df5633c9))
+* **web:** keep locked disc files out of browser saves ([128af02](https://github.com/benletchford/systemless/commit/128af02987d23282b53aacc7e10df949999812bd))
+* **window:** ask application window definitions for FindWindow parts and close-box tracking through wHit on 68K and PowerPC ([#6906](https://github.com/benletchford/systemless/issues/6906)) ([2d720a7](https://github.com/benletchford/systemless/commit/2d720a771a94f9f0a4ddc9e49a43943272a3c719))
+* **window:** call the application definition before disposing a window ([6d888c5](https://github.com/benletchford/systemless/commit/6d888c507f796a20adcebc68a0a5e316510682db))
+* **window:** dispatch grow icon drawing to application definitions ([a7e83be](https://github.com/benletchford/systemless/commit/a7e83bea65821769dc3494a33ec026fd6ac1e57d))
+* **window:** recalculate and redraw application windows after resizing ([0f84b2d](https://github.com/benletchford/systemless/commit/0f84b2dd50c6b8346278ec7bd04548088ab59c59))
+* **window:** redraw application frames when bringing windows forward ([955668c](https://github.com/benletchford/systemless/commit/955668c7782746ca34a1db863ccf98917a2aae42))
+* **window:** share window definition IDs across 68k and powerpc ([0b5b955](https://github.com/benletchford/systemless/commit/0b5b9550119ebda4b649e8787996b082b8b7914a))
+
+
+### Performance Improvements
+
+* **m68k:** expose bounded PowerPC memory spans to the batch reader ([f7d292b](https://github.com/benletchford/systemless/commit/f7d292bb385343233c49778525a36e3c2881362a))
+* **memory:** check CopyBits destination rows together ([e6f2447](https://github.com/benletchford/systemless/commit/e6f24477b0abff37580d48db18acbc3e3eb9e0f0))
+* **memory:** reduce sparse scalar lookups for 68k accesses ([9a8abbc](https://github.com/benletchford/systemless/commit/9a8abbc01668f6eedfb56101717587adf79befeb))
+* **ppc:** reduce repeated CopyBits setup in flight ([f886456](https://github.com/benletchford/systemless/commit/f88645646fb84aa05a7ac47e942ace639c859111))
+
+
+### Code Refactoring
+
+* **files:** resolve classic file names consistently across both cpus ([ce829c8](https://github.com/benletchford/systemless/commit/ce829c80397ad7bc1feea2c54be8c6f90f306223))
+
+## [0.129.2](https://github.com/benletchford/systemless/compare/v0.129.1...v0.129.2) (2026-11-28)
+
+
+### Bug Fixes
+
+* **68k:** initialize the ROM MinusOne global ([b4bf761](https://github.com/benletchford/systemless/commit/b4bf7615cf7ea0c4f5d1bb096bd043575b2c4720))
+* **68k:** preserve fractional QuickTime playback time ([e2e7aa7](https://github.com/benletchford/systemless/commit/e2e7aa72547134163d2fbcec8dd0a75d365f3c99))
+* **68k:** preserve indexed colors when switching window palettes ([4d85fa8](https://github.com/benletchford/systemless/commit/4d85fa8293c1a6923b9e6286f578e9f72c5cd8d2))
+* **68k:** render partially visible TextEdit box lines ([1dd6fad](https://github.com/benletchford/systemless/commit/1dd6fad29f277d3e9f5ef70c60c30380462afe6c))
+* **catalogue:** clarify Domain 68k counter behavior ([d2550d2](https://github.com/benletchford/systemless/commit/d2550d2f37031cd05fd39b528eeb7dd74e84286c))
+* **catalogue:** correct Crystal Crazy 68k compatibility ([224f2b6](https://github.com/benletchford/systemless/commit/224f2b6db82ed4b06932640b25c0a5b94f7f4646))
+* **catalogue:** correct Gridz 68k compatibility ([99d1cbf](https://github.com/benletchford/systemless/commit/99d1cbf7100c330f007c7775fc7387f7eb3c1196))
+* **catalogue:** correct Skull Cracker PowerPC compatibility ([15f2d2d](https://github.com/benletchford/systemless/commit/15f2d2d5ff8e0ebecf5d9494b88dfbd5ace53daf))
+* **catalogue:** correct the Ultima III 68k play instructions ([db42a4e](https://github.com/benletchford/systemless/commit/db42a4e780f37e5fbc30474f191c610ee0531d7c))
+* **catalogue:** correct X-Wing Demo 68k training compatibility ([e5f855f](https://github.com/benletchford/systemless/commit/e5f855ffee7966c557b1a83bfcddfdf1bc914d08))
+* **catalogue:** document the Oids 68k demo handoff ([944b97c](https://github.com/benletchford/systemless/commit/944b97c05bd3b024ae782f9ab7ef260dc4c9dc03))
+* **catalogue:** fit Bubble Trouble to its native maze size ([b3acc00](https://github.com/benletchford/systemless/commit/b3acc00d4893b3fccf501f5b37f7f79a31602a78))
+* **catalogue:** fit Descent to its full game display ([7a51f60](https://github.com/benletchford/systemless/commit/7a51f6034af88ea625d7b4d035c0648ecad0df69))
+* **catalogue:** fit Oids to its native playfield ([afcbf10](https://github.com/benletchford/systemless/commit/afcbf109f25033e74c36319a8e04542e5a82fbad))
+* **catalogue:** launch Ferazel’s Wand at 640×480 ([94622f3](https://github.com/benletchford/systemless/commit/94622f37b46ad06155eea9ac8aa1a57580f37478))
+* **catalogue:** launch Flight Unlimited in 256 colors ([d695649](https://github.com/benletchford/systemless/commit/d695649d967cb5c64876e1853a9d0a87b5116bd2))
+* **catalogue:** launch Gridz in 256 colors ([2de1098](https://github.com/benletchford/systemless/commit/2de10988b40e9424389c9c330e38cc208806283f))
+* **catalogue:** launch Meteor Storm at 640×480 ([6be3259](https://github.com/benletchford/systemless/commit/6be325965b983f00e95cdbef26d56e2a17f84f98))
+* **catalogue:** launch Souls in the System at 640×480 in 256 colors ([edf275a](https://github.com/benletchford/systemless/commit/edf275ad009a22814ab596a2ecc1f124387d5e44))
+* **catalogue:** record Bad Mojo PowerPC playability ([03a9429](https://github.com/benletchford/systemless/commit/03a94298d7423b4ce0aa57ccd30d465bb0a28e2a))
+* **catalogue:** record Time Warp of Dr. Brain PowerPC settings ([e341be0](https://github.com/benletchford/systemless/commit/e341be0177b4848668475074c5cdd48e7ec48c53))
+* **catalogue:** record verified Koji 68k playability ([8ee0789](https://github.com/benletchford/systemless/commit/8ee0789ee2e7074412c9e51090f4a51da52a9752))
+* **macos:** present live resize frames in the AppKit transaction ([51f017f](https://github.com/benletchford/systemless/commit/51f017ff5969b850c4583175bffc9f501d9b99fc))
+* **mac:** publish the launch volume in the application file control block ([2937f30](https://github.com/benletchford/systemless/commit/2937f30d1560067f0724f298a4745cf9726d3160))
+* **mac:** publish the system resource file reference on both CPUs ([ebf3417](https://github.com/benletchford/systemless/commit/ebf341764567f8caaeed9d512fc16d50f5b44303))
+* **mac:** resolve application references in resource file traps ([20b4510](https://github.com/benletchford/systemless/commit/20b4510c4591537621bfb2759057926dcc136273))
+* **ppc:** bind the Appearance window collapse query ([f6e1954](https://github.com/benletchford/systemless/commit/f6e195422e90d7a0e9d1a0318382bd05bca2876c))
+* **ppc:** connect dependencies when loading shared libraries ([f7bb2ce](https://github.com/benletchford/systemless/commit/f7bb2ce0e89850cb2c08ddf1ff6eb1012203f2a1))
+* **ppc:** implement QuickTime matrix and display clip imports ([5691ed7](https://github.com/benletchford/systemless/commit/5691ed7ab6816050a0a6caf541acd4e501af2778))
+* **ppc:** keep HFS file info writes within the parameter block ([63e85d5](https://github.com/benletchford/systemless/commit/63e85d5b043ef756afdb549521b009e5c34b3ded))
+* **ppc:** let the incredible machine help viewer finish startup ([8fb59dc](https://github.com/benletchford/systemless/commit/8fb59dcf901394a3083057c47611a4e46f48485f))
+* **ppc:** materialize runtime color cursor handles ([091719e](https://github.com/benletchford/systemless/commit/091719eff5d8c2a68cea8a987d6740566e017892))
+* **ppc:** open FSOpen files with fsCurPerm, sharing the File Manager's permission rules with 68K ([f9c2ae7](https://github.com/benletchford/systemless/commit/f9c2ae79647bc90539039f6f3fff77bcd95950f1))
+* **ppc:** resolve indexed colors through the destination port ([4b0144e](https://github.com/benletchford/systemless/commit/4b0144efe72793ddb82406a3ce8da8a4662f3a7e))
+* **ppc:** retain the selected QuickTime movie port ([4f4fc14](https://github.com/benletchford/systemless/commit/4f4fc1488e5b87a6cc052f499b97a18f785fc099))
+* **ppc:** run application window definitions through Mixed Mode, sharing the WDEF protocol with 68K ([8f823fd](https://github.com/benletchford/systemless/commit/8f823fda5693ea2583782787a081d684041f7c66))
+* **quickdraw:** handle wrapped 68k round rectangle bounds ([6e2882d](https://github.com/benletchford/systemless/commit/6e2882d099b11921a5116de0db42375aca9d20af))
+* **quickdraw:** skip reserved 68k picture line modes ([3253741](https://github.com/benletchford/systemless/commit/325374152da2ed32a72bb4de18014395e54a325f))
+* reserve sufficient main thread stack for the Windows runner ([70d3094](https://github.com/benletchford/systemless/commit/70d30940e54423ca1e0366552dda9b714523b9f6))
+
+## [0.129.1](https://github.com/benletchford/systemless/compare/v0.129.0...v0.129.1) (2026-11-27)
+
+
+### Bug Fixes
+
+* **ppc:** keep each colour port's pen pattern in its own PixPat, as 68K does ([#6760](https://github.com/benletchford/systemless/issues/6760)) ([5f27078](https://github.com/benletchford/systemless/commit/5f27078f636338880794252527dc6de0693782ca))
+* **ppc:** restore standard file dialog borders and hide backing files ([#6765](https://github.com/benletchford/systemless/issues/6765)) ([91cce2c](https://github.com/benletchford/systemless/commit/91cce2c6dd3cdc1af13fff588a980e477e436a81))
+* **quickdraw:** run 68K and PowerPC EraseRect through one shared routine ([#6762](https://github.com/benletchford/systemless/issues/6762)) ([67a53e7](https://github.com/benletchford/systemless/commit/67a53e7330f80b5a133ae7d1c5051341ccc62ad7))
+* **textedit:** share caret rules and erase before PowerPC redraws ([#6767](https://github.com/benletchford/systemless/issues/6767)) ([3e703da](https://github.com/benletchford/systemless/commit/3e703da3012cf87feafd85691fdbd3ed5ec2a0e5))
+
+
+### Code Refactoring
+
+* **quickdraw:** read PixPat records through one shared parser on 68K and PowerPC ([#6763](https://github.com/benletchford/systemless/issues/6763)) ([56f0677](https://github.com/benletchford/systemless/commit/56f06770971d8e061696bd3cf5512a8c25dcd533))
+
+## [0.129.0](https://github.com/benletchford/systemless/compare/v0.128.1...v0.129.0) (2026-11-27)
+
+
+### Features
+
+* **launcher:** install a selected disc folder on the startup disk ([8dc1ecc](https://github.com/benletchford/systemless/commit/8dc1eccac9c144ff04ccd4cbf379cb9ab647df21))
+
+
+### Bug Fixes
+
+* **macos:** recover Metal presentation failures through software ([7af5dd3](https://github.com/benletchford/systemless/commit/7af5dd39878522c938b6afdd0cb38174fbed155b))
+* **macos:** retain queued frames until Metal supplies a drawable ([358d516](https://github.com/benletchford/systemless/commit/358d5162b2f3799dfc2518fe6ce0a1c36bf66c77))
+* **ppc:** make the Civilization II demo match its 68K twin ([#6718](https://github.com/benletchford/systemless/issues/6718)) ([0cfbd2f](https://github.com/benletchford/systemless/commit/0cfbd2fb11a071c626ad32e11e0ffeffc478954a))
+* **ppc:** restore basic GrafPort patterns ([8d5ec98](https://github.com/benletchford/systemless/commit/8d5ec98c6bffdbfdd5881ae238dd04e07e94a6e0))
+* **presentation:** preserve detail through PowerPC guest text recolours ([83b6787](https://github.com/benletchford/systemless/commit/83b6787b34a76402859ace030a148c24e411b8db))
+* **present:** discard retained text after its last witnesses are overwritten ([9937115](https://github.com/benletchford/systemless/commit/9937115a20fad75e73f21e7e16eb3235b7f000a2))
+
+
+### Performance Improvements
+
+* **ppc:** limit CopyBits occlusion saves to reachable pixels ([abe5c2a](https://github.com/benletchford/systemless/commit/abe5c2a01b4c02447462afe87581f00fbae926c2))
+
+## [0.128.1](https://github.com/benletchford/systemless/compare/v0.128.0...v0.128.1) (2026-11-25)
+
+
+### Bug Fixes
+
+* **desktop:** follow menu bar height while the window keeps its automatic size ([#6744](https://github.com/benletchford/systemless/issues/6744)) ([dc380db](https://github.com/benletchford/systemless/commit/dc380db3ed3a0587f1099af2356eaee234dc6f21))
+* **events:** keep at most one auto-key repeat waiting in the event queue ([#6741](https://github.com/benletchford/systemless/issues/6741)) ([da05530](https://github.com/benletchford/systemless/commit/da055302a22c76ccfe3bb021b56c2675b71e27a7))
+* **ppc:** draw nothing from shape imports while the pen is hidden ([#6737](https://github.com/benletchford/systemless/issues/6737)) ([7fae1a7](https://github.com/benletchford/systemless/commit/7fae1a79175ceea1291bac210bcb9266701ef167))
+* **presentation:** keep outline text under partial-pattern patBic paints ([#6706](https://github.com/benletchford/systemless/issues/6706)) ([f230f53](https://github.com/benletchford/systemless/commit/f230f53d49e92cf889f1a583c8b39cd0ff7850e8))
+* **present:** keep text detail on rows a partial overdraw leaves untouched ([#6743](https://github.com/benletchford/systemless/issues/6743)) ([1ea0b0f](https://github.com/benletchford/systemless/commit/1ea0b0ffd5e2051e25085256e38da1517e6715be))
+* **sound:** run buffer completion callbacks at the exhaustion boundary ([#6739](https://github.com/benletchford/systemless/issues/6739)) ([3548098](https://github.com/benletchford/systemless/commit/3548098128280bb43764e066c65be19d1564b299))
+
+
+### Performance Improvements
+
+* **ppc:** skip unchanged GWorld mirror scans and unused graphics handle snapshots ([#6729](https://github.com/benletchford/systemless/issues/6729)) ([e5154dc](https://github.com/benletchford/systemless/commit/e5154dc9b6dc1a959a6023cf2155b70f30dfbddd))
+* **present:** reuse unchanged compact detail, palette rows, and packed captures ([#6721](https://github.com/benletchford/systemless/issues/6721)) ([68b5eaa](https://github.com/benletchford/systemless/commit/68b5eaa642f809d489b1fd34f3e98a58ac6503ce))
+* **present:** specialize compact Metal sampling and direct-color export ([614379f](https://github.com/benletchford/systemless/commit/614379f311a6ed253731f592f8db7c38cbea8a47))
+* **quickdraw:** execute region-clipped CopyBits spans through RowCopy ([#6728](https://github.com/benletchford/systemless/issues/6728)) ([89c0595](https://github.com/benletchford/systemless/commit/89c059544e81ca779534de50bd81e3ca85de2e5b))
+* **quickdraw:** share unscaled CopyMask row transfers across 68K and PowerPC ([#6727](https://github.com/benletchford/systemless/issues/6727)) ([102a4de](https://github.com/benletchford/systemless/commit/102a4de18fb9c00c92eb50f3f6b64ee194db4a4b))
+* **quickdraw:** skip a 68K frame's interior in the per-pixel shape scan ([#6735](https://github.com/benletchford/systemless/issues/6735)) ([b1bc577](https://github.com/benletchford/systemless/commit/b1bc577e4d0637652595a2031dbb1b65e939ee5e))
+
+
+### Code Refactoring
+
+* **quickdraw:** route 68K 8-bpp patterned and 1-bpp solid rect fills through shared raster core ([#6732](https://github.com/benletchford/systemless/issues/6732)) ([abfe8d2](https://github.com/benletchford/systemless/commit/abfe8d26b645f566d6af31a1fdfec4414970b579))
+* **quickdraw:** route 68k solid rectangle fills through the shared raster core ([f30936b](https://github.com/benletchford/systemless/commit/f30936b65ac72a3f877a26768ad9bf89b0dc897d))
+* **quickdraw:** route PowerPC rectangle fills and 1-bpp inverts through shared raster core ([#6733](https://github.com/benletchford/systemless/issues/6733)) ([4c5df57](https://github.com/benletchford/systemless/commit/4c5df5702c1e2b63dcfd8195f8db1d1454115010))
+
+## [0.128.0](https://github.com/benletchford/systemless/compare/v0.127.5...v0.128.0) (2026-11-24)
+
+
+### Features
+
+* **desktop:** fit the host window to the game window ([9d7a1a2](https://github.com/benletchford/systemless/commit/9d7a1a2bd03258f93128b60a04d64cdb12619a37))
+
+
+### Bug Fixes
+
+* **ppc:** draw screen-backed basic GrafPorts at the screen depth ([#6725](https://github.com/benletchford/systemless/issues/6725)) ([a5d17ba](https://github.com/benletchford/systemless/commit/a5d17bacb188fb84908f0d4e2e792291b1078012))
+* **quickdraw:** preserve italic overhang in copy-mode text ([946ce77](https://github.com/benletchford/systemless/commit/946ce77d0c1c0c9fe08feabb2051b132db9468e9))
+
+
+### Performance Improvements
+
+* **ppc:** bound same-tick recurring update event polling ([b038d03](https://github.com/benletchford/systemless/commit/b038d033503664fac8ac8829346c8474fd06d6f4))
+* **quickdraw:** share bulk ColorTable CLUT decoding across 68K and PowerPC ([#6726](https://github.com/benletchford/systemless/issues/6726)) ([a934d2d](https://github.com/benletchford/systemless/commit/a934d2dd1ff788d0f1ca0eb2dbeb7a941fb28951))
+* **vfs:** track directory revisions for catalogue publication ([2d9b649](https://github.com/benletchford/systemless/commit/2d9b6499ca069d31b2a462bf0bdcaca4c2ea881a))
+
+## [0.127.5](https://github.com/benletchford/systemless/compare/v0.127.4...v0.127.5) (2026-11-24)
+
+
+### Bug Fixes
+
+* **control:** hit-test released custom controls at the event's global start point ([#6712](https://github.com/benletchford/systemless/issues/6712)) ([bb55357](https://github.com/benletchford/systemless/commit/bb553573b0a339e5b2eac039caf890ca22903759))
+* **ppc:** draw the one-pixel plainDBox window frame ([#6716](https://github.com/benletchford/systemless/issues/6716)) ([6002705](https://github.com/benletchford/systemless/commit/6002705587e943fb41ddb617a4697b2bd2130e5d))
+* **ppc:** implement application QuickTime time bases and DrawPictureFile so Pegasus Prime starts ([#6698](https://github.com/benletchford/systemless/issues/6698)) ([85d8432](https://github.com/benletchford/systemless/commit/85d8432890322be36ae46f21d1d7a7caf7a7cffa))
+* **ppc:** keep open menu panes above host desktop composition ([#6710](https://github.com/benletchford/systemless/issues/6710)) ([929b8f3](https://github.com/benletchford/systemless/commit/929b8f362997dfc538821e99330f889f5b242aea))
+* **ppc:** resolve working-directory refnums in Create and FSDelete ([#6714](https://github.com/benletchford/systemless/issues/6714)) ([fe7a7ce](https://github.com/benletchford/systemless/commit/fe7a7ce6d7974bbcd7b4257caa393f87cfebdc92))
+
+
+### Performance Improvements
+
+* **ppc:** keep plain front-buffer rows on direct host sync ([5b67d4a](https://github.com/benletchford/systemless/commit/5b67d4a6346e2e50cf7ba609c7a4c7c099bbfb0f))
+* **present:** keep macOS software overlays on the Metal compact presenter ([7c81580](https://github.com/benletchford/systemless/commit/7c81580be502cab65cab71b17ba77db4c6e63e22))
+
+## [0.127.4](https://github.com/benletchford/systemless/compare/v0.127.3...v0.127.4) (2026-11-23)
+
+
+### Bug Fixes
+
+* **disk-image:** read an Apple_HFS partition whose data count is zero as the whole partition ([a05e34a](https://github.com/benletchford/systemless/commit/a05e34a2e70121fd2c9360e4ae2eef3d79553cac))
+* **resource:** hide application font families while the System file is current ([#6695](https://github.com/benletchford/systemless/issues/6695)) ([5642e90](https://github.com/benletchford/systemless/commit/5642e90c9a847a79bfd0b91919b3e661e202bb69))
+* **textedit:** clear a reused TERec block in TENew ([d0c1a67](https://github.com/benletchford/systemless/commit/d0c1a6712eecd358d179a123f029ea5390e11f46))
+
+## [0.127.3](https://github.com/benletchford/systemless/compare/v0.127.2...v0.127.3) (2026-11-22)
+
+
+### Bug Fixes
+
+* **pict:** apply PnMode and OpColor to 68k picture frame and paint shapes ([#6689](https://github.com/benletchford/systemless/issues/6689)) ([304e583](https://github.com/benletchford/systemless/commit/304e583e90c788b32b19bd689d1bf8428f4376c9))
+* **ppc:** clip CopyBits into the current port to its visRgn and clipRgn ([#6682](https://github.com/benletchford/systemless/issues/6682)) ([a8e36cb](https://github.com/benletchford/systemless/commit/a8e36cb367677e96a51d99c841d1a1e84ebfeec8))
+* **ppc:** draw FillRect patterns into 1-, 2- and 4-bit pixel images ([#6683](https://github.com/benletchford/systemless/issues/6683)) ([df48d56](https://github.com/benletchford/systemless/commit/df48d5682bedeb36a956880f4834131534e163c7))
+* **ppc:** keep the initial control value outside its range like NewControl ([#6687](https://github.com/benletchford/systemless/issues/6687)) ([928cb21](https://github.com/benletchford/systemless/commit/928cb21970f86ba70829a2b7c454a7daa4e6df80))
+* **ppc:** publish CrsrNew cursor warps from RawMouse and MTemp ([#6693](https://github.com/benletchford/systemless/issues/6693)) ([8562055](https://github.com/benletchford/systemless/commit/8562055250da651702a8044c83b50c04edc6a00c))
+* **standard-file:** show the whole folder name in the 68k folder pop-up ([#6677](https://github.com/benletchford/systemless/issues/6677)) ([13d6a16](https://github.com/benletchford/systemless/commit/13d6a1655918e4ede9e39fc9003c52859ad6cb81))
+* **window-manager:** deactivate the previous front window when ShowWindow brings one to the front on 68k ([#6679](https://github.com/benletchford/systemless/issues/6679)) ([f075f60](https://github.com/benletchford/systemless/commit/f075f60ec4bbf6c4225dd1cf1135c385dec47813))
+* **window:** route 68k DragWindow moves through an application MoveWindow patch ([#6691](https://github.com/benletchford/systemless/issues/6691)) ([af4102e](https://github.com/benletchford/systemless/commit/af4102ecc1ced887210cb08895b77c037f8d74bf))
+
+## [0.127.2](https://github.com/benletchford/systemless/compare/v0.127.1...v0.127.2) (2026-11-22)
+
+
+### Bug Fixes
+
+* **dialog-manager:** draw icon items whose ICON resource ID is 0 ([#6653](https://github.com/benletchford/systemless/issues/6653)) ([a525c61](https://github.com/benletchford/systemless/commit/a525c6139126f83fc2fc2cad9dc1cae90a52ee0e))
+* **dialog-manager:** draw static text in the dialog port foreground colour on 68k ([#6662](https://github.com/benletchford/systemless/issues/6662)) ([b4cbca5](https://github.com/benletchford/systemless/commit/b4cbca5e312729195be8c1bcdd8a31e949e86384))
+* **ppc:** allocate tolerant palette colors in the Palette Manager order ([#6673](https://github.com/benletchford/systemless/issues/6673)) ([50cfa98](https://github.com/benletchford/systemless/commit/50cfa98d28cb98ff8222ef5cfbeedb91cead3d21))
+* **ppc:** bind the MLTE calls Jedi Knight II weak-links so menu clicks no longer branch to address zero ([#6675](https://github.com/benletchford/systemless/issues/6675)) ([192ceb8](https://github.com/benletchford/systemless/commit/192ceb8b7157fb000b8df52c62f5e590b6aecf8b))
+* **ppc:** clip FrameRect to the port's visible and clip regions ([#6658](https://github.com/benletchford/systemless/issues/6658)) ([ff7ae12](https://github.com/benletchford/systemless/commit/ff7ae1264292ebd6cd4f73de7bd22b6576e94975))
+* **ppc:** draw the open dialog edit field once through its text record ([#6666](https://github.com/benletchford/systemless/issues/6666)) ([56d5b37](https://github.com/benletchford/systemless/commit/56d5b373140e6c1e2fe747ab5226a3e64bcb8b13))
+* **ppc:** repaint content a front window covered when a window is selected ([#6659](https://github.com/benletchford/systemless/issues/6659)) ([655259b](https://github.com/benletchford/systemless/commit/655259be1ce289ff870395186c37efd1b5e16a81))
+* **runner:** launch 68K applications with PaintWhite set ([c1f8def](https://github.com/benletchford/systemless/commit/c1f8def03aa70c23b529889988732914a02bbc99))
+* **window-manager:** clear the off-screen mark when SizeWindow brings a window on screen on 68k ([#6668](https://github.com/benletchford/systemless/issues/6668)) ([ab7d81d](https://github.com/benletchford/systemless/commit/ab7d81d6f5852ec86dbf38e73e6cfc7a5d9e5c99))
+
+
+### Performance Improvements
+
+* **ppc:** batch QuickDraw geometry transfers ([c11d81d](https://github.com/benletchford/systemless/commit/c11d81d30d97b4c73e4f1d40f04dc265842a1a08))
+* **sound:** batch guest channel header reads and skip unchanged writes ([e6773b8](https://github.com/benletchford/systemless/commit/e6773b8906945191c1b80f70fbf3ef81ef61218f))
+
+## [0.127.1](https://github.com/benletchford/systemless/compare/v0.127.0...v0.127.1) (2026-11-21)
+
+
+### Bug Fixes
+
+* **controls:** return tested control parts and invoke standard tracking actions ([43e44e1](https://github.com/benletchford/systemless/commit/43e44e142b02ff2085c496b039881902217732e2))
+* **dialog:** call 68k dialog callbacks that start by saving one register ([#6608](https://github.com/benletchford/systemless/issues/6608)) ([6efb8df](https://github.com/benletchford/systemless/commit/6efb8dfbb21d1ee8d3a9d57d5fce8d420c5a94e9))
+* **dialog:** skip flash and redraw of 68k dialog buttons outside the window ([#6626](https://github.com/benletchford/systemless/issues/6626)) ([7dd0c0c](https://github.com/benletchford/systemless/commit/7dd0c0c394afc7af478664355b327f483d3679e0))
+* **events:** deliver elapsed key repeats before key release ([a2dd40f](https://github.com/benletchford/systemless/commit/a2dd40f48d227b0e2ee1b8101381bc178da58a1e))
+* **fonts:** draw bold Times and New York with their bold face ([1dceda7](https://github.com/benletchford/systemless/commit/1dceda702c60591a1f34f647d6c039ab9885af82))
+* **fonts:** report Mac OS 9 line metrics for built-in families ([6dacfcb](https://github.com/benletchford/systemless/commit/6dacfcb736c3431ac3bed97747ee8d7fd1f0dad3))
+* **memory:** keep the 32-bit framebuffer reachable from 24-bit mode ([#6631](https://github.com/benletchford/systemless/issues/6631)) ([889c305](https://github.com/benletchford/systemless/commit/889c305661aa88d5f31451f9527fe000bb2cbf1b))
+* **ppc:** apply a dialog's dctb content color as its window color table ([#6618](https://github.com/benletchford/systemless/issues/6618)) ([a7ae8be](https://github.com/benletchford/systemless/commit/a7ae8beb67a212febf7878db88d0f3da4ca02a56))
+* **ppc:** apply Boolean transfer modes in CopyBits ([#6624](https://github.com/benletchford/systemless/issues/6624)) ([c5b0937](https://github.com/benletchford/systemless/commit/c5b0937b9f44158be618e5782ce27392d964dc0c))
+* **ppc:** draw the close box on rDocProc document windows ([#6649](https://github.com/benletchford/systemless/issues/6649)) ([5d25dff](https://github.com/benletchford/systemless/commit/5d25dffa118210d11fc58481bf19f5f92cd42eaa))
+* **ppc:** keep style-scrap line heights when inserting styled text ([#6612](https://github.com/benletchford/systemless/issues/6612)) ([0673a78](https://github.com/benletchford/systemless/commit/0673a78d0f765af9c34b930cad54fd7613486d81))
+* **ppc:** keep window color tables out of caller-owned window storage ([#6637](https://github.com/benletchford/systemless/issues/6637)) ([3ce7c38](https://github.com/benletchford/systemless/commit/3ce7c38bf19873491f05a8ef3b54782e3ab6107e))
+* **ppc:** keep window update regions in global coordinates ([#6605](https://github.com/benletchford/systemless/issues/6605)) ([3bc9de1](https://github.com/benletchford/systemless/commit/3bc9de1f895c8bf868c83bc098654a88c678731f))
+* **ppc:** match colours against the device table MakeITable rebuilt under a fade ([#6643](https://github.com/benletchford/systemless/issues/6643)) ([dbada88](https://github.com/benletchford/systemless/commit/dbada88b6eabf3302a990070d094c9bfc0edf848))
+* **ppc:** preserve text detail through stores and 8-bit to 16-bit CopyBits ([901c779](https://github.com/benletchford/systemless/commit/901c779ed389c5450d21f2a3294a1a794dcb1c36))
+* **ppc:** return from MPYield without ending the slice so TickCount waits fast-forward ([#6610](https://github.com/benletchford/systemless/issues/6610)) ([97a1d64](https://github.com/benletchford/systemless/commit/97a1d642bf5aeb1da65a1014d43fedc9d88ebd3e))
+* **ppc:** skip missing QuickTime movies and keep controllers alive across movie changes ([#6645](https://github.com/benletchford/systemless/issues/6645)) ([d2b4a96](https://github.com/benletchford/systemless/commit/d2b4a968feaf7a156bf8fd6fa435a81d607850f0))
+* **quickdraw:** keep the device colour table seed when animating 68k palettes ([#6620](https://github.com/benletchford/systemless/issues/6620)) ([2226269](https://github.com/benletchford/systemless/commit/22262697cccca52e385c32962ec28e4aec4d8fcc))
+* **quickdraw:** match 68k screen colours against a device colour table restored under a fade ([#6614](https://github.com/benletchford/systemless/issues/6614)) ([0b24043](https://github.com/benletchford/systemless/commit/0b2404391388cdecbcd2dc46f0d8e317918317b2))
+* **quickdraw:** reserve predefined color table seeds on 68k ([#6655](https://github.com/benletchford/systemless/issues/6655)) ([44e8c84](https://github.com/benletchford/systemless/commit/44e8c849118c5e8f752bc2d3af2ba94c37561b01))
+* **quicktime:** implement 68k DragAlignedWindow ([#6641](https://github.com/benletchford/systemless/issues/6641)) ([208d901](https://github.com/benletchford/systemless/commit/208d90164e4d00c8b2b7a6a1c59464989576ed4e))
+* **sound:** leave the Sound Manager trap OSErr in D0 on 68k ([#6647](https://github.com/benletchford/systemless/issues/6647)) ([4c8a953](https://github.com/benletchford/systemless/commit/4c8a9538758370a62427893c0d4b473d627ba71c))
+* **window-manager:** erase content exposed behind a hidden window ([4c5fff4](https://github.com/benletchford/systemless/commit/4c5fff447befead90f93590844e5642c7c772f3f))
+* **window-manager:** erase content exposed behind a moved window ([c23efc4](https://github.com/benletchford/systemless/commit/c23efc42c75beec8515970d137a15bbebe3f5985))
+* **window:** leave an already-visible window untouched in 68k ShowWindow ([#6639](https://github.com/benletchford/systemless/issues/6639)) ([ad922dd](https://github.com/benletchford/systemless/commit/ad922dd72a2bc9dacaf252114c5f578cd104831c))
+
+
+### Performance Improvements
+
+* **desktop:** skip snapshotting unchanged save files during sync ([1138dae](https://github.com/benletchford/systemless/commit/1138daea7f8bd321af4af7f0b240d28860308003))
+* **desktop:** skip window zoom state query on steady-state presents ([81401dc](https://github.com/benletchford/systemless/commit/81401dc9853f91f0ec7fc1e7b5e946d88dd4feef))
+* **display:** reconvert only changed rows in the ARGB frame cache ([2fc2a68](https://github.com/benletchford/systemless/commit/2fc2a6878254aab4b4c273f9e581c64e5e7610d1))
+* **ppc:** batch CGrafPort draw-state and RGB color reads ([ba99602](https://github.com/benletchford/systemless/commit/ba9960222d5f69ad9ecd17afe4a951544b9e31ea))
+* **ppc:** batch decoded QuickTime movie frame writes by row ([c385f9f](https://github.com/benletchford/systemless/commit/c385f9fe4864a522fb18e8affcc9e9d1b352dc7b))
+* **ppc:** borrow framebuffer rows for proven flat destinations ([9ba58f9](https://github.com/benletchford/systemless/commit/9ba58f91b4ce7a8863d11c4608fac35588ed6e79))
+* **ppc:** borrow slice state and reuse import index storage ([243ad62](https://github.com/benletchford/systemless/commit/243ad62e7a8ae2f0c3fd62e8de5c961410725bc1))
+* **ppc:** expose plain guest pages for direct JIT reads and writes ([07ad51f](https://github.com/benletchford/systemless/commit/07ad51f7b2fa31f6990351ed4bcc1946c9454520))
+* **ppc:** fast-path hot Toolbox imports with guest-state reconciliation ([36eee4f](https://github.com/benletchford/systemless/commit/36eee4fa55b41e7b3e1d8d8ea6ec128294ca0364))
+* **ppc:** reuse scratch import binding in hot dispatch ([3e98aae](https://github.com/benletchford/systemless/commit/3e98aaeda26cc75ad13eed97bb31e38e2e0ea7b0))
+* **ppc:** streamline hot import dispatch and avoid per-call clones ([22e9505](https://github.com/benletchford/systemless/commit/22e9505e0fccf76cb50f5278f0d3bb802b7ac74b))
+* **ppc:** take BlockMove and BlockZero on the import fast path ([c6ff97b](https://github.com/benletchford/systemless/commit/c6ff97b131a1de91a25f0ae9c0731816bc0ff79d))
+* **vfs:** skip unchanged catalogue scans and track shared metadata edits ([11cb7cc](https://github.com/benletchford/systemless/commit/11cb7ccb644c7e58342ec5138f07382096bfaed8))
+
+## [0.127.0](https://github.com/benletchford/systemless/compare/v0.126.2...v0.127.0) (2026-11-20)
+
+
+### Features
+
+* **runner:** support settled-frame presentation ([fe70912](https://github.com/benletchford/systemless/commit/fe70912cd6ff84d3302098bdf057ada318d00038))
+
+
+### Bug Fixes
+
+* **control:** call application CDEF stubs that start with JSR ([#6552](https://github.com/benletchford/systemless/issues/6552)) ([1b51d88](https://github.com/benletchford/systemless/commit/1b51d8807b6a3b266bfb2c25d3b3d4bc1514bb37))
+* **control:** read the NewControl visible flag from its BOOLEAN byte only ([#6558](https://github.com/benletchford/systemless/issues/6558)) ([e88535d](https://github.com/benletchford/systemless/commit/e88535df24a5ba6e3a3452cd0343cb00cd201c7f))
+* **dialog:** erase radio and check box marks with the dialog content colour ([#6544](https://github.com/benletchford/systemless/issues/6544)) ([88209fe](https://github.com/benletchford/systemless/commit/88209feb74865f1390a8dda0b2bb48975dc62405))
+* **dialog:** plot the standard icon in 68k stop, note and caution alerts ([#6599](https://github.com/benletchford/systemless/issues/6599)) ([b43a32e](https://github.com/benletchford/systemless/commit/b43a32e922e7d53144bf7507f8b33713af3ca06c))
+* **dialog:** stop replaying snapshots over game-managed dialogs outside ModalDialog ([#6532](https://github.com/benletchford/systemless/issues/6532)) ([5cb796b](https://github.com/benletchford/systemless/commit/5cb796b792b3bce91d23b8799425c48282ef027b))
+* **dialog:** wrap and clip editText item text to its display rectangle ([#6578](https://github.com/benletchford/systemless/issues/6578)) ([43aa75a](https://github.com/benletchford/systemless/commit/43aa75ab636ae2fea2c3527f4740e9e83ede9421))
+* **file:** implement 68k FSpRename and FSpCatMove ([#6534](https://github.com/benletchford/systemless/issues/6534)) ([5317b67](https://github.com/benletchford/systemless/commit/5317b67097ca9c050e6d57c3c0cb829be0163987))
+* **ppc:** accept section exports beyond the section end like CFM ([#6564](https://github.com/benletchford/systemless/issues/6564)) ([1371a80](https://github.com/benletchford/systemless/commit/1371a805013cb90ee25321a874727e904f56da98))
+* **ppc:** convert CallUniversalProc arguments with the 68K routine record procInfo ([#6566](https://github.com/benletchford/systemless/issues/6566)) ([2977064](https://github.com/benletchford/systemless/commit/2977064e40b2defb3941325a31aad3ad7cb30c58))
+* **ppc:** deliver 68K sound callbacks inside Mixed Mode calls ([#6576](https://github.com/benletchford/systemless/issues/6576)) ([af312da](https://github.com/benletchford/systemless/commit/af312da96ac6f0f77c69ff05d390e57e16af3d26))
+* **ppc:** draw dialog text in the dialog port font without item styles ([#6568](https://github.com/benletchford/systemless/issues/6568)) ([45c5484](https://github.com/benletchford/systemless/commit/45c548429f74ae002fdad5cfea2cc7c40a421276))
+* **ppc:** draw folder and document glyphs in the Standard File list ([#6540](https://github.com/benletchford/systemless/issues/6540)) ([4807f19](https://github.com/benletchford/systemless/commit/4807f192ea8c6916cdad48f4ced0b4b98e6c8e05))
+* **ppc:** draw into new GWorlds through their own device-flagged color table ([#6597](https://github.com/benletchford/systemless/issues/6597)) ([5df2367](https://github.com/benletchford/systemless/commit/5df2367060591b3d2e346efb8a5e104e5e87b597))
+* **ppc:** erase content that a removed window exposes in the windows behind it ([#6601](https://github.com/benletchford/systemless/issues/6601)) ([5661048](https://github.com/benletchford/systemless/commit/566104889b7ee3f23386091ace2dc1ee4b5941e9))
+* **ppc:** fire sub-tick Time Manager tasks several times per tick ([#6546](https://github.com/benletchford/systemless/issues/6546)) ([2064469](https://github.com/benletchford/systemless/commit/20644691a0b5b2b571b4e45dd1829e642512d64c))
+* **ppc:** implement DrawSprocket 1.7 DSpContext_Queue and DSpContext_Switch ([#6581](https://github.com/benletchford/systemless/issues/6581)) ([3408d10](https://github.com/benletchford/systemless/commit/3408d10a8975c1d66683d487b32a2ce2aeff854a))
+* **ppc:** keep window and OpenCPort ports on the main screen bounds ([#6527](https://github.com/benletchford/systemless/issues/6527)) ([11b62aa](https://github.com/benletchford/systemless/commit/11b62aad9d306ebc14a2b73020134e8881d13f30))
+* **ppc:** keep window content and frames out of the menu bar ([#6538](https://github.com/benletchford/systemless/issues/6538)) ([858d47d](https://github.com/benletchford/systemless/commit/858d47d93d58ed460e4da27be07249e0569826e5))
+* **ppc:** measure StyledLineBreak runs with the current port font ([#6593](https://github.com/benletchford/systemless/issues/6593)) ([f833e58](https://github.com/benletchford/systemless/commit/f833e58f9d8373bc0dd97254b71c5f8bff0b2fe3))
+* **ppc:** redraw the menu bar, desktop and window frames after SetDepth ([#6536](https://github.com/benletchford/systemless/issues/6536)) ([9677b4c](https://github.com/benletchford/systemless/commit/9677b4cb6ddd3bd5e51ff5b98ead464cc7c37d5f))
+* **ppc:** report archived file dates from the catalog ([#6554](https://github.com/benletchford/systemless/issues/6554)) ([b78925b](https://github.com/benletchford/systemless/commit/b78925b6a5364718c094570bd437a08ce7c8fb33))
+* **ppc:** resolve GetFInfo full pathnames against their named volume ([#6563](https://github.com/benletchford/systemless/issues/6563)) ([a7a59c7](https://github.com/benletchford/systemless/commit/a7a59c706ff8319ef1fd3897ae97fafa9026234e))
+* **ppc:** root depth-zero GWorld ports at (0,0) like QuickDraw ([#6589](https://github.com/benletchford/systemless/issues/6589)) ([e705c09](https://github.com/benletchford/systemless/commit/e705c097466cbf073485654a464a01837c7335aa))
+* **ppc:** run interrupt callbacks on an application-allocated stack ([#6572](https://github.com/benletchford/systemless/issues/6572)) ([d6aef21](https://github.com/benletchford/systemless/commit/d6aef21e9754d6c5e6731569af23a243979d6eff))
+* **ppc:** supply the system KCHR keyboard layout from GetResource ([#6548](https://github.com/benletchford/systemless/issues/6548)) ([1f37b75](https://github.com/benletchford/systemless/commit/1f37b75e5b2cb73f76794f128b4402414d0778a4))
+* **quickdraw:** publish the main screen depth in the ChunkyDepth low-memory global ([#6587](https://github.com/benletchford/systemless/issues/6587)) ([524e674](https://github.com/benletchford/systemless/commit/524e6745cdf2869439927fe06c277226d3e841db))
+* **quickdraw:** resolve port pixels when restoring saved fore and back colors ([#6585](https://github.com/benletchford/systemless/issues/6585)) ([8994d87](https://github.com/benletchford/systemless/commit/8994d87255fbf45938a24564e0f4438d784eb7ac))
+* **quickdraw:** retarget the Window Manager ports after a display mode change ([#6570](https://github.com/benletchford/systemless/issues/6570)) ([5bf8155](https://github.com/benletchford/systemless/commit/5bf8155f7f8a6c52bdcdcd5a755111f8db1d73eb))
+* **standard-file:** centre 68k SFGetFile and SFPutFile dialogs for the (-1,-1) origin ([#6603](https://github.com/benletchford/systemless/issues/6603)) ([547d3df](https://github.com/benletchford/systemless/commit/547d3df66e46da72b1bd843d4648317901638bc6))
+* **text:** never draw a glyph for the space character ([#6583](https://github.com/benletchford/systemless/issues/6583)) ([7260804](https://github.com/benletchford/systemless/commit/7260804f24538fc203cba9cf44e9e9c6b8a5aef8))
+* **window:** frame dialog boxes from their structure region ([#6595](https://github.com/benletchford/systemless/issues/6595)) ([2caa20e](https://github.com/benletchford/systemless/commit/2caa20ebd17c79f4d843b98ca11c4efa6b05549d))
+* **window:** keep a hidden window's visRgn empty when SizeWindow resizes it ([#6560](https://github.com/benletchford/systemless/issues/6560)) ([3f24aed](https://github.com/benletchford/systemless/commit/3f24aed1bd914a04c3b7edc5644344131ffb0566))
+* **window:** only grow the front window's visRgn when the menu bar is hidden ([#6574](https://github.com/benletchford/systemless/issues/6574)) ([d48e0bc](https://github.com/benletchford/systemless/commit/d48e0bc73f2c063960cf77ba27d8e5e4bc18f049))
+
+
+### Performance Improvements
+
+* **ppc:** sync GWorld pixel-state mirrors with one lookup per record ([92016a8](https://github.com/benletchford/systemless/commit/92016a8efd309e6602d4b113f8cc3159f1b7b643))
+
+## [0.126.2](https://github.com/benletchford/systemless/compare/v0.126.1...v0.126.2) (2026-11-18)
+
+
+### Bug Fixes
+
+* **window:** draw frames of windows moved on-screen and revealed by ShowHide ([#6524](https://github.com/benletchford/systemless/issues/6524)) ([3e5f9da](https://github.com/benletchford/systemless/commit/3e5f9da5ec5713d49ec990c611d3790325bad428))
+
+## [0.126.1](https://github.com/benletchford/systemless/compare/v0.126.0...v0.126.1) (2026-11-18)
+
+
+### Bug Fixes
+
+* **dialog-manager:** draw picture items whose PICT resource ID is 0 ([#6464](https://github.com/benletchford/systemless/issues/6464)) ([86b974d](https://github.com/benletchford/systemless/commit/86b974d7b9562e779a0ea08c0d3eb26cca65e4c7))
+* **dialog-manager:** keep the modal snapshot open until every userItem has drawn ([#6462](https://github.com/benletchford/systemless/issues/6462)) ([ee26b23](https://github.com/benletchford/systemless/commit/ee26b238a163e1a1e5460b16fdfe2d87f0d5b920))
+* **dialog:** give ModalDialog filters the front window's update event first ([#6509](https://github.com/benletchford/systemless/issues/6509)) ([c2e9534](https://github.com/benletchford/systemless/commit/c2e953476ee7227be41702ba09eab0f0441f918d))
+* **dialog:** keep application-drawn dialog content across update events ([#6516](https://github.com/benletchford/systemless/issues/6516)) ([7b2253e](https://github.com/benletchford/systemless/commit/7b2253e5085e3835676042148df0aaa2ee759721))
+* **event:** keep queued high-level events across FlushEvents ([#6514](https://github.com/benletchford/systemless/issues/6514)) ([f0b593d](https://github.com/benletchford/systemless/commit/f0b593d80d1e3f296233389edfdf5ff3b00e7abb))
+* **menu-manager:** return GetItem text as mac roman bytes ([#6452](https://github.com/benletchford/systemless/issues/6452)) ([d4890cb](https://github.com/benletchford/systemless/commit/d4890cb7d62a8dbe2bb7520268605ca84bb54fea))
+* **palette:** keep device cells 0 and 255 white and black during palette activation ([#6460](https://github.com/benletchford/systemless/issues/6460)) ([878f5a2](https://github.com/benletchford/systemless/commit/878f5a2bbf9728728d7187459b1a5269a1304de7))
+* **ppc:** apply TEStyleInsert style runs and keep styled text laid out ([#6499](https://github.com/benletchford/systemless/issues/6499)) ([3b79836](https://github.com/benletchford/systemless/commit/3b798369e5b01fe25e52ca9d26b451948fdfbfa8))
+* **ppc:** build dialogs, alerts and windows from an already-loaded template ([#6485](https://github.com/benletchford/systemless/issues/6485)) ([c926b79](https://github.com/benletchford/systemless/commit/c926b79bbe4f9e233938b111bbb650da28c6d3d2))
+* **ppc:** draw every custom-CDEF dialog control in DrawControls order ([#6471](https://github.com/benletchford/systemless/issues/6471)) ([304178a](https://github.com/benletchford/systemless/commit/304178a6e62845ebdd86d24897866885c37eacdd))
+* **ppc:** draw srcXor and srcBic text with colour QuickDraw semantics ([#6507](https://github.com/benletchford/systemless/issues/6507)) ([0bc2b3d](https://github.com/benletchford/systemless/commit/0bc2b3d6644fb4df9778794749658cc60bb60974))
+* **ppc:** erase the content of windows created visible ([#6512](https://github.com/benletchford/systemless/issues/6512)) ([6e5ca51](https://github.com/benletchford/systemless/commit/6e5ca51291f7f65f4fa0b723621f79a5ad3fe618))
+* **ppc:** give native-process controls an AuxCtlRec in GetAuxCtl ([#6487](https://github.com/benletchford/systemless/issues/6487)) ([067f5f6](https://github.com/benletchford/systemless/commit/067f5f6c9803716959334f24e281f2d35dd5f782))
+* **ppc:** keep the dBoxProc outer border inside its structure region ([#6496](https://github.com/benletchford/systemless/issues/6496)) ([f42a773](https://github.com/benletchford/systemless/commit/f42a7735a6f096014f9a7532e976318d58161457))
+* **ppc:** keep window palettes out of caller window storage ([#6444](https://github.com/benletchford/systemless/issues/6444)) ([f50dcad](https://github.com/benletchford/systemless/commit/f50dcad3cc5e92859cb6d83a67339a8c99f4ba89))
+* **ppc:** match front-window palette activation against the device color table ([#6456](https://github.com/benletchford/systemless/issues/6456)) ([da829fd](https://github.com/benletchford/systemless/commit/da829fda1c8217c0928f3bc23ba9c581469de4e7))
+* **ppc:** move ModalDialog focus to the next editText item on Tab ([#6520](https://github.com/benletchford/systemless/issues/6520)) ([9c46261](https://github.com/benletchford/systemless/commit/9c4626152124c705fd8061ff02a90dc1c87c99ee))
+* **ppc:** preserve named catalogue lookup paths ([d67a1fd](https://github.com/benletchford/systemless/commit/d67a1fdac4a6544af034f8ec6e412d0d71a15f7f))
+* **ppc:** resolve PBOpenWD vRefNum zero and ":" against the HSetVol default directory ([#6455](https://github.com/benletchford/systemless/issues/6455)) ([6b10a42](https://github.com/benletchford/systemless/commit/6b10a42f676c2f57aeaacc8a31e72666871b1537))
+* **ppc:** return idle bus status from SCSIStat instead of scCommErr ([#6446](https://github.com/benletchford/systemless/issues/6446)) ([83edd88](https://github.com/benletchford/systemless/commit/83edd88e4b05db25c13bf5fd6c350ecd15e47a9d))
+* **quickdraw:** collect an open region's lines only while the port's rgnSave is set ([58d748e](https://github.com/benletchford/systemless/commit/58d748ecb28db7187e80fba32dea33da73851ca2))
+* **quickdraw:** honour complex visRgn shapes in SetOrigin and FillCRect ppat fills ([#6498](https://github.com/benletchford/systemless/issues/6498)) ([58a1483](https://github.com/benletchford/systemless/commit/58a14837960e96a90033846f977976a00778fcb1))
+* **quickdraw:** preserve Window Manager flags when changing ports ([b0b8831](https://github.com/benletchford/systemless/commit/b0b8831066ac4bb939518ae7a77dbbc4094b79a3))
+* **textedit:** clip textedit drawing to the view rectangle ([#6493](https://github.com/benletchford/systemless/issues/6493)) ([28d8887](https://github.com/benletchford/systemless/commit/28d88877711bfd8a584efc95b9c5fe32eaace284))
+* **textedit:** draw unstyled records in their own port colours ([#6489](https://github.com/benletchford/systemless/issues/6489)) ([991915a](https://github.com/benletchford/systemless/commit/991915ad7f2d342b5c12b1bd53424714a67975bf))
+* **textedit:** erase each redrawn line in TEUpdate before drawing it ([#6469](https://github.com/benletchford/systemless/issues/6469)) ([7924e41](https://github.com/benletchford/systemless/commit/7924e4153494e29fbca9a9dd5652564f1b3759d2))
+* **textedit:** return the line bottom from 68k TEGetPoint ([#6491](https://github.com/benletchford/systemless/issues/6491)) ([833f1b0](https://github.com/benletchford/systemless/commit/833f1b011edbb15626d865a4201a5424c42dfeb2))
+* **window-manager:** do not activate or invalidate for hidden windows ([#6501](https://github.com/benletchford/systemless/issues/6501)) ([98f9f21](https://github.com/benletchford/systemless/commit/98f9f21a8dd2c1922e7680d40f7bb5c9ad39d03e))
+* **window:** store Pascal TRUE in a window's visible flag ([#6503](https://github.com/benletchford/systemless/issues/6503)) ([9b06251](https://github.com/benletchford/systemless/commit/9b062515f546e987fbaddb0090fd106ec779193c))
+
+
+### Performance Improvements
+
+* **bus:** prove sparse routed writes writable with one span lookup ([4846f66](https://github.com/benletchford/systemless/commit/4846f66962287321081d094875a540d7ab6da0c6))
+* **launch:** serve contiguous data forks of disk images from the mapping ([99b98c5](https://github.com/benletchford/systemless/commit/99b98c5f7d260b1866710fb542f75e2b2077e7b5))
+* **ppc:** copy 8-bit indexed rows to 16-bit PixMaps a row at a time ([#6500](https://github.com/benletchford/systemless/issues/6500)) ([89a482b](https://github.com/benletchford/systemless/commit/89a482b9b943a3fafe94496d836ca77931233dac))
+* **ppc:** end GetNextEvent busy-waits at the next tick ([#6458](https://github.com/benletchford/systemless/issues/6458)) ([86e3f50](https://github.com/benletchford/systemless/commit/86e3f50e906c405589e44c4a0ab6e582a2233cce))
+* **ppc:** skip the presentation for guest stores to pages it cannot observe ([#6472](https://github.com/benletchford/systemless/issues/6472)) ([6df71f5](https://github.com/benletchford/systemless/commit/6df71f5b783c3c715c4e0e9845d53f843e36f2a8))
+* **presentation:** stop observing offscreen pages after detail is erased ([94ff3db](https://github.com/benletchford/systemless/commit/94ff3db77dc2cd0f6bfc9122a284a26cbb89847c))
+* **vfs:** hash each file path once per catalogue publish ([#6465](https://github.com/benletchford/systemless/issues/6465)) ([6084f90](https://github.com/benletchford/systemless/commit/6084f90ca3fbac2b655351f668bd2071dc34ec0c))
+
+## [0.126.0](https://github.com/benletchford/systemless/compare/v0.125.0...v0.126.0) (2026-11-17)
+
+
+### Features
+
+* **ppc:** add relstring, getfnum, getfontname and stringwidth C-string imports ([#6433](https://github.com/benletchford/systemless/issues/6433)) ([ed5093a](https://github.com/benletchford/systemless/commit/ed5093af1b0b56ec4ad03a5c6d00457e3da04f4b))
+* **ppc:** add screen resolution, top map, zone and font scaling low-memory accessors ([#6431](https://github.com/benletchford/systemless/issues/6431)) ([0370b0f](https://github.com/benletchford/systemless/commit/0370b0f755f7cccf44b7d441d454f2664a456ce1))
+* **ppc:** add ScreenRes, LMSetMemErr and file manager import aliases ([#6436](https://github.com/benletchford/systemless/issues/6436)) ([1b9f5cd](https://github.com/benletchford/systemless/commit/1b9f5cdbe7f344dc494f76dff8335013bdd61aa7))
+* **ppc:** return documented errors from imports of absent managers ([#6432](https://github.com/benletchford/systemless/issues/6432)) ([1cc70f3](https://github.com/benletchford/systemless/commit/1cc70f3e7cdac347c6d52acf837b675aee58fd13))
+* **ppc:** succeed PPC Toolbox and high-level event imports without peers ([#6399](https://github.com/benletchford/systemless/issues/6399)) ([617972e](https://github.com/benletchford/systemless/commit/617972e69edffffd90bcff71508e6a987589d94e))
+
+
+### Bug Fixes
+
+* **cfm:** accept a NULL mainAddr when connecting a fragment ([#6391](https://github.com/benletchford/systemless/issues/6391)) ([cb8ad4c](https://github.com/benletchford/systemless/commit/cb8ad4cc5778dd0a314b9e0af96a5e57cd850eed))
+* **cfm:** connect bundled dependencies of dynamically loaded fragments ([#6389](https://github.com/benletchford/systemless/issues/6389)) ([983ed76](https://github.com/benletchford/systemless/commit/983ed76d41d422ea405dcfccd120c3e311fdbba2))
+* **cfm:** connect DragLib to the runtime Drag Manager ([#6395](https://github.com/benletchford/systemless/issues/6395)) ([d53988c](https://github.com/benletchford/systemless/commit/d53988ce71f4c581dd4c467a919634429bd438f6))
+* **fonts:** scan-convert binary strikes at pixel centres with dropout control ([#6417](https://github.com/benletchford/systemless/issues/6417)) ([8af7769](https://github.com/benletchford/systemless/commit/8af77698683169d48c8c588e1bf5a1fdddc8b645))
+* keep a locked CODE resource the guest loaded when LoadSeg binds the segment image ([#6368](https://github.com/benletchford/systemless/issues/6368)) ([926b0cd](https://github.com/benletchford/systemless/commit/926b0cdc06be117c17ac20c867e13322ca90a653))
+* **list-manager:** insert columns with LAddColumn on 68K ([#6371](https://github.com/benletchford/systemless/issues/6371)) ([cfe1536](https://github.com/benletchford/systemless/commit/cfe1536619c2d8308ad50a9738fadc095428b272))
+* **menu-manager:** keep MenuSelect tracking the held pointer when its start point misses every title ([#6438](https://github.com/benletchford/systemless/issues/6438)) ([7ebaaa6](https://github.com/benletchford/systemless/commit/7ebaaa630ebe336359a9375ff31307cf3f28c9cd))
+* **menu-manager:** resolve MenuEvent through the 68K _MenuDispatch trap ([#6425](https://github.com/benletchford/systemless/issues/6425)) ([681138d](https://github.com/benletchford/systemless/commit/681138d3c1bef9ab95a9aaefcf2326b001cf86f5))
+* **ppc:** bind class 0 system imports through transition vectors ([#6393](https://github.com/benletchford/systemless/issues/6393)) ([ab142c1](https://github.com/benletchford/systemless/commit/ab142c1c796de0946814e776966903063fc2c952))
+* **ppc:** bind ICLaunchURL so weak-linked callers no longer branch to address zero ([#6410](https://github.com/benletchford/systemless/issues/6410)) ([0d421c7](https://github.com/benletchford/systemless/commit/0d421c7077c47fb72c55a083cc1a6c8055724a01))
+* **ppc:** draw and hit-test useWFont controls as standard buttons, checkboxes and radio buttons ([#6411](https://github.com/benletchford/systemless/issues/6411)) ([874a6e0](https://github.com/benletchford/systemless/commit/874a6e007ad84c360994ef29a936651b0e28bc46))
+* **ppc:** draw dialog icon items from their cicn or ICON resources ([#6385](https://github.com/benletchford/systemless/issues/6385)) ([b301805](https://github.com/benletchford/systemless/commit/b30180549fc05ba20509f29dd59baa292feeb2b9))
+* **ppc:** erase revealed windows with their content color so dialogs stop showing the screen behind them ([#6413](https://github.com/benletchford/systemless/issues/6413)) ([96ec703](https://github.com/benletchford/systemless/commit/96ec7039eee254a090a96b74a50b83e2d1b86206))
+* **ppc:** fill QuickDraw bottleneck records in SetStdProcs and SetStdCProcs ([#6448](https://github.com/benletchford/systemless/issues/6448)) ([b8b7036](https://github.com/benletchford/systemless/commit/b8b7036085568ffda47fb1dc55af565c21cdf8b9))
+* **ppc:** frame altDBoxProc windows with a one-pixel border and two-pixel shadow ([#6442](https://github.com/benletchford/systemless/issues/6442)) ([4916f64](https://github.com/benletchford/systemless/commit/4916f64ba0055ad3cc373623113c2857fc9db683))
+* **ppc:** implement the lowercase stringtonum C-string glue ([#6419](https://github.com/benletchford/systemless/issues/6419)) ([f8cf539](https://github.com/benletchford/systemless/commit/f8cf539cae18716a2fb9df15223dc993f293ece9))
+* **ppc:** let Escape Velocity reach and draw its main menu like Color QuickDraw ([#6373](https://github.com/benletchford/systemless/issues/6373)) ([04a8364](https://github.com/benletchford/systemless/commit/04a83649cb0ce21b989c9fdec97a93016d8872b1))
+* **ppc:** place GetNewWindow and GetNewCWindow windows with the WIND positioning word ([#6429](https://github.com/benletchford/systemless/issues/6429)) ([5f9fc4f](https://github.com/benletchford/systemless/commit/5f9fc4fece1e9235f44b43b035d7d5fc1fe01f2f))
+* **ppc:** resolve tune player imports with a bad component instance result ([#6401](https://github.com/benletchford/systemless/issues/6401)) ([142e5d3](https://github.com/benletchford/systemless/commit/142e5d303ba7dbb8dbe5d05b3a49c2de8b17b473))
+* **ppc:** return from InitPack and InitAllPacks instead of halting ([#6441](https://github.com/benletchford/systemless/issues/6441)) ([24e9e31](https://github.com/benletchford/systemless/commit/24e9e31b8dc51ea82926a5a6d851aecbe39956e3))
+* **ppc:** stop NewCWindow clearing past caller-supplied window storage ([#6428](https://github.com/benletchford/systemless/issues/6428)) ([50806e2](https://github.com/benletchford/systemless/commit/50806e2f4e3274aee0e8fd05677bd057cea52bc9))
+* **quickdraw:** fill MakeRGBPat patterns with their color after ForeColor resolves the port ([#6435](https://github.com/benletchford/systemless/issues/6435)) ([0f677d2](https://github.com/benletchford/systemless/commit/0f677d2517d31100dfefb54501349fbf421ca68b))
+* **quickdraw:** ink 1-bit shapes with the port colours like Color QuickDraw ([#6415](https://github.com/benletchford/systemless/issues/6415)) ([df348e9](https://github.com/benletchford/systemless/commit/df348e97d4a5960a063cd3f82572584cfcea9996))
+* **resource-manager:** keep classic resource names as mac roman bytes ([#6450](https://github.com/benletchford/systemless/issues/6450)) ([b954b49](https://github.com/benletchford/systemless/commit/b954b49c47524fbfe937ceeaaaef3506e7250231))
+* **textedit:** sort TEGetHeight line numbers before pinning them like the ROM ([#6383](https://github.com/benletchford/systemless/issues/6383)) ([b01d3ad](https://github.com/benletchford/systemless/commit/b01d3ad47e12d6aa15917882607976f85112fb65))
+* **window-manager:** erase a revealed window's whole content regardless of its clipRgn ([#6387](https://github.com/benletchford/systemless/issues/6387)) ([c89340e](https://github.com/benletchford/systemless/commit/c89340e17ba3eec50fe6d85a52334d957370967f))
+
+## [0.125.0](https://github.com/benletchford/systemless/compare/v0.124.0...v0.125.0) (2026-11-16)
+
+
+### Features
+
+* **disk:** extract NDIF disk images ([#6315](https://github.com/benletchford/systemless/issues/6315)) ([344b57e](https://github.com/benletchford/systemless/commit/344b57eb388e1674ad8ec86d40a6aa760ddff4ef))
+* **ppc:** add GetAliasInfo and FOND resources for built-in fonts ([#6327](https://github.com/benletchford/systemless/issues/6327)) ([aee9743](https://github.com/benletchford/systemless/commit/aee9743c5b4f8db91fb88df0a2a5d86195af8043))
+* **ppc:** open folders by double-click and add the folder popup to Standard File ([#6321](https://github.com/benletchford/systemless/issues/6321)) ([b072340](https://github.com/benletchford/systemless/commit/b072340b1c488ecc29ca15b304f2d654e6969871))
+* **ppc:** return a width table from FontMetrics ([#6335](https://github.com/benletchford/systemless/issues/6335)) ([a8c4c3b](https://github.com/benletchford/systemless/commit/a8c4c3b06b650e40cb2501d0e02fc8fa4a11c094))
+* **vise:** parse 0x8001030A packed catalogs ([#6341](https://github.com/benletchford/systemless/issues/6341)) ([925a29c](https://github.com/benletchford/systemless/commit/925a29c9079a7230db4235ed6e0813d9025e5d38))
+
+
+### Bug Fixes
+
+* **apple-events:** coerce an Apple event to LaunchApplication parameters ([#6381](https://github.com/benletchford/systemless/issues/6381)) ([035eb57](https://github.com/benletchford/systemless/commit/035eb57b2d27e56ca58311fd0e9b9fdcec9b65fc))
+* **archives:** keep undecodable archives as files and fail on unparseable headers ([#6311](https://github.com/benletchford/systemless/issues/6311)) ([f18362b](https://github.com/benletchford/systemless/commit/f18362b8fd04d56e480a1a61cd15879dfe9ff767))
+* clear GrafPort bottlenecks and save handles in OpenPort ([#6307](https://github.com/benletchford/systemless/issues/6307)) ([7ca7639](https://github.com/benletchford/systemless/commit/7ca7639b3e2d28ade59b3309a609f332d2c1e922))
+* composite QuickTime picture mattes and clip PPC dialog pictures to the port ([#6362](https://github.com/benletchford/systemless/issues/6362)) ([cbb9dc8](https://github.com/benletchford/systemless/commit/cbb9dc87c05099b5a2547ed5c4d46d5cdc42f04d))
+* erase a full-screen window created hidden when it is first shown ([#6355](https://github.com/benletchford/systemless/issues/6355)) ([bfcb4e9](https://github.com/benletchford/systemless/commit/bfcb4e92359df51b9e990db63383c66d637fa54a))
+* expand Smaller Installer payloads with a leading Compact Pro directory ([#6306](https://github.com/benletchford/systemless/issues/6306)) ([5fb06a4](https://github.com/benletchford/systemless/commit/5fb06a41774a264d451c608a3dad34693827b306))
+* **file-manager:** honour PBRead newline mode on PowerPC ([#6359](https://github.com/benletchford/systemless/issues/6359)) ([4d93d92](https://github.com/benletchford/systemless/commit/4d93d92ad2d05c194977890822b743122cd7c423))
+* **file-manager:** refuse PowerPC data-fork opens of folders ([#6360](https://github.com/benletchford/systemless/issues/6360)) ([9e6f847](https://github.com/benletchford/systemless/commit/9e6f8473784644c342172e774146c7a9921dc5a6))
+* give custom CDEFs their entry address and default control colours ([#6349](https://github.com/benletchford/systemless/issues/6349)) ([7f72fb7](https://github.com/benletchford/systemless/commit/7f72fb708976c25a396c277262ef32320dbd6bda))
+* **installer-maker:** accept STi3 parent-named folder ends and an advisory root count ([#6369](https://github.com/benletchford/systemless/issues/6369)) ([3b6468f](https://github.com/benletchford/systemless/commit/3b6468f7010475400f492db6e559d2b9069f2faf))
+* keep a backdrop the application paints over the desktop ([#6353](https://github.com/benletchford/systemless/issues/6353)) ([24dc313](https://github.com/benletchford/systemless/commit/24dc3137dcb2135c3cdeb5c238d2c50bfc49e07a))
+* **load:** rank bonus content below other applications ([#6313](https://github.com/benletchford/systemless/issues/6313)) ([36f8776](https://github.com/benletchford/systemless/commit/36f877610642411c3e91dd6ff74d95b2e3ac31af))
+* **load:** treat filters beneath an application's folder as its plug-ins ([#6333](https://github.com/benletchford/systemless/issues/6333)) ([0df8876](https://github.com/benletchford/systemless/commit/0df8876db40b44835246130c9e2a98350cf69199))
+* map legacy QuickDraw colors through their CMY plane bits like Color QuickDraw ([#6366](https://github.com/benletchford/systemless/issues/6366)) ([1a042d0](https://github.com/benletchford/systemless/commit/1a042d0d792b302f0852cb251f5f0b85de2cbf9d))
+* pad GWorld scanlines like QuickDraw so stored images keep their stride ([#6364](https://github.com/benletchford/systemless/issues/6364)) ([d446f8a](https://github.com/benletchford/systemless/commit/d446f8acec10c4a100db7767f5860dac1b8a2509))
+* **ppc:** create GetNewCWindow windows from the loaded WIND template ([#6377](https://github.com/benletchford/systemless/issues/6377)) ([b8e9e1a](https://github.com/benletchford/systemless/commit/b8e9e1abc62fae6d551dfe3b4d6f363a66fa0e4c))
+* **ppc:** draw classic MDEFs through the current port with live menu bounds ([#6339](https://github.com/benletchford/systemless/issues/6339)) ([daed888](https://github.com/benletchford/systemless/commit/daed8887efc9711516ae63e1d4b8a83d4d7a8f7e))
+* **ppc:** keep dialog text, controls and selection in step with DITL changes ([#6317](https://github.com/benletchford/systemless/issues/6317)) ([3eb790b](https://github.com/benletchford/systemless/commit/3eb790b0b1642dcadd81264b5f89d10a8c3ca3cf))
+* **ppc:** pop-up controls, TrackControl release and patched CDEFs ([#6319](https://github.com/benletchford/systemless/issues/6319)) ([b8d3e45](https://github.com/benletchford/systemless/commit/b8d3e454cb7829f479ea712594ef58b843ed5584))
+* **ppc:** repeat update events until the window is validated ([#6329](https://github.com/benletchford/systemless/issues/6329)) ([7cc7109](https://github.com/benletchford/systemless/commit/7cc7109c0f70d43a264f48aa656539b060b7d3d4))
+* **ppc:** resolve routine descriptors wrapped by a 68k record ([#6323](https://github.com/benletchford/systemless/issues/6323)) ([38bc848](https://github.com/benletchford/systemless/commit/38bc848565a815a54efd83b52880399a95ebd478))
+* preserve clipRgn in SizeWindow and windows in front when closing a window ([#6345](https://github.com/benletchford/systemless/issues/6345)) ([64987c0](https://github.com/benletchford/systemless/commit/64987c05e3089092a2e6cf21bb2483a28f0ecf19))
+* **quickdraw:** draw guest check mark and command bytes at default size ([#6337](https://github.com/benletchford/systemless/issues/6337)) ([a78270a](https://github.com/benletchford/systemless/commit/a78270acaf23ceacd4f3bf173664e80a479cbf79))
+* **quickdraw:** draw with a pattern the application stored in the port's pnPat ([#6309](https://github.com/benletchford/systemless/issues/6309)) ([2458570](https://github.com/benletchford/systemless/commit/2458570d427fcf1b549a969d4e9d4e160e39856b))
+* **quicktime:** keep a movie resource separate from an open-ended mdat ([#6378](https://github.com/benletchford/systemless/issues/6378)) ([3b992ed](https://github.com/benletchford/systemless/commit/3b992ed72cd8fe5640d9458a259a1432b082cf5a))
+* return a private pixel pattern copy from GetPixPat ([#6343](https://github.com/benletchford/systemless/issues/6343)) ([1aa0ab2](https://github.com/benletchford/systemless/commit/1aa0ab21ce8bf21a0b88d6eeab66be06aaadd403))
+* **vise:** merge the US folder of an installer into its shared resources ([#6331](https://github.com/benletchford/systemless/issues/6331)) ([27aa406](https://github.com/benletchford/systemless/commit/27aa406cfb08f799bb3119ee0382e07a03d5e708))
+
+
+### Performance Improvements
+
+* **cfm:** keep found library fragments as ranges of their files ([#6346](https://github.com/benletchford/systemless/issues/6346)) ([4ff8be8](https://github.com/benletchford/systemless/commit/4ff8be87702258122e2b0ba2346d7df1c59224e5))
+* **ppc:** skip region recalculation for BringToFront on the front window ([#6325](https://github.com/benletchford/systemless/issues/6325)) ([0852b4f](https://github.com/benletchford/systemless/commit/0852b4fe57bd80f66729293a083654b187b82ad5))
+* **qd3d:** read software texels through a span per triangle ([#6351](https://github.com/benletchford/systemless/issues/6351)) ([1e42be2](https://github.com/benletchford/systemless/commit/1e42be2594bb6ec77f0e74e1dc65a7e659b03ece))
+* **qd3d:** report software span runs with the bytes they stored ([#6350](https://github.com/benletchford/systemless/issues/6350)) ([9638de0](https://github.com/benletchford/systemless/commit/9638de01501f7cbd75203d115b9e1db7b2ac6b74))
+
+## [0.124.0](https://github.com/benletchford/systemless/compare/v0.123.0...v0.124.0) (2026-11-15)
+
+
+### Features
+
+* **www:** unify the website with the Mac support theme ([#6300](https://github.com/benletchford/systemless/issues/6300)) ([1708d2c](https://github.com/benletchford/systemless/commit/1708d2c7427bbeb9a905009619ae6d95b95c6fdf))
+
+
+### Bug Fixes
+
+* align Mac pages with the free puzzle and board game launch ([c84570d](https://github.com/benletchford/systemless/commit/c84570dc4245f679acdf87aaefd5a6e1269d55b7))
+* **sound:** restore Diamonds graphics initialization after MACE expansion ([7794592](https://github.com/benletchford/systemless/commit/77945926a591eb5659ac597fd1c704ebe84594ce))
+
+## [0.123.0](https://github.com/benletchford/systemless/compare/v0.122.1...v0.123.0) (2026-11-15)
+
+
+### Features
+
+* add Mac app support and privacy pages ([3a6dc0d](https://github.com/benletchford/systemless/commit/3a6dc0d3ec6a00830a3460391cf2fd533e82ae14))
+* **desktop:** add --screen-size WIDTHxHEIGHT ([#6283](https://github.com/benletchford/systemless/issues/6283)) ([593a589](https://github.com/benletchford/systemless/commit/593a589f85c0c6740e350917e63495927716e222))
+* **ppc:** implement AEGetEventHandler over the installed handler table ([#6258](https://github.com/benletchford/systemless/issues/6258)) ([b186a04](https://github.com/benletchford/systemless/commit/b186a040f263898597714ce72ebd832dcbde9fa9))
+* publish the Mac starter software index ([9b4aa3a](https://github.com/benletchford/systemless/commit/9b4aa3a970f0d0ff8cfefcaf8d5ecbeed8d1ceb7))
+
+
+### Bug Fixes
+
+* **desktop:** pass --mount volumes to the default windowed runtime ([#6286](https://github.com/benletchford/systemless/issues/6286)) ([d28fdc1](https://github.com/benletchford/systemless/commit/d28fdc10413a67d9deb3a56ca17644076c85df94))
+* **fs:** report each mounted volume's root as directory 2 ([#6279](https://github.com/benletchford/systemless/issues/6279)) ([8b3ddb0](https://github.com/benletchford/systemless/commit/8b3ddb0a3604f48bc909b62c9792d8552dcf40c7))
+* **ppc:** honor notPatCopy for solid pen patterns in PaintRect ([#6256](https://github.com/benletchford/systemless/issues/6256)) ([ae9a66b](https://github.com/benletchford/systemless/commit/ae9a66b4d7ac1ba18d8c6cd138b44bae09637449))
+* **ppc:** implement LLastClick and pin LAutoScroll to the scroll range ([#6257](https://github.com/benletchford/systemless/issues/6257)) ([71054c2](https://github.com/benletchford/systemless/commit/71054c2aa047d0fee3219ab800b1a559e7994a7c))
+* **ppc:** resolve working directories and names in catalog and WD lookups ([#6260](https://github.com/benletchford/systemless/issues/6260)) ([03a2e38](https://github.com/benletchford/systemless/commit/03a2e38b0a6a9b0bfe84c39d08a39c859976c06c))
+* **ppc:** search the resource chain downward from the current file ([#6262](https://github.com/benletchford/systemless/issues/6262)) ([f0793ee](https://github.com/benletchford/systemless/commit/f0793ee9f4a51021dddb11fff6fdad4f233bbaae))
+* **ppc:** translate CopyBits through the current offscreen GWorld table ([#6264](https://github.com/benletchford/systemless/issues/6264)) ([5ca2bf0](https://github.com/benletchford/systemless/commit/5ca2bf0047ffdd5cf2b89d6218b84090a3cb04ae))
+
+
+### Performance Improvements
+
+* **launch:** memory-map disk images while parsing them ([#6289](https://github.com/benletchford/systemless/issues/6289)) ([3f23cb2](https://github.com/benletchford/systemless/commit/3f23cb22ea275072a375d5aa0fed9d3e2505bce6))
+* **ppc:** end GetOSEvent busy-waits at the next tick ([#6288](https://github.com/benletchford/systemless/issues/6288)) ([a359d9c](https://github.com/benletchford/systemless/commit/a359d9c8d244cc70c1d44f1e495d71c779ff8212))
+* **qd3d:** hoist camera projection setup per trimesh draw ([#6251](https://github.com/benletchford/systemless/issues/6251)) ([afcc667](https://github.com/benletchford/systemless/commit/afcc6672aaa9629670c81205ba6eb71d5f06fbbf))
+* **qd3d:** keep cached textures resident on the gpu ([#6056](https://github.com/benletchford/systemless/issues/6056)) ([915af91](https://github.com/benletchford/systemless/commit/915af91efc286ccc59b153098fd32f925cfe452c))
+* **vfs:** index directories once per catalogue publish ([#6290](https://github.com/benletchford/systemless/issues/6290)) ([0786453](https://github.com/benletchford/systemless/commit/0786453a9cc2aa377fe6b9e97ed74874afa4e13b))
+* **web:** present indexed and compact frames natively in the wgpu presenter ([#6252](https://github.com/benletchford/systemless/issues/6252)) ([a595f1d](https://github.com/benletchford/systemless/commit/a595f1d5a1db97917706a58fd5bbadfff000f80b))
+
+## [0.122.1](https://github.com/benletchford/systemless/compare/v0.122.0...v0.122.1) (2026-11-14)
+
+
+### Bug Fixes
+
+* **fonts:** preserve readable nine-point monospace text ([#6269](https://github.com/benletchford/systemless/issues/6269)) ([632c33b](https://github.com/benletchford/systemless/commit/632c33ba53eb4382ab4859753814e1f9ca3a91d8))
+* **text:** clear inverted copy character cells on repaint ([#6272](https://github.com/benletchford/systemless/issues/6272)) ([52be8e2](https://github.com/benletchford/systemless/commit/52be8e2fdd287e7294ca0e5cff3260c397f2230e))
+
+## [0.122.0](https://github.com/benletchford/systemless/compare/v0.121.1...v0.122.0) (2026-11-14)
+
+
+### Features
+
+* **launch:** mount additional disk images and folders as locked volumes ([#6250](https://github.com/benletchford/systemless/issues/6250)) ([aeb6199](https://github.com/benletchford/systemless/commit/aeb619989facf44af6b495cc1f6d61c97281620e))
+* **qd3d:** add opt-in pacing of window presents to the display tick ([#5993](https://github.com/benletchford/systemless/issues/5993)) ([8b2fa3e](https://github.com/benletchford/systemless/commit/8b2fa3e9e540578e9394b701b9c18ed19899c906))
+* replace the mascot with the orb brand icon ([#6267](https://github.com/benletchford/systemless/issues/6267)) ([d71a5b7](https://github.com/benletchford/systemless/commit/d71a5b7452ad3b579b5ac745e5abfb9a6331d902))
+
+
+### Bug Fixes
+
+* **ppc:** let NIH Image launch and draw its palettes ([#6266](https://github.com/benletchford/systemless/issues/6266)) ([b21859b](https://github.com/benletchford/systemless/commit/b21859be34b0456f5ea8596f362b86688e073671))
+
+
+### Performance Improvements
+
+* **qd3d:** shade gpu triangle vertices once before rasterization ([dc412f7](https://github.com/benletchford/systemless/commit/dc412f7cfb81d6006a9d8e220e47e245239b2ae1))
+* **web:** encode gpu compute requests from borrowed slices in bulk ([220b080](https://github.com/benletchford/systemless/commit/220b080d6adc36aec491316a7edf0f3e646ccd58))
+
+## [0.121.1](https://github.com/benletchford/systemless/compare/v0.121.0...v0.121.1) (2026-11-13)
+
+
+### Bug Fixes
+
+* **desktop:** preserve guest desktop and window frames with native menus ([34a42c5](https://github.com/benletchford/systemless/commit/34a42c56be0ec8271f74d914c381933e90abec16))
+* **ppc:** bind LMGetDrvQHdr to the drive queue header accessor ([0220319](https://github.com/benletchford/systemless/commit/0220319ab8150b69ed6eec3c4ec0ddbd134ca228))
+* **ppc:** expand ParamText when drawing static dialog items ([77459d6](https://github.com/benletchford/systemless/commit/77459d6443bc58428116304831c04e1a037c2693))
+* **ppc:** fill only the 64-byte VolumeParam for PBGetVInfo ([f95b565](https://github.com/benletchford/systemless/commit/f95b565a15921f28b51a3b0e9f971f7ed201bb39))
+* **ppc:** populate PBGetFInfo outputs without overwriting the parameter block ([da9d345](https://github.com/benletchford/systemless/commit/da9d345a904aee44662d904e5e49a24453316095))
+* **ppc:** resolve full pathnames against the named volume ([2ea0b6a](https://github.com/benletchford/systemless/commit/2ea0b6a2e62a4c6275f594a80166b349e2891aba))
+* **ppc:** share StdLine and MakeRGBPat QuickDraw behavior ([7c4f989](https://github.com/benletchford/systemless/commit/7c4f989aca114cd8c3b5377a6963972d020356ef))
+
+
+### Performance Improvements
+
+* **ppc:** bypass shared ledger lookups for plain scalar memory ([580f8c6](https://github.com/benletchford/systemless/commit/580f8c6acb98b255a19cf90c6dd1bba30d6e34fc))
+* **presentation:** sync a plain screen row in one pass ([f710601](https://github.com/benletchford/systemless/commit/f71060138a79f33572435165a936500ac0f34a67))
+* **qd3d:** cache converted guest textures across frames ([ac14df6](https://github.com/benletchford/systemless/commit/ac14df62f19b43c02fcde86121c660670aab07c7))
+* **qd3d:** read software background pixels by row ([65fb550](https://github.com/benletchford/systemless/commit/65fb550a6cbf0f85e559fabc7cf00a36f4175851))
+
+## [0.121.0](https://github.com/benletchford/systemless/compare/v0.120.0...v0.121.0) (2026-11-13)
+
+
+### Features
+
+* add the original Absolute Zero demo ([c98c6f0](https://github.com/benletchford/systemless/commit/c98c6f021461675317c10e6c99d0d03d491c16c0))
+* add the original Flight Commander 2 demo ([4a4e601](https://github.com/benletchford/systemless/commit/4a4e60179ba0dc5b36f79378062c02b3f77aa9ea))
+* add the original Skull Cracker demo ([167adaa](https://github.com/benletchford/systemless/commit/167adaa965beaf6ffa7de68676f289fecce25f76))
+* add the original Time Warp of Dr Brain demo ([fbc32ec](https://github.com/benletchford/systemless/commit/fbc32ec91094ff71828be061c20194c06a06be35))
+* **catalogue:** declare curated native app availability ([#6242](https://github.com/benletchford/systemless/issues/6242)) ([4ed72d3](https://github.com/benletchford/systemless/commit/4ed72d36e27d5c3b9bf68bce61f01d2e9fc3e7d8))
+* **catalogue:** publish resolved JSON feed for native clients ([#6238](https://github.com/benletchford/systemless/issues/6238)) ([2b54c53](https://github.com/benletchford/systemless/commit/2b54c5315955f00c11912caba83195dd13ffdb5b))
+* **web:** support per-title adaptive GPU compute defaults ([88b6a04](https://github.com/benletchford/systemless/commit/88b6a0495a2ec4fa66f41fdbf3a0389ec3b7cded))
+
+
+### Bug Fixes
+
+* keep HFS file information lookups within their directory ([af38fb8](https://github.com/benletchford/systemless/commit/af38fb8b7291d9be1e396496a801352c8ee0570f))
+* **web:** support require-corp isolation for GPU compute ([e695682](https://github.com/benletchford/systemless/commit/e69568222b8a17e86a6fddc783809f0c9be4bae4))
+
+
+### Performance Improvements
+
+* cache native trap return watch targets ([3d874b1](https://github.com/benletchford/systemless/commit/3d874b12a1bd86b0f1bc675635268c0d04a3845b))
+* **qd3d:** compute the normal matrix once per draw command ([20ba723](https://github.com/benletchford/systemless/commit/20ba723b1773111b9a88b50954c59c8bfe1ecbbb))
+* **qd3d:** copy guest arrays in bulk when equivalent ([6cdbc1c](https://github.com/benletchford/systemless/commit/6cdbc1cbebf33c0a52a40b891766b1a31de06a33))
+* **qd3d:** report software fills to memory observers in runs ([fe5a118](https://github.com/benletchford/systemless/commit/fe5a1188a3de74481866abe8a0b9bbcc02e5e6cd))
+* **qd3d:** return triangles inside the frustum without clipping ([97ed5af](https://github.com/benletchford/systemless/commit/97ed5af0fe4052fddaa86b0ad2cf122163874e9b))
+* **qd3d:** test depth before interpolating and shading a software pixel ([bea2ac5](https://github.com/benletchford/systemless/commit/bea2ac538ba58d14ed046271330d77189f66635c))
+
+## [0.120.0](https://github.com/benletchford/systemless/compare/v0.119.0...v0.120.0) (2026-11-12)
+
+
+### Features
+
+* add the original Deer Avenger demo ([f0e4269](https://github.com/benletchford/systemless/commit/f0e42699060613000c2d0d1b60580e109253cc8b))
+* add the original Discworld demo ([0101647](https://github.com/benletchford/systemless/commit/0101647f97bb3353cb625d15088501175e620c95))
+* **catalogue:** add the original Dr Seuss ABC demo ([d37cde5](https://github.com/benletchford/systemless/commit/d37cde5c0f7f25de1a4a0a74170e54fb4678291a))
+* **catalogue:** add the original Links Pro demo ([ade99a4](https://github.com/benletchford/systemless/commit/ade99a4676d125f0bc18866eaed4e908b3a623b1))
+* **catalogue:** add the original Postal demo ([5419764](https://github.com/benletchford/systemless/commit/54197646738bc312263cdf319815d05e64f788de))
+* **catalogue:** add the original Virtual Pool demo ([dfb27fb](https://github.com/benletchford/systemless/commit/dfb27fb041f410e79af492ea13d466f0df2aae2a))
+* **catalogue:** enable the Postal demo after browser checks ([c933ca2](https://github.com/benletchford/systemless/commit/c933ca2f19f96265b5b07ee6650cea93bbd1acac))
+* support RGB32 DrawSprocket displays ([babc4c5](https://github.com/benletchford/systemless/commit/babc4c5e3c43c755710f8e949f55ba8dc9b5dd2c))
+
+
+### Bug Fixes
+
+* decode final raw-RLE escape literals ([c828d91](https://github.com/benletchford/systemless/commit/c828d914206c6b87c9621fb4e688d7fac33bcdae))
+* expand STi2 archives with stale folder metadata ([bf54b75](https://github.com/benletchford/systemless/commit/bf54b7521fbd76ebb8cefd5ad9d917e741d874ed))
+* synchronize classic RestoreEntries device colours ([3fb622c](https://github.com/benletchford/systemless/commit/3fb622c8ef7541c04f2c278d3e0855479087ab6d))
+
+## [0.119.0](https://github.com/benletchford/systemless/compare/v0.118.0...v0.119.0) (2026-11-12)
+
+
+### Features
+
+* adopt platinum and graphite website themes ([#6180](https://github.com/benletchford/systemless/issues/6180)) ([fd210ec](https://github.com/benletchford/systemless/commit/fd210ece21f162d8ea7b3d067ff554fe99e13640))
+* **catalogue:** add the original Mario’s Game Gallery demo ([79dd39f](https://github.com/benletchford/systemless/commit/79dd39f3d197abb6beb07b8a9b0f52796e3c12d3))
+* **catalogue:** add the original PowerMonger period demo ([36b71fc](https://github.com/benletchford/systemless/commit/36b71fcc415d58fd87f746b2d12067bfa397444f))
+* **catalogue:** add the original RoboWar freeware package ([16c1af2](https://github.com/benletchford/systemless/commit/16c1af27566cfb9dba6c9f5b2e41ca38d4b93a24))
+* **catalogue:** approve PowerMonger browser play ([7b3bf74](https://github.com/benletchford/systemless/commit/7b3bf74096dc86bca4b1cba27e418244cce21b08))
+* replace Systemless branding with classic CRT mascot ([#6175](https://github.com/benletchford/systemless/issues/6175)) ([008cede](https://github.com/benletchford/systemless/commit/008cede2114baefe227c54916f8107b4578fb801))
+
+
+### Bug Fixes
+
+* align DrawSprocket back buffer bounds during mode switches ([0ecbcdd](https://github.com/benletchford/systemless/commit/0ecbcdd7e623fe94829299ad4202de119964b1ed))
+
+## [0.118.0](https://github.com/benletchford/systemless/compare/v0.117.0...v0.118.0) (2026-11-12)
+
+
+### Features
+
+* **catalogue:** add the original Pajama Sam 2 demo ([04a2ca9](https://github.com/benletchford/systemless/commit/04a2ca946b9b101c30f673e14f8eb4c06f6c26e4))
+* **catalogue:** add the original Pajama Sam demo ([2364e35](https://github.com/benletchford/systemless/commit/2364e3560ef1aa17352830c0ca6fd2cda00cc2ab))
+* **catalogue:** add the original Sky Shadow sample ([099ba8b](https://github.com/benletchford/systemless/commit/099ba8bd2cfc01c1e5180b001cd0efb7485b3f2e))
+* **catalogue:** add the Terminal Velocity demo ([5ae5b22](https://github.com/benletchford/systemless/commit/5ae5b226cac79466af734ee26741cb4d0c11f2cd))
+
+
+### Bug Fixes
+
+* **archives:** distinguish StuffIt archives from ordinary text ([95e6c51](https://github.com/benletchford/systemless/commit/95e6c51b32cb9c503886f22659cd4e23f17d6d68))
+* **catalogue:** restore the Terminal Velocity game menu ([e240f61](https://github.com/benletchford/systemless/commit/e240f61f325ee25f8c85cb4c36cadb39e793646c))
+* create directories through PowerPC PBDirCreateSync ([7638a37](https://github.com/benletchford/systemless/commit/7638a379bc3e16ff7a2bc915d37f725a8efa47b5))
+* enumerate supported DrawSprocket contexts consistently ([606b0b2](https://github.com/benletchford/systemless/commit/606b0b2a6530ba8a9f7f3cef7fc08571862fd08e))
+* expose classic PowerPC menu hook accessors ([8476daf](https://github.com/benletchford/systemless/commit/8476daf7d2f1049e50d440f06d8fec0bea165cfb))
+* **web:** correct Ferazel fades and reduce browser gameplay overhead ([c2188fb](https://github.com/benletchford/systemless/commit/c2188fbcddd0bbacd352294bdccdaa93fbd90ed9))
+
+## [0.117.0](https://github.com/benletchford/systemless/compare/v0.116.0...v0.117.0) (2026-11-12)
+
+
+### Features
+
+* **catalogue:** add the original Battle-Girl demo ([f8e61dc](https://github.com/benletchford/systemless/commit/f8e61dc8b8e6d4275f458f72e329b092197e1de1))
+* **catalogue:** add the original Out of This World demo ([db85061](https://github.com/benletchford/systemless/commit/db850615f30780142b34278a974f9f1690105a72))
+* **catalogue:** add the original ShadowWraith demo ([f981cca](https://github.com/benletchford/systemless/commit/f981cca56ae320a36f094f4bffafef9aa2e13797))
+* **catalogue:** enable verified Out of This World browser play ([f46a4ed](https://github.com/benletchford/systemless/commit/f46a4ed042ddc41359b86db54dcc651bceeecbd2))
+
+
+### Bug Fixes
+
+* **catalogue:** correct ShadowWraith startup and browser status ([6b20604](https://github.com/benletchford/systemless/commit/6b206045452da8fbd9707ea6548c008e9ab2a730))
+
+## [0.116.0](https://github.com/benletchford/systemless/compare/v0.115.0...v0.116.0) (2026-11-11)
+
+
+### Features
+
+* add the original Deadlock demo ([6d99d38](https://github.com/benletchford/systemless/commit/6d99d38163f36287517aec8a4584a4e1783f849d))
+* add the original Tristan demo ([1349bf4](https://github.com/benletchford/systemless/commit/1349bf445e384a16a1bd486dd96f092948596cec))
+* **catalogue:** add Championship Manager 99/00 demo ([f8c2361](https://github.com/benletchford/systemless/commit/f8c23613f4e91c6f08067ea8cc18522df51809c7))
+* **catalogue:** add Crystal Crazy demo ([8ddc502](https://github.com/benletchford/systemless/commit/8ddc5029a00584b29f0f8ed633af1864d3c0d9d6))
+* **catalogue:** add Hoyle Board and Card Games demos ([effb70c](https://github.com/benletchford/systemless/commit/effb70c733ff94c3e7afb8e5598e6e1aba3bfce8))
+* **catalogue:** add King of Dragon Pass demo ([012a1d2](https://github.com/benletchford/systemless/commit/012a1d29e1b3273a4f50f8d5444504a684a21dac))
+* **catalogue:** add The Incredible Machine 3.0 demo ([ae64af4](https://github.com/benletchford/systemless/commit/ae64af4066bb55396dc59408be7ccdcf36f913fa))
+* **catalogue:** add the original Chaos Overlords demo ([ae2f538](https://github.com/benletchford/systemless/commit/ae2f538c2909c00bb0851b917a03e5e3533e4b19))
+* **catalogue:** add the original Rebel Assault II demo ([e230afd](https://github.com/benletchford/systemless/commit/e230afdcda25167f62a89b56432f49688c564766))
+* **catalogue:** add the original Trophy Bass demo ([7bcdc83](https://github.com/benletchford/systemless/commit/7bcdc830a093d94ec21893db2489f93b50df788c))
+* **catalogue:** add the original You Don’t Know Jack demo ([0e80c4b](https://github.com/benletchford/systemless/commit/0e80c4be2a51c78c00f0ce9a27ee9af7fa22e486))
+* **catalogue:** enable Freddi Fish and Putt-Putt Saves the Zoo ([c790ba2](https://github.com/benletchford/systemless/commit/c790ba27655e647331713832489064533180151e))
+* **catalogue:** enable Settlers II demo browser play ([8752c7e](https://github.com/benletchford/systemless/commit/8752c7e037736d5f1a8f6679e38660ea6f5b2410))
+* **catalogue:** enable tictactom browser play ([fc5ca2a](https://github.com/benletchford/systemless/commit/fc5ca2a75201c12d61e4110b34bbe4bf7072d6f2))
+* **catalogue:** stage five native-tested games ([d36bbda](https://github.com/benletchford/systemless/commit/d36bbda204095c40c5597a080cded17d0f0a6d81))
+* **catalogue:** stage Freddi Fish and Putt-Putt Saves the Zoo demos ([5b4df21](https://github.com/benletchford/systemless/commit/5b4df21f9dfaf5fae23bae6b85f42c0d4948a9f6))
+* **catalogue:** stage the original Avernum 2 demo ([fe0b82e](https://github.com/benletchford/systemless/commit/fe0b82e60cb68bcc9f46a94e2835dce6c1f3ebf0))
+* **catalogue:** stage the original Avernum 3 demo ([9a4b236](https://github.com/benletchford/systemless/commit/9a4b236170c5cb75a73e5164bcf5cf636a554eb6))
+* **catalogue:** stage the original Avernum demo ([6713c46](https://github.com/benletchford/systemless/commit/6713c46d885a77b58c4d6e48c240edeab3a1000e))
+* **catalogue:** stage the original Nethergate demo ([6e156b4](https://github.com/benletchford/systemless/commit/6e156b432ffabdbd1193319502c7fc924e8c1d2c))
+* **catalogue:** stage the original Settlers II demo ([5eb8fde](https://github.com/benletchford/systemless/commit/5eb8fdef8f198cf14cc3905319b3a8334eef48a2))
+* **catalogue:** stage three original Humongous adventure demos ([e182d5a](https://github.com/benletchford/systemless/commit/e182d5a9e34ec4d0be53ebee40dc74e5a3df8c9f))
+
+
+### Bug Fixes
+
+* expand checksummed STi3 folder marker archives ([ed9e1ff](https://github.com/benletchford/systemless/commit/ed9e1ff2383caf1e4fa4ab39fa48062fe9a47ea7))
+* expand STi2 demo installers without losing component variants ([c5f7760](https://github.com/benletchford/systemless/commit/c5f7760fa970648625365ad450303ea31501690b))
+* honor Resource Manager reopen permissions and current maps ([2cd3d97](https://github.com/benletchford/systemless/commit/2cd3d97e32fa036247d9e53ee8ddc8b0a406e53a))
+* implement the PowerPC LMSetResErr accessor ([44b8a33](https://github.com/benletchford/systemless/commit/44b8a333424380f42cf9dd3c4f13ca89e8e4f591))
+* **mac:** canonicalize PowerPC directory file specs ([df64535](https://github.com/benletchford/systemless/commit/df645359c1f82bb5aebada10079b82477f85bfe9))
+* **mac:** correct Ferazel palettes and reduce gameplay overhead ([6363b91](https://github.com/benletchford/systemless/commit/6363b91ee149c33adf4f03a2288ab44c3f4d34c0))
+* **ppc:** implement the black QuickDraw globals accessor ([4174b9e](https://github.com/benletchford/systemless/commit/4174b9e95150b54e53d73e69ac8b7326f1fe2976))
+* **ppc:** respect signed BlockMove sizes ([bd72ec1](https://github.com/benletchford/systemless/commit/bd72ec18a4970ba159394f21986521c21a7c7b68))
+* preserve dialog fields when creating PowerPC palettes ([4dd4f9e](https://github.com/benletchford/systemless/commit/4dd4f9e156cc24a44fb44da63739623af72fd297))
+* support classic PowerPC startup resource lookups ([4c69cf4](https://github.com/benletchford/systemless/commit/4c69cf4d9169ca51a191db4ba74c654885a40c28))
+* support PowerPC palette update modes ([d21a603](https://github.com/benletchford/systemless/commit/d21a603a94b43af4d8cc4fb9085acf552f62e127))
+
+
+### Performance Improvements
+
+* **mac:** reuse sparse lookup gaps across adjacent pages ([54fd86a](https://github.com/benletchford/systemless/commit/54fd86a87dd5fe4d3a2fc30b170b7cee59d38000))
+
+## [0.115.0](https://github.com/benletchford/systemless/compare/v0.114.0...v0.115.0) (2026-11-10)
+
+
+### Features
+
+* add original Air Combat and Afterlife demos ([7c318f4](https://github.com/benletchford/systemless/commit/7c318f4aea2ad9e2090893b7abb9dfddaa7307b9))
+* add the original Crystal Caliburn demo ([9eac354](https://github.com/benletchford/systemless/commit/9eac354bc624c396a5cdcd1d074d1dc03d84410d))
+* **catalogue:** add Geneforge demo intake ([9e21215](https://github.com/benletchford/systemless/commit/9e21215fabb5ef37f4203ead4d95e053c3cb78c5))
+* **catalogue:** add the original Ares demo ([0eaa887](https://github.com/benletchford/systemless/commit/0eaa887623417249c80b89c7f128dc6b7e308906))
+* **catalogue:** enable Ares browser play ([e078464](https://github.com/benletchford/systemless/commit/e0784645064bdfee3cb7f1c5d5de8177e310e02b))
+* enable Crystal Caliburn demo browser play ([3751790](https://github.com/benletchford/systemless/commit/37517900e3398b5be398ac45b3d8b22271014e94))
+
+
+### Bug Fixes
+
+* decode expanded VISE packed catalog records ([5b5df15](https://github.com/benletchford/systemless/commit/5b5df152e00ac016c71bab323682340e2a7824e7))
+* decode unflagged UTF-8 ZIP filenames ([aa42fa6](https://github.com/benletchford/systemless/commit/aa42fa695ffa4cd782c166673c00466e5562c2d8))
+* initialize alternate dialog backgrounds ([07f5045](https://github.com/benletchford/systemless/commit/07f5045d751eb3d201944b3cc1535a7bbb9fbd24))
+* **input:** recognize and consume InputSprocket mouse deltas ([d09fc36](https://github.com/benletchford/systemless/commit/d09fc36f0c345a3ea7a284eb3c330796e87eb492))
+* preserve AppleDouble forks in ZIP archives ([37b24bd](https://github.com/benletchford/systemless/commit/37b24bdca8f5642b8f756408c8f6d08ca53a59b3))
+* **quickdraw:** publish opened PowerPC ports to application globals ([57ea183](https://github.com/benletchford/systemless/commit/57ea1838399c6c6cd6aebba927feaf432266b2da))
+
+## [0.114.0](https://github.com/benletchford/systemless/compare/v0.113.0...v0.114.0) (2026-11-10)
+
+
+### Features
+
+* add the original The Dig demo to the catalogue ([84ceec6](https://github.com/benletchford/systemless/commit/84ceec6222c8b40afa9b125cf176209fcba8c783))
+* add the original X-Wing demo to the catalogue ([248849a](https://github.com/benletchford/systemless/commit/248849a0174db42fdcfe3f0ec4977b6e2cce7902))
+* enable The Dig demo browser play ([8edb9cc](https://github.com/benletchford/systemless/commit/8edb9cc818d8a13076e9421e31cbf1fd8c2306d5))
+* enable X-Wing demo browser play ([b585fdd](https://github.com/benletchford/systemless/commit/b585fdd41d6c93017f4b6bfb3f5f17d69412810f))
+
+
+### Bug Fixes
+
+* repaint exposed content when selecting windows ([fb4b507](https://github.com/benletchford/systemless/commit/fb4b50710d0eb49fa6ca41dd8a4549c0bd146bdd))
+
+## [0.113.0](https://github.com/benletchford/systemless/compare/v0.112.0...v0.113.0) (2026-11-10)
+
+
+### Features
+
+* add original Lode Runner 2 demo intake ([f0a48f4](https://github.com/benletchford/systemless/commit/f0a48f4d99d15b8a32bf46c3ab024d80b7cf1387))
+* add original Shadow Warrior demo intake ([e05855d](https://github.com/benletchford/systemless/commit/e05855d9d7c428bbe46ab7dee985c6c092f9fe10))
+* add Pararena promotional demo intake ([5758737](https://github.com/benletchford/systemless/commit/57587375255ca06ea853ecde51f5d48615482c7b))
+* add Prime Target beta demo intake ([99fcfd1](https://github.com/benletchford/systemless/commit/99fcfd1661217622173cea9b7869bf939c271149))
+* add Quake promotional preview intake ([8ae270f](https://github.com/benletchford/systemless/commit/8ae270f0134fa283a6af8a1da421ed5c4f8d0fdf))
+* add Reckless Drivin', Myth II and Heroes III intakes ([9d234ab](https://github.com/benletchford/systemless/commit/9d234abd8b61500588e316235a1c5b8ac9a7f4cd))
+* **catalogue:** add the original Oxyd distribution ([0d1c10f](https://github.com/benletchford/systemless/commit/0d1c10f7789b08acbfb9e3c7db9d6bef6bab42f9))
+* **catalogue:** add the original Per.Oxyd distribution ([9833ec9](https://github.com/benletchford/systemless/commit/9833ec9b51c927a2fd1352e7c75fc9e92e28c963))
+* enable Lode Runner 2 browser play ([af94426](https://github.com/benletchford/systemless/commit/af944264d6244bf17ce498f43b302c9bdc92152c))
+* enable Quake browser play ([870d3b2](https://github.com/benletchford/systemless/commit/870d3b22b352d4e587fc86cb17c867266d9b9749))
+
+
+### Bug Fixes
+
+* convert InputSprocket absolute timestamps to microseconds ([e577768](https://github.com/benletchford/systemless/commit/e5777685189d3f1f2160c915b559dfef250128e1))
+* expose Driver Services time base information ([c7c0fe8](https://github.com/benletchford/systemless/commit/c7c0fe82c3b5e75e0668a018f82e88e17c3d1356))
+* initialize empty forks in HCreateResFile ([66793fd](https://github.com/benletchford/systemless/commit/66793fd9444b6573600743acd97e2f5e0cbd5bee))
+* preserve caller dialog record boundaries ([c960f3b](https://github.com/benletchford/systemless/commit/c960f3b13eb41fbf4366280c2bf9171d54d4d826))
+* preserve DrawSprocket mode during buffering fallback ([7b019ad](https://github.com/benletchford/systemless/commit/7b019ada408f55bf3818932bb7354bf13aa46ebd))
+* publish coherent graphics ports after window removal ([c670f53](https://github.com/benletchford/systemless/commit/c670f53bfe34ab5c1ffd23fa02a8f9e71835c517))
+* **quickdraw:** refresh changed native graphics devices ([00eb78b](https://github.com/benletchford/systemless/commit/00eb78bacb3ef2b65649bb3e0af7fcfa28a89a44))
+* **quicktime:** align native PowerPC windows ([8d1e1d0](https://github.com/benletchford/systemless/commit/8d1e1d0e9e42fdbd847455bac9adf676a6df1a78))
+* **quicktime:** create and drive classic movie controllers ([c532bf6](https://github.com/benletchford/systemless/commit/c532bf6c1dc47d56358e73fc9a22e39ee50fd687))
+* report current input modifiers in PPC null events ([a6bc298](https://github.com/benletchford/systemless/commit/a6bc298708b132691c3f6027f41261a953347203))
+* request window palettes for classic movie controllers ([4b909b3](https://github.com/benletchford/systemless/commit/4b909b3db8a3ef6734cfdfc73f706b24ca53639f))
+* resolve working directories in PPC resource opens ([52b75be](https://github.com/benletchford/systemless/commit/52b75be67cdcd3249fb2228cb5235eb58aa82734))
+* support 68k QuickTime file graphics importers ([cd32463](https://github.com/benletchford/systemless/commit/cd32463bacdf2d63cf6f9bf3abd16590c72d6f90))
+* support C-string Resource Manager reads ([e0b5566](https://github.com/benletchford/systemless/commit/e0b55663dfcba2611f8e7544a674c0d8d2ccb372))
+* support legacy scalar Sound Manager version queries ([202c39f](https://github.com/benletchford/systemless/commit/202c39f631444dd8a5326f76383da592e023a45f))
+
+
+### Performance Improvements
+
+* avoid native handle snapshots during movie polling ([a5d415d](https://github.com/benletchford/systemless/commit/a5d415d4eeb5fd14b2d90c720e34b8ad8f562e0c))
+* batch PowerPC color pattern fills by row ([dfd0e6b](https://github.com/benletchford/systemless/commit/dfd0e6bde6419a68d51343aef68b27175045ce96))
+* batch PowerPC outline glyph registration ([2e0dec5](https://github.com/benletchford/systemless/commit/2e0dec5de72285ffbbe2c6740ca633d4f9d86956))
+
+## [0.112.0](https://github.com/benletchford/systemless/compare/v0.111.0...v0.112.0) (2026-11-08)
+
+
+### Features
+
+* add Achi browser play and Bo-Rad intake ([a05fe7a](https://github.com/benletchford/systemless/commit/a05fe7a4d6939ed8c7b23578a3d20d89aace8e6e))
+* add Dunjin 4.4 intake with browser pacing hold ([3c71c82](https://github.com/benletchford/systemless/commit/3c71c82e9b3ed1c5be925ec8b200f1f5158040af))
+* add Fungus browser play and record public game checks ([3c52cb3](https://github.com/benletchford/systemless/commit/3c52cb37f4f580d0e6b332b53c9788a4a270eb04))
+* add HangMan browser play ([e0ff417](https://github.com/benletchford/systemless/commit/e0ff4175bad6787150b1a4f28a9356a51db37f1c))
+* add Jotto II browser play and GPL source ([777c619](https://github.com/benletchford/systemless/commit/777c6191bea22e7ba4305a4e1b85ed05e0f532e3))
+* add King Albert II browser play ([55657c5](https://github.com/benletchford/systemless/commit/55657c5e2848c73349ae12a7a1800453d1850c69))
+* add Nubb and Bo-Rad browser play ([debae0f](https://github.com/benletchford/systemless/commit/debae0f31868f24893e36a89f80f45aee1637f3a))
+* add Pair Picker browser play ([2fe0e5e](https://github.com/benletchford/systemless/commit/2fe0e5e59e8942bf698529c5e2922302cb92344e))
+* add Par Pyramid and YA-Mancala browser play ([ec9db61](https://github.com/benletchford/systemless/commit/ec9db61d7ed41ffd8173eb76476da2d0107c1114))
+* add Poker browser play ([0dbf056](https://github.com/benletchford/systemless/commit/0dbf056072534016759a79570a757fa3afde32c5))
+* add qualified Battalion browser play ([904275b](https://github.com/benletchford/systemless/commit/904275b336539661d4566140fccb5643c464d12b))
+* add qualified Bill the Demon browser play ([48fe090](https://github.com/benletchford/systemless/commit/48fe0906e15ba9f139a9ca12ab5f27436b1b19b9))
+* add qualified Bonk browser play ([1d64bbf](https://github.com/benletchford/systemless/commit/1d64bbf9b89b444d2e11522b027f083bee5d0fc1))
+* add qualified Brick Attack browser play ([38dd032](https://github.com/benletchford/systemless/commit/38dd032b69e7b3ca1562474d5f45a6a7e3117f9a))
+* add qualified Domain and Fractal Hearts browser play ([ddc57ac](https://github.com/benletchford/systemless/commit/ddc57acf861907cbaae8d4306eda61422204ebe8))
+* add qualified MacGnuGo browser play ([99cc743](https://github.com/benletchford/systemless/commit/99cc7439195dd2730cce82a8a010252c5527f166))
+* add qualified Morpion browser play ([8357cbe](https://github.com/benletchford/systemless/commit/8357cbe5603e2f58c592d216b90e544f6fdd6c91))
+* add qualified Vampire Chess and MaciGame browser play ([971ad59](https://github.com/benletchford/systemless/commit/971ad59d45b1f2151f7e122c085809de1eff0ab4))
+* add Seismic Duck browser play ([f243c00](https://github.com/benletchford/systemless/commit/f243c003f501aaba16603daee337bbce31c67ce3))
+* add SideMinder browser play ([b5dfb40](https://github.com/benletchford/systemless/commit/b5dfb40c64b9ba9869416d39e3c5d81cf088134b))
+* add Super Othello browser play ([531c0af](https://github.com/benletchford/systemless/commit/531c0af47bd388b611d9459a42722e21b6e9cec2))
+* enable Abbalone browser play ([b4f8865](https://github.com/benletchford/systemless/commit/b4f88657720a740d08c09eaba0c19a18b9c66eec))
+* enable Dunjin browser play ([3ec502c](https://github.com/benletchford/systemless/commit/3ec502cbf1b64035a9346ac76179c0b6c10a8dfc))
+
+
+### Bug Fixes
+
+* honor compressed resource stream terminators ([91ec581](https://github.com/benletchford/systemless/commit/91ec581d2fc7656686c633d19b9e99ce740fd92f))
+* honor PEF section preferred addresses ([79d256e](https://github.com/benletchford/systemless/commit/79d256e11c088ab671aeb487b1b5b2ab294d5084))
+* honor PowerPC background patterns in EraseRect ([e2930db](https://github.com/benletchford/systemless/commit/e2930db7f674dae3b1f467db66c92c655aa84e4b))
+* implement PowerPC HSL2RGB colour conversion ([a9b6c8d](https://github.com/benletchford/systemless/commit/a9b6c8d77892805bd65c92833644ce96b700a0fb))
+* implement PowerPC raw current resource map accessors ([5654afa](https://github.com/benletchford/systemless/commit/5654afa73f251276c7bfd9a2207d80f315b73cb2))
+* implement the 68K theme color query ([a755c9d](https://github.com/benletchford/systemless/commit/a755c9d327e29f3d538ea3a8d8dfa59e82897e97))
+* implement the PowerPC CopyPixMap import ([c535e20](https://github.com/benletchford/systemless/commit/c535e205601128fbd7509b21bd0a098f6660b9a5))
+* keep DrawSprocket device palettes coherent ([846bece](https://github.com/benletchford/systemless/commit/846bece9d5ee3bfe26e8a25007d0192b5628b3f0))
+* map complex regions in the 68K QuickDraw trap ([b912638](https://github.com/benletchford/systemless/commit/b912638f7bdd236bb2a03d9aa67e340981e427b0))
+* move dragged regions with their tracking outlines ([4a8ef30](https://github.com/benletchford/systemless/commit/4a8ef30ab35a9341ac0ecb63897736378e483f4a))
+* preserve literal HFS slashes in Compact Pro names ([c2798af](https://github.com/benletchford/systemless/commit/c2798af545969c528af02bfad7a0e8eb74f6c067))
+* share physical cursor device state across architectures ([938894e](https://github.com/benletchford/systemless/commit/938894e1db404943012dedbcab730a33230247e6))
+* wait for synchronous PowerPC sound playback ([151ba1e](https://github.com/benletchford/systemless/commit/151ba1ea36e7382709f66a75fa4173711dc77667))
+
+
+### Performance Improvements
+
+* bound TextEdit repaint work for caret and tail input ([05e3319](https://github.com/benletchford/systemless/commit/05e33193467a716e767c313a6834e8f79cbbae7a))
+* copy complete pixels into RGBA presentation buffers ([3fe927b](https://github.com/benletchford/systemless/commit/3fe927b1c9af614a64cfb32d48cbc3e1de08c700))
+* prove idle cycles around main-device queries ([d9d1164](https://github.com/benletchford/systemless/commit/d9d1164642a0fa7f541b235412c7b0d9afaa3366))
+* reuse exact color and row data during redraws ([578dcb2](https://github.com/benletchford/systemless/commit/578dcb22f39de2097f0f749c53bf19a505ce0dd3))
+
+## [0.111.0](https://github.com/benletchford/systemless/compare/v0.110.1...v0.111.0) (2026-11-07)
+
+
+### Features
+
+* add Chrysanthemum with browser play ([0dae4ee](https://github.com/benletchford/systemless/commit/0dae4ee8d152b7a9e24b53d4450c85532e58b777))
+* add the original Killing Time demo ([ade4f70](https://github.com/benletchford/systemless/commit/ade4f707ee3c7b977d6c0f6a9f11af294d79236b))
+* **catalogue:** add Asterax, Space Junkie and Antibody ([c65bc10](https://github.com/benletchford/systemless/commit/c65bc1003b28ad7af7c10537ce271d491cdfb6d6))
+* **catalogue:** add GNU Chess Mac with matching source ([7981331](https://github.com/benletchford/systemless/commit/7981331f3e5cab289271fec5ef2e5b19c3d8b24c))
+* **catalogue:** add Mantra and Boka Battleships ([acf795b](https://github.com/benletchford/systemless/commit/acf795b2cb1af445b1c0dad4354c89200581cc1f))
+* **catalogue:** add Sokoban and enable Mantra ([fa750d1](https://github.com/benletchford/systemless/commit/fa750d1a67b12b350c4e47321091c9c473badf47))
+* **catalogue:** add the original Chinese Chess Pro package ([3cf77d7](https://github.com/benletchford/systemless/commit/3cf77d7d6851443eca2337a2ba2705785a712538))
+* **catalogue:** add the original JSokoban package ([8dbc14c](https://github.com/benletchford/systemless/commit/8dbc14c6198ac5373d3e2473fe98c611b548670f))
+* **catalogue:** capture Judgment Rites gameplay and retain both CPUs ([59433ad](https://github.com/benletchford/systemless/commit/59433ad9a0c698644eadbf45fff766104b64f833))
+* **catalogue:** enable Continuum and Mario Teaches Typing ([#5639](https://github.com/benletchford/systemless/issues/5639)) ([cddcd0b](https://github.com/benletchford/systemless/commit/cddcd0b3650b6249fff485c26bdb2a273377b647))
+* **catalogue:** enable Icebreaker demo ([#5632](https://github.com/benletchford/systemless/issues/5632)) ([e17408c](https://github.com/benletchford/systemless/commit/e17408c0c10e9db05a09e676624a4e9ee500dc2c))
+* **catalogue:** enable Powerball on both classic CPUs ([160f333](https://github.com/benletchford/systemless/commit/160f333c1086d6996c48b15aeca0fe8a9bfd98d0))
+* **catalogue:** preserve the original War of Flowers package ([7e18379](https://github.com/benletchford/systemless/commit/7e1837918b6a45af2e353bccf17882a745c85556))
+* **catalogue:** restore Space Joust with fresh native evidence ([c5d69e2](https://github.com/benletchford/systemless/commit/c5d69e268f1c32ff5443af2381fbb402978470e9))
+* **www:** rank the catalogue by engaged plays ([73c9c1c](https://github.com/benletchford/systemless/commit/73c9c1cec6475ab79b12f7b0dd9f7f2ff42bceae))
+
+
+### Bug Fixes
+
+* **archive:** preserve legacy StuffIt 5 names ([8628670](https://github.com/benletchford/systemless/commit/86286709433e66e001185b6898f7ef44b78e4630))
+* **catalogue:** hold Spaceward Ho launch after public pacing failure ([82f78cf](https://github.com/benletchford/systemless/commit/82f78cfd8ee169e66fc61771050bb43de4537fb6))
+* **catalogue:** select the full Judgment Rites executable path ([e6daf0a](https://github.com/benletchford/systemless/commit/e6daf0a7b9d41cf31d9f80450ee5b953a2bed619))
+* draw color icons in the selected graphics port ([37fdaca](https://github.com/benletchford/systemless/commit/37fdacaa25917fb1cbb549ca1662665f0996892f))
+* honor PICT origin changes during playback ([2a0e56f](https://github.com/benletchford/systemless/commit/2a0e56f619dcb2a63f516539d1a1476fc1fd6578))
+* initialize PPC output volume at full stereo gain ([18ba1c8](https://github.com/benletchford/systemless/commit/18ba1c8be4ae04bf3c77b878c2b3370d4ddff56f))
+* match classic movie colors through the logical QuickDraw table ([fb82812](https://github.com/benletchford/systemless/commit/fb82812ff1b82e1212f52f3e777c1d570e9d725a))
+* position PPC movies within controller bounds ([584f6e8](https://github.com/benletchford/systemless/commit/584f6e867b6511d1cffe4d2977f3c4521e33c4bb))
+* **ppc:** align QuickTime screen rectangles and invoke native callbacks ([b4eb0f0](https://github.com/benletchford/systemless/commit/b4eb0f062e36f0953d2932743700f4c25d233700))
+* **ppc:** query live trap handlers for StdCLib TrapAvailable ([ad12d88](https://github.com/benletchford/systemless/commit/ad12d8841dbdcb8a33bfb1fc8ef3f84007a0c9cd))
+* **ppc:** search sorted tables with guest bsearch callbacks ([57cabe2](https://github.com/benletchford/systemless/commit/57cabe20029915d4334c205ffcc28c70d5ad046a))
+* preserve foreground pixels when hiding covered windows ([e48be5d](https://github.com/benletchford/systemless/commit/e48be5da73f016f827c42761d823e124bc6f95c3))
+* **quicktime:** decode classic Apple Graphics movie frames ([93170ec](https://github.com/benletchford/systemless/commit/93170ec414865d4becaebd4b4bf3d89a559e4c1c))
+* **quicktime:** decode indexed movie frames on PowerPC ([0d8d451](https://github.com/benletchford/systemless/commit/0d8d451c834b5227645908f2fbdc09f75c0ff92a))
+* **quicktime:** handle movie controller keys flags and volume ([d1709ec](https://github.com/benletchford/systemless/commit/d1709ec02c9300c301223d5102036ed7e6468004))
+* **quicktime:** load nonresident movie metadata resources ([7da8496](https://github.com/benletchford/systemless/commit/7da8496f5b8a882827ddc4417c30a0d739bd4128))
+* **quicktime:** render controller update actions ([31f8f70](https://github.com/benletchford/systemless/commit/31f8f70b4f1c481fa2957814a39100101aee19c2))
+* read standard graphics port bitmaps at the correct offsets ([04c6ed0](https://github.com/benletchford/systemless/commit/04c6ed0a24d5e74503dc2a52ddb2ef81613f1357))
+* resolve PowerPC boot-volume FSSpec paths ([6ef8d19](https://github.com/benletchford/systemless/commit/6ef8d196bbdddc081dca32201087540c386e2688))
+* resolve PowerPC catalogue working-directory references ([065d333](https://github.com/benletchford/systemless/commit/065d3332c018f5e13b8bdbe543448128c05323c9))
+* retain DrawSprocket display while paused ([e0228e2](https://github.com/benletchford/systemless/commit/e0228e2d6ff4b8bf0cd38912a7e43502b3b76d25))
+* retain PPC movie sources independently of open files ([86e6c78](https://github.com/benletchford/systemless/commit/86e6c78f6e83ab7169e417158694b026d640f5fb))
+* support StdCLib Pascal string operations ([6f3ded8](https://github.com/benletchford/systemless/commit/6f3ded8baa8a9199864f19cdf4fe65f28257688a))
+* **www:** rate limit popularity submissions at the edge ([764180a](https://github.com/benletchford/systemless/commit/764180a787aa5708160937051650b727f242eed1))
+
+
+### Performance Improvements
+
+* prove idle polling cycles across system queries ([be9e226](https://github.com/benletchford/systemless/commit/be9e2261ebb79ed8eae2d31e858bdcf6cbf73c7a))
+* skip unchanged QuickTime movie redraw work ([079e255](https://github.com/benletchford/systemless/commit/079e255f1a30ae5d17747ffa5c8eddb3dee041e4))
+
+
+### Code Refactoring
+
+* **www:** compile popularity handlers from Rust to WebAssembly ([7e4b093](https://github.com/benletchford/systemless/commit/7e4b0938f0f37c6c93e3130c571992515f69bcd5))
+
 ## [0.110.1](https://github.com/benletchford/systemless/compare/v0.110.0...v0.110.1) (2026-11-06)
 
 

@@ -1,7 +1,16 @@
 //! Architecture-neutral ownership for Event Manager queue and redraw state.
 
+use std::borrow::Borrow;
 use std::collections::VecDeque;
 use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_EVENT_QUEUE_VERSION: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn next_event_queue_version() -> u64 {
+    NEXT_EVENT_QUEUE_VERSION.fetch_add(1, Ordering::Relaxed)
+}
 
 /// A queued Mac event (mouseDown, mouseUp, keyDown, etc.).
 ///
@@ -21,6 +30,62 @@ pub struct QueuedEvent {
     pub where_h: i16,
     /// Modifier flags.
     pub modifiers: u16,
+}
+
+/// The event to deliver once priority has chosen `chosen`: an autoKey is
+/// generated only while its key is down, so it can never follow that key's
+/// keyUp (Macintosh Toolbox Essentials, p. 2-38). One posted at the tick it
+/// fell due, before the release, is still delivered, but ahead of the keyUp
+/// its lower priority would put it behind; otherwise the application sees the
+/// key pressed again after the release. `deliverable` is the caller's mask
+/// test.
+pub(crate) fn autokey_before_its_keyup(
+    events: impl IntoIterator<Item = impl Borrow<QueuedEvent>>,
+    chosen: usize,
+    deliverable: impl Fn(u16) -> bool,
+) -> usize {
+    const KEY_UP: u16 = 4;
+    const AUTO_KEY: u16 = 5;
+    let mut earlier_auto_keys = Vec::new();
+    for (index, event) in events.into_iter().enumerate() {
+        let event = event.borrow();
+        if index == chosen {
+            if event.what != KEY_UP {
+                return chosen;
+            }
+            return earlier_auto_keys
+                .into_iter()
+                .find(|&(_, message): &(usize, u32)| message & 0xFF00 == event.message & 0xFF00)
+                .map_or(chosen, |(index, _)| index);
+        }
+        if event.what == AUTO_KEY && deliverable(AUTO_KEY) {
+            earlier_auto_keys.push((index, event.message));
+        }
+    }
+    chosen
+}
+
+/// Removes the event at `index` and, if it is a `keyUp`, retires any earlier
+/// queued `autoKey` events for the same virtual key code. Called only when an
+/// event is consumed (never when peeking), so a `keyUp`-only poll followed by
+/// a broader poll cannot deliver a stale repeat after the release. Repeats for
+/// other keys and events queued after the `keyUp` survive.
+pub(crate) fn remove_event_and_retire_earlier_autokeys(
+    queue: &mut VecDeque<QueuedEvent>,
+    index: usize,
+) -> Option<QueuedEvent> {
+    const KEY_UP: u16 = 4;
+    const AUTO_KEY: u16 = 5;
+    let event = queue.remove(index)?;
+    if event.what == KEY_UP {
+        let key_code = event.message & 0xFF00;
+        for earlier in (0..index).rev() {
+            if queue[earlier].what == AUTO_KEY && (queue[earlier].message & 0xFF00) == key_code {
+                queue.remove(earlier);
+            }
+        }
+    }
+    Some(event)
 }
 
 /// Architecture-neutral semantic copy of the EventRecord most recently
@@ -79,16 +144,50 @@ pub struct EventManagerSnapshot {
 
 /// Architecture-neutral Event Manager state. It owns the OS event queue and the
 /// menu-bar-invalid bit consumed during Toolbox event scans.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct EventQueue {
     events: VecDeque<QueuedEvent>,
     menu_bar_invalid: bool,
+    events_version: u64,
 }
+
+impl Default for EventQueue {
+    fn default() -> Self {
+        Self {
+            events: VecDeque::new(),
+            menu_bar_invalid: false,
+            events_version: next_event_queue_version(),
+        }
+    }
+}
+
+impl Clone for EventQueue {
+    fn clone(&self) -> Self {
+        Self {
+            events: self.events.clone(),
+            menu_bar_invalid: self.menu_bar_invalid,
+            events_version: next_event_queue_version(),
+        }
+    }
+}
+
+impl PartialEq for EventQueue {
+    fn eq(&self, other: &Self) -> bool {
+        self.events == other.events && self.menu_bar_invalid == other.menu_bar_invalid
+    }
+}
+
+impl Eq for EventQueue {}
 
 impl EventQueue {
     #[allow(dead_code)]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[inline]
+    pub(crate) fn events_version(&self) -> u64 {
+        self.events_version
     }
 
     pub(crate) fn is_pristine(&self) -> bool {
@@ -118,7 +217,10 @@ impl EventQueue {
         if other.take_menu_bar_invalidation() {
             self.invalidate_menu_bar();
         }
-        self.events.append(&mut other.events);
+        if !other.events.is_empty() {
+            self.events_version = next_event_queue_version();
+            self.events.append(&mut other.events);
+        }
     }
 }
 
@@ -132,6 +234,7 @@ impl Deref for EventQueue {
 
 impl DerefMut for EventQueue {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        self.events_version = next_event_queue_version();
         &mut self.events
     }
 }
@@ -141,6 +244,7 @@ impl FromIterator<QueuedEvent> for EventQueue {
         Self {
             events: iter.into_iter().collect(),
             menu_bar_invalid: false,
+            events_version: next_event_queue_version(),
         }
     }
 }

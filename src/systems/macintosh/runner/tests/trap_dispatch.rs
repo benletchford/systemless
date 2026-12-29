@@ -199,6 +199,32 @@ fn halted_by_exit_to_shell_classifies_clean_application_quit() {
 }
 
 #[test]
+fn shutdown_request_survives_guest_halt() {
+    use crate::trap::ShutdownRequest;
+
+    for (trap, selector, expected) in [
+        (0xA895, 1, Some(ShutdownRequest::PowerOff)),
+        (0xA895, 2, Some(ShutdownRequest::Restart)),
+        (0xA895, 99, None),
+        (0xA9F4, 2, None),
+    ] {
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        let pc = 0x0001_0000;
+        let sp = 0x0010_0000;
+        runner.bus.write_word(pc, trap);
+        runner.bus.write_word(sp, selector);
+        runner.m68k.cpu.write_reg(Register::PC, pc);
+        runner.m68k.cpu.write_reg(Register::A7, sp);
+        assert_eq!(runner.shutdown_request(), None);
+
+        assert!(!runner.run_steps(1, None).1);
+        runner.bus.write_word(sp, 0);
+        assert_eq!(runner.shutdown_request(), expected);
+        assert_eq!(runner.halted_by_exit_to_shell(), trap == 0xA9F4);
+    }
+}
+
+#[test]
 fn unimplemented_trap_halts_at_the_faulting_instruction() {
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
     let base = 0x0001_0000u32;
@@ -259,6 +285,93 @@ fn exit_to_shell_activates_launch_target_queued_until_event_yield() {
 }
 
 #[test]
+fn finder_name_survives_handoff_and_returns_to_shell_once() {
+    use crate::memory::globals::addr::{self, FINDER_NAME};
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let code = minimal_code0(0, 0x2000, 0, 0);
+    let fork = make_resource_fork_bytes(&[(*b"CODE", 0, &code)]);
+    for app in ["Apps/Game", "System Folder/Desk"] {
+        runner.dispatcher.vfs.insert(app.to_owned(), Vec::new());
+        runner.dispatcher.vfs_rsrc.insert(app.to_owned(), fork.clone());
+    }
+    runner.dispatcher.ensure_vfs_catalog();
+    runner.dispatcher.set_launched_app_path("System Folder/Desk");
+    runner.bus.write_word(addr::KEY_THRESH, 9);
+    runner.bus.write_word(addr::KEY_REP_THRESH, 3);
+    runner.bus.write_long(addr::DOUBLE_TIME, 40);
+    runner.bus.write_long(addr::CARET_TIME, 60);
+    runner.bus.write_word(addr::MENU_FLASH, 5);
+    runner.bus.write_byte(addr::SD_VOLUME, 2);
+    runner.bus.write_byte(addr::SOUND_LEVEL, 99);
+    runner.bus.write_bytes(FINDER_NAME, b"\x04Desk");
+    runner.bus.write_byte(addr::SYS_PARAM + 18, 0x40);
+    runner.set_extended_pram(Some([0xa5; 256]));
+    let settings = runner.system_settings();
+    runner.dispatcher.queue_pending_launch_application("Apps/Game", true);
+    runner.dispatcher.input_state.set_mouse_state((37, 91), true);
+    for expected in [Some("Apps/Game"), Some("System Folder/Desk"), None] {
+        let pc = 0x18000;
+        runner.bus.write_word(pc, 0xA9F4);
+        runner.m68k.cpu.write_reg(Register::PC, pc);
+        runner.m68k.cpu.write_reg(Register::A7, 0x100000);
+        assert_eq!(runner.run_steps(1, None).1, expected.is_some());
+        if let Some(expected) = expected {
+            assert_eq!(runner.system_settings(), settings);
+            assert_eq!(runner.bus.read_word(addr::KEY_THRESH), 9);
+            assert_eq!(runner.bus.read_word(addr::KEY_REP_THRESH), 3);
+            assert_eq!(runner.bus.read_long(addr::DOUBLE_TIME), 40);
+            assert_eq!(runner.bus.read_long(addr::CARET_TIME), 60);
+            assert_eq!(runner.bus.read_word(addr::MENU_FLASH), 5);
+            assert_eq!(runner.bus.read_byte(addr::SD_VOLUME), 2);
+            assert_ne!(runner.bus.read_byte(addr::SOUND_LEVEL), 99);
+            assert_eq!(runner.dispatcher.launched_app_path(), Some(expected));
+            for point in [0x0828, 0x082c, 0x0830] {
+                assert_eq!(runner.bus.read_word(point), 37);
+                assert_eq!(runner.bus.read_word(point + 2), 91);
+            }
+            assert_eq!(runner.bus.read_byte(0x0172), 0);
+            assert_eq!(runner.bus.read_bytes(FINDER_NAME, 5), b"\x04Desk");
+        }
+    }
+}
+
+#[test]
+fn ppc_exit_to_shell_activates_finder_name() {
+    use crate::memory::globals::addr::{self, FINDER_NAME};
+    let mut app = halted_ppc_app_with_sound(PpcSoundState::default());
+    let ppc = app.ppc.as_mut().unwrap();
+    ppc.memory.write_u32_be(PPC_CODE_BASE, ppc_test_relative_branch(PPC_CODE_BASE, PPC_IMPORT_TRAP_BASE)).unwrap();
+    let mut exit = test_ppc_import_binding(0, "InterfaceLib", "ExitToShell");
+    exit.trap_pc = PPC_IMPORT_TRAP_BASE;
+    exit.dispatcher_target = PpcImportDispatcherTarget::ExitToShell;
+    ppc.import_count = 1;
+    ppc.imports = vec![exit];
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&app);
+    let code = minimal_code0(0, 0x2000, 0, 0);
+    runner.dispatcher.vfs_rsrc.insert("Desk".into(), make_resource_fork_bytes(&[(*b"CODE", 0, &code)]));
+    runner.dispatcher.vfs.insert("Desk".into(), Vec::new());
+    runner.dispatcher.ensure_vfs_catalog();
+    runner.bus.write_word(addr::KEY_THRESH, 9);
+    runner.bus.write_word(addr::KEY_REP_THRESH, 3);
+    runner.bus.write_long(addr::DOUBLE_TIME, 40);
+    runner.bus.write_long(addr::CARET_TIME, 60);
+    runner.bus.write_word(addr::MENU_FLASH, 5);
+    runner.bus.write_byte(addr::SD_VOLUME, 2);
+    runner.bus.write_byte(addr::SOUND_LEVEL, 99);
+    runner.bus.write_bytes(FINDER_NAME, b"\x04Desk");
+    assert!(runner.run_steps(64, None).1);
+    assert_eq!(runner.bus.read_word(addr::KEY_THRESH), 9);
+    assert_eq!(runner.bus.read_word(addr::KEY_REP_THRESH), 3);
+    assert_eq!(runner.bus.read_long(addr::DOUBLE_TIME), 40);
+    assert_eq!(runner.bus.read_long(addr::CARET_TIME), 60);
+    assert_eq!(runner.bus.read_word(addr::MENU_FLASH), 5);
+    assert_eq!(runner.bus.read_byte(addr::SD_VOLUME), 2);
+    assert_ne!(runner.bus.read_byte(addr::SOUND_LEVEL), 99);
+    assert_eq!(runner.dispatcher.launched_app_path(), Some("Desk"));
+}
+
+#[test]
 fn exit_to_shell_launches_best_application_created_by_installer() {
     let app_code0 = minimal_code0(0, 0x2000, 0, 0);
     let app_fork = make_resource_fork_bytes(&[(*b"CODE", 0, &app_code0)]);
@@ -304,6 +417,49 @@ fn exit_to_shell_launches_best_application_created_by_installer() {
     assert_eq!(
         runner.dispatcher.launched_app_path(),
         Some("Installed/Main Game")
+    );
+}
+
+#[test]
+fn restored_application_launches_in_place_of_archive_installer() {
+    let app_code0 = minimal_code0(0, 0x2000, 0, 0);
+    let app_fork = make_resource_fork_bytes(&[(*b"CODE", 0, &app_code0)]);
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+
+    assert!(
+        !runner.launch_restored_application(),
+        "without recorded launch media nothing is replaced"
+    );
+    runner.record_launch_media_files();
+    runner.arm_installer_handoff();
+    runner
+        .dispatcher
+        .vfs
+        .insert("Installed/Main Game".to_string(), Vec::new());
+    runner
+        .dispatcher
+        .vfs_rsrc
+        .insert("Installed/Main Game".to_string(), app_fork);
+    runner.dispatcher.set_vfs_entry_finfo(
+        "Installed/Main Game",
+        u32::from_be_bytes(*b"APPL"),
+        u32::from_be_bytes(*b"GAME"),
+        0,
+    );
+
+    runner.set_quickdraw_gpu_renderer(Box::new(crate::quickdraw::gpu::ReferenceRenderer {
+        calls: Default::default(),
+        failure: 0,
+    }));
+
+    assert!(runner.launch_restored_application());
+    assert_eq!(
+        runner.dispatcher.launched_app_path(),
+        Some("Installed/Main Game")
+    );
+    assert!(
+        runner.bus.quickdraw_gpu_renderer.is_some(),
+        "the frontend's GPU backend stays attached"
     );
 }
 
@@ -725,4 +881,243 @@ fn disassemble_at_uses_the_configured_ram_boundary() {
         out[0].1.contains("NOP"),
         "mapped RAM above 8 MiB must not be reported as unmapped"
     );
+}
+
+#[test]
+fn presentation_settle_trap_marks_event_input_and_clock_polls_only() {
+    // A frame presented while the guest's latest trap is one of these shows a
+    // finished redraw. Drawing and window-update traps leave the guest
+    // part-way through one.
+    for opcode in [
+        0xA860u16, // WaitNextEvent
+        0xA970,    // GetNextEvent
+        0xA971,    // EventAvail
+        0xA972,    // GetMouse
+        0xA973,    // StillDown
+        0xA974,    // Button
+        0xA975,    // TickCount
+        0xA976,    // GetKeys
+        0xA977,    // WaitMouseUp
+        0xA9B4,    // SystemTask
+        0xA030,    // OSEventAvail
+        0xA031,    // GetOSEvent
+        0xA03B,    // Delay
+    ] {
+        assert!(
+            super::super::presentation_settle_trap(opcode),
+            "${opcode:04X} should settle"
+        );
+    }
+    for opcode in [
+        0xA8F6u16, // DrawPicture
+        0xA8A3,    // EraseRect
+        0xAA0E,    // FillCRect
+        0xA8EC,    // CopyBits
+        0xA922,    // BeginUpdate
+        0xA873,    // SetPort
+    ] {
+        assert!(
+            !super::super::presentation_settle_trap(opcode),
+            "${opcode:04X} should not settle"
+        );
+    }
+}
+
+#[test]
+fn ppc_imports_settle_presentation_like_their_68k_traps() {
+    for target in [
+        PpcImportDispatcherTarget::TickCount,
+        PpcImportDispatcherTarget::Button,
+        PpcImportDispatcherTarget::GetKeys,
+        PpcImportDispatcherTarget::GetMouse,
+        PpcImportDispatcherTarget::EventAvail,
+        PpcImportDispatcherTarget::SystemTask,
+        PpcImportDispatcherTarget::Delay,
+    ] {
+        assert!(target.settles_presentation(), "{target:?} should settle");
+    }
+    for target in [
+        PpcImportDispatcherTarget::Unsupported,
+        PpcImportDispatcherTarget::ExitToShell,
+    ] {
+        assert!(
+            !target.settles_presentation(),
+            "{target:?} should not settle"
+        );
+    }
+}
+
+#[test]
+fn settled_frame_presentation_holds_mid_redraw_frames_until_a_poll_or_four_ticks() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let presented = runner.guest_tick();
+
+    // Off by default: a mid-redraw frame is presented as before.
+    runner.process_context.note_presentation_settled(false);
+    assert!(runner.should_present_frame(Some(presented)));
+
+    runner.set_settled_frame_presentation(true);
+    // The guest's latest Toolbox call was drawing: hold the frame.
+    assert!(!runner.should_present_frame(Some(presented)));
+    // The first frame is never held.
+    assert!(runner.should_present_frame(None));
+
+    // A real clock poll (TickCount) releases the hold.
+    runner.m68k.cpu.write_reg(Register::A7, 0x007F_FF00);
+    runner
+        .dispatch_classic_with_process_services(0xA975)
+        .unwrap();
+    assert_eq!(runner.process_context.presentation_settled(), Some(true));
+    assert!(runner.should_present_frame(Some(presented)));
+
+    // Back in a redraw with no poll: held for up to four guest ticks.
+    runner.process_context.note_presentation_settled(false);
+    for _ in 0..super::super::SETTLED_FRAME_MAX_HOLD_TICKS - 1 {
+        runner.force_advance_guest_tick();
+        assert!(!runner.should_present_frame(Some(presented)));
+    }
+    runner.force_advance_guest_tick();
+    assert!(
+        runner.should_present_frame(Some(presented)),
+        "a guest that never polls is still presented after the tick cap"
+    );
+}
+
+#[test]
+fn mixed_mode_resource_chain_mirrors_files_opened_before_the_current_one() {
+    // Diablo II's 68K icon-button CDEF runs through Mixed Mode while a data
+    // file is current; its icon family lives in a file opened earlier. The
+    // 68K Resource Manager must search that file too (Inside Macintosh
+    // Volume I, I-125 to I-126), even when the current file was mirrored
+    // first.
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let lower = make_resource_fork_bytes(&[(*b"ics#", 16490, &[0xAA; 64])]);
+    let current = make_resource_fork_bytes(&[(*b"STR ", 128, b"\x01x")]);
+    runner
+        .dispatcher
+        .vfs_rsrc
+        .insert("Game/Lower".to_string(), lower);
+    runner
+        .dispatcher
+        .vfs_rsrc
+        .insert("Game/Current".to_string(), current);
+    let chain = vec![(128u16, "Game/Lower".to_string()), (143, "Game/Current".to_string())];
+
+    runner
+        .dispatcher
+        .mirror_native_resource_chain(&mut runner.bus, &chain[1..], 143);
+    runner
+        .dispatcher
+        .set_current_resource_refnum(&mut runner.bus, 143);
+    assert!(runner
+        .dispatcher
+        .find_or_load_resource_any(&mut runner.bus, *b"ics#", 16490)
+        .is_none());
+
+    runner
+        .dispatcher
+        .mirror_native_resource_chain(&mut runner.bus, &chain, 143);
+    runner
+        .dispatcher
+        .set_current_resource_refnum(&mut runner.bus, 143);
+    assert_eq!(
+        runner
+            .dispatcher
+            .find_or_load_resource_any(&mut runner.bus, *b"ics#", 16490)
+            .map(|(refnum, _)| refnum),
+        Some(128)
+    );
+    let order = runner.dispatcher.resource_search_order();
+    assert_eq!(order.first(), Some(&143));
+    assert!(order.contains(&128));
+}
+
+#[test]
+fn mixed_mode_resource_chain_replaces_a_mirrored_file_whose_refnum_is_reused() {
+    // PageMaker 7 opens its import filters one at a time; each is closed
+    // before the next opens, so the next file reuses the reference number.
+    // 68K filter code must then see the new file's resources, not the old.
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let first = make_resource_fork_bytes(&[(*b"CCOD", -1277, &[0x11; 8])]);
+    let second = make_resource_fork_bytes(&[(*b"CCOD", -2045, &[0x22; 8])]);
+    runner
+        .dispatcher
+        .vfs_rsrc
+        .insert("Filters/First".to_string(), first);
+    runner
+        .dispatcher
+        .vfs_rsrc
+        .insert("Filters/Second".to_string(), second);
+
+    runner.dispatcher.mirror_native_resource_chain(
+        &mut runner.bus,
+        &[(1036, "Filters/First".to_string())],
+        1036,
+    );
+    runner
+        .dispatcher
+        .set_current_resource_refnum(&mut runner.bus, 1036);
+    assert!(
+        runner
+            .dispatcher
+            .find_or_load_resource_any(&mut runner.bus, *b"CCOD", -1277)
+            .is_some()
+    );
+
+    runner.dispatcher.mirror_native_resource_chain(
+        &mut runner.bus,
+        &[(1036, "Filters/Second".to_string())],
+        1036,
+    );
+    runner
+        .dispatcher
+        .set_current_resource_refnum(&mut runner.bus, 1036);
+    let (refnum, ptr) = runner
+        .dispatcher
+        .find_or_load_resource_any(&mut runner.bus, *b"CCOD", -2045)
+        .expect("the reused reference number names the new file");
+    assert_eq!(refnum, 1036);
+    assert_eq!(runner.bus.read_bytes(ptr, 8), vec![0x22; 8]);
+    assert!(
+        runner
+            .dispatcher
+            .find_or_load_resource_any(&mut runner.bus, *b"CCOD", -1277)
+            .is_none()
+    );
+    assert_eq!(
+        runner.dispatcher.resource_file_name(1036),
+        Some("Filters/Second")
+    );
+}
+
+#[test]
+fn mixed_mode_resource_chain_keeps_a_file_the_68k_side_opened() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let own = make_resource_fork_bytes(&[(*b"STR ", 128, b"\x03own")]);
+    let other = make_resource_fork_bytes(&[(*b"STR ", 129, b"\x05other")]);
+    runner
+        .dispatcher
+        .vfs_rsrc
+        .insert("Other".to_string(), other);
+    let fork = crate::managers::resource::ResourceFork::parse(&own).unwrap();
+    runner
+        .dispatcher
+        .merge_resources_from_fork(&fork, &mut runner.bus, 1036);
+    runner.dispatcher.set_resource_file_name(1036, "Own");
+
+    runner.dispatcher.mirror_native_resource_chain(
+        &mut runner.bus,
+        &[(1036, "Other".to_string())],
+        1036,
+    );
+    runner
+        .dispatcher
+        .set_current_resource_refnum(&mut runner.bus, 1036);
+    assert!(
+        runner
+            .dispatcher
+            .find_or_load_resource_any(&mut runner.bus, *b"STR ", 128)
+            .is_some()
+    );
+    assert_eq!(runner.dispatcher.resource_file_name(1036), Some("Own"));
 }

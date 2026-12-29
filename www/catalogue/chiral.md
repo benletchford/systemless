@@ -1,7 +1,7 @@
 ---
 id: chiral
 kind: game
-title: Chiral
+title: Chiral 1.0.0
 summary: Join coloured atoms into molecules in Ambrosia's chemistry puzzle game.
 developer: Andrew Welch
 publisher: Ambrosia Software

@@ -1,14 +1,11 @@
-<p align="center">
-  <a href="https://systemless.org/">
-    <img src=".github/assets/systemless-logo.svg" alt="Systemless mascot" width="192" height="192">
-  </a>
-</p>
-
-<h1 align="center">systemless</h1>
+<h1 align="center">
+  <a href="https://systemless.org/"><img src=".github/assets/systemless-icon.png" alt="Systemless" width="64" height="64" align="absmiddle"></a>
+  systemless
+</h1>
 
 <p align="center">
-  <strong>A high-level runtime for classic Macintosh applications and games.</strong><br>
-  Run original Mac software without a ROM image, System installation, or hardware emulation.
+  <strong>Run classic Macintosh apps and games.</strong><br>
+  No ROM image, System installation, or hardware emulation required.
 </p>
 
 <p align="center">
@@ -202,6 +199,9 @@ and `122 mouseup 317 491` (coordinates are vertical, horizontal). The
 frontend clock continues while menu tracking freezes guest TickCount.
 Reports include both clocks and actual instruction work. Startup Mac time
 is fixed for repeatability; `--headless-start-time SECONDS` overrides it.
+`--guest-date 1998-01-15` (optionally `T09:30` or `T09:30:00`) starts the
+guest clock at a calendar date instead, in windowed runs too; time-limited
+betas and demos need a date before they expired.
 Inputs at or beyond the endpoint are rejected. The summary also reports
 same-tick frames and frames that exhausted the instruction safety budget;
 those counters help detect stalled or unmatched workloads. Use a fresh copy
@@ -218,6 +218,21 @@ Structured JSON scenarios add bounded visual waits, named screenshots, assertion
 and machine-readable reports through `--play-script`. See the
 [headless play guide](.agents/skills/systemless-headless/references/headless-play.md) and the repository
 [agent skill](.agents/skills/systemless-headless/SKILL.md).
+
+### Guest shutdown
+
+The desktop saves and closes the session when the guest requests power-off
+or restart. For a restart, launch the same application again. Neither request
+changes the host computer's power state. A debugger can stay attached after
+the guest stops. An application returning to a queued launcher keeps running
+in the same session.
+
+To check a deliberate exit in a play script, use a final action such as
+`{"type":"run_until_exit","reason":"power_off","timeout_ticks":120}`.
+The other reasons are `restart` and `exit_to_shell`. The wait is bounded by
+both the timeout and the remaining script budget. The report records
+`guest_exit` even when the guest exits early or with the wrong reason.
+An unexpected exit, fault or timeout fails the scenario.
 
 ## How it works
 
@@ -369,8 +384,10 @@ Common runner options:
 systemless --headless --max-instructions 5000000 path/to/app.sit
 systemless --arrows-as-numpad path/to/game.sit
 systemless --display-scale 2 path/to/game.sit
+systemless --screen-size 640x480 path/to/game.sit
 systemless --ui-theme classic-system7 path/to/game.sit
 systemless --fullscreen path/to/game.sit
+systemless --mount path/to/disc1.iso path/to/installed-game-folder
 ```
 
 On macOS, desktop windows open at the guest’s logical resolution: an 800×600
@@ -379,10 +396,47 @@ display). Oversized windows shrink to fit the monitor. Other platforms use an
 automatic display-sized window. Games keep their aspect ratio, and windows
 remain manually resizable. Use `--display-scale` with an
 integer from 1 through 8 to override automatic sizing with an exact physical
-guest-to-host pixel ratio (`1` selects 1:1). `--fullscreen` starts the guest in a borderless fullscreen space.
+guest-to-host pixel ratio (`1` selects 1:1). `--screen-size WIDTHxHEIGHT`
+changes the size of the guest's own screen from 800×600, for example to
+640×480 for a game that centres a smaller fixed-size picture on the screen. It
+is the same as setting `SYSTEMLESS_SCREEN_WIDTH` and `SYSTEMLESS_SCREEN_HEIGHT`.
+`--fullscreen` starts the guest in a borderless fullscreen space.
 On systems where macOS selects direct scan-out for the fullscreen surface this
 measurably reduced pointer-to-screen latency in testing (see issue #1050); the
 benefit depends on the machine and compositor state and is not guaranteed.
+
+### Additional volumes and executable selection
+
+Some CD-ROM titles run from a copy installed on the hard disk and then look for
+their CD as a separate volume. Pass `--mount PATH` (repeatable) to mount a disk
+image or folder beside the game as its own locked volume, as a CD-ROM would be.
+DiskCopy 4.2, raw HFS/HFS+, Apple-partitioned (including hybrid ISO 9660/HFS
+CD) and UDIF images keep their volume name; a folder is named after itself.
+Files keep both forks and Finder metadata, archives and installers on the
+volume are not expanded, and File Manager writes there fail with `wPrErr`.
+The game argument remains the launch media: a folder or archive mounts on the
+writable startup disk, `MacintoshHD`, and a disk image as its own volume.
+Executables on mounted volumes are never launched, and a mounted volume may
+not share a name with the game's media or another mounted volume.
+
+For a CD title that expects its application on a hard disk, pass the directory
+to copy with its volume name, for example
+`systemless --install-folder Titanic1/INSTALL_MAC TITANIC1.iso`.
+The runner copies that subtree to the guest startup disk under
+`Installed Applications`, preserving both forks and Finder metadata. It selects
+an application inside the copy and mounts the original CD as a locked volume.
+
+Systemless may keep a disk image passed as the game or with `--mount`
+memory-mapped until it exits, so don't modify or replace the image file while
+it's running. On Windows, an attempt to overwrite it fails with a "file is in
+use" error until Systemless exits. On macOS and Linux nothing prevents it, and
+the game may read changed data or Systemless may crash. Systemless itself never
+writes to the image file.
+
+When the game's media contains more than one application, the runner lists
+the candidates on stderr, marks the one it selected, and shows how to choose
+another. Set `SYSTEMLESS_LOAD_EXECUTABLE` to a listed path, for example
+`SYSTEMLESS_LOAD_EXECUTABLE=Titanic1/INSTALL_MAC/Titanic`, to launch it.
 
 The default `classic-system7` guest chrome uses classic Macintosh presentation,
 control geometry, and metrics. The optional Systemless theme remains available
@@ -599,12 +653,13 @@ Apple Inc.; classic font names identify compatibility requests only.
 
 | Variable | Effect |
 | -------- | ------ |
-| `SYSTEMLESS_LOAD_EXECUTABLE` | Selects an executable from a multi-app archive by substring. |
+| `SYSTEMLESS_LOAD_EXECUTABLE` | Selects an executable from a multi-app archive: an exact path from the candidates listed at launch, otherwise a path containing the value (case-sensitive). |
 | `SYSTEMLESS_ORIGINAL_FONTS_DIR` | Loads optional runtime font override blobs. |
 | `SYSTEMLESS_TRACE_LOAD` | Logs archive, VFS, resource, and startup loading diagnostics. |
 | `SYSTEMLESS_TRACE_LOADSEG` | Logs Segment Loader jump-table patching. |
 | `SYSTEMLESS_TRACE_TRAP_COUNTS` | Prints trap dispatch frequency summaries. |
 | `SYSTEMLESS_SOFTWARE_CURSOR` | Restores the composited guest cursor overlay instead of the hardware pointer (macOS). |
+| `SYSTEMLESS_QD3D_PRESENT_VSYNC` | Set to `1` to limit each QuickDraw 3D draw context to one window present per 60 Hz tick (PowerPC titles). Saves host work; games that draw several passes per frame or step animation per present may run slower. Off by default. |
 
 ## References & Documentation Conventions
 

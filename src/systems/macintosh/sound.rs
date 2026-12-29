@@ -34,7 +34,7 @@ const STD_Q_LENGTH: usize = 128;
 /// Full volume for one speaker in volumeCmd units (Sound 1994, 2-96).
 const FULL_VOLUME: u16 = 0x0100;
 /// Packed full-volume stereo value: high word = right, low word = left.
-const FULL_STEREO_VOLUME: u32 = ((FULL_VOLUME as u32) << 16) | FULL_VOLUME as u32;
+pub(crate) const FULL_STEREO_VOLUME: u32 = ((FULL_VOLUME as u32) << 16) | FULL_VOLUME as u32;
 /// Unity playback rate in Sound Manager Fixed units (Sound 1994, 2-97).
 const UNITY_RATE_FIXED: u32 = 0x0001_0000;
 /// ampCmd's full amplitude. Sound 1994, p. 2-96.
@@ -392,6 +392,7 @@ pub struct SndChannel {
 
 #[derive(Clone, Debug)]
 enum QueuedSoundCommand {
+    CompletionFence(u64),
     Command(SndCommand),
     /// soundCmd whose SoundHeader the CPU adapter decoded when it was
     /// queued; `None` when the header could not be decoded.
@@ -444,9 +445,13 @@ impl SndChannel {
         channel
     }
 
+    fn guest_queue_len(&self) -> usize {
+        self.queue.iter().filter(|command| !matches!(command, QueuedSoundCommand::CompletionFence(_))).count()
+    }
+
     /// Enqueue a command. Returns false if queue is full.
     pub fn enqueue(&mut self, cmd: SndCommand) -> bool {
-        if self.queue.len() < STD_Q_LENGTH {
+        if self.guest_queue_len() < STD_Q_LENGTH {
             self.queue.push(QueuedSoundCommand::Command(cmd));
             true
         } else {
@@ -460,7 +465,7 @@ impl SndChannel {
         sample_rate_fixed: u32,
         architecture: CallbackTaskArchitecture,
     ) -> bool {
-        if self.queue.len() >= STD_Q_LENGTH {
+        if self.guest_queue_len() >= STD_Q_LENGTH {
             return false;
         }
         self.queue.push(QueuedSoundCommand::Buffer {
@@ -481,7 +486,7 @@ impl SndChannel {
     }
 
     fn enqueue_instrument(&mut self, instrument: Option<SampledInstrument>) -> bool {
-        if self.queue.len() >= STD_Q_LENGTH {
+        if self.guest_queue_len() >= STD_Q_LENGTH {
             return false;
         }
         self.queue
@@ -771,6 +776,7 @@ pub struct SoundManager {
     /// VIA PA=0, which selects the hardware's minimum (nonzero) gain.
     pub(crate) legacy_speaker_muted: bool,
     next_internal_channel_ptr: u32,
+    next_completion_fence: u64,
 }
 
 impl Default for SoundManager {
@@ -798,6 +804,7 @@ impl SoundManager {
             default_output_volume: FULL_STEREO_VOLUME,
             legacy_speaker_muted: false,
             next_internal_channel_ptr: INTERNAL_CHANNEL_PTR_START,
+            next_completion_fence: 0,
         }
     }
 
@@ -816,10 +823,7 @@ impl SoundManager {
             && self.debug_cmd_codes_seen.is_empty()
             && self.debug_file_play_count == 0
             && self.sys_beep_volume == FULL_STEREO_VOLUME
-            // Classic construction uses packed full stereo volume, while a
-            // freshly loaded native process uses the Sound Manager's unity
-            // 16.16 device default. Both are unattached launch defaults.
-            && matches!(self.default_output_volume, FULL_STEREO_VOLUME | 0x0001_0000)
+            && self.default_output_volume == FULL_STEREO_VOLUME
     }
 
     pub(crate) fn has_playback_gated_callback(&self) -> bool {
@@ -1043,6 +1047,16 @@ impl SoundManager {
             .and_then(SndChannel::file_playback_paused)
     }
 
+    /// Whether `guest_ptr` is still playing (or paused in) a file started by
+    /// `SndStartFilePlay`. Inside Macintosh: Sound (1994), p. 2-125.
+    pub(crate) fn channel_playing_file(&self, guest_ptr: u32) -> bool {
+        self.channels.iter().any(|channel| {
+            channel.guest_ptr == guest_ptr
+                && channel.playback_kind == Some(PlaybackKind::File)
+                && channel.has_active_playback()
+        })
+    }
+
     pub(crate) fn channel_busy(&self, guest_ptr: u32) -> Option<bool> {
         self.channels
             .iter()
@@ -1173,12 +1187,28 @@ impl SoundManager {
         self.channels
             .iter()
             .find(|channel| channel.guest_ptr == guest_ptr)
-            .is_some_and(|channel| channel.queue.len() >= STD_Q_LENGTH)
+            .is_some_and(|channel| channel.guest_queue_len() >= STD_Q_LENGTH)
     }
 
     pub(crate) fn enqueue_command(&mut self, guest_ptr: u32, command: SndCommand) -> bool {
         self.record_command(command.cmd);
         self.ensure_channel_mut(guest_ptr).enqueue(command)
+    }
+
+    /// A private FIFO boundary for a synchronous submission. It does not
+    /// consume a guest queue slot or invoke a guest callback. Flush/disposal
+    /// cancels the boundary; later submissions do not prolong this wait.
+    pub(crate) fn enqueue_completion_fence(&mut self, guest_ptr: u32) -> u64 {
+        self.next_completion_fence = self.next_completion_fence.checked_add(1)
+            .expect("sound completion fence identity exhausted");
+        let fence = self.next_completion_fence;
+        self.ensure_channel_mut(guest_ptr).queue.push(QueuedSoundCommand::CompletionFence(fence));
+        fence
+    }
+
+    pub(crate) fn completion_fence_pending(&self, fence: u64) -> bool {
+        self.channels.iter().any(|channel| channel.queue.iter().any(|command|
+            matches!(command, QueuedSoundCommand::CompletionFence(id) if *id == fence)))
     }
 
     fn allocate_internal_channel_ptr(&mut self) -> u32 {
@@ -1276,7 +1306,13 @@ impl SoundManager {
         out
     }
 
-    fn mix_frame_stereo_frames(&mut self, num_samples: usize) -> Vec<StereoSample> {
+    /// Run the queued commands of every idle channel up to the next one that
+    /// occupies it, queueing callBackCmd callbacks. A channel whose sound has
+    /// just finished reaches its following callBackCmd here, so a host mixer
+    /// that splits at `samples_until_next_exhaustion` can run that callback
+    /// (which commonly submits the next bufferCmd) before mixing past the
+    /// boundary. Inside Macintosh: Sound (1994), pp. 2-130--2-131 and 2-152.
+    pub(crate) fn dispatch_idle_channel_commands(&mut self) {
         // Process queued commands only on idle channels. SndDoCommand feeds
         // the channel FIFO; SndDoImmediate is the bypass path for stopping
         // playback immediately.
@@ -1288,6 +1324,7 @@ impl SoundManager {
 
             while let Some(queued) = chan.dequeue() {
                 match queued {
+                    QueuedSoundCommand::CompletionFence(_) => {}
                     QueuedSoundCommand::Command(cmd) => match cmd.cmd {
                         cmd::NULL => {}
                         cmd::QUIET => chan.quiet(),
@@ -1337,6 +1374,10 @@ impl SoundManager {
             }
         }
         self.pending_sound_callbacks.extend(queued_callbacks);
+    }
+
+    fn mix_frame_stereo_frames(&mut self, num_samples: usize) -> Vec<StereoSample> {
+        self.dispatch_idle_channel_commands();
 
         // Mix all playing channels into the output buffer.
         let mut output = vec![StereoSample::SILENCE; num_samples];
@@ -3644,5 +3685,46 @@ mod tests {
         assert_eq!(manager.mix_frame(2), vec![0x80, 0x80]);
         assert!(manager.channels[0].is_playing());
         assert!(!manager.channel_has_queued_commands(chan).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod synchronous_completion_tests {
+    use super::*;
+
+    #[test]
+    fn sound_completion_fence_stops_at_submission_boundary_and_cancels_on_flush() {
+        let mut manager = SoundManager::new();
+        let channel = 0x5001000;
+        manager.play_buffer_command_for_architecture(channel, vec![0xa0; 4], OUTPUT_RATE << 16, CallbackTaskArchitecture::PowerPc);
+        let fence = manager.enqueue_completion_fence(channel);
+        assert!(manager.enqueue_buffer_command_for_architecture(channel, vec![0xb0; 100], OUTPUT_RATE << 16, CallbackTaskArchitecture::PowerPc));
+        assert!(manager.completion_fence_pending(fence));
+        manager.mix_frame(4);
+        assert!(manager.completion_fence_pending(fence));
+        manager.mix_frame(1);
+        assert!(!manager.completion_fence_pending(fence));
+        assert_eq!(manager.channel_busy(channel), Some(true), "later playback must not prolong the earlier submission");
+        let canceled = manager.enqueue_completion_fence(channel);
+        manager.flush_channel(channel);
+        assert!(!manager.completion_fence_pending(canceled));
+        let disposed = manager.enqueue_completion_fence(channel);
+        manager.take_channel(channel);
+        assert!(!manager.completion_fence_pending(disposed));
+    }
+
+    #[test]
+    fn sound_completion_fence_does_not_consume_guest_queue_capacity() {
+        let mut manager = SoundManager::new();
+        let channel = 0x5001000;
+        let fence = manager.enqueue_completion_fence(channel);
+        for _ in 0..STD_Q_LENGTH {
+            assert!(manager.enqueue_command(channel, SndCommand {cmd: cmd::NULL, param1: 0, param2: 0}));
+        }
+        assert!(manager.channel_queue_full(channel));
+        assert!(!manager.enqueue_command(channel, SndCommand {cmd: cmd::NULL, param1: 0, param2: 0}));
+        manager.mix_frame(1);
+        assert!(!manager.completion_fence_pending(fence));
+        assert!(!manager.channel_queue_full(channel));
     }
 }

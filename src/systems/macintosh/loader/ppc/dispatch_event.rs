@@ -225,11 +225,54 @@ impl PpcTickCountPollFingerprint {
 pub(super) struct PpcTickCountIdlePollState {
     pub(super) context: Option<(u32, u32, PpcTickCountPollFingerprint)>,
     pub(super) repeat_count: u32,
+    movies_task_work_epoch: u64,
+    event_avail_work_epoch: u64,
 }
 
 impl PpcTickCountIdlePollState {
     pub(super) fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Record the import about to be dispatched, ending the run of identical
+    /// TickCount polls unless the import leaves such a wait as it was.
+    ///
+    /// A wait may poll input, peek the event queue, and service movies between
+    /// its clock reads. MPYield without other preemptive tasks is such an
+    /// import too. Input polls return the slice's one input snapshot whether
+    /// or not a key or button is held. A MoviesTask that neither drew nor
+    /// entered a callback, or an EventAvail / OSEventAvail that returned no
+    /// event without servicing the menu bar or changing the queue, changed
+    /// nothing; `movies_task_work_epoch` and `event_avail_work_epoch` count
+    /// the calls that did, and a change since the last import ends the run.
+    pub(super) fn note_import(
+        &mut self,
+        target: Option<&PpcImportDispatcherTarget>,
+        movies_task_work_epoch: u64,
+        event_avail_work_epoch: u64,
+    ) {
+        let keeps_poll = matches!(
+            target,
+            Some(
+                PpcImportDispatcherTarget::TickCount
+                    | PpcImportDispatcherTarget::MpYield
+                    | PpcImportDispatcherTarget::GetKeys
+                    | PpcImportDispatcherTarget::GetMouse
+                    | PpcImportDispatcherTarget::Button
+                    | PpcImportDispatcherTarget::StillDown
+                    | PpcImportDispatcherTarget::QtMoviesTask
+                    | PpcImportDispatcherTarget::EventAvail
+                    | PpcImportDispatcherTarget::OSEventAvail
+            )
+        );
+        if !keeps_poll
+            || self.movies_task_work_epoch != movies_task_work_epoch
+            || self.event_avail_work_epoch != event_avail_work_epoch
+        {
+            self.reset();
+            self.movies_task_work_epoch = movies_task_work_epoch;
+            self.event_avail_work_epoch = event_avail_work_epoch;
+        }
     }
 }
 
@@ -271,6 +314,157 @@ pub(super) fn dispatch_tick_count_import(
         )
     } else {
         PpcImportAction::Return(tick_count)
+    }
+}
+
+/// Consecutive empty results of a nonblocking event poll from one call site
+/// within one tick.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct PpcEventIdlePollState {
+    context: Option<(u32, u32)>,
+    repeat_count: u32,
+}
+
+/// End a `GetNextEvent` or `GetOSEvent` busy-wait at the next tick boundary.
+///
+/// A program that waits for input by calling a nonblocking event poll in a
+/// tight loop, without `WaitNextEvent`, otherwise spins hundreds of times per
+/// tick. Host input and the tick's VBL and sound work reach the guest only
+/// between execution slices, so once one call site has seen more than a few
+/// empty results within a tick, later calls in that slice cannot return
+/// anything new. Charging the cycles to the boundary ends the slice there
+/// instead. The count outlives the slice: a tick spans several slices, and in
+/// each later one the first empty poll already shows that nothing arrived.
+pub(super) fn ppc_event_idle_poll_action(
+    action: PpcImportAction,
+    lr: u32,
+    tick_count: u32,
+    cycles_until_boundary_or_limit: u64,
+    idle_poll: &mut PpcEventIdlePollState,
+) -> PpcImportAction {
+    if action != PpcImportAction::Return(0) || lr == 0 {
+        *idle_poll = PpcEventIdlePollState::default();
+        return action;
+    }
+    let context = (lr, tick_count);
+    if idle_poll.context != Some(context) {
+        idle_poll.context = Some(context);
+        idle_poll.repeat_count = 1;
+        return action;
+    }
+    idle_poll.repeat_count = idle_poll.repeat_count.saturating_add(1);
+    if idle_poll.repeat_count > PPC_OS_EVENT_IDLE_POLL_FAST_FORWARD_THRESHOLD {
+        // The import itself costs one cycle, as for TickCount above.
+        PpcImportAction::ReturnWithExtraCycles(0, cycles_until_boundary_or_limit.saturating_sub(1))
+    } else {
+        action
+    }
+}
+
+/// Consecutive unvalidated `updateEvt` results returned to one call site within one tick.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct PpcRecurringUpdatePollState {
+    pub(super) last_reenqueued: Option<(u32, (i16, i16, i16, i16))>,
+    lr: u32,
+    tick_count: u32,
+    windows: Vec<(u32, (i16, i16, i16, i16), u32)>,
+}
+
+impl PpcRecurringUpdatePollState {
+    /// A serviced or newly invalidated region starts a fresh series of deliveries,
+    /// including when the new dirty rectangle has exactly the previous bounds.
+    pub(super) fn forget_window(&mut self, window: u32) {
+        self.windows.retain(|(seen, _, _)| *seen != window);
+    }
+
+    fn reset(&mut self) {
+        self.last_reenqueued = None;
+        self.lr = 0;
+        self.tick_count = 0;
+        self.windows.clear();
+    }
+}
+
+/// End an unacknowledged `updateEvt` spin within one tick at the next tick boundary.
+///
+/// An `updateEvt` recurs while a visible window's `updateRgn` remains non-empty,
+/// matching the Event Manager's `CheckUpdate` scan. If a guest ignores `updateEvt`
+/// for a window (such as a static backdrop window it never validates with
+/// `BeginUpdate`/`EndUpdate`), `GetNextEvent` and `WaitNextEvent` remain non-empty
+/// and would otherwise spin repeatedly within the same tick. Once every queued
+/// recurring dirty window has been delivered past the threshold with an unchanged
+/// `updateRgn` bbox in the current tick, advance to the next tick boundary while
+/// keeping `updateEvt` queued for subsequent ticks.
+pub(super) fn ppc_recurring_update_poll_action(
+    action: PpcImportAction,
+    lr: u32,
+    tick_count: u32,
+    recurring_update: Option<(u32, (i16, i16, i16, i16))>,
+    event_queue: &VecDeque<PpcQueuedEvent>,
+    cycles_until_boundary_or_limit: u64,
+    poll: &mut PpcRecurringUpdatePollState,
+) -> PpcImportAction {
+    let Some((window, bbox)) = recurring_update else {
+        poll.reset();
+        return action;
+    };
+    let extra_cycles = match action {
+        PpcImportAction::Return(1) => 0,
+        PpcImportAction::ReturnWithExtraCycles(1, extra) => extra,
+        _ => {
+            poll.reset();
+            return action;
+        }
+    };
+    if lr == 0 {
+        poll.reset();
+        return action;
+    }
+    if (poll.lr, poll.tick_count) != (lr, tick_count) {
+        poll.lr = lr;
+        poll.tick_count = tick_count;
+        poll.windows.clear();
+        poll.windows.push((window, bbox, 1));
+        return action;
+    }
+    poll.windows.retain(|(seen, _, _)| {
+        *seen == window
+            || event_queue
+                .iter()
+                .any(|queued| queued.what == 6 && queued.message == *seen)
+    });
+    let current_count = if let Some((_, seen_bbox, count)) =
+        poll.windows.iter_mut().find(|(seen, _, _)| *seen == window)
+    {
+        if *seen_bbox != bbox {
+            *seen_bbox = bbox;
+            *count = 1;
+            return action;
+        }
+        *count = count.saturating_add(1);
+        *count
+    } else {
+        poll.windows.push((window, bbox, 1));
+        return action;
+    };
+    if current_count <= PPC_OS_EVENT_IDLE_POLL_FAST_FORWARD_THRESHOLD {
+        return action;
+    }
+    let all_queued_updates_past_threshold = event_queue
+        .iter()
+        .filter(|queued| queued.what == 6)
+        .all(|queued| {
+            poll.windows.iter().any(|(seen, _, count)| {
+                *seen == queued.message && *count > PPC_OS_EVENT_IDLE_POLL_FAST_FORWARD_THRESHOLD
+            })
+        });
+    if all_queued_updates_past_threshold {
+        PpcImportAction::ReturnWithExtraCycles(
+            1,
+            extra_cycles.max(cycles_until_boundary_or_limit.saturating_sub(1)),
+        )
+    } else {
+        action
     }
 }
 
@@ -482,14 +676,16 @@ pub(super) fn dispatch_time_import(context: PpcTimeDispatchContext<'_>) -> Optio
         PpcImportDispatcherTarget::GetDateTime => {
             let secs_ptr = cpu.gpr[3];
             if secs_ptr != 0 && ppc_memory_can_write_bytes(memory, secs_ptr, 4) {
-                let _ = memory.write_u32_be(secs_ptr, PPC_FIXED_MAC_TIME);
+                let seconds = ppc_current_mac_time(memory);
+                let _ = memory.write_u32_be(secs_ptr, seconds);
             }
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::ReadDateTime => {
             let secs_ptr = cpu.gpr[3];
             let result = if secs_ptr != 0 && ppc_memory_can_write_bytes(memory, secs_ptr, 4) {
-                let _ = memory.write_u32_be(secs_ptr, PPC_FIXED_MAC_TIME);
+                let seconds = ppc_current_mac_time(memory);
+                let _ = memory.write_u32_be(secs_ptr, seconds);
                 PPC_NO_ERR
             } else {
                 PPC_PARAM_ERR
@@ -506,7 +702,8 @@ pub(super) fn dispatch_time_import(context: PpcTimeDispatchContext<'_>) -> Optio
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::GetTime => {
-            ppc_seconds_to_date(memory, PPC_FIXED_MAC_TIME, cpu.gpr[3]);
+            let seconds = ppc_current_mac_time(memory);
+            ppc_seconds_to_date(memory, seconds, cpu.gpr[3]);
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::Delay => {
@@ -542,7 +739,7 @@ pub(super) fn dispatch_time_import(context: PpcTimeDispatchContext<'_>) -> Optio
         PpcImportDispatcherTarget::LMGetTime => {
             // Universal Interfaces 3.4 LowMem.h declares LMGetTime as the
             // accessor for the UInt32 Time low-memory global at $020C.
-            Some(PpcImportAction::Return(PPC_FIXED_MAC_TIME))
+            Some(PpcImportAction::Return(ppc_current_mac_time(memory)))
         }
         PpcImportDispatcherTarget::SecondsToDate => {
             ppc_seconds_to_date(memory, cpu.gpr[3], cpu.gpr[4]);
@@ -560,6 +757,32 @@ pub(super) fn dispatch_time_import(context: PpcTimeDispatchContext<'_>) -> Optio
                 ppc_memory_can_write_bytes(memory, out, 4),
             ) {
                 let _ = memory.write_u32_be(out, seconds);
+            }
+            Some(PpcImportAction::ReturnPreserve)
+        }
+        PpcImportDispatcherTarget::GetTimeBaseInfo => {
+            // DriverServices.h (PowerSurge 1.0.2 / QuickTime 6.0.2): void,
+            // five UInt32 output pointers in r3-r7, not a returned structure.
+            // AbsoluteTime uses microseconds, as UpTime and the conversions
+            // do. Processor cycles use the same scale as ppc_virtual_microseconds.
+            let outputs = [cpu.gpr[3], cpu.gpr[4], cpu.gpr[5], cpu.gpr[6], cpu.gpr[7]];
+            if outputs
+                .iter()
+                .all(|&p| p != 0 && ppc_memory_can_write_bytes(memory, p, 4))
+            {
+                let numerator = PPC_MICROSECONDS_PER_TICK as u32;
+                let denominator = cycles_per_tick.max(1);
+                let (mut a, mut b) = (numerator, denominator);
+                while b != 0 {
+                    (a, b) = (b, a % b);
+                }
+                for (output, value) in
+                    outputs
+                        .into_iter()
+                        .zip([1, 1_000, 1, numerator / a, denominator / a])
+                {
+                    let _ = memory.write_u32_be(output, value);
+                }
             }
             Some(PpcImportAction::ReturnPreserve)
         }
@@ -1308,9 +1531,36 @@ pub(super) fn dispatch_event_import(
                     tick_count,
                 );
             }
+            if !os_only {
+                ppc_resume_from_finder_on_user_event(
+                    event_queue,
+                    &mut toolbox_startup.suspended_for_finder,
+                    input,
+                    tick_count,
+                );
+            }
             ppc_suppress_window_updates(event_queue, &toolbox_startup.windows_without_updates);
             let (what, message, when, where_v, where_h, modifiers, has_event) =
                 ppc_dequeue_event(event_queue, event_mask, input, os_only, tick_count);
+            // An update event recurs until BeginUpdate/EndUpdate validates the window.
+            let recurring_update = if has_event
+                && what == 6
+                && memory
+                    .read_u8(message.wrapping_add(PPC_CWINDOW_VISIBLE_OFFSET))
+                    .is_some_and(|visible| visible != 0)
+            {
+                memory
+                    .read_u32_be(message.wrapping_add(PPC_CWINDOW_UPDATE_RGN_OFFSET))
+                    .and_then(|rgn| ppc_read_rgn_bbox(memory, rgn))
+                    .filter(|&(top, left, bottom, right)| top < bottom && left < right)
+                    .map(|bbox| (message, bbox))
+            } else {
+                None
+            };
+            toolbox_startup.recurring_update_poll.last_reenqueued = recurring_update;
+            if recurring_update.is_some() {
+                ppc_enqueue_window_update_event(event_queue, message, when, input);
+            }
             if has_event && what == 8 {
                 let pending = if (modifiers & 1) != 0 { 0x0A64 } else { 0x0A68 };
                 if memory.read_u32_be(pending) == Some(message) {
@@ -1368,9 +1618,10 @@ pub(super) fn dispatch_event_import(
                 binding.dispatcher_target,
                 PpcImportDispatcherTarget::OSEventAvail
             );
+            let mut did_work = false;
             if !os_only {
                 toolbox_startup.event_loop_poll_until_tick = Some(tick_count.wrapping_add(1));
-                ppc_service_invalid_menu_bar(
+                if ppc_service_invalid_menu_bar(
                     event_queue,
                     memory,
                     handles,
@@ -1378,22 +1629,45 @@ pub(super) fn dispatch_event_import(
                     current_menu_list,
                     screen_clut,
                     toolbox_startup,
-                );
+                ) {
+                    did_work = true;
+                }
+                let queue_before = event_queue.len();
                 ppc_enqueue_open_application_event_if_needed(
                     apple_events,
                     event_queue,
                     event_mask,
                     tick_count,
                 );
+                if event_queue.len() != queue_before {
+                    did_work = true;
+                }
             }
+            let queue_before_suppress = event_queue.len();
             ppc_suppress_window_updates(event_queue, &toolbox_startup.windows_without_updates);
+            if event_queue.len() != queue_before_suppress {
+                did_work = true;
+            }
             let (what, message, when, where_v, where_h, modifiers, has_event) =
                 ppc_peek_event(event_queue, event_mask, input, os_only, tick_count);
-            if event_ptr != 0
+            let record_bytes =
+                ppc_encode_event_record(what, message, when, where_v, where_h, modifiers);
+            let existing_matches = event_ptr != 0
+                && (0..4).all(|i| {
+                    let off = i * 4;
+                    let expected = u32::from_be_bytes([
+                        record_bytes[off],
+                        record_bytes[off + 1],
+                        record_bytes[off + 2],
+                        record_bytes[off + 3],
+                    ]);
+                    memory.read_u32_be(event_ptr.wrapping_add(off as u32)) == Some(expected)
+                });
+            let wrote_record = event_ptr != 0
                 && ppc_write_event_record(
                     memory, event_ptr, what, message, when, where_v, where_h, modifiers,
-                )
-            {
+                );
+            if wrote_record {
                 ppc_record_event_snapshot(
                     toolbox_startup,
                     what,
@@ -1403,6 +1677,14 @@ pub(super) fn dispatch_event_import(
                     where_h,
                     modifiers,
                 );
+            }
+            let target_record = wrote_record.then_some((event_ptr, record_bytes));
+            let record_changed = toolbox_startup.last_idle_event_avail_record != target_record
+                || (wrote_record && !existing_matches);
+            toolbox_startup.last_idle_event_avail_record = target_record;
+            if has_event || did_work || record_changed {
+                toolbox_startup.event_avail_work_epoch =
+                    toolbox_startup.event_avail_work_epoch.wrapping_add(1);
             }
             let snapshot =
                 ppc_event_probe_result(has_event, what, message, when, where_v, where_h, modifiers);
@@ -1481,6 +1763,7 @@ pub(super) fn dispatch_event_import(
         }
         PpcImportDispatcherTarget::GetMouse => {
             let point_ptr = cpu.gpr[3];
+            ppc_apply_pending_cursor_warp(memory);
             if point_ptr != 0 && ppc_memory_can_write_bytes(memory, point_ptr, 4) {
                 // The classic Mouse global is authoritative: guest code may
                 // recenter it without generating a physical mouse event.

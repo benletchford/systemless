@@ -23,7 +23,7 @@ use crate::sound::{SndChannel, SndCommand, SoundManager, StereoSample};
 use crate::text_edit::{ProcessTextEditManagerState, TextEditClickTracking};
 use ppc::PpcMemory;
 use std::cell::{Cell, RefCell, RefMut, UnsafeCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::hash::Hash;
 use std::rc::Rc;
@@ -40,7 +40,64 @@ struct ProcessMemoryRegion {
 /// `shared_handle` is reserved for
 /// installing another index over the same process fork, such as the native
 /// File Manager record and the classic VFS path map.
-pub struct ProcessForkBytes(Rc<UnsafeCell<Rc<Vec<u8>>>>);
+pub struct ProcessForkBytes(Rc<UnsafeCell<ForkBacking>>, Rc<Cell<Option<u64>>>);
+
+/// A contiguous byte range of a shared, read-only image, such as a
+/// memory-mapped disk image whose files are served without copying them.
+#[derive(Clone)]
+pub struct SharedImageRange {
+    image: Rc<dyn AsRef<[u8]>>,
+    start: usize,
+    len: usize,
+}
+
+impl SharedImageRange {
+    /// `None` when the range does not lie inside the image.
+    pub fn new(image: Rc<dyn AsRef<[u8]>>, start: usize, len: usize) -> Option<Self> {
+        let end = start.checked_add(len)?;
+        ((*image).as_ref().len() >= end).then_some(Self { image, start, len })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        #[cfg(test)]
+        IMAGE_RANGE_READS.set(IMAGE_RANGE_READS.get() + 1);
+        &(*self.image).as_ref()[self.start..self.start + self.len]
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Reads of image-range bytes on this thread, so tests can show an
+    /// operation leaves an image unread.
+    pub(crate) static IMAGE_RANGE_READS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Owned bytes, or bytes still in a shared image. Writes and owned snapshots
+/// copy an image range into owned bytes first.
+#[derive(Clone)]
+enum ForkBacking {
+    Owned(Rc<Vec<u8>>),
+    Image(SharedImageRange),
+}
+
+impl ForkBacking {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Owned(bytes) => bytes,
+            Self::Image(range) => range.bytes(),
+        }
+    }
+
+    fn owned(&mut self) -> &mut Rc<Vec<u8>> {
+        if let Self::Image(range) = self {
+            *self = Self::Owned(Rc::new(range.bytes().to_vec()));
+        }
+        match self {
+            Self::Owned(bytes) => bytes,
+            Self::Image(_) => unreachable!("image ranges were just copied"),
+        }
+    }
+}
 
 impl Default for ProcessForkBytes {
     fn default() -> Self {
@@ -53,8 +110,8 @@ impl Clone for ProcessForkBytes {
         // A new view cell keeps snapshots detached from live file indexes.
         // with_mut copies the backing bytes only if either snapshot is edited.
         // SAFETY: access is serialized by the runner, as for resource_snapshot.
-        let backing = unsafe { Rc::clone(&*self.0.get()) };
-        Self(Rc::new(UnsafeCell::new(backing)))
+        let backing = unsafe { (*self.0.get()).clone() };
+        Self(Rc::new(UnsafeCell::new(backing)), Rc::new(Cell::new(self.1.get())))
     }
 }
 
@@ -62,14 +119,27 @@ impl fmt::Debug for ProcessForkBytes {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_tuple("ProcessForkBytes")
-            .field(&**self)
+            .field(&&**self)
             .finish()
     }
 }
 
 impl PartialEq for ProcessForkBytes {
     fn eq(&self, other: &Self) -> bool {
-        **self == **other
+        // SAFETY: as for Deref.
+        let (left, right) = unsafe { (&*self.0.get(), &*other.0.get()) };
+        // Views of one backing are equal without reading it, which keeps a
+        // comparison of image-backed forks from touching every page.
+        let same_backing = match (left, right) {
+            (ForkBacking::Owned(left), ForkBacking::Owned(right)) => Rc::ptr_eq(left, right),
+            (ForkBacking::Image(left), ForkBacking::Image(right)) => {
+                Rc::ptr_eq(&left.image, &right.image)
+                    && left.start == right.start
+                    && left.len == right.len
+            }
+            _ => false,
+        };
+        same_backing || **self == **other
     }
 }
 
@@ -95,7 +165,25 @@ impl Eq for ProcessForkBytes {}
 
 impl From<Vec<u8>> for ProcessForkBytes {
     fn from(bytes: Vec<u8>) -> Self {
-        Self(Rc::new(UnsafeCell::new(Rc::new(bytes))))
+        Self(
+            Rc::new(UnsafeCell::new(ForkBacking::Owned(Rc::new(bytes)))),
+            Rc::new(Cell::new(None)),
+        )
+    }
+}
+
+impl From<&[u8]> for ProcessForkBytes {
+    fn from(bytes: &[u8]) -> Self {
+        Self::from(bytes.to_vec())
+    }
+}
+
+impl From<SharedImageRange> for ProcessForkBytes {
+    fn from(range: SharedImageRange) -> Self {
+        Self(
+            Rc::new(UnsafeCell::new(ForkBacking::Image(range))),
+            Rc::new(Cell::new(None)),
+        )
     }
 }
 
@@ -106,35 +194,86 @@ impl AsRef<[u8]> for ProcessForkBytes {
 }
 
 impl std::ops::Deref for ProcessForkBytes {
-    type Target = Vec<u8>;
+    type Target = [u8];
 
     fn deref(&self) -> &Self::Target {
         // SAFETY: process adapters are serialized by the runner, and normal
         // clones detach instead of creating an alias.
-        unsafe { &*self.0.get() }
+        unsafe { (*self.0.get()).bytes() }
     }
 }
 
 impl ProcessForkBytes {
+    pub fn as_slice(&self) -> &[u8] {
+        self
+    }
+
+    /// True while the bytes are still served from a shared image.
+    #[cfg(test)]
+    pub(crate) fn is_image_backed(&self) -> bool {
+        // SAFETY: as for Deref.
+        matches!(unsafe { &*self.0.get() }, ForkBacking::Image(_))
+    }
+
     pub(crate) fn shared_handle(&self) -> Self {
-        Self(Rc::clone(&self.0))
+        Self(Rc::clone(&self.0), Rc::clone(&self.1))
+    }
+
+    /// The bytes as an owned vector, moved out without copying when this is
+    /// their only owner.
+    pub(crate) fn into_vec(self) -> Vec<u8> {
+        match Rc::try_unwrap(self.0).map(UnsafeCell::into_inner) {
+            Ok(ForkBacking::Owned(bytes)) => {
+                Rc::try_unwrap(bytes).unwrap_or_else(|bytes| bytes.to_vec())
+            }
+            Ok(ForkBacking::Image(range)) => range.bytes().to_vec(),
+            Err(shared) => {
+                // SAFETY: as for Deref.
+                unsafe { (*shared.get()).bytes() }.to_vec()
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_cached_content_hash(&self) -> bool {
+        self.1.get().is_some()
+    }
+
+    /// Hash unchanged forks once, including across attached native/classic views.
+    /// Detached snapshots retain their own cache when either view is edited.
+    pub(crate) fn content_hash(&self) -> u64 {
+        if let Some(hash) = self.1.get() {
+            return hash;
+        }
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for &byte in self.as_slice() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        self.1.set(Some(hash));
+        hash
     }
 
     /// Retain immutable bytes for resource records. A subsequent file write
     /// detaches the backing buffer while all attached file views stay linked.
     pub(crate) fn resource_snapshot(&self) -> crate::managers::resource::ResourceBytes {
-        // SAFETY: the runner serializes access, as for Deref and with_mut.
-        // Resource snapshots never mutate the shared backing buffer.
-        let backing = unsafe { Rc::clone(&*self.0.get()) };
+        // SAFETY: read the backing as for Deref. A caller can still hold a
+        // slice of this fork, so taking a snapshot must keep its backing alive.
+        let backing = match unsafe { &*self.0.get() } {
+            ForkBacking::Owned(bytes) => Rc::clone(bytes),
+            ForkBacking::Image(range) => Rc::new(range.bytes().to_vec()),
+        };
         crate::managers::resource::ResourceBytes::from_shared(backing)
     }
 
     /// Mutate this process-owned fork for one serialized operation without
     /// allowing the mutable byte reference to escape.
     pub fn with_mut<R>(&mut self, operation: impl FnOnce(&mut Vec<u8>) -> R) -> R {
+        // Invalidate before exposing bytes, including when the operation unwinds.
+        self.1.set(None);
         // SAFETY: the process runner serializes attached adapter access. The
         // closure keeps the mutable reference scoped to this operation.
-        unsafe { operation(Rc::make_mut(&mut *self.0.get())) }
+        unsafe { operation(Rc::make_mut((*self.0.get()).owned())) }
     }
 
     #[cfg(test)]
@@ -174,7 +313,7 @@ impl ProcessForkMap {
         self.0.insert(path, bytes.into())
     }
 
-    pub fn get<Q>(&self, path: &Q) -> Option<&Vec<u8>>
+    pub fn get<Q>(&self, path: &Q) -> Option<&[u8]>
     where
         String: std::borrow::Borrow<Q>,
         Q: Eq + Hash + ?Sized,
@@ -255,6 +394,7 @@ pub struct ProcessVfsVolumeRecord {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ProcessVfsMetadata {
+    pub finder_location_and_folder: [u8; 6],
     pub file_id: u32,
     pub parent_dir_id: u32,
     pub file_type: u32,
@@ -314,6 +454,7 @@ fn process_vfs_directories_are_pristine(directories: &[ProcessVfsDirectory]) -> 
 pub(crate) struct ProcessVfsFileRecords {
     records: Vec<ProcessVfsFileRecord>,
     data_forks: SharedProcessValue<ProcessForkMap>,
+    version: u64,
 }
 
 impl Clone for ProcessVfsFileRecords {
@@ -342,12 +483,18 @@ impl std::ops::Deref for ProcessVfsFileRecords {
 
 impl std::ops::DerefMut for ProcessVfsFileRecords {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        self.version = self.version.wrapping_add(1);
         &mut self.records
     }
 }
 
 impl ProcessVfsFileRecords {
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
     pub(crate) fn push(&mut self, record: ProcessVfsFileRecord) {
+        self.version = self.version.wrapping_add(1);
         if !record.path.is_empty() {
             self.data_forks
                 .insert_shared(record.path.clone(), &record.data);
@@ -356,6 +503,7 @@ impl ProcessVfsFileRecords {
     }
 
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&ProcessVfsFileRecord) -> bool) {
+        self.version = self.version.wrapping_add(1);
         let mut removed_paths = Vec::new();
         self.records.retain(|record| {
             if keep(record) {
@@ -373,6 +521,7 @@ impl ProcessVfsFileRecords {
     }
 
     pub(crate) fn replace(&mut self, records: Vec<ProcessVfsFileRecord>) {
+        self.version = self.version.wrapping_add(1);
         self.records.clear();
         self.data_forks.clear();
         for record in records {
@@ -388,6 +537,7 @@ impl ProcessVfsFileRecords {
         else {
             return false;
         };
+        self.version = self.version.wrapping_add(1);
         let fork_key = self
             .data_forks
             .keys()
@@ -404,6 +554,7 @@ impl ProcessVfsFileRecords {
     }
 
     fn merge_from(&mut self, source: &mut Self) {
+        self.version = self.version.wrapping_add(1);
         for record in source.records.drain(..) {
             if self
                 .records
@@ -659,6 +810,7 @@ pub struct ProcessVfsResourceFileRecord {
 pub(crate) struct ProcessVfsResourceFileRecords {
     records: Vec<ProcessVfsResourceFileRecord>,
     resource_forks: SharedProcessValue<ProcessForkMap>,
+    version: u64,
 }
 
 impl Clone for ProcessVfsResourceFileRecords {
@@ -691,12 +843,18 @@ impl std::ops::Deref for ProcessVfsResourceFileRecords {
 
 impl std::ops::DerefMut for ProcessVfsResourceFileRecords {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        self.version = self.version.wrapping_add(1);
         &mut self.records
     }
 }
 
 impl ProcessVfsResourceFileRecords {
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
     pub(crate) fn push(&mut self, record: ProcessVfsResourceFileRecord) {
+        self.version = self.version.wrapping_add(1);
         if !record.path.is_empty() {
             if let Some(raw_data) = &record.raw_data {
                 self.resource_forks
@@ -709,6 +867,7 @@ impl ProcessVfsResourceFileRecords {
     }
 
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&ProcessVfsResourceFileRecord) -> bool) {
+        self.version = self.version.wrapping_add(1);
         let mut removed_paths = Vec::new();
         self.records.retain(|record| {
             if keep(record) {
@@ -726,6 +885,7 @@ impl ProcessVfsResourceFileRecords {
     }
 
     pub(crate) fn replace(&mut self, records: Vec<ProcessVfsResourceFileRecord>) {
+        self.version = self.version.wrapping_add(1);
         self.records.clear();
         self.resource_forks.clear();
         for record in records {
@@ -741,6 +901,7 @@ impl ProcessVfsResourceFileRecords {
         else {
             return false;
         };
+        self.version = self.version.wrapping_add(1);
         let fork_key = self
             .resource_forks
             .keys()
@@ -757,6 +918,7 @@ impl ProcessVfsResourceFileRecords {
     }
 
     pub(crate) fn update_fork(&mut self, path: &str, bytes: &[u8]) {
+        self.version = self.version.wrapping_add(1);
         let key = self
             .resource_forks
             .keys()
@@ -766,7 +928,7 @@ impl ProcessVfsResourceFileRecords {
         if self
             .resource_forks
             .get(&key)
-            .is_some_and(|current| current.as_slice() == bytes)
+            .is_some_and(|current| current[..] == bytes[..])
         {
             return;
         }
@@ -782,11 +944,12 @@ impl ProcessVfsResourceFileRecords {
         }
     }
 
-    pub(crate) fn fork(&self, path: &str) -> Option<&Vec<u8>> {
+    pub(crate) fn fork(&self, path: &str) -> Option<&[u8]> {
         self.resource_forks.get(path)
     }
 
     fn merge_from(&mut self, source: &mut Self) {
+        self.version = self.version.wrapping_add(1);
         for record in source.records.drain(..) {
             if self
                 .records
@@ -825,6 +988,134 @@ pub struct ProcessVfsResourceRecord {
     pub handle: u32,
 }
 
+/// Native VFS resource records with a lazy `(res_type, res_id)` index.
+///
+/// Any mutable borrow via `DerefMut` invalidates the index so callers that
+/// mutate `ref_num`, `res_type`, `res_id`, `path`, or vector ordering cannot
+/// leave stale entries behind. Targeted helpers (`push`, `extend`,
+/// `set_handle`, `clear_handle`) preserve or incrementally maintain the index.
+#[derive(Debug, Default)]
+pub(crate) struct ProcessVfsResourceRecords {
+    records: Vec<ProcessVfsResourceRecord>,
+    by_type_id: std::cell::RefCell<Option<HashMap<(u32, i16), Vec<usize>>>>,
+}
+
+impl Clone for ProcessVfsResourceRecords {
+    fn clone(&self) -> Self {
+        Self {
+            records: self.records.clone(),
+            by_type_id: std::cell::RefCell::new(None),
+        }
+    }
+}
+
+impl PartialEq for ProcessVfsResourceRecords {
+    fn eq(&self, other: &Self) -> bool {
+        self.records == other.records
+    }
+}
+
+impl PartialEq<Vec<ProcessVfsResourceRecord>> for ProcessVfsResourceRecords {
+    fn eq(&self, other: &Vec<ProcessVfsResourceRecord>) -> bool {
+        self.records == *other
+    }
+}
+
+impl Eq for ProcessVfsResourceRecords {}
+
+impl<'a> IntoIterator for &'a ProcessVfsResourceRecords {
+    type Item = &'a ProcessVfsResourceRecord;
+    type IntoIter = std::slice::Iter<'a, ProcessVfsResourceRecord>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.records.iter()
+    }
+}
+
+impl From<Vec<ProcessVfsResourceRecord>> for ProcessVfsResourceRecords {
+    fn from(records: Vec<ProcessVfsResourceRecord>) -> Self {
+        Self {
+            records,
+            by_type_id: std::cell::RefCell::new(None),
+        }
+    }
+}
+
+impl std::ops::Deref for ProcessVfsResourceRecords {
+    type Target = Vec<ProcessVfsResourceRecord>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.records
+    }
+}
+
+impl std::ops::DerefMut for ProcessVfsResourceRecords {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        *self.by_type_id.get_mut() = None;
+        &mut self.records
+    }
+}
+
+impl ProcessVfsResourceRecords {
+    pub(crate) fn push(&mut self, record: ProcessVfsResourceRecord) {
+        let index = self.records.len();
+        let key = (record.res_type, record.res_id);
+        self.records.push(record);
+        if let Some(map) = self.by_type_id.get_mut().as_mut() {
+            map.entry(key).or_default().push(index);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn extend(&mut self, records: impl IntoIterator<Item = ProcessVfsResourceRecord>) {
+        for record in records {
+            self.push(record);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_type_id_index(&self) -> bool {
+        self.by_type_id.borrow().is_some()
+    }
+
+    pub(crate) fn replace(&mut self, records: Vec<ProcessVfsResourceRecord>) {
+        *self.by_type_id.get_mut() = None;
+        self.records = records;
+    }
+
+    pub(crate) fn set_handle(&mut self, index: usize, handle: u32) {
+        self.records[index].handle = handle;
+    }
+
+    pub(crate) fn clear_handle(&mut self, handle: u32) {
+        for record in &mut self.records {
+            if record.handle == handle {
+                record.handle = 0;
+            }
+        }
+    }
+
+    pub(crate) fn with_type_id_candidates<R>(
+        &self,
+        res_type: u32,
+        res_id: i16,
+        f: impl FnOnce(&[ProcessVfsResourceRecord], &[usize]) -> R,
+    ) -> R {
+        let mut cache = self.by_type_id.borrow_mut();
+        let map = cache.get_or_insert_with(|| {
+            let mut map: HashMap<(u32, i16), Vec<usize>> = HashMap::new();
+            for (index, record) in self.records.iter().enumerate() {
+                map.entry((record.res_type, record.res_id))
+                    .or_default()
+                    .push(index);
+            }
+            map
+        });
+        let indices = map.get(&(res_type, res_id)).map(Vec::as_slice).unwrap_or(&[]);
+        f(&self.records, indices)
+    }
+}
+
 /// Guest-memory view of one open classic resource file.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ProcessResourceFileMap {
@@ -851,6 +1142,16 @@ pub struct ProcessResourceManagerState {
     /// `ProcessLoadedResources::current_file` remains the classic file-chain
     /// cursor, while this is the architecture-neutral `CurResFile` value.
     pub(crate) current_resource_file: SharedProcessValue<i16>,
+    /// True after `UseResFile(0)` selected the System file. The HLE chain
+    /// has no System resource map, so internal key 0 is shared with the
+    /// application map; this keeps the two selections apart.
+    /// Inside Macintosh Volume I (1985), p. I-116.
+    pub(crate) system_map_selected: bool,
+    /// How many times PowerPC code has selected the current resource file
+    /// (UseResFile, LMSetCurMap, the OpenResFile family, CloseResFile). A
+    /// paused 68K call can tell a new PowerPC selection from none, even when
+    /// it names the same internal refnum as before.
+    pub(crate) powerpc_selections: u64,
     /// Resource loading and purge policy shared by every CPU gateway.
     pub(crate) policy: SharedProcessResourcePolicy,
     pub(crate) loaded_handles: HashMap<u32, (u32, [u8; 4], i16)>,
@@ -864,7 +1165,13 @@ pub struct ProcessResourceManagerState {
     pub(crate) resident_resources: HashSet<(u16, [u8; 4], i16)>,
     pub(crate) resource_files: Vec<ProcessResourceFileRecord>,
     pub(crate) vfs_resource_files: ProcessVfsResourceFileRecords,
-    pub(crate) vfs_resources: Vec<ProcessVfsResourceRecord>,
+    pub(crate) vfs_resources: ProcessVfsResourceRecords,
+    /// Open resource files whose map in guest memory may no longer match
+    /// the file, brought back in line when the current trap returns.
+    pub(crate) stale_guest_resource_maps: HashSet<u16>,
+    /// Open resource files written out since their guest map last took its
+    /// header and data offsets from the fork.
+    pub(crate) rewritten_guest_resource_maps: HashSet<u16>,
 }
 
 /// Process-wide Resource Manager switches that are not represented in a
@@ -983,6 +1290,7 @@ impl ProcessResourceManagerState {
         source
             .current_resource_file
             .attach_copy_to(&self.current_resource_file, |refnum| *refnum == 0);
+        self.powerpc_selections = self.powerpc_selections.max(source.powerpc_selections);
         source.policy.attach_to(&self.policy);
 
         self.vfs_resource_files
@@ -1027,6 +1335,98 @@ pub(crate) struct PendingFileCompletion {
     pub(crate) result: i16,
 }
 
+/// fsRtParID: the parent directory ID of every volume's root directory.
+pub(crate) const HFS_ROOT_PARENT_DIR_ID: u32 = 1;
+/// fsRtDirID: the directory ID of every volume's root directory.
+pub(crate) const HFS_ROOT_DIR_ID: u32 = 2;
+
+// Directory IDs are scoped by volume: each volume's root directory is
+// fsRtDirID (2), its parent is fsRtParID (1), and it bears the volume's name.
+// Inside Macintosh: Files (1992), pp. 1-27 and 2-85.
+//
+// The process VFS stores every mounted (non-boot) volume as a top-level
+// folder of the shared root, so internally its root has a unique ID whose
+// parent is the boot root. These helpers convert between that internal ID
+// and the per-volume IDs that File Manager callers see.
+
+/// The internal root directory ID of a mounted (non-boot) volume.
+pub(crate) fn process_mounted_volume_root_dir_id(
+    volumes: &[ProcessVfsVolumeRecord],
+    volume_ref_num: i16,
+) -> Option<u32> {
+    volumes
+        .iter()
+        .find(|volume| volume.ref_num == volume_ref_num)
+        .map(|volume| volume.root_dir_id)
+        .filter(|&root_dir_id| root_dir_id != HFS_ROOT_DIR_ID)
+}
+
+/// The internal directory ID named by a caller's directory ID on a volume:
+/// fsRtDirID on a mounted volume selects that volume's root.
+pub(crate) fn process_volume_dir_id(
+    volumes: &[ProcessVfsVolumeRecord],
+    volume_ref_num: i16,
+    dir_id: u32,
+) -> u32 {
+    if dir_id == HFS_ROOT_DIR_ID {
+        if let Some(root_dir_id) = process_mounted_volume_root_dir_id(volumes, volume_ref_num) {
+            return root_dir_id;
+        }
+    }
+    dir_id
+}
+
+/// The caller-visible ID, on the given volume, of an internal directory ID:
+/// the volume's root is fsRtDirID. IDs reported with any other volume
+/// reference are unchanged.
+pub(crate) fn process_hfs_dir_id(
+    volumes: &[ProcessVfsVolumeRecord],
+    volume_ref_num: i16,
+    dir_id: u32,
+) -> u32 {
+    if process_mounted_volume_root_dir_id(volumes, volume_ref_num) == Some(dir_id) {
+        HFS_ROOT_DIR_ID
+    } else {
+        dir_id
+    }
+}
+
+/// The caller-visible parent ID, on the given volume, of a directory:
+/// fsRtParID for the volume's root, and fsRtDirID for an item at that root.
+pub(crate) fn process_hfs_directory_parent_id(
+    volumes: &[ProcessVfsVolumeRecord],
+    volume_ref_num: i16,
+    dir_id: u32,
+    parent_dir_id: u32,
+) -> u32 {
+    if process_mounted_volume_root_dir_id(volumes, volume_ref_num) == Some(dir_id) {
+        HFS_ROOT_PARENT_DIR_ID
+    } else {
+        process_hfs_dir_id(volumes, volume_ref_num, parent_dir_id)
+    }
+}
+
+/// The volume that holds a process VFS path, or `None` for the boot volume.
+pub(crate) fn process_volume_for_vfs_path<'a>(
+    volumes: &'a [ProcessVfsVolumeRecord],
+    directories: &[ProcessVfsDirectory],
+    path: &str,
+) -> Option<&'a ProcessVfsVolumeRecord> {
+    volumes.iter().find(|volume| {
+        directories
+            .iter()
+            .find(|directory| directory.dir_id == volume.root_dir_id)
+            .is_some_and(|root| {
+                !root.path.is_empty()
+                    && (path.eq_ignore_ascii_case(&root.path)
+                        || path.get(..root.path.len() + 1).is_some_and(|prefix| {
+                            prefix.ends_with('/')
+                                && prefix[..root.path.len()].eq_ignore_ascii_case(&root.path)
+                        }))
+            })
+    })
+}
+
 /// One open File Manager working directory for the process.
 ///
 /// Working-directory reference numbers are process-wide access paths, not
@@ -1056,10 +1456,10 @@ pub struct ProcessFileSystemState {
     pub(crate) stdio_streams: HashMap<u32, ProcessStdioStreamRecord>,
     pub(crate) vfs_volumes: SharedProcessValue<Vec<ProcessVfsVolumeRecord>>,
     pub(crate) next_vfs_volume_ref_num: SharedProcessValue<i16>,
-    pub(crate) vfs_directories: SharedProcessValue<Vec<ProcessVfsDirectory>>,
+    pub(crate) vfs_directories: SharedProcessValue<ProcessVfsDirectoryRecords>,
     pub(crate) next_vfs_dir_id: SharedProcessValue<u32>,
     pub(crate) default_dir_id: SharedProcessValue<u32>,
-    pub(crate) classic_vfs_metadata: SharedProcessValue<HashMap<String, ProcessVfsMetadata>>,
+    pub(crate) classic_vfs_metadata: SharedProcessValue<ProcessVfsMetadataMap>,
     pub(crate) classic_locked_files: SharedProcessValue<HashSet<String>>,
     pub(crate) classic_next_vfs_file_id: SharedProcessValue<u32>,
     pub(crate) classic_next_vfs_timestamp: SharedProcessValue<u32>,
@@ -1071,6 +1471,17 @@ pub struct ProcessFileSystemState {
     pub(crate) launched_app_path: Option<String>,
     pub(crate) resource_manager: SharedProcessResourceManager,
     pub(crate) next_file_ref_num: i16,
+    pub(crate) published_catalogue: Option<PublishedVfsCatalogue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PublishedVfsCatalogue {
+    files_version: u64,
+    resource_files_version: u64,
+    directories_revision: u64,
+    classic_metadata_ptr: usize,
+    classic_metadata_revision: u64,
+    dirty_paths: Vec<String>,
 }
 
 impl Default for ProcessFileSystemState {
@@ -1097,6 +1508,7 @@ impl Default for ProcessFileSystemState {
             launched_app_path: None,
             resource_manager: SharedProcessResourceManager::default(),
             next_file_ref_num: 128,
+            published_catalogue: None,
         }
     }
 }
@@ -1213,12 +1625,16 @@ impl ProcessFileSystemState {
             *next_ref_num = (*next_ref_num).min(source_next_volume_ref_num);
         });
         if !Rc::ptr_eq(&self.vfs_directories.0, &source.vfs_directories.0) {
-            for directory in source.vfs_directories.take() {
+            let mut source_directories = source.vfs_directories.take();
+            for directory in source_directories.entries {
                 if self.vfs_directories.iter().any(|existing| {
                     existing.dir_id == directory.dir_id
                         || existing.path.eq_ignore_ascii_case(&directory.path)
                 }) {
                     continue;
+                }
+                if let Some(layout) = source_directories.layouts.remove(&directory.dir_id) {
+                    self.vfs_directories.with_mut(|records| records.set_finder_layout(directory.dir_id, layout));
                 }
                 self.vfs_directories.push(directory);
             }
@@ -1264,6 +1680,7 @@ impl ProcessFileSystemState {
         source
             .resource_manager
             .attach_to(&self.resource_manager);
+        self.published_catalogue = None;
     }
 
     fn detached_vfs_snapshot(&self) -> Self {
@@ -1298,7 +1715,7 @@ impl ProcessFileSystemState {
             resource_manager
                 .vfs_resource_files
                 .replace(vfs_resource_files);
-            resource_manager.vfs_resources = vfs_resources;
+            resource_manager.vfs_resources.replace(vfs_resources);
         });
         self
     }
@@ -1309,11 +1726,51 @@ impl ProcessFileSystemState {
     /// therefore do not participate in this compatibility pass. Files (1992),
     /// pp. 2-27--2-29 and 2-85.
     pub(crate) fn publish_native_vfs_catalogue(&mut self) {
-        let directories = (*self.vfs_directories).clone();
+        // This runs after every execution slice, so skip the full directory
+        // index and file scan when neither the file tables nor the directory
+        // list changed since the previous publish and no deletions are queued.
+        let files_version = self.vfs_files.version();
+        let resource_files_version = self.vfs_resource_files.version();
+        let directories_revision = self.vfs_directories.revision();
+        let classic_metadata_ptr = Rc::as_ptr(&self.classic_vfs_metadata.0) as usize;
+        let classic_metadata_revision = self.classic_vfs_metadata.revision;
+        if self.deleted_vfs_file_paths.is_empty() {
+            if let Some(published) = self.published_catalogue.as_mut() {
+                if published.files_version == files_version
+                    && published.resource_files_version == resource_files_version
+                    && published.directories_revision == directories_revision
+                    && published.classic_metadata_ptr == classic_metadata_ptr
+                    && published.classic_metadata_revision == classic_metadata_revision
+                {
+                    if !published.dirty_paths.is_empty() {
+                        self.classic_next_vfs_timestamp.with_mut(|next_timestamp| {
+                            self.classic_vfs_metadata.with_mut(|metadata| {
+                                for path in &published.dirty_paths {
+                                    if let Some(entry) = metadata.get_mut(path) {
+                                        entry.modified_date = *next_timestamp;
+                                        *next_timestamp = next_timestamp.saturating_add(1);
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    published.classic_metadata_revision = self.classic_vfs_metadata.revision;
+                    return;
+                }
+            }
+        }
+        // Look parents up in one case-folded index rather than scanning every
+        // directory per file.
+        let parent_dir_ids = process_vfs_parent_dir_index(&self.vfs_directories);
+        let mut parent_key = String::new();
+        // Records from one folder are usually adjacent, so remember the last
+        // parent looked up and skip the index for a repeat of it.
+        let mut last_parent: Option<(&str, u32)> = None;
+        let mut dirty_paths = Vec::new();
         // Publication needs metadata only; cloning records copies their fork bytes.
         let files = self.vfs_files.iter().map(|file| {
             (
-                file.path.clone(),
+                file.path.as_str(),
                 file.file_type,
                 file.creator,
                 file.finder_flags,
@@ -1322,39 +1779,54 @@ impl ProcessFileSystemState {
         });
         let resource_files = self.vfs_resource_files.iter().map(|file| {
             (
-                file.path.clone(),
+                file.path.as_str(),
                 file.file_type,
                 file.creator,
                 file.finder_flags,
                 file.dirty,
             )
         });
-        let records = files.chain(resource_files).collect::<Vec<_>>();
-        let deleted_paths = self.deleted_vfs_file_paths.clone();
-
-        for (path, file_type, creator, finder_flags, dirty) in records {
-            if path.is_empty() {
-                continue;
-            }
-            let parent_dir_id = process_vfs_parent_dir_id(&directories, &path);
-            self.classic_next_vfs_file_id.with_mut(|next_file_id| {
-                self.classic_next_vfs_timestamp.with_mut(|next_timestamp| {
-                    self.classic_vfs_metadata.with_mut(|metadata| {
+        self.classic_next_vfs_file_id.with_mut(|next_file_id| {
+            self.classic_next_vfs_timestamp.with_mut(|next_timestamp| {
+                self.classic_vfs_metadata.with_mut(|metadata| {
+                    for (path, file_type, creator, finder_flags, dirty) in
+                        files.chain(resource_files)
+                    {
+                        if path.is_empty() {
+                            continue;
+                        }
+                        if dirty {
+                            dirty_paths.push(path.to_string());
+                        }
+                        let parent_path = process_vfs_parent_path(path);
+                        let parent_dir_id = match last_parent {
+                            Some((last_path, dir_id)) if last_path == parent_path => dir_id,
+                            _ => {
+                                let dir_id = process_vfs_dir_id(
+                                    &parent_dir_ids,
+                                    &mut parent_key,
+                                    parent_path,
+                                );
+                                last_parent = Some((parent_path, dir_id));
+                                dir_id
+                            }
+                        };
                         publish_native_vfs_metadata(
                             metadata,
                             next_file_id,
                             next_timestamp,
-                            &path,
+                            path,
                             parent_dir_id,
                             file_type,
                             creator,
                             finder_flags,
                             dirty,
                         );
-                    });
+                    }
                 });
             });
-        }
+        });
+        let deleted_paths = self.deleted_vfs_file_paths.clone();
         for path in deleted_paths {
             // Delete removes the native records immediately. A queued host
             // notification must not delete a replacement created at that path.
@@ -1388,6 +1860,16 @@ impl ProcessFileSystemState {
             self.classic_vfs_metadata.remove(&path);
             self.classic_locked_files.remove(&path);
         }
+        self.published_catalogue = self.deleted_vfs_file_paths.is_empty().then(|| {
+            PublishedVfsCatalogue {
+                files_version: self.vfs_files.version(),
+                resource_files_version: self.vfs_resource_files.version(),
+                directories_revision,
+                classic_metadata_ptr: Rc::as_ptr(&self.classic_vfs_metadata.0) as usize,
+                classic_metadata_revision: self.classic_vfs_metadata.revision,
+                dirty_paths,
+            }
+        });
     }
 
     pub(crate) fn publish_classic_vfs_metadata(&mut self, path: &str) {
@@ -1483,16 +1965,40 @@ impl ProcessFileSystemState {
     }
 }
 
-fn process_vfs_parent_dir_id(directories: &[ProcessVfsDirectory], path: &str) -> u32 {
-    let parent_path = path
-        .rsplit_once('/')
-        .map(|(parent, _)| parent)
-        .unwrap_or("");
-    directories
-        .iter()
-        .find(|directory| directory.path.eq_ignore_ascii_case(parent_path))
-        .map(|directory| directory.dir_id)
-        .unwrap_or(2)
+/// Directory IDs keyed by ASCII-lowercased path. Where several directories
+/// match one path case-insensitively, the first in table order wins, as a
+/// linear `eq_ignore_ascii_case` search would find.
+fn process_vfs_parent_dir_index(directories: &[ProcessVfsDirectory]) -> HashMap<String, u32> {
+    let mut index = HashMap::with_capacity(directories.len());
+    for directory in directories {
+        index
+            .entry(directory.path.to_ascii_lowercase())
+            .or_insert(directory.dir_id);
+    }
+    index
+}
+
+fn process_vfs_parent_path(path: &str) -> &str {
+    path.rsplit_once('/').map(|(parent, _)| parent).unwrap_or("")
+}
+
+fn process_vfs_parent_dir_id(
+    parent_dir_ids: &HashMap<String, u32>,
+    key: &mut String,
+    path: &str,
+) -> u32 {
+    process_vfs_dir_id(parent_dir_ids, key, process_vfs_parent_path(path))
+}
+
+fn process_vfs_dir_id(
+    parent_dir_ids: &HashMap<String, u32>,
+    key: &mut String,
+    parent_path: &str,
+) -> u32 {
+    key.clear();
+    key.push_str(parent_path);
+    key.make_ascii_lowercase();
+    parent_dir_ids.get(key.as_str()).copied().unwrap_or(2)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1507,29 +2013,41 @@ fn publish_native_vfs_metadata(
     finder_flags: u16,
     touch: bool,
 ) {
+    // Look up before inserting: almost every call finds an existing entry, and
+    // `entry` would allocate an owned key for each one.
+    if let Some(entry) = metadata.get_mut(path) {
+        entry.parent_dir_id = parent_dir_id;
+        entry.file_type = file_type;
+        entry.creator = creator;
+        entry.finder_flags = finder_flags;
+        if touch {
+            entry.modified_date = *next_timestamp;
+            *next_timestamp = next_timestamp.saturating_add(1);
+        }
+        return;
+    }
     let timestamp = *next_timestamp;
-    let entry = metadata.entry(path.to_string()).or_insert_with(|| {
-        let file_id = *next_file_id;
-        *next_file_id = next_file_id.saturating_add(1);
+    let file_id = *next_file_id;
+    *next_file_id = next_file_id.saturating_add(1);
+    *next_timestamp = next_timestamp.saturating_add(1);
+    let mut modified_date = timestamp;
+    if touch {
+        modified_date = *next_timestamp;
         *next_timestamp = next_timestamp.saturating_add(1);
+    }
+    metadata.insert(
+        path.to_string(),
         ProcessVfsMetadata {
+            finder_location_and_folder: [0; 6],
             file_id,
             parent_dir_id,
             file_type,
             creator,
             finder_flags,
             created_date: timestamp,
-            modified_date: timestamp,
-        }
-    });
-    entry.parent_dir_id = parent_dir_id;
-    entry.file_type = file_type;
-    entry.creator = creator;
-    entry.finder_flags = finder_flags;
-    if touch {
-        entry.modified_date = *next_timestamp;
-        *next_timestamp = next_timestamp.saturating_add(1);
-    }
+            modified_date,
+        },
+    );
 }
 
 impl std::ops::Deref for ProcessFileSystemState {
@@ -1556,6 +2074,232 @@ pub(crate) struct SharedProcessFileSystem(Rc<UnsafeCell<ProcessFileSystemState>>
 #[derive(Debug)]
 pub struct SharedProcessValue<T>(Rc<UnsafeCell<T>>);
 
+macro_rules! impl_shared_process_value {
+    ($wrapper:ident, $inner:ty) => {
+        #[allow(dead_code)]
+        impl $wrapper {
+            pub(crate) fn from_value(value: $inner) -> Self {
+                Self(SharedProcessValue::from_value(value))
+            }
+
+            pub(crate) fn shared_handle(&self) -> Self {
+                Self(self.0.shared_handle())
+            }
+
+            pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+                self.0.ptr_eq(&other.0)
+            }
+
+            pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&$inner) -> R) -> R {
+                self.0.with_ref(operation)
+            }
+
+            pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut $inner) -> R) -> R {
+                self.0.with_mut(operation)
+            }
+        }
+    };
+    ($wrapper:ident, $inner:ty, attach_to: $is_pristine:expr) => {
+        impl_shared_process_value!($wrapper, $inner);
+
+        #[allow(dead_code)]
+        impl $wrapper {
+            pub(crate) fn attach_to(&mut self, process_state: &Self) {
+                self.0.attach_to(&process_state.0, $is_pristine);
+            }
+
+            pub(crate) fn is_pristine(&self) -> bool {
+                self.with_ref($is_pristine)
+            }
+        }
+    };
+    ($wrapper:ident, $inner:ty, attach_to_copy: $is_pristine:expr) => {
+        impl_shared_process_value!($wrapper, $inner);
+
+        #[allow(dead_code)]
+        impl $wrapper {
+            pub(crate) fn attach_to(&mut self, process_state: &Self) {
+                self.0.attach_copy_to(&process_state.0, $is_pristine);
+            }
+
+            pub(crate) fn is_pristine(&self) -> bool {
+                self.with_ref($is_pristine)
+            }
+        }
+    };
+    ($wrapper:ident, $inner:ty, attach_copy_to: $is_pristine:expr) => {
+        impl_shared_process_value!($wrapper, $inner);
+
+        #[allow(dead_code)]
+        impl $wrapper {
+            pub(crate) fn attach_copy_to(&mut self, process_state: &Self) {
+                self.0.attach_copy_to(&process_state.0, $is_pristine);
+            }
+
+            pub(crate) fn is_pristine(&self) -> bool {
+                self.with_ref($is_pristine)
+            }
+        }
+    };
+}
+
+macro_rules! impl_shared_process_partial_eq {
+    ($wrapper:ident, $inner:ty) => {
+        impl PartialEq<$inner> for $wrapper {
+            fn eq(&self, other: &$inner) -> bool {
+                self.with_ref(|value| value == other)
+            }
+        }
+
+        impl PartialEq<&$inner> for $wrapper {
+            fn eq(&self, other: &&$inner) -> bool {
+                self.with_ref(|value| value == *other)
+            }
+        }
+
+        impl PartialEq<$wrapper> for $inner {
+            fn eq(&self, other: &$wrapper) -> bool {
+                other.with_ref(|value| self == value)
+            }
+        }
+
+        impl PartialEq<$wrapper> for &$inner {
+            fn eq(&self, other: &$wrapper) -> bool {
+                other.with_ref(|value| *self == value)
+            }
+        }
+    };
+}
+
+macro_rules! impl_shared_process_u32_handle {
+    ($wrapper:ident) => {
+        impl Default for $wrapper {
+            fn default() -> Self {
+                Self::from_value(0)
+            }
+        }
+
+        impl std::ops::Deref for $wrapper {
+            type Target = u32;
+
+            fn deref(&self) -> &Self::Target {
+                &self.0
+            }
+        }
+
+        impl_shared_process_partial_eq!($wrapper, u32);
+
+        impl std::fmt::Display for $wrapper {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(formatter, "0x{:08X}", self.get())
+            }
+        }
+
+        impl_shared_process_value!($wrapper, u32, attach_copy_to: |value| *value == 0);
+
+        #[allow(dead_code)]
+        impl $wrapper {
+            pub(crate) fn activate_copy_to(&mut self, process_state: &Self) {
+                self.0.activate_copy_to(&process_state.0);
+            }
+
+            pub(crate) fn get(&self) -> u32 {
+                self.with_ref(|value| *value)
+            }
+
+            pub(crate) fn set(&self, value: u32) {
+                self.with_mut(|slot| *slot = value);
+            }
+
+            pub(crate) fn replace(&self, value: u32) -> u32 {
+                self.with_mut(|slot| {
+                    let previous = *slot;
+                    *slot = value;
+                    previous
+                })
+            }
+
+            pub(crate) fn clear(&self) {
+                self.set(0);
+            }
+
+            pub(crate) fn is_null(&self) -> bool {
+                self.get() == 0
+            }
+
+            pub(crate) fn is_valid(&self) -> bool {
+                self.get() != 0
+            }
+
+            pub(crate) fn snapshot(&self) -> u32 {
+                self.get()
+            }
+        }
+    };
+}
+
+macro_rules! impl_shared_process_task_vec {
+    ($wrapper:ident, $item:ty) => {
+        #[allow(dead_code)]
+        impl $wrapper {
+            pub(crate) fn from_value(tasks: Vec<$item>) -> Self {
+                Self(SharedProcessValue::from_value(tasks))
+            }
+
+            pub(crate) fn shared_handle(&self) -> Self {
+                Self(self.0.shared_handle())
+            }
+
+            pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+                self.0.ptr_eq(&other.0)
+            }
+
+            pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&[$item]) -> R) -> R {
+                self.0.with_ref(|tasks| operation(tasks.as_slice()))
+            }
+
+            pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut Vec<$item>) -> R) -> R {
+                self.0.with_mut(operation)
+            }
+
+            pub(crate) fn attach_to(&mut self, process_state: &Self) {
+                self.0.attach_to(&process_state.0, |tasks| tasks.is_empty());
+            }
+
+            pub(crate) fn is_pristine(&self) -> bool {
+                self.with_ref(|tasks| tasks.is_empty())
+            }
+
+            pub(crate) fn is_empty(&self) -> bool {
+                self.with_ref(|tasks| tasks.is_empty())
+            }
+
+            pub(crate) fn len(&self) -> usize {
+                self.with_ref(|tasks| tasks.len())
+            }
+
+            pub(crate) fn push(&self, task: $item) {
+                self.with_mut(|tasks| tasks.push(task));
+            }
+
+            pub(crate) fn extend<I>(&self, tasks: I)
+            where
+                I: IntoIterator<Item = $item>,
+            {
+                self.with_mut(|installed| installed.extend(tasks));
+            }
+
+            pub(crate) fn clear(&self) {
+                self.with_mut(|tasks| tasks.clear());
+            }
+
+            pub(crate) fn snapshot(&self) -> Vec<$item> {
+                self.with_ref(|tasks| tasks.to_vec())
+            }
+        }
+    };
+}
+
 /// Detached-by-default attachment handle for process-owned Resource Manager bookkeeping.
 ///
 /// Ordinary clones are snapshots so cloning an adapter cannot couple two
@@ -1575,28 +2319,10 @@ impl std::ops::Deref for SharedProcessResourceManager {
     }
 }
 
+impl_shared_process_value!(SharedProcessResourceManager, ProcessResourceManagerState);
+
 #[allow(dead_code)]
 impl SharedProcessResourceManager {
-    pub(crate) fn from_value(state: ProcessResourceManagerState) -> Self {
-        Self(SharedProcessValue::from_value(state))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&ProcessResourceManagerState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessResourceManagerState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
     pub(crate) fn attach_to(&mut self, target: &Self) {
         if self.ptr_eq(target) {
             return;
@@ -1643,29 +2369,8 @@ impl std::ops::Deref for SharedProcessDisplayClut {
     }
 }
 
-impl PartialEq<[[u16; 3]; 256]> for SharedProcessDisplayClut {
-    fn eq(&self, other: &[[u16; 3]; 256]) -> bool {
-        self.with_ref(|clut| clut == other)
-    }
-}
+impl_shared_process_partial_eq!(SharedProcessDisplayClut, [[u16; 3]; 256]);
 
-impl PartialEq<&[[u16; 3]; 256]> for SharedProcessDisplayClut {
-    fn eq(&self, other: &&[[u16; 3]; 256]) -> bool {
-        self.with_ref(|clut| clut == *other)
-    }
-}
-
-impl PartialEq<SharedProcessDisplayClut> for [[u16; 3]; 256] {
-    fn eq(&self, other: &SharedProcessDisplayClut) -> bool {
-        other.with_ref(|clut| self == clut)
-    }
-}
-
-impl PartialEq<SharedProcessDisplayClut> for &[[u16; 3]; 256] {
-    fn eq(&self, other: &SharedProcessDisplayClut) -> bool {
-        other.with_ref(|clut| *self == clut)
-    }
-}
 /// Detached-by-default attachment handle for the process-owned QuickDraw error code.
 ///
 /// Ordinary clones are snapshots so cloning an adapter cannot couple two
@@ -1689,29 +2394,7 @@ impl std::ops::Deref for SharedProcessQuickDrawError {
     }
 }
 
-impl PartialEq<i16> for SharedProcessQuickDrawError {
-    fn eq(&self, other: &i16) -> bool {
-        self.with_ref(|error| error == other)
-    }
-}
-
-impl PartialEq<&i16> for SharedProcessQuickDrawError {
-    fn eq(&self, other: &&i16) -> bool {
-        self.with_ref(|error| error == *other)
-    }
-}
-
-impl PartialEq<SharedProcessQuickDrawError> for i16 {
-    fn eq(&self, other: &SharedProcessQuickDrawError) -> bool {
-        other.with_ref(|error| self == error)
-    }
-}
-
-impl PartialEq<SharedProcessQuickDrawError> for &i16 {
-    fn eq(&self, other: &SharedProcessQuickDrawError) -> bool {
-        other.with_ref(|error| *self == error)
-    }
-}
+impl_shared_process_partial_eq!(SharedProcessQuickDrawError, i16);
 
 impl std::fmt::Display for SharedProcessQuickDrawError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1719,37 +2402,10 @@ impl std::fmt::Display for SharedProcessQuickDrawError {
     }
 }
 
+impl_shared_process_value!(SharedProcessQuickDrawError, i16, attach_copy_to: |value| *value == 0);
+
 #[allow(dead_code)]
 impl SharedProcessQuickDrawError {
-    pub(crate) fn from_value(error: i16) -> Self {
-        Self(SharedProcessValue::from_value(error))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&i16) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut i16) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_copy_to(&mut self, process_state: &Self) {
-        self.0.attach_copy_to(&process_state.0, |value| *value == 0);
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(|error| *error == 0)
-    }
-
     pub(crate) fn get(&self) -> i16 {
         self.with_ref(|error| *error)
     }
@@ -1816,28 +2472,7 @@ impl std::ops::Deref for SharedProcessCollectionManager {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SharedProcessDragManager(SharedProcessValue<DragManager>);
 
-impl SharedProcessDragManager {
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&DragManager) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut DragManager) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, DragManager::is_pristine);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-}
+impl_shared_process_value!(SharedProcessDragManager, DragManager, attach_to: DragManager::is_pristine);
 
 #[derive(Clone, Default, Eq, PartialEq)]
 pub(crate) struct SharedProcessCursorState(SharedProcessValue<ProcessCursorState>);
@@ -1953,6 +2588,29 @@ pub(crate) struct SharedProcessWindowList(SharedProcessValue<ProcessWindowListSt
 struct ProcessWindowListState {
     windows: Vec<u32>,
     classes: HashMap<u32, u32>,
+    // Caller-owned DialogRecords end at byte 170. Their manager-private
+    // tail lives in separately owned scratch, shared across CPU adapters.
+    caller_dialog_private_storage: HashMap<u32, u32>,
+    // The dctb GetNewDialog installed for a dialog, as SetWinColor records
+    // it in the AuxWin list: it follows the window, not its windowKind,
+    // which applications may change after creation.
+    dialog_color_tables: HashMap<u32, u32>,
+    // The WCTab SetWinColor installed for a color window. A WindowRecord
+    // or CWindowRecord is 156 bytes (Inside Macintosh Volume V, p. V-200)
+    // and its color table lives in the AuxWinRec list, so nothing in the
+    // record itself, which may be caller-owned storage, holds it.
+    window_color_tables: HashMap<u32, u32>,
+    // The window definition ID each window was created with: its WDEF's
+    // resource ID and variation code (Macintosh Toolbox Essentials (1992),
+    // p. 4-120). Under 32-bit addressing the Window Manager keeps the
+    // variation code outside the window record, whose windowDefProc field
+    // holds only the definition's handle (same page). 68K and PowerPC
+    // callers read the same entry, whichever adapter created the window.
+    proc_ids: HashMap<u32, i16>,
+    // The windowDefProc handle the Window Manager allocated for a window it
+    // created (a standard definition's shim). Disposal frees this handle,
+    // not whatever the application has since stored in the field.
+    owned_def_procs: HashMap<u32, u32>,
 }
 pub(crate) struct SharedProcessInputState(SharedProcessValue<ProcessInputState>);
 /// Detached-by-default attachment handle for Time Manager tasks.
@@ -2099,37 +2757,14 @@ pub struct SharedProcessQuickDrawOpColors(
     SharedProcessValue<HashMap<u32, (u16, u16, u16)>>,
 );
 
+impl_shared_process_value!(
+    SharedProcessQuickDrawOpColors,
+    HashMap<u32, (u16, u16, u16)>,
+    attach_to: HashMap::is_empty
+);
+
 #[allow(dead_code)]
 impl SharedProcessQuickDrawOpColors {
-    pub(crate) fn from_value(colors: HashMap<u32, (u16, u16, u16)>) -> Self {
-        Self(SharedProcessValue::from_value(colors))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&HashMap<u32, (u16, u16, u16)>) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut HashMap<u32, (u16, u16, u16)>) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, |colors| colors.is_empty());
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(|colors| colors.is_empty())
-    }
-
     pub(crate) fn is_empty(&self) -> bool {
         self.with_ref(|colors| colors.is_empty())
     }
@@ -2188,37 +2823,14 @@ pub struct SharedProcessQuickDrawHiliteColors(
     SharedProcessValue<HashMap<u32, (u16, u16, u16)>>,
 );
 
+impl_shared_process_value!(
+    SharedProcessQuickDrawHiliteColors,
+    HashMap<u32, (u16, u16, u16)>,
+    attach_to: HashMap::is_empty
+);
+
 #[allow(dead_code)]
 impl SharedProcessQuickDrawHiliteColors {
-    pub(crate) fn from_value(colors: HashMap<u32, (u16, u16, u16)>) -> Self {
-        Self(SharedProcessValue::from_value(colors))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&HashMap<u32, (u16, u16, u16)>) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut HashMap<u32, (u16, u16, u16)>) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, |colors| colors.is_empty());
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(|colors| colors.is_empty())
-    }
-
     pub(crate) fn is_empty(&self) -> bool {
         self.with_ref(|colors| colors.is_empty())
     }
@@ -2264,15 +2876,39 @@ impl SharedProcessQuickDrawHiliteColors {
 /// state bits that `GetPixelsState` and `SetPixelsState` expose cross the
 /// adapter boundary. Inside Macintosh: Imaging With QuickDraw (1994), pp.
 /// 6-30--6-38.
+#[derive(Clone, Debug, Default)]
+struct ProcessQuickDrawPixelStateStore {
+    states: HashMap<u32, u32>,
+    revision: u64,
+    synced_mirror_revision: u64,
+    synced_mirror_signature: Option<u64>,
+}
+
+impl PartialEq for ProcessQuickDrawPixelStateStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.states == other.states
+    }
+}
+
+impl Eq for ProcessQuickDrawPixelStateStore {}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SharedProcessQuickDrawPixelStates(
-    SharedProcessValue<HashMap<u32, u32>>,
+    SharedProcessValue<ProcessQuickDrawPixelStateStore>,
 );
 
 #[allow(dead_code)]
 impl SharedProcessQuickDrawPixelStates {
     pub(crate) fn from_value(states: HashMap<u32, u32>) -> Self {
-        Self(SharedProcessValue::from_value(states))
+        let revision = u64::from(!states.is_empty());
+        Self(SharedProcessValue::from_value(
+            ProcessQuickDrawPixelStateStore {
+                states,
+                revision,
+                synced_mirror_revision: 0,
+                synced_mirror_signature: None,
+            },
+        ))
     }
 
     pub(crate) fn shared_handle(&self) -> Self {
@@ -2285,15 +2921,33 @@ impl SharedProcessQuickDrawPixelStates {
     }
 
     pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&HashMap<u32, u32>) -> R) -> R {
-        self.0.with_ref(operation)
+        self.0.with_ref(|store| operation(&store.states))
     }
 
     pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut HashMap<u32, u32>) -> R) -> R {
-        self.0.with_mut(operation)
+        self.0.with_mut(|store| {
+            store.revision = store.revision.wrapping_add(1);
+            operation(&mut store.states)
+        })
+    }
+
+    pub(crate) fn mirrors_match(&self, signature: u64) -> bool {
+        self.0.with_ref(|store| {
+            store.synced_mirror_revision == store.revision
+                && store.synced_mirror_signature == Some(signature)
+        })
+    }
+
+    pub(crate) fn record_synced_mirrors(&self, signature: u64) {
+        self.0.with_mut(|store| {
+            store.synced_mirror_revision = store.revision;
+            store.synced_mirror_signature = Some(signature);
+        });
     }
 
     pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, |states| states.is_empty());
+        self.0
+            .attach_to(&process_state.0, |store| store.states.is_empty());
     }
 
     pub(crate) fn is_pristine(&self) -> bool {
@@ -2308,11 +2962,16 @@ impl SharedProcessQuickDrawPixelStates {
         self.with_ref(|states| states.len())
     }
 
+    /// Read one explicitly registered QuickDraw pixel-state word if present.
+    pub(crate) fn get_quickdraw_pixel_state(&self, pixmap_handle: u32) -> Option<u32> {
+        self.with_ref(|states| states.get(&pixmap_handle).copied())
+    }
+
     /// Read one process-owned QuickDraw pixel-state word without returning a
     /// reference into the attached adapter's `UnsafeCell`.
     /// Inside Macintosh: Imaging With QuickDraw (1994), pp. 6-32--6-38.
     pub(crate) fn quickdraw_pixel_state(&self, pixmap_handle: u32) -> u32 {
-        self.with_ref(|states| states.get(&pixmap_handle).copied().unwrap_or(0))
+        self.get_quickdraw_pixel_state(pixmap_handle).unwrap_or(0)
     }
 
     /// Report whether a PixMapHandle has an explicitly registered state word.
@@ -2325,19 +2984,30 @@ impl SharedProcessQuickDrawPixelStates {
     /// Register or replace one process-owned QuickDraw pixel-state word.
     /// Inside Macintosh: Imaging With QuickDraw (1994), pp. 6-34--6-38.
     pub(crate) fn set_quickdraw_pixel_state(&self, pixmap_handle: u32, state: u32) {
-        self.with_mut(|states| {
-            states.insert(pixmap_handle, state);
+        self.0.with_mut(|store| {
+            if store.states.insert(pixmap_handle, state) != Some(state) {
+                store.revision = store.revision.wrapping_add(1);
+            }
         });
     }
 
     /// Drop a disposed PixMapHandle's registered pixel-state word.
     pub(crate) fn remove_quickdraw_pixel_state(&self, pixmap_handle: u32) -> Option<u32> {
-        self.with_mut(|states| states.remove(&pixmap_handle))
+        self.0.with_mut(|store| {
+            let removed = store.states.remove(&pixmap_handle);
+            if removed.is_some() {
+                store.revision = store.revision.wrapping_add(1);
+            }
+            removed
+        })
     }
 
     pub(crate) fn clear(&self) {
-        self.with_mut(|states| {
-            states.clear();
+        self.0.with_mut(|store| {
+            if !store.states.is_empty() {
+                store.states.clear();
+                store.revision = store.revision.wrapping_add(1);
+            }
         });
     }
 }
@@ -2351,116 +3021,7 @@ impl SharedProcessQuickDrawPixelStates {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SharedProcessGraphicsPort(SharedProcessValue<u32>);
 
-impl Default for SharedProcessGraphicsPort {
-    fn default() -> Self {
-        Self::from_value(0)
-    }
-}
-
-impl std::ops::Deref for SharedProcessGraphicsPort {
-    type Target = u32;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl PartialEq<u32> for SharedProcessGraphicsPort {
-    fn eq(&self, other: &u32) -> bool {
-        self.with_ref(|port| port == other)
-    }
-}
-
-impl PartialEq<&u32> for SharedProcessGraphicsPort {
-    fn eq(&self, other: &&u32) -> bool {
-        self.with_ref(|port| port == *other)
-    }
-}
-
-impl PartialEq<SharedProcessGraphicsPort> for u32 {
-    fn eq(&self, other: &SharedProcessGraphicsPort) -> bool {
-        other.with_ref(|port| self == port)
-    }
-}
-
-impl PartialEq<SharedProcessGraphicsPort> for &u32 {
-    fn eq(&self, other: &SharedProcessGraphicsPort) -> bool {
-        other.with_ref(|port| *self == port)
-    }
-}
-
-impl std::fmt::Display for SharedProcessGraphicsPort {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "0x{:08X}", self.get())
-    }
-}
-
-#[allow(dead_code)]
-impl SharedProcessGraphicsPort {
-    pub(crate) fn from_value(port: u32) -> Self {
-        Self(SharedProcessValue::from_value(port))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&u32) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut u32) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_copy_to(&mut self, process_state: &Self) {
-        self.0.attach_copy_to(&process_state.0, |port| *port == 0);
-    }
-
-    pub(crate) fn activate_copy_to(&mut self, process_state: &Self) {
-        self.0.activate_copy_to(&process_state.0);
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(|port| *port == 0)
-    }
-
-    pub(crate) fn get(&self) -> u32 {
-        self.with_ref(|port| *port)
-    }
-
-    pub(crate) fn set(&self, port: u32) {
-        self.with_mut(|p| *p = port);
-    }
-
-    pub(crate) fn replace(&self, port: u32) -> u32 {
-        self.with_mut(|p| {
-            let previous = *p;
-            *p = port;
-            previous
-        })
-    }
-
-    pub(crate) fn clear(&self) {
-        self.set(0);
-    }
-
-    pub(crate) fn is_null(&self) -> bool {
-        self.get() == 0
-    }
-
-    pub(crate) fn is_valid(&self) -> bool {
-        self.get() != 0
-    }
-
-    pub(crate) fn snapshot(&self) -> u32 {
-        self.get()
-    }
-}
+impl_shared_process_u32_handle!(SharedProcessGraphicsPort);
 
 /// Canonical current graphics device handle for one Macintosh process.
 ///
@@ -2471,116 +3032,7 @@ impl SharedProcessGraphicsPort {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SharedProcessGraphicsDevice(SharedProcessValue<u32>);
 
-impl Default for SharedProcessGraphicsDevice {
-    fn default() -> Self {
-        Self::from_value(0)
-    }
-}
-
-impl std::ops::Deref for SharedProcessGraphicsDevice {
-    type Target = u32;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl PartialEq<u32> for SharedProcessGraphicsDevice {
-    fn eq(&self, other: &u32) -> bool {
-        self.with_ref(|device| device == other)
-    }
-}
-
-impl PartialEq<&u32> for SharedProcessGraphicsDevice {
-    fn eq(&self, other: &&u32) -> bool {
-        self.with_ref(|device| device == *other)
-    }
-}
-
-impl PartialEq<SharedProcessGraphicsDevice> for u32 {
-    fn eq(&self, other: &SharedProcessGraphicsDevice) -> bool {
-        other.with_ref(|device| self == device)
-    }
-}
-
-impl PartialEq<SharedProcessGraphicsDevice> for &u32 {
-    fn eq(&self, other: &SharedProcessGraphicsDevice) -> bool {
-        other.with_ref(|device| *self == device)
-    }
-}
-
-impl std::fmt::Display for SharedProcessGraphicsDevice {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "0x{:08X}", self.get())
-    }
-}
-
-#[allow(dead_code)]
-impl SharedProcessGraphicsDevice {
-    pub(crate) fn from_value(device: u32) -> Self {
-        Self(SharedProcessValue::from_value(device))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&u32) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut u32) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_copy_to(&mut self, process_state: &Self) {
-        self.0.attach_copy_to(&process_state.0, |device| *device == 0);
-    }
-
-    pub(crate) fn activate_copy_to(&mut self, process_state: &Self) {
-        self.0.activate_copy_to(&process_state.0);
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(|device| *device == 0)
-    }
-
-    pub(crate) fn get(&self) -> u32 {
-        self.with_ref(|device| *device)
-    }
-
-    pub(crate) fn set(&self, device: u32) {
-        self.with_mut(|d| *d = device);
-    }
-
-    pub(crate) fn replace(&self, device: u32) -> u32 {
-        self.with_mut(|d| {
-            let previous = *d;
-            *d = device;
-            previous
-        })
-    }
-
-    pub(crate) fn clear(&self) {
-        self.set(0);
-    }
-
-    pub(crate) fn is_null(&self) -> bool {
-        self.get() == 0
-    }
-
-    pub(crate) fn is_valid(&self) -> bool {
-        self.get() != 0
-    }
-
-    pub(crate) fn snapshot(&self) -> u32 {
-        self.get()
-    }
-}
+impl_shared_process_u32_handle!(SharedProcessGraphicsDevice);
 
 /// Canonical desktop scrap for one Macintosh process.
 ///
@@ -2791,16 +3243,24 @@ impl ProcessMixedModeM68kState {
 /// I (1985), pp. I-259--I-263 and I-273--I-275.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ProcessInputState {
+    cursor_device_records: Option<crate::cursor_manager::CursorDeviceRecords>,
     mouse_pos: (i16, i16),
     mouse_button: bool,
     key_map: [u8; 16],
     caps_lock_physically_pressed: bool,
     key_repeat: Option<ProcessKeyRepeatState>,
+    /// Whether the guest's most recent Toolbox call, from either ISA, was an
+    /// event, input, or clock poll. `None` until the first call. Frontends
+    /// that present only settled frames read it; it is not device state.
+    presentation_settled: Option<bool>,
 }
 
 impl ProcessInputState {
     pub(crate) fn is_pristine(&self) -> bool {
-        self == &Self::default()
+        Self {
+            presentation_settled: None,
+            ..*self
+        } == Self::default()
     }
 
     fn key_is_down(&self, key_code: u8) -> bool {
@@ -2874,27 +3334,15 @@ impl ProcessCursorState {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessCursorState,
+    ProcessCursorState,
+    attach_to: ProcessCursorState::is_pristine
+);
+
 impl SharedProcessCursorState {
     pub(crate) fn snapshot(&self) -> ProcessCursorState {
         self.with_ref(Clone::clone)
-    }
-
-    fn with_ref<R>(&self, operation: impl FnOnce(&ProcessCursorState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessCursorState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessCursorState::is_pristine);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
     }
 
     pub(crate) fn visible_image(&self) -> Option<&CursorImage> {
@@ -2959,25 +3407,13 @@ impl std::fmt::Debug for SharedProcessCursorState {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessMixedModeM68kState,
+    ProcessMixedModeM68kState,
+    attach_to_copy: ProcessMixedModeM68kState::is_pristine
+);
+
 impl SharedProcessMixedModeM68kState {
-    fn with_ref<R>(&self, operation: impl FnOnce(&ProcessMixedModeM68kState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessMixedModeM68kState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_copy_to(&process_state.0, ProcessMixedModeM68kState::is_pristine);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
     pub(crate) fn storage_pair(&self) -> (u32, u32) {
         self.with_ref(|state| (state.gateway, state.stack_top))
     }
@@ -3004,31 +3440,38 @@ impl std::fmt::Debug for SharedProcessMixedModeM68kState {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessInputState,
+    ProcessInputState,
+    attach_to: ProcessInputState::is_pristine
+);
+
 impl SharedProcessInputState {
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
+    pub(crate) fn cursor_device_records(
+        &self,
+    ) -> Option<crate::cursor_manager::CursorDeviceRecords> {
+        self.with_ref(|state| state.cursor_device_records)
     }
 
-    fn with_ref<R>(&self, operation: impl FnOnce(&ProcessInputState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessInputState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_input: &Self) {
-        self.0
-            .attach_to(&process_input.0, ProcessInputState::is_pristine);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
+    pub(crate) fn set_cursor_device_records(
+        &self,
+        records: crate::cursor_manager::CursorDeviceRecords,
+    ) {
+        self.with_mut(|state| state.cursor_device_records = Some(records));
     }
 
     pub(crate) fn mouse_position(&self) -> (i16, i16) {
         self.with_ref(|state| state.mouse_pos)
+    }
+
+    /// Record whether the guest's latest Toolbox call was an event, input,
+    /// or clock poll (see `FixtureRunner::should_present_frame`).
+    pub(crate) fn note_presentation_settled(&self, settled: bool) {
+        self.with_mut(|state| state.presentation_settled = Some(settled));
+    }
+
+    pub(crate) fn presentation_settled(&self) -> Option<bool> {
+        self.with_ref(|state| state.presentation_settled)
     }
 
     pub(crate) fn set_mouse_position(&self, position: (i16, i16)) {
@@ -3233,23 +3676,13 @@ impl<T> SharedProcessValue<T> {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessSoundManager,
+    SoundManager,
+    attach_to: SoundManager::is_pristine
+);
+
 impl SharedProcessSoundManager {
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut SoundManager) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, SoundManager::is_pristine);
-    }
     /// Mutate one process-owned sound channel for the duration of a serialized
     /// operation without allowing the channel borrow to escape.
     pub(crate) fn with_channel_mut<R>(
@@ -3421,6 +3854,10 @@ impl SharedProcessSoundManager {
         });
     }
 
+    pub(crate) fn enqueue_completion_fence(&self, channel: u32) -> u64 {
+        self.with_mut(|manager| manager.enqueue_completion_fence(channel))
+    }
+
     pub(crate) fn create_internal_channel(&self) -> u32 {
         self.with_mut(SoundManager::create_internal_channel)
     }
@@ -3473,42 +3910,17 @@ impl SharedProcessSoundManager {
     pub(crate) fn mix_frame_stereo(&self, num_samples: usize) -> Vec<u8> {
         self.with_mut(|manager| manager.mix_frame_stereo(num_samples))
     }
-}
 
-impl SharedProcessCollectionManager {
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(
-        &self,
-        operation: impl FnOnce(&ProcessCollectionManagerState) -> R,
-    ) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(
-        &self,
-        operation: impl FnOnce(&mut ProcessCollectionManagerState) -> R,
-    ) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessCollectionManagerState::is_pristine);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(ProcessCollectionManagerState::is_pristine)
+    pub(crate) fn dispatch_idle_channel_commands(&self) {
+        self.with_mut(SoundManager::dispatch_idle_channel_commands);
     }
 }
+
+impl_shared_process_value!(
+    SharedProcessCollectionManager,
+    ProcessCollectionManagerState,
+    attach_to: ProcessCollectionManagerState::is_pristine
+);
 
 impl SharedProcessValue<HashSet<u16>> {
     pub(crate) fn insert(&self, refnum: u16) -> bool {
@@ -3552,7 +3964,63 @@ impl SharedProcessValue<HashSet<String>> {
     }
 }
 
-impl SharedProcessValue<HashMap<String, ProcessVfsMetadata>> {
+/// The native File Manager can address a newly created file before the end
+/// of its execution slice publishes that file to the classic catalog.
+pub(crate) struct NativeCatalogMetadata<'a> {
+    pub entries: &'a SharedProcessValue<ProcessVfsMetadataMap>,
+    pub next_file_id: &'a SharedProcessValue<u32>,
+    pub next_timestamp: &'a SharedProcessValue<u32>,
+}
+
+impl NativeCatalogMetadata<'_> {
+    pub fn set_file_finder_info(
+        &self,
+        path: &str,
+        parent_dir_id: u32,
+        file_type: u32,
+        creator: u32,
+        flags: u16,
+        location: [u8; 6],
+    ) {
+        self.entries.with_mut(|entries| {
+            if !entries.contains_key(path) {
+                self.next_file_id.with_mut(|id| self.next_timestamp.with_mut(|timestamp| {
+                    publish_native_vfs_metadata(
+                        entries, id, timestamp, path, parent_dir_id, file_type, creator, flags, false,
+                    );
+                }));
+            }
+            if let Some(entry) = entries.get_mut(path) {
+                entry.finder_location_and_folder = location;
+            }
+        });
+    }
+}
+
+/// All attached File Manager adapters share this revision along with the map.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ProcessVfsMetadataMap {
+    entries: HashMap<String, ProcessVfsMetadata>,
+    revision: u64,
+    /// File IDs that PBCreateFileIDRef has made resolvable.
+    file_id_references: HashSet<u32>,
+}
+
+impl std::ops::Deref for ProcessVfsMetadataMap {
+    type Target = HashMap<String, ProcessVfsMetadata>;
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl std::ops::DerefMut for ProcessVfsMetadataMap {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.revision = self.revision.wrapping_add(1);
+        &mut self.entries
+    }
+}
+
+impl SharedProcessValue<ProcessVfsMetadataMap> {
     pub(crate) fn reserve(&self, additional: usize) {
         self.with_mut(|metadata| metadata.reserve(additional));
     }
@@ -3583,6 +4051,18 @@ impl SharedProcessValue<HashMap<String, ProcessVfsMetadata>> {
         })
     }
 
+    pub(crate) fn has_file_id_reference(&self, file_id: u32) -> bool {
+        self.with_ref(|metadata| metadata.file_id_references.contains(&file_id))
+    }
+
+    pub(crate) fn add_file_id_reference(&self, file_id: u32) {
+        self.with_mut(|metadata| metadata.file_id_references.insert(file_id));
+    }
+
+    pub(crate) fn remove_file_id_reference(&self, file_id: u32) {
+        self.with_mut(|metadata| metadata.file_id_references.remove(&file_id));
+    }
+
     pub(crate) fn merge_missing(&self, source: HashMap<String, ProcessVfsMetadata>) {
         self.with_mut(|metadata| {
             for (path, entry) in source {
@@ -3592,7 +4072,7 @@ impl SharedProcessValue<HashMap<String, ProcessVfsMetadata>> {
     }
 
     pub(crate) fn take(&self) -> HashMap<String, ProcessVfsMetadata> {
-        self.with_mut(std::mem::take)
+        self.with_mut(|metadata| std::mem::take(&mut **metadata))
     }
 }
 
@@ -3709,9 +4189,93 @@ impl SharedProcessValue<Vec<ProcessVfsVolumeRecord>> {
     }
 }
 
-impl SharedProcessValue<Vec<ProcessVfsDirectory>> {
+fn next_vfs_directories_revision() -> u64 {
+    static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Finder directory fields surrounding frFlags in DInfo, and the complete DXInfo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DirectoryFinderLayout {
+    pub bounds: [u8; 8],
+    pub location_and_view: [u8; 6],
+    pub extended: [u8; 16],
+}
+
+/// Process-owned VFS directory list with a monotonic mutation revision.
+/// Read-only `Deref` leaves `revision` untouched; `DerefMut` and non-empty
+/// construction assign a fresh global revision so `publish_native_vfs_catalogue`
+/// detects every mutation, shared-handle edit, `attach_to` transfer, or replacement
+/// in O(1) without hashing directory paths on every execution slice.
+#[derive(Debug, Default)]
+pub(crate) struct ProcessVfsDirectoryRecords {
+    entries: Vec<ProcessVfsDirectory>,
+    layouts: HashMap<u32, DirectoryFinderLayout>,
+    revision: u64,
+}
+
+impl Clone for ProcessVfsDirectoryRecords {
+    fn clone(&self) -> Self {
+        Self { layouts: self.layouts.clone(), ..Self::from(self.entries.clone()) }
+    }
+}
+
+impl From<Vec<ProcessVfsDirectory>> for ProcessVfsDirectoryRecords {
+    fn from(entries: Vec<ProcessVfsDirectory>) -> Self {
+        let revision = if entries.is_empty() {
+            0
+        } else {
+            next_vfs_directories_revision()
+        };
+        Self { entries, revision, layouts: HashMap::new() }
+    }
+}
+
+impl ProcessVfsDirectoryRecords {
+    pub(crate) fn finder_layout(&self, id: u32) -> DirectoryFinderLayout {
+        self.layouts.get(&id).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn set_finder_layout(&mut self, id: u32, layout: DirectoryFinderLayout) {
+        if layout == DirectoryFinderLayout::default() {
+            self.layouts.remove(&id);
+        } else {
+            self.layouts.insert(id, layout);
+        }
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
+impl std::ops::Deref for ProcessVfsDirectoryRecords {
+    type Target = Vec<ProcessVfsDirectory>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl std::ops::DerefMut for ProcessVfsDirectoryRecords {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.revision = next_vfs_directories_revision();
+        &mut self.entries
+    }
+}
+
+impl<'a> IntoIterator for &'a ProcessVfsDirectoryRecords {
+    type Item = &'a ProcessVfsDirectory;
+    type IntoIter = std::slice::Iter<'a, ProcessVfsDirectory>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.iter()
+    }
+}
+
+impl SharedProcessValue<ProcessVfsDirectoryRecords> {
     pub(crate) fn replace(&self, directories: Vec<ProcessVfsDirectory>) {
-        self.with_mut(|current| *current = directories);
+        self.with_mut(|current| *current = directories.into());
     }
 
     pub(crate) fn push(&self, directory: ProcessVfsDirectory) {
@@ -3719,47 +4283,31 @@ impl SharedProcessValue<Vec<ProcessVfsDirectory>> {
     }
 
     pub(crate) fn retain(&self, keep: impl FnMut(&ProcessVfsDirectory) -> bool) {
-        self.with_mut(|directories| directories.retain(keep));
+        self.with_mut(|directories| {
+            let mut keep = keep;
+            directories.revision = next_vfs_directories_revision();
+            directories.entries.retain(|directory| {
+                let keep = keep(directory);
+                if !keep {
+                    directories.layouts.remove(&directory.dir_id);
+                }
+                keep
+            });
+        });
     }
 
-    pub(crate) fn take(&self) -> Vec<ProcessVfsDirectory> {
+    fn take(&self) -> ProcessVfsDirectoryRecords {
         self.with_mut(std::mem::take)
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessDisplayClut,
+    [[u16; 3]; 256],
+    attach_copy_to: |clut: &[[u16; 3]; 256]| *clut == [[0; 3]; 256] || *clut == standard_mac_8bpp_clut()
+);
+
 impl SharedProcessDisplayClut {
-    pub(crate) fn from_value(clut: [[u16; 3]; 256]) -> Self {
-        Self(SharedProcessValue::from_value(clut))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&[[u16; 3]; 256]) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut [[u16; 3]; 256]) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_copy_to(&mut self, process_state: &Self) {
-        let clut_is_pristine =
-            |clut: &[[u16; 3]; 256]| *clut == [[0; 3]; 256] || *clut == standard_mac_8bpp_clut();
-        self.0.attach_copy_to(&process_state.0, clut_is_pristine);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(|clut| *clut == [[0; 3]; 256] || *clut == standard_mac_8bpp_clut())
-    }
-
     /// Replace one logical or physical display palette as a single serialized
     /// operation. The copied table cannot retain a reference into shared state.
     pub(crate) fn replace(&self, clut: [[u16; 3]; 256]) {
@@ -3780,25 +4328,13 @@ impl SharedProcessDisplayClut {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessScrapState,
+    ProcessScrapState,
+    attach_to: ProcessScrapState::is_pristine
+);
+
 impl SharedProcessScrapState {
-    fn with_ref<R>(&self, operation: impl FnOnce(&ProcessScrapState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessScrapState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessScrapState::is_pristine);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
     /// Return a copied manager summary without exposing process-owned state.
     pub(crate) fn summary(&self) -> ProcessScrapSummary {
         self.with_ref(ProcessScrapState::summary)
@@ -3890,25 +4426,13 @@ impl fmt::Debug for SharedProcessControlManager {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessControlManager,
+    ProcessControlManagerState,
+    attach_to: ProcessControlManagerState::is_pristine
+);
+
 impl SharedProcessControlManager {
-    #[cfg(test)]
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&ProcessControlManagerState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessControlManagerState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessControlManagerState::is_pristine);
-    }
-
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.with_ref(|manager| manager.is_empty())
@@ -3930,6 +4454,10 @@ impl SharedProcessControlManager {
 
     pub(crate) fn proc_id(&self, pointer: u32) -> i16 {
         self.with_ref(|manager| manager.proc_id(pointer))
+    }
+
+    pub(crate) fn note_record_moved(&self, old_pointer: u32, new_pointer: u32) {
+        self.with_mut(|manager| manager.note_record_moved(old_pointer, new_pointer));
     }
 
     pub(crate) fn contains_pointer(&self, pointer: u32) -> bool {
@@ -3976,32 +4504,15 @@ impl SharedProcessControlManager {
     pub(crate) fn remove_handle(&self, handle: u32) {
         self.with_mut(|manager| manager.remove_handle(handle));
     }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
 }
 
+impl_shared_process_value!(
+    SharedProcessTextEditManager,
+    ProcessTextEditManagerState,
+    attach_to: ProcessTextEditManagerState::is_pristine
+);
+
 impl SharedProcessTextEditManager {
-    fn with_ref<R>(&self, operation: impl FnOnce(&ProcessTextEditManagerState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessTextEditManagerState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessTextEditManagerState::is_pristine);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
     pub(crate) fn register(&self, handle: u32) {
         self.with_mut(|manager| manager.register(handle));
     }
@@ -4076,34 +4587,14 @@ impl PartialEq<&[Vec<u8>; 4]> for SharedProcessDialogText {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessDialogText,
+    [Vec<u8>; 4],
+    attach_to: |slots: &[Vec<u8>; 4]| slots.iter().all(Vec::is_empty)
+);
+
 #[allow(dead_code)]
 impl SharedProcessDialogText {
-    pub(crate) fn from_value(slots: [Vec<u8>; 4]) -> Self {
-        Self(SharedProcessValue::from_value(slots))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, |slots| {
-            slots.iter().all(Vec::is_empty)
-        });
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&[Vec<u8>; 4]) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut [Vec<u8>; 4]) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
     pub(crate) fn slot(&self, index: usize) -> Option<Vec<u8>> {
         self.with_ref(|slots| slots.get(index).cloned())
     }
@@ -4132,10 +4623,6 @@ impl SharedProcessDialogText {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.with_ref(|slots| slots.iter().all(Vec::is_empty))
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.is_empty()
     }
 
     pub(crate) fn clear(&self) {
@@ -4180,31 +4667,17 @@ impl PartialEq<&std::collections::VecDeque<QueuedEvent>> for SharedProcessEventQ
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessEventQueue,
+    EventQueue,
+    attach_to: EventQueue::is_pristine
+);
+
 #[allow(dead_code)]
 impl SharedProcessEventQueue {
-    #[allow(dead_code)]
-    pub(crate) fn from_value(queue: EventQueue) -> Self {
-        Self(SharedProcessValue::from_value(queue))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, EventQueue::is_pristine);
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&EventQueue) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut EventQueue) -> R) -> R {
-        self.0.with_mut(operation)
+    #[inline]
+    pub(crate) fn events_version(&self) -> u64 {
+        self.0.with_ref(EventQueue::events_version)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -4213,10 +4686,6 @@ impl SharedProcessEventQueue {
 
     pub(crate) fn len(&self) -> usize {
         self.with_ref(|queue| queue.len())
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(EventQueue::is_pristine)
     }
 
     pub(crate) fn front(&self) -> Option<QueuedEvent> {
@@ -4571,6 +5040,11 @@ impl SharedProcessWindowList {
         Self(SharedProcessValue::from_value(ProcessWindowListState {
             windows,
             classes: HashMap::new(),
+            caller_dialog_private_storage: HashMap::new(),
+            dialog_color_tables: HashMap::new(),
+            window_color_tables: HashMap::new(),
+            proc_ids: HashMap::new(),
+            owned_def_procs: HashMap::new(),
         }))
     }
 
@@ -4594,8 +5068,107 @@ impl SharedProcessWindowList {
         self.0.with_mut(|state| {
             let result = operation(&mut state.windows);
             state.classes.retain(|window, _| state.windows.contains(window));
+            state
+                .dialog_color_tables
+                .retain(|window, _| state.windows.contains(window));
+            state
+                .window_color_tables
+                .retain(|window, _| state.windows.contains(window));
             result
         })
+    }
+
+    pub(crate) fn set_caller_dialog_private_storage(&self, dialog: u32, storage: u32) -> Option<u32> {
+        self.0
+            .with_mut(|state| state.caller_dialog_private_storage.insert(dialog, storage))
+    }
+
+    pub(crate) fn take_caller_dialog_private_storage(&self, dialog: u32) -> Option<u32> {
+        self.0
+            .with_mut(|state| state.caller_dialog_private_storage.remove(&dialog))
+    }
+
+    pub(crate) fn has_caller_dialog_private_storage(&self, dialog: u32) -> bool {
+        self.0
+            .with_ref(|state| state.caller_dialog_private_storage.contains_key(&dialog))
+    }
+
+    pub(crate) fn set_dialog_color_table(&self, dialog: u32, color_table: u32) {
+        self.0.with_mut(|state| {
+            if color_table == 0 {
+                state.dialog_color_tables.remove(&dialog);
+            } else {
+                state.dialog_color_tables.insert(dialog, color_table);
+            }
+        });
+    }
+
+    pub(crate) fn set_window_color_table(&self, window: u32, color_table: u32) {
+        self.0.with_mut(|state| {
+            if color_table == 0 {
+                state.window_color_tables.remove(&window);
+            } else {
+                state.window_color_tables.insert(window, color_table);
+            }
+        });
+    }
+
+    pub(crate) fn window_color_table(&self, window: u32) -> Option<u32> {
+        self.0
+            .with_ref(|state| state.window_color_tables.get(&window).copied())
+    }
+
+    pub(crate) fn dialog_color_table(&self, dialog: u32) -> Option<u32> {
+        self.0
+            .with_ref(|state| state.dialog_color_tables.get(&dialog).copied())
+    }
+
+    pub(crate) fn dialog_private_address(&self, dialog: u32, offset: u32) -> u32 {
+        let public_size = crate::dialog_manager::DIALOG_PUBLIC_RECORD_SIZE;
+        debug_assert!(offset >= public_size);
+        self.0.with_ref(|state| {
+            state
+                .caller_dialog_private_storage
+                .get(&dialog)
+                .map_or_else(
+                    || dialog.wrapping_add(offset),
+                    |storage| storage.wrapping_add(offset - public_size),
+                )
+        })
+    }
+
+    /// Record the procID a window was created with. Entries are not pruned
+    /// with the list, because NewWindow records the procID before it links
+    /// the window in; disposal removes them with `forget_window_proc_id`.
+    pub(crate) fn set_window_proc_id(&self, window: u32, proc_id: i16) {
+        self.0.with_mut(|state| {
+            state.proc_ids.insert(window, proc_id);
+        });
+    }
+
+    pub(crate) fn window_proc_id(&self, window: u32) -> Option<i16> {
+        self.0
+            .with_ref(|state| state.proc_ids.get(&window).copied())
+    }
+
+    pub(crate) fn forget_window_proc_id(&self, window: u32) {
+        self.0.with_mut(|state| {
+            state.proc_ids.remove(&window);
+        });
+    }
+
+    /// Record the windowDefProc handle the Window Manager allocated for
+    /// `window`.
+    pub(crate) fn set_window_owned_def_proc(&self, window: u32, handle: u32) {
+        self.0.with_mut(|state| {
+            state.owned_def_procs.insert(window, handle);
+        });
+    }
+
+    /// The windowDefProc handle the Window Manager allocated for `window`,
+    /// removing the record.
+    pub(crate) fn take_window_owned_def_proc(&self, window: u32) -> Option<u32> {
+        self.0.with_mut(|state| state.owned_def_procs.remove(&window))
     }
 
     pub(crate) fn set_window_class(&self, window: u32, class: u32) {
@@ -4754,26 +5327,13 @@ impl fmt::Debug for SharedProcessListManager {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessListManager,
+    ProcessListManagerState,
+    attach_to: ProcessListManagerState::is_pristine
+);
+
 impl SharedProcessListManager {
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&ProcessListManagerState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessListManagerState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessListManagerState::is_pristine);
-    }
-
     pub(crate) fn insert_record(
         &self,
         handle: u32,
@@ -4836,176 +5396,36 @@ impl SharedProcessListManager {
     pub(crate) fn clear(&self) {
         self.with_mut(ProcessListManagerState::clear);
     }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
 }
+
+impl_shared_process_task_vec!(SharedProcessTimerTasks, ProcessTimerTask);
 
 #[allow(dead_code)]
 impl SharedProcessTimerTasks {
-    pub(crate) fn from_value(tasks: Vec<ProcessTimerTask>) -> Self {
-        Self(SharedProcessValue::from_value(tasks))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&[ProcessTimerTask]) -> R) -> R {
-        self.0.with_ref(|tasks| operation(tasks.as_slice()))
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut Vec<ProcessTimerTask>) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, |tasks| tasks.is_empty());
-    }
-
     pub(crate) fn attach_timer_tasks_to(&mut self, target: &Self) {
         self.attach_to(target);
     }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(|tasks| tasks.is_empty())
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.with_ref(|tasks| tasks.is_empty())
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.with_ref(|tasks| tasks.len())
-    }
-
-    pub(crate) fn push(&self, task: ProcessTimerTask) {
-        self.with_mut(|tasks| tasks.push(task));
-    }
-
-    pub(crate) fn extend<I>(&self, tasks: I)
-    where
-        I: IntoIterator<Item = ProcessTimerTask>,
-    {
-        self.with_mut(|installed| installed.extend(tasks));
-    }
-
-    pub(crate) fn clear(&self) {
-        self.with_mut(|tasks| tasks.clear());
-    }
-
-    pub(crate) fn snapshot(&self) -> Vec<ProcessTimerTask> {
-        self.with_ref(|tasks| tasks.to_vec())
-    }
 }
+
+impl_shared_process_task_vec!(SharedProcessVblTasks, ProcessVblTask);
 
 #[allow(dead_code)]
 impl SharedProcessVblTasks {
-    pub(crate) fn from_value(tasks: Vec<ProcessVblTask>) -> Self {
-        Self(SharedProcessValue::from_value(tasks))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&[ProcessVblTask]) -> R) -> R {
-        self.0.with_ref(|tasks| operation(tasks.as_slice()))
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut Vec<ProcessVblTask>) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, |tasks| tasks.is_empty());
-    }
-
     pub(crate) fn attach_vbl_tasks_to(&mut self, target: &Self) {
         self.attach_to(target);
     }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(|tasks| tasks.is_empty())
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.with_ref(|tasks| tasks.is_empty())
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.with_ref(|tasks| tasks.len())
-    }
-
-    pub(crate) fn push(&self, task: ProcessVblTask) {
-        self.with_mut(|tasks| tasks.push(task));
-    }
-
-    pub(crate) fn extend<I>(&self, tasks: I)
-    where
-        I: IntoIterator<Item = ProcessVblTask>,
-    {
-        self.with_mut(|installed| installed.extend(tasks));
-    }
-
-    pub(crate) fn clear(&self) {
-        self.with_mut(|tasks| tasks.clear());
-    }
-
-    pub(crate) fn snapshot(&self) -> Vec<ProcessVblTask> {
-        self.with_ref(|tasks| tasks.to_vec())
-    }
 }
+
+impl_shared_process_value!(
+    SharedProcessAppleEventDescriptors,
+    ProcessAppleEventDescriptors,
+    attach_to: ProcessAppleEventDescriptors::is_pristine
+);
 
 #[allow(dead_code)]
 impl SharedProcessAppleEventDescriptors {
-    pub(crate) fn from_value(descriptors: ProcessAppleEventDescriptors) -> Self {
-        Self(SharedProcessValue::from_value(descriptors))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(
-        &self,
-        operation: impl FnOnce(&ProcessAppleEventDescriptors) -> R,
-    ) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(
-        &self,
-        operation: impl FnOnce(&mut ProcessAppleEventDescriptors) -> R,
-    ) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessAppleEventDescriptors::is_pristine);
-    }
-
     pub(crate) fn attach_apple_event_descriptors_to(&mut self, target: &Self) {
         self.attach_to(target);
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(ProcessAppleEventDescriptors::is_pristine)
     }
 
     pub(crate) fn snapshot(&self) -> ProcessAppleEventDescriptors {
@@ -5024,33 +5444,14 @@ impl fmt::Debug for SharedProcessDisplayGamma {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessDisplayGamma,
+    ProcessDisplayGammaState,
+    attach_to: ProcessDisplayGammaState::is_pristine
+);
+
 #[allow(dead_code)]
 impl SharedProcessDisplayGamma {
-    pub(crate) fn from_value(state: ProcessDisplayGammaState) -> Self {
-        Self(SharedProcessValue::from_value(state))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessDisplayGammaState::is_pristine);
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&ProcessDisplayGammaState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessDisplayGammaState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
     /// Copy the current transfer table without lending a reference into the
     /// process-owned storage across an ABI or callback boundary.
     pub(crate) fn table(&self) -> DisplayGamma {
@@ -5081,10 +5482,6 @@ impl SharedProcessDisplayGamma {
     pub(crate) fn snapshot(&self) -> ProcessDisplayGammaState {
         self.with_ref(|state| *state)
     }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(ProcessDisplayGammaState::is_pristine)
-    }
 }
 
 impl fmt::Debug for SharedProcessCallbackScheduling {
@@ -5101,39 +5498,16 @@ impl fmt::Debug for SharedProcessCallbackScheduling {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessCallbackScheduling,
+    ProcessCallbackScheduling,
+    attach_to: ProcessCallbackScheduling::is_pristine
+);
+
 #[allow(dead_code)]
 impl SharedProcessCallbackScheduling {
-    pub(crate) fn from_value(state: ProcessCallbackScheduling) -> Self {
-        Self(SharedProcessValue::from_value(state))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessCallbackScheduling::is_pristine);
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&ProcessCallbackScheduling) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessCallbackScheduling) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
     pub(crate) fn snapshot(&self) -> ProcessCallbackScheduling {
         self.with_ref(Clone::clone)
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(ProcessCallbackScheduling::is_pristine)
     }
 
     pub(crate) fn current_subtick(&self) -> u64 {
@@ -5193,32 +5567,13 @@ impl PartialEq<&ProcessCallbackScheduling> for SharedProcessCallbackScheduling {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessResourcePolicy,
+    ProcessResourcePolicyState,
+    attach_to_copy: ProcessResourcePolicyState::is_pristine
+);
+
 impl SharedProcessResourcePolicy {
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn with_ref<R>(
-        &self,
-        operation: impl FnOnce(&ProcessResourcePolicyState) -> R,
-    ) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(
-        &self,
-        operation: impl FnOnce(&mut ProcessResourcePolicyState) -> R,
-    ) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_policy: &Self) {
-        self.0.attach_copy_to(
-            &process_policy.0,
-            ProcessResourcePolicyState::is_pristine,
-        );
-    }
-
     #[allow(dead_code)]
     pub(crate) fn snapshot(&self) -> ProcessResourcePolicyState {
         self.with_ref(|policy| *policy)
@@ -5227,16 +5582,6 @@ impl SharedProcessResourcePolicy {
     #[allow(dead_code)]
     pub(crate) fn reset(&self) {
         self.with_mut(|policy| *policy = ProcessResourcePolicyState::default());
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(ProcessResourcePolicyState::is_pristine)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
     }
 
     /// Return whether Resource Manager lookups automatically load data.
@@ -5260,27 +5605,13 @@ impl SharedProcessResourcePolicy {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessAppleEventLaunchState,
+    ProcessAppleEventLaunchState,
+    attach_to_copy: ProcessAppleEventLaunchState::is_pristine
+);
+
 impl SharedProcessAppleEventLaunchState {
-    fn with_ref<R>(&self, operation: impl FnOnce(&ProcessAppleEventLaunchState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessAppleEventLaunchState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_copy_to(
-            &process_state.0,
-            ProcessAppleEventLaunchState::is_pristine,
-        );
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
     /// Read the launch capability without returning a reference into the
     /// process-owned `UnsafeCell`. A callback may enter the other ISA gateway
     /// after this operation returns, so no borrow can cross that boundary.
@@ -5737,6 +6068,11 @@ pub(crate) struct ProcessNativeHeapState {
     pub(crate) master_pointer_blocks_requested: u32,
 }
 
+/// Drop the notes about fragments in a block that is released or moved.
+fn forget_unprepared_fragments(records: &mut BTreeSet<u32>, start: u32, size: u32) {
+    records.retain(|&record| record < start || record - start >= size);
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProcessNativeAllocatorState {
     initial_heap: ProcessNativeHeapState,
@@ -5744,6 +6080,8 @@ pub(crate) struct ProcessNativeAllocatorState {
     pub(crate) ptrs: Vec<ProcessPtrRecord>,
     pub(crate) free_ptr_blocks: Vec<ProcessPtrRecord>,
     pub(crate) free_handle_blocks: Vec<ProcessHandleRecord>,
+    /// See `ProcessNativeMemoryManager::note_unprepared_fragment`.
+    unprepared_fragments: BTreeSet<u32>,
 }
 
 impl ProcessNativeAllocatorState {
@@ -5751,6 +6089,7 @@ impl ProcessNativeAllocatorState {
     /// blocks so a heap churned by blocks of varying sizes (offscreen GWorlds,
     /// decoded images) can satisfy a later large request without growing.
     fn release_ptr_block(&mut self, ptr: u32, size: u32) {
+        forget_unprepared_fragments(&mut self.unprepared_fragments, ptr, size);
         let block_end = |ptr: u32, size: u32| {
             ProcessNativeMemoryManager::native_allocation_size(size)
                 .and_then(|capacity| ptr.checked_add(capacity))
@@ -5878,6 +6217,46 @@ struct ClassicHeapAllocatorState {
     adopted_image_allocations: HashSet<u32>,
     /// Capacity retained when a best-fit recycled block exceeds its request.
     alloc_bucket_sizes: HashMap<u32, u32>,
+    /// Heap zones an application created with InitZone. Their blocks share
+    /// the address-keyed size records above; only placement and recycling
+    /// are per zone. Inside Macintosh: Memory (1992), pp. 2-86--2-87.
+    sub_zones: Vec<ClassicSubZone>,
+    /// `[start, end)` of each block of master pointers. Master pointers live
+    /// in these nonrelocatable blocks rather than among the blocks they
+    /// point to, so they never sit between a block and the space it could
+    /// grow into. Inside Macintosh: Memory (1992), pp. 1-18--1-20 and 2-85--2-86.
+    master_pointer_blocks: Vec<(u32, u32)>,
+    /// Unused master pointer slots, lowest address first.
+    free_master_pointers: BTreeSet<u32>,
+    /// See `ProcessNativeMemoryManager::note_unprepared_fragment`.
+    unprepared_fragments: BTreeSet<u32>,
+}
+
+/// A handle whose relocatable block moved, with its old and new data address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProcessHandleMove {
+    pub(crate) handle: u32,
+    pub(crate) old_ptr: u32,
+    pub(crate) new_ptr: u32,
+}
+
+/// A relocatable block moved to make room for a growing nonrelocatable block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClassicBlockMove {
+    pub(crate) old_ptr: u32,
+    pub(crate) new_ptr: u32,
+    pub(crate) size: u32,
+}
+
+/// One application-created heap zone: the memory from its first block to
+/// `limit`, a bump pointer within it, and its own recycled blocks.
+#[derive(Debug, Clone)]
+struct ClassicSubZone {
+    start: u32,
+    first_block: u32,
+    limit: u32,
+    heap_ptr: u32,
+    free_blocks: HashMap<u32, Vec<u32>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -5921,6 +6300,10 @@ impl Default for ClassicHeapAllocatorState {
             reserved_heap_ranges: Vec::new(),
             adopted_image_allocations: HashSet::new(),
             alloc_bucket_sizes: HashMap::new(),
+            sub_zones: Vec::new(),
+            master_pointer_blocks: Vec::new(),
+            free_master_pointers: BTreeSet::new(),
+            unprepared_fragments: BTreeSet::new(),
         }
     }
 }
@@ -5986,6 +6369,8 @@ impl SharedClassicHeapAllocator {
             && state.alloc_sizes.is_empty()
             && state.reserved_heap_ranges.is_empty()
             && state.alloc_bucket_sizes.is_empty()
+            && state.sub_zones.is_empty()
+            && state.master_pointer_blocks.is_empty()
     }
 
     pub(crate) fn replace_pristine_state_from(&self, source: &Self) {
@@ -6051,6 +6436,22 @@ impl SharedClassicHeapAllocator {
         let mut state = self.0.borrow_mut();
         state.reserved_heap_ranges.push((start, end));
         state.reserved_heap_ranges.sort_unstable();
+    }
+
+    /// Whether reservations cover every address in `[start_addr, end_addr)`,
+    /// so no classic allocation can ever be placed there.
+    pub(crate) fn range_is_reserved(&self, start_addr: u32, end_addr: u32) -> bool {
+        let state = self.0.borrow();
+        let mut covered = start_addr;
+        for &(start, end) in &state.reserved_heap_ranges {
+            if covered >= end_addr {
+                break;
+            }
+            if start <= covered && covered < end {
+                covered = end;
+            }
+        }
+        covered >= end_addr
     }
 
     fn bump_allocation_address(
@@ -6273,6 +6674,306 @@ impl SharedClassicHeapAllocator {
         self.0.borrow().heap_ptr
     }
 
+    /// Master pointers per block. The Memory Manager allocates a block of
+    /// master pointers at launch and another whenever the free ones run out.
+    /// Inside Macintosh: Memory (1992), pp. 1-18--1-20 and 2-85--2-86.
+    const MASTER_POINTERS_PER_BLOCK: u32 = 1024;
+
+    /// The master pointers handed out from master pointer blocks and not
+    /// yet freed.
+    pub(crate) fn live_master_pointers(&self) -> Vec<u32> {
+        let state = self.0.borrow();
+        state
+            .master_pointer_blocks
+            .iter()
+            .flat_map(|&(start, end)| (start..end).step_by(4))
+            .filter(|slot| state.alloc_sizes.contains_key(slot))
+            .collect()
+    }
+
+    fn in_master_pointer_block(state: &ClassicHeapAllocatorState, address: u32) -> bool {
+        state
+            .master_pointer_blocks
+            .iter()
+            .any(|&(start, end)| start <= address && address < end)
+    }
+
+    /// Allocate a master pointer slot in the application heap, adding a block
+    /// of master pointers when none is free. Falls back to a lone four-byte
+    /// block when a whole master pointer block no longer fits.
+    pub(crate) fn allocate_master_pointer(&self, heap_limit: u32) -> u32 {
+        if self.0.borrow().free_master_pointers.is_empty() {
+            let block_size = Self::MASTER_POINTERS_PER_BLOCK * 4;
+            let block = self.allocate(block_size, 4, heap_limit);
+            if block == 0 {
+                return self.allocate(4, 4, heap_limit);
+            }
+            let mut state = self.0.borrow_mut();
+            state.alloc_sizes.remove(&block);
+            let capacity = state
+                .alloc_bucket_sizes
+                .remove(&block)
+                .unwrap_or(block_size);
+            let end = block + capacity;
+            state.master_pointer_blocks.push((block, end));
+            state.free_master_pointers.extend((block..end).step_by(4));
+        }
+        let mut state = self.0.borrow_mut();
+        let Some(slot) = state.free_master_pointers.pop_first() else {
+            return 0;
+        };
+        state.alloc_sizes.insert(slot, 4);
+        crate::memory::bus::trace_alloc_event("master", slot, 4, 4);
+        slot
+    }
+
+    /// Place a nonrelocatable block low in the heap by moving one relocatable
+    /// block up, as the Memory Manager moves relocatable blocks to keep
+    /// nonrelocatable ones together at the bottom of the zone. Applies only
+    /// when no free block can take the request; the lowest block that
+    /// `movable` accepts and that is big enough, but not wastefully so,
+    /// moves to the top of the heap and the new block takes its place, with
+    /// any rest of its space left free. Returns `None`, leaving the heap
+    /// unchanged, when no such block exists or the move would cross
+    /// `heap_limit`. Inside Macintosh: Memory (1992), pp. 1-18--1-20 and
+    /// 2-36--2-37.
+    pub(crate) fn place_nonrelocatable_low(
+        &self,
+        size: u32,
+        heap_limit: u32,
+        mut movable: impl FnMut(u32) -> bool,
+    ) -> Option<(u32, ClassicBlockMove)> {
+        let aligned = Self::checked_allocation_bucket_size(size)?;
+        let fits =
+            |bucket: u32| bucket >= aligned && Self::can_reuse_bucket_for_request(bucket, aligned);
+        let usable = |state: &ClassicHeapAllocatorState, block: u32, len: u32| {
+            !Self::range_overlaps_reserved(state, block, len)
+                && !Self::in_master_pointer_block(state, block)
+                && !state
+                    .sub_zones
+                    .iter()
+                    .any(|zone| zone.start <= block && block < zone.limit)
+        };
+        // Choose the block under a shared borrow; the heap changes only once
+        // a relocation is certain.
+        let (block, block_size, capacity, new_ptr, next_heap_ptr) = {
+            let state = self.0.borrow();
+            if state.free_blocks.iter().any(|(&bucket, blocks)| {
+                fits(bucket) && blocks.iter().any(|&block| usable(&state, block, bucket))
+            }) {
+                return None;
+            }
+            let mut candidates: Vec<(u32, u32, u32)> = state
+                .alloc_sizes
+                .iter()
+                .filter_map(|(&block, &block_size)| {
+                    let capacity = state
+                        .alloc_bucket_sizes
+                        .get(&block)
+                        .copied()
+                        .unwrap_or_else(|| Self::allocation_bucket_size(block_size));
+                    (fits(capacity)
+                        && block.saturating_add(capacity) <= state.heap_ptr
+                        && !state.adopted_image_allocations.contains(&block)
+                        && usable(&state, block, capacity))
+                    .then_some((block, block_size, capacity))
+                })
+                .collect();
+            candidates.sort_unstable();
+            let &(block, block_size, capacity) =
+                candidates.iter().find(|&&(block, _, _)| movable(block))?;
+            let (new_ptr, next_heap_ptr) = Self::bump_allocation_address(&state, capacity, 4)?;
+            if next_heap_ptr >= heap_limit {
+                return None;
+            }
+            (block, block_size, capacity, new_ptr, next_heap_ptr)
+        };
+
+        let mut state = self.0.borrow_mut();
+        forget_unprepared_fragments(&mut state.unprepared_fragments, block, capacity);
+        state.heap_ptr = next_heap_ptr;
+        state.alloc_sizes.remove(&block);
+        state.alloc_bucket_sizes.remove(&block);
+        state.alloc_sizes.insert(new_ptr, block_size);
+        if capacity != Self::allocation_bucket_size(block_size) {
+            state.alloc_bucket_sizes.insert(new_ptr, capacity);
+        }
+        state.alloc_sizes.insert(block, size);
+        if capacity > aligned {
+            state
+                .free_blocks
+                .entry(capacity - aligned)
+                .or_default()
+                .push(block + aligned);
+        }
+        drop(state);
+        crate::memory::bus::trace_alloc_event("low", block, size, aligned);
+        Some((
+            block,
+            ClassicBlockMove {
+                old_ptr: block,
+                new_ptr,
+                size: block_size,
+            },
+        ))
+    }
+
+    /// Grow a block in place to `new_size`, moving relocatable blocks out of
+    /// the way. The memory after the block must be free, beyond the bump
+    /// pointer, or held by blocks that `movable` accepts; anything else (a
+    /// nonrelocatable or locked block, a master pointer block, a reserved
+    /// range, an application zone or memory the allocator does not track)
+    /// leaves the heap unchanged and returns `None`. Moved blocks go to new
+    /// space above every existing block, so the caller can copy each one from
+    /// its old address before anything is written to the grown block. Inside
+    /// Macintosh: Memory (1992), pp. 1-18--1-20 and 2-42--2-43.
+    pub(crate) fn grow_allocation_in_place(
+        &self,
+        address: u32,
+        new_size: u32,
+        heap_limit: u32,
+        mut movable: impl FnMut(u32) -> bool,
+    ) -> Option<Vec<ClassicBlockMove>> {
+        let mut state = self.0.borrow().clone();
+        let old_size = state.alloc_sizes.get(&address).copied()?;
+        let capacity = state
+            .alloc_bucket_sizes
+            .get(&address)
+            .copied()
+            .unwrap_or_else(|| Self::allocation_bucket_size(old_size));
+        let new_capacity = Self::checked_allocation_bucket_size(new_size)?;
+        if new_capacity <= capacity {
+            return None;
+        }
+        let start = address.checked_add(capacity)?;
+        let end = address.checked_add(new_capacity)?;
+        if state
+            .sub_zones
+            .iter()
+            .any(|zone| zone.start < end && address < zone.limit)
+            || Self::range_overlaps_reserved(&state, start, end - start)
+            || state
+                .master_pointer_blocks
+                .iter()
+                .any(|&(block_start, block_end)| block_start < end && start < block_end)
+        {
+            return None;
+        }
+
+        let capacity_of = |state: &ClassicHeapAllocatorState, block: u32, size: u32| {
+            state
+                .alloc_bucket_sizes
+                .get(&block)
+                .copied()
+                .unwrap_or_else(|| Self::allocation_bucket_size(size))
+        };
+        let mut blockers: Vec<(u32, u32, u32)> = state
+            .alloc_sizes
+            .iter()
+            .filter(|&(&block, _)| block != address)
+            .map(|(&block, &size)| (block, size, capacity_of(&state, block, size)))
+            .filter(|&(block, _, block_capacity)| {
+                block < end && start < block.saturating_add(block_capacity)
+            })
+            .collect();
+        blockers.sort_unstable();
+        if blockers
+            .iter()
+            .any(|&(block, _, _)| block < start || !movable(block))
+        {
+            return None;
+        }
+
+        // Every byte of the range must be accounted for: a blocker about to
+        // move, a free block, or untouched memory at or above the bump pointer.
+        let mut covering: Vec<(u32, u32)> = blockers
+            .iter()
+            .map(|&(block, _, block_capacity)| (block, block + block_capacity))
+            .collect();
+        for (&bucket, blocks) in &state.free_blocks {
+            for &block in blocks {
+                if block < end && start < block.saturating_add(bucket) {
+                    if block < start {
+                        return None;
+                    }
+                    covering.push((block, block + bucket));
+                }
+            }
+        }
+        covering.push((state.heap_ptr, u32::MAX));
+        covering.sort_unstable();
+        let mut covered = start;
+        for (from, to) in covering {
+            if covered >= end {
+                break;
+            }
+            if from > covered {
+                return None;
+            }
+            covered = covered.max(to);
+        }
+        if covered < end {
+            return None;
+        }
+
+        // Claim the range: drop the free blocks inside it, keep their tails.
+        let mut tails = Vec::new();
+        for (&bucket, blocks) in state.free_blocks.iter_mut() {
+            blocks.retain(|&block| {
+                let block_end = block + bucket;
+                if block < end && start < block_end {
+                    if block_end > end {
+                        tails.push((end, block_end - end));
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        for &(block, _, block_capacity) in &blockers {
+            forget_unprepared_fragments(&mut state.unprepared_fragments, block, block_capacity);
+            state.alloc_sizes.remove(&block);
+            state.alloc_bucket_sizes.remove(&block);
+            state.adopted_image_allocations.remove(&block);
+            let block_end = block + block_capacity;
+            if block_end > end {
+                tails.push((end, block_end - end));
+            }
+        }
+        for (tail, len) in tails {
+            state.free_blocks.entry(len).or_default().push(tail);
+        }
+        if end >= heap_limit {
+            return None;
+        }
+        state.heap_ptr = state.heap_ptr.max(end);
+
+        let mut moves = Vec::with_capacity(blockers.len());
+        for &(block, size, block_capacity) in &blockers {
+            let (new_ptr, next_heap_ptr) =
+                Self::bump_allocation_address(&state, block_capacity, 4)?;
+            if next_heap_ptr >= heap_limit {
+                return None;
+            }
+            state.heap_ptr = next_heap_ptr;
+            state.alloc_sizes.insert(new_ptr, size);
+            if block_capacity != Self::allocation_bucket_size(size) {
+                state.alloc_bucket_sizes.insert(new_ptr, block_capacity);
+            }
+            moves.push(ClassicBlockMove {
+                old_ptr: block,
+                new_ptr,
+                size,
+            });
+        }
+        state.alloc_sizes.insert(address, new_size);
+        state.alloc_bucket_sizes.insert(address, new_capacity);
+        *self.0.borrow_mut() = state;
+        crate::memory::bus::trace_alloc_event("grow", address, new_size, new_capacity);
+        Some(moves)
+    }
+
     pub(crate) fn can_adopt_reserved_image_allocation(&self, address: u32, size: u32) -> bool {
         let Some(capacity) = Self::checked_allocation_bucket_size(size) else {
             return false;
@@ -6355,15 +7056,178 @@ impl SharedClassicHeapAllocator {
             return;
         }
         let mut state = self.0.borrow_mut();
+        if Self::in_master_pointer_block(&state, address) {
+            if state.alloc_sizes.remove(&address).is_some() {
+                state.free_master_pointers.insert(address);
+                crate::memory::bus::trace_alloc_event("free-master", address, 4, 4);
+            }
+            return;
+        }
         state.adopted_image_allocations.remove(&address);
         if let Some(size) = state.alloc_sizes.remove(&address) {
             let bucket = state
                 .alloc_bucket_sizes
                 .remove(&address)
                 .unwrap_or_else(|| Self::allocation_bucket_size(size));
-            state.free_blocks.entry(bucket).or_default().push(address);
+            if let Some(zone) = state
+                .sub_zones
+                .iter_mut()
+                .find(|zone| zone.first_block <= address && address < zone.limit)
+            {
+                zone.free_blocks.entry(bucket).or_default().push(address);
+            } else {
+                state.free_blocks.entry(bucket).or_default().push(address);
+                // Disposing of the memory a zone was built in discards the
+                // zone and everything still allocated in it.
+                let end = address.saturating_add(bucket);
+                Self::drop_sub_zones_within(&mut state, address, end);
+            }
+            forget_unprepared_fragments(&mut state.unprepared_fragments, address, bucket);
             crate::memory::bus::trace_alloc_event("free", address, size, bucket);
         }
+    }
+
+    const SUB_ZONE_HEADER_SIZE: u32 = 52;
+
+    fn drop_sub_zones_within(state: &mut ClassicHeapAllocatorState, start: u32, end: u32) {
+        let dropped: Vec<(u32, u32)> = state
+            .sub_zones
+            .iter()
+            .filter(|zone| zone.start < end && start < zone.limit)
+            .map(|zone| (zone.start, zone.limit))
+            .collect();
+        if dropped.is_empty() {
+            return;
+        }
+        state
+            .sub_zones
+            .retain(|zone| !(zone.start < end && start < zone.limit));
+        for (zone_start, zone_limit) in dropped {
+            let inside = |address: u32| zone_start <= address && address < zone_limit;
+            state.alloc_sizes.retain(|&address, _| !inside(address));
+            forget_unprepared_fragments(
+                &mut state.unprepared_fragments,
+                zone_start,
+                zone_limit - zone_start,
+            );
+            state.alloc_bucket_sizes.retain(|&address, _| !inside(address));
+            state
+                .reserved_heap_ranges
+                .retain(|&range| range != (zone_start & !3, zone_limit.saturating_add(3) & !3));
+        }
+    }
+
+    /// Start (or restart) an application heap zone over `[start, limit)`.
+    /// Any zone already overlapping that memory is discarded with its blocks,
+    /// as reinitialising a zone does. The range is reserved so the
+    /// application heap never places a block inside it.
+    pub(crate) fn register_sub_zone(&self, start: u32, limit: u32) -> bool {
+        let first_block = start.saturating_add(Self::SUB_ZONE_HEADER_SIZE + 3) & !3;
+        if limit <= first_block.saturating_add(8) {
+            return false;
+        }
+        let mut state = self.0.borrow_mut();
+        Self::drop_sub_zones_within(&mut state, start, limit);
+        state.sub_zones.push(ClassicSubZone {
+            start,
+            first_block,
+            limit,
+            heap_ptr: first_block,
+            free_blocks: HashMap::new(),
+        });
+        let reserved = (start & !3, limit.saturating_add(3) & !3);
+        state.reserved_heap_ranges.push(reserved);
+        state.reserved_heap_ranges.sort_unstable();
+        true
+    }
+
+    /// The start of the application zone whose header is at `zone`, if any.
+    pub(crate) fn sub_zone_at(&self, zone: u32) -> Option<u32> {
+        self.0
+            .borrow()
+            .sub_zones
+            .iter()
+            .any(|candidate| candidate.start == zone)
+            .then_some(zone)
+    }
+
+    /// The application zone whose memory contains `address`, if any.
+    pub(crate) fn sub_zone_containing(&self, address: u32) -> Option<u32> {
+        self.0
+            .borrow()
+            .sub_zones
+            .iter()
+            .find(|zone| zone.start <= address && address < zone.limit)
+            .map(|zone| zone.start)
+    }
+
+    /// Total free bytes and the largest block that could be allocated in an
+    /// application zone (FreeMem and MaxMem for that zone).
+    pub(crate) fn sub_zone_free_space(&self, zone: u32) -> Option<(u32, u32)> {
+        let state = self.0.borrow();
+        let zone = state.sub_zones.iter().find(|candidate| candidate.start == zone)?;
+        let tail = zone.limit.saturating_sub(zone.heap_ptr).saturating_sub(4) & !3;
+        let mut total = tail;
+        let mut largest = tail;
+        for (&bucket, blocks) in &zone.free_blocks {
+            total = total.saturating_add(bucket.saturating_mul(blocks.len() as u32));
+            if !blocks.is_empty() {
+                largest = largest.max(bucket);
+            }
+        }
+        Some((total, largest))
+    }
+
+    /// Allocate a block inside an application zone: an exact or close
+    /// recycled block first, then fresh space below the zone's limit.
+    pub(crate) fn allocate_in_sub_zone(&self, zone: u32, size: u32) -> u32 {
+        let Some(aligned_size) = Self::checked_allocation_bucket_size(size) else {
+            return 0;
+        };
+        let mut state = self.0.borrow_mut();
+        let Some(index) = state.sub_zones.iter().position(|candidate| candidate.start == zone)
+        else {
+            return 0;
+        };
+        let chosen = {
+            let zone = &state.sub_zones[index];
+            if zone.free_blocks.get(&aligned_size).is_some_and(|blocks| !blocks.is_empty()) {
+                Some(aligned_size)
+            } else {
+                zone.free_blocks
+                    .iter()
+                    .filter(|(&bucket, blocks)| {
+                        bucket > aligned_size
+                            && !blocks.is_empty()
+                            && Self::can_reuse_bucket_for_request(bucket, aligned_size)
+                    })
+                    .map(|(&bucket, _)| bucket)
+                    .min()
+            }
+        };
+        let address = if let Some(bucket) = chosen {
+            let zone = &mut state.sub_zones[index];
+            let address = zone.free_blocks.get_mut(&bucket).and_then(Vec::pop).unwrap_or(0);
+            if address != 0 && bucket != aligned_size {
+                state.alloc_bucket_sizes.insert(address, bucket);
+            }
+            address
+        } else {
+            let zone = &mut state.sub_zones[index];
+            let address = zone.heap_ptr;
+            match address.checked_add(aligned_size) {
+                Some(end) if end <= zone.limit => {
+                    zone.heap_ptr = end;
+                    address
+                }
+                _ => 0,
+            }
+        };
+        if address != 0 {
+            state.alloc_sizes.insert(address, size);
+            crate::memory::bus::trace_alloc_event("zone", address, size, aligned_size);
+        }
+        address
     }
 }
 
@@ -6741,6 +7605,63 @@ impl ProcessNativeMemoryManager {
         );
     }
 
+    /// Choose where a classic block goes. A new block belongs to the
+    /// current zone (`TheZone`); a block replacing an existing handle's
+    /// storage stays in the zone that holds the handle. Blocks outside any
+    /// application-created zone use the application heap allocator.
+    /// Inside Macintosh: Memory (1992), pp. 2-17--2-19, 2-80.
+    fn place_classic_block(
+        &self,
+        bus: &MacMemoryBus,
+        size: u32,
+        ceiling: u32,
+        owner: Option<u32>,
+    ) -> u32 {
+        let allocator = self.classic_allocator();
+        let zone = match owner {
+            Some(address) => allocator.sub_zone_containing(address),
+            None => allocator.sub_zone_at(bus.read_long(crate::memory::globals::addr::THE_ZONE)),
+        };
+        match zone {
+            Some(zone) => allocator.allocate_in_sub_zone(zone, size),
+            None => allocator.allocate(size, 4, ceiling),
+        }
+    }
+
+    /// Place a master pointer: in an application-created zone `TheZone`
+    /// names as an ordinary block, otherwise in a master pointer block.
+    fn place_classic_master_pointer(&self, bus: &MacMemoryBus, ceiling: u32) -> u32 {
+        let allocator = self.classic_allocator();
+        match allocator.sub_zone_at(bus.read_long(crate::memory::globals::addr::THE_ZONE)) {
+            Some(zone) => allocator.allocate_in_sub_zone(zone, 4),
+            None => allocator.allocate_master_pointer(ceiling),
+        }
+    }
+
+    /// The application-created zone `TheZone` names, if any.
+    pub(crate) fn current_classic_sub_zone(&self, bus: &MacMemoryBus) -> Option<u32> {
+        self.classic_allocator
+            .as_ref()?
+            .sub_zone_at(bus.read_long(crate::memory::globals::addr::THE_ZONE))
+    }
+
+    /// The application-created zone containing `address`, if any.
+    pub(crate) fn classic_sub_zone_containing(&self, address: u32) -> Option<u32> {
+        self.classic_allocator.as_ref()?.sub_zone_containing(address)
+    }
+
+    /// FreeMem/MaxMem for an application-created zone.
+    pub(crate) fn classic_sub_zone_free_space(&self, zone: u32) -> Option<(u32, u32)> {
+        self.classic_allocator.as_ref()?.sub_zone_free_space(zone)
+    }
+
+    /// Make `[start, limit)` an application-created zone (InitZone).
+    pub(crate) fn register_classic_sub_zone(&self, start: u32, limit: u32) -> bool {
+        self.classic_allocator
+            .as_ref()
+            .is_some_and(|allocator| allocator.register_sub_zone(start, limit))
+    }
+
     fn classic_allocator(&self) -> &SharedClassicHeapAllocator {
         self.classic_allocator
             .as_ref()
@@ -6782,7 +7703,11 @@ impl ProcessNativeMemoryManager {
         let available_master = state.free_blocks.get(&4).is_some_and(|blocks| {
             blocks.iter().any(|&address| address.saturating_add(4) < master_ceiling
                 && !SharedClassicHeapAllocator::range_overlaps_reserved(&state, address, 4))
-        }) || ceiling.saturating_sub(start) > 4;
+        }) || state
+            .free_master_pointers
+            .first()
+            .is_some_and(|&address| address.saturating_add(4) < master_ceiling)
+            || ceiling.saturating_sub(start) > 4;
         let mut reusable = 0;
         if available_master {
             for (&size, blocks) in &state.free_blocks {
@@ -6840,8 +7765,7 @@ impl ProcessNativeMemoryManager {
         } else {
             process_ceiling
         };
-        self.classic_allocator()
-            .allocate(size, 4, effective_ceiling)
+        self.place_classic_block(bus, size, effective_ceiling, None)
     }
 
     /// Release a native or classic nonrelocatable block owned by this process.
@@ -6897,7 +7821,7 @@ impl ProcessNativeMemoryManager {
                 // The native backend currently uses one physical allocator
                 // for both Macintosh heap policies, as the classic backend
                 // does above.
-                let handle = self.allocate_native_handle(memory, size, request.clear);
+                let handle = self.allocate_native_handle(memory, Some(size), request.clear);
                 if handle == 0 {
                     let error = self
                         .native_heap_state()
@@ -6933,12 +7857,13 @@ impl ProcessNativeMemoryManager {
         _heap: ProcessHandleHeap,
     ) -> Result<ProcessHandleRecord, i16> {
         self.assert_classic_memory_bus_attached(bus);
-        let allocator = self.classic_allocator();
-        let ptr = allocator.allocate(size, 4, self.classic_heap_ceiling());
+        let ceiling = self.classic_heap_ceiling();
+        let ptr = self.place_classic_block(bus, size, ceiling, None);
         if ptr == 0 && size > 0 {
             return Err(Self::MEM_FULL_ERR);
         }
-        let handle = allocator.allocate(4, 4, self.classic_heap_ceiling());
+        let handle = self.place_classic_master_pointer(bus, ceiling);
+        let allocator = self.classic_allocator();
         if handle == 0 {
             allocator.free(ptr);
             return Err(Self::MEM_FULL_ERR);
@@ -7126,9 +8051,7 @@ impl ProcessNativeMemoryManager {
     /// Memory (1992), pp. 2-33--2-34.
     pub(crate) fn new_empty_classic_handle(&mut self, bus: &mut MacMemoryBus) -> Result<u32, i16> {
         self.assert_classic_memory_bus_attached(bus);
-        let handle = self
-            .classic_allocator()
-            .allocate(4, 4, self.classic_heap_ceiling());
+        let handle = self.place_classic_master_pointer(bus, self.classic_heap_ceiling());
         if handle == 0 {
             return Err(Self::MEM_FULL_ERR);
         }
@@ -7245,10 +8168,31 @@ impl ProcessNativeMemoryManager {
         ptr: u32,
         new_size: u32,
     ) -> i16 {
+        let ceiling = self.classic_heap_ceiling();
+        match self.set_process_ptr_size_below(bus, ptr, new_size, ceiling, &HashSet::new()) {
+            Ok(_) => Self::NO_ERR,
+            Err(error) => error,
+        }
+    }
+
+    /// Change a nonrelocatable block's logical size, growing a classic block
+    /// in place below `upper_bound` when needed. Relocatable blocks after it
+    /// that are unlocked move elsewhere, as the Memory Manager moves them to
+    /// make room, and their master pointers follow; blocks in `pinned` never
+    /// move. Returns the handles whose blocks moved. Inside Macintosh:
+    /// Memory (1992), pp. 1-18--1-20 and 2-42--2-43.
+    pub(crate) fn set_process_ptr_size_below(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        ptr: u32,
+        new_size: u32,
+        upper_bound: u32,
+        pinned: &HashSet<u32>,
+    ) -> Result<Vec<ProcessHandleMove>, i16> {
         self.assert_classic_memory_bus_attached(bus);
         if ptr == 0 {
             self.set_native_mem_error(Self::NIL_HANDLE_ERR);
-            return Self::NIL_HANDLE_ERR;
+            return Err(Self::NIL_HANDLE_ERR);
         }
         let native_index = self
             .native_allocator
@@ -7269,7 +8213,7 @@ impl ProcessNativeMemoryManager {
             let allocator = self.classic_allocator();
             let Some(old_size) = allocator.allocation_size(ptr) else {
                 self.set_native_mem_error(Self::MEM_WZ_ERR);
-                return Self::MEM_WZ_ERR;
+                return Err(Self::MEM_WZ_ERR);
             };
             (
                 old_size,
@@ -7279,8 +8223,21 @@ impl ProcessNativeMemoryManager {
             )
         };
         if SharedClassicHeapAllocator::allocation_bucket_size(new_size) > capacity {
-            self.set_native_mem_error(Self::MEM_FULL_ERR);
-            return Self::MEM_FULL_ERR;
+            if native_index.is_some() {
+                self.set_native_mem_error(Self::MEM_FULL_ERR);
+                return Err(Self::MEM_FULL_ERR);
+            }
+            let moves = self.grow_classic_ptr_in_place(bus, ptr, new_size, upper_bound, pinned);
+            return match moves {
+                Some(moves) => {
+                    self.set_native_mem_error(Self::NO_ERR);
+                    Ok(moves)
+                }
+                None => {
+                    self.set_native_mem_error(Self::MEM_FULL_ERR);
+                    Err(Self::MEM_FULL_ERR)
+                }
+            };
         }
         if new_size < old_size {
             bus.fill_zeros(ptr.wrapping_add(new_size), old_size - new_size);
@@ -7296,7 +8253,199 @@ impl ProcessNativeMemoryManager {
             self.classic_allocator().set_allocation_size(ptr, new_size);
         }
         self.set_native_mem_error(Self::NO_ERR);
-        Self::NO_ERR
+        Ok(Vec::new())
+    }
+
+    /// The handle whose data is `block`, if it is a live, unlocked classic
+    /// handle the Memory Manager may move. The handle is the one tracked for
+    /// `block`, or else the only master pointer in a master pointer block
+    /// that points at it. A block more than one master pointer points at
+    /// never moves. Inside Macintosh: Memory (1992), pp. 1-18--1-20.
+    fn movable_classic_block_handle(
+        &self,
+        bus: &MacMemoryBus,
+        block: u32,
+        master_pointer_owners: &HashMap<u32, Option<u32>>,
+    ) -> Option<u32> {
+        if matches!(master_pointer_owners.get(&block), Some(None)) {
+            return None;
+        }
+        [
+            self.ptr_to_handle.get(&block),
+            master_pointer_owners.get(&block).copied().flatten(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|&handle| self.classic_handle_is_movable(bus, handle, block))
+    }
+
+    /// Map each block a live master pointer in a master pointer block points
+    /// at to that master pointer; `None` marks a block more than one points
+    /// at.
+    fn classic_master_pointer_owners(&self, bus: &MacMemoryBus) -> HashMap<u32, Option<u32>> {
+        let mask = if bus.addressing_32_bit() {
+            u32::MAX
+        } else {
+            0x00ff_ffff
+        };
+        let mut owners = HashMap::new();
+        for slot in self.classic_allocator().live_master_pointers() {
+            let block = bus.read_long(slot) & mask;
+            if block == 0 {
+                continue;
+            }
+            owners
+                .entry(block)
+                .and_modify(|owner| *owner = None)
+                .or_insert(Some(slot));
+        }
+        owners
+    }
+
+    fn classic_handle_is_movable(&self, bus: &MacMemoryBus, handle: u32, block: u32) -> bool {
+        let master = bus.read_long(handle);
+        // In 24-bit mode the master pointer's high byte holds the handle's
+        // flags, and an application may lock it by setting bit 7 directly.
+        let (address, locked_in_master) = if bus.addressing_32_bit() {
+            (master, false)
+        } else {
+            (master & 0x00ff_ffff, master & 0x8000_0000 != 0)
+        };
+        address == block
+            && !locked_in_master
+            && self.classic_allocator().allocation_size(handle) == Some(4)
+            && self
+                .handle_state_bits
+                .get(&handle)
+                .is_none_or(|state| state & 0x80 == 0)
+            && self.handle_high_locked.get(&handle).is_none()
+    }
+
+    fn grow_classic_ptr_in_place(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        ptr: u32,
+        new_size: u32,
+        upper_bound: u32,
+        pinned: &HashSet<u32>,
+    ) -> Option<Vec<ProcessHandleMove>> {
+        // A live stack above the block bounds both the growth and the new
+        // homes of moved blocks, wherever the heap cursor is.
+        let process_ceiling = self.classic_heap_ceiling();
+        let ceiling = if upper_bound > ptr && upper_bound < process_ceiling {
+            upper_bound
+        } else {
+            process_ceiling
+        };
+        let mut owners = HashMap::new();
+        let block_moves = {
+            let bus: &MacMemoryBus = bus;
+            let master_pointer_owners = self.classic_master_pointer_owners(bus);
+            self.classic_allocator()
+                .grow_allocation_in_place(ptr, new_size, ceiling, |block| {
+                    if pinned.contains(&block) {
+                        return false;
+                    }
+                    let handle =
+                        self.movable_classic_block_handle(bus, block, &master_pointer_owners);
+                    if let Some(handle) = handle {
+                        owners.insert(block, handle);
+                    }
+                    handle.is_some()
+                })?
+        };
+        Some(self.apply_classic_block_moves(bus, block_moves, &owners))
+    }
+
+    /// Copy each moved relocatable block to its new address and point its
+    /// master pointer in `owners` there, keeping a 24-bit master pointer's
+    /// flag byte.
+    fn apply_classic_block_moves(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        block_moves: Vec<ClassicBlockMove>,
+        owners: &HashMap<u32, u32>,
+    ) -> Vec<ProcessHandleMove> {
+        let mut moves = Vec::with_capacity(block_moves.len());
+        for block_move in block_moves {
+            let bytes = bus.read_bytes(block_move.old_ptr, block_move.size as usize);
+            bus.write_bytes(block_move.new_ptr, &bytes);
+            let handle = owners[&block_move.old_ptr];
+            if self.ptr_to_handle.get(&block_move.old_ptr) == Some(handle) {
+                self.ptr_to_handle.remove(&block_move.old_ptr);
+            }
+            let master = bus.read_long(handle);
+            let master = if bus.addressing_32_bit() {
+                block_move.new_ptr
+            } else {
+                (master & 0xff00_0000) | block_move.new_ptr
+            };
+            bus.write_long(handle, master);
+            self.ptr_to_handle.insert(block_move.new_ptr, handle);
+            moves.push(ProcessHandleMove {
+                handle,
+                old_ptr: block_move.old_ptr,
+                new_ptr: block_move.new_ptr,
+            });
+        }
+        moves
+    }
+
+    /// NewPtr for the 68K trap in the current heap: like
+    /// [`Self::new_classic_ptr_below`], but when no free block fits, the new
+    /// block takes the place of the lowest unlocked relocatable block that
+    /// is big enough, which moves up, instead of going on top of the heap.
+    /// Blocks in `pinned` never move. Returns the pointer and the handles
+    /// whose blocks moved. Inside Macintosh: Memory (1992), pp. 1-18--1-20
+    /// and 2-36--2-37.
+    pub(crate) fn new_classic_ptr_low_below(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        size: u32,
+        upper_bound: u32,
+        pinned: &HashSet<u32>,
+    ) -> (u32, Vec<ProcessHandleMove>) {
+        self.assert_classic_memory_bus_attached(bus);
+        let in_sub_zone = self
+            .classic_allocator()
+            .sub_zone_at(bus.read_long(crate::memory::globals::addr::THE_ZONE))
+            .is_some();
+        let process_ceiling = self.classic_heap_ceiling();
+        let heap_floor = self.classic_allocator().heap_bump_ptr();
+        // A stack at or below the heap cursor leaves no room to move a block
+        // up; neither does one outside the process heap, whose bound is
+        // unknown.
+        if !in_sub_zone && upper_bound > heap_floor && upper_bound <= process_ceiling {
+            let ceiling = upper_bound;
+            let mut owners = HashMap::new();
+            let placed = {
+                let bus: &MacMemoryBus = bus;
+                // Only a heap without a suitable free block needs these.
+                let mut master_pointer_owners = None;
+                self.classic_allocator()
+                    .place_nonrelocatable_low(size, ceiling, |block| {
+                        if pinned.contains(&block) {
+                            return false;
+                        }
+                        let master_pointer_owners = master_pointer_owners
+                            .get_or_insert_with(|| self.classic_master_pointer_owners(bus));
+                        let handle =
+                            self.movable_classic_block_handle(bus, block, master_pointer_owners);
+                        if let Some(handle) = handle {
+                            owners.insert(block, handle);
+                        }
+                        handle.is_some()
+                    })
+            };
+            if let Some((ptr, block_move)) = placed {
+                let moves = self.apply_classic_block_moves(bus, vec![block_move], &owners);
+                return (ptr, moves);
+            }
+        }
+        (
+            self.new_classic_ptr_below(bus, size, upper_bound),
+            Vec::new(),
+        )
     }
 
     /// Return the logical size of a native or classic relocatable block.
@@ -7312,6 +8461,23 @@ impl ProcessNativeMemoryManager {
                     .then(|| bus.read_long(handle))
                     .and_then(|ptr| self.classic_allocator().allocation_size(ptr))
             })
+    }
+
+    /// Whether `[address, address + len)` lies inside the allocated part of
+    /// the native heap.
+    ///
+    /// Toolbox records a native process builds for itself (window ports and
+    /// their PixMaps) are carved from this heap without per-block records.
+    /// Classic trap code running inside the process, such as a 68K definition
+    /// procedure, still receives pointers into it. Inside Macintosh: Memory
+    /// (1992), pp. 1-8--1-11.
+    pub(crate) fn native_heap_contains(&self, address: u32, len: u32) -> bool {
+        self.native_heap_state().is_some_and(|heap| {
+            address >= heap.heap_base
+                && address
+                    .checked_add(len)
+                    .is_some_and(|end| end <= heap.heap_cursor)
+        })
     }
 
     /// Return a relocatable block's logical size from process-owned allocator
@@ -7399,9 +8565,8 @@ impl ProcessNativeMemoryManager {
             return Self::NO_ERR;
         }
 
-        let new_ptr = self
-            .classic_allocator()
-            .allocate(new_size, 4, self.classic_heap_ceiling());
+        let new_ptr =
+            self.place_classic_block(bus, new_size, self.classic_heap_ceiling(), Some(handle));
         if new_ptr == 0 && new_size > 0 {
             return Self::MEM_FULL_ERR;
         }
@@ -7495,9 +8660,8 @@ impl ProcessNativeMemoryManager {
             return Ok((old_ptr, old_ptr));
         }
 
-        let new_ptr = self
-            .classic_allocator()
-            .allocate(new_size, 4, self.classic_heap_ceiling());
+        let new_ptr =
+            self.place_classic_block(bus, new_size, self.classic_heap_ceiling(), Some(handle));
         if new_ptr == 0 && new_size > 0 {
             return Err(Self::MEM_FULL_ERR);
         }
@@ -7587,9 +8751,8 @@ impl ProcessNativeMemoryManager {
                 true,
             )?
         } else {
-            let new_ptr = self
-                .classic_allocator()
-                .allocate(size, 4, self.classic_heap_ceiling());
+            let new_ptr =
+                self.place_classic_block(bus, size, self.classic_heap_ceiling(), Some(handle));
             if new_ptr == 0 && size > 0 {
                 return Err(Self::MEM_FULL_ERR);
             }
@@ -8147,6 +9310,33 @@ impl ProcessNativeMemoryManager {
         disposed
     }
 
+    /// Remember that the fragment behind the RoutineDescriptor record at
+    /// `record` could not be prepared. Each allocator keeps the note until it
+    /// releases the block the record lies in, so another definition loaded at
+    /// the same address starts afresh.
+    pub(crate) fn note_unprepared_fragment(&mut self, record: u32) {
+        if let Some(allocator) = &mut self.native_allocator {
+            allocator.unprepared_fragments.insert(record);
+        }
+        if let Some(allocator) = &self.classic_allocator {
+            allocator.0.borrow_mut().unprepared_fragments.insert(record);
+        }
+    }
+
+    /// Whether `record` was noted and its block is still the same one: a
+    /// release by either allocator removes that allocator's note.
+    pub(crate) fn is_unprepared_fragment(&self, record: u32) -> bool {
+        let native = self
+            .native_allocator
+            .as_ref()
+            .map(|allocator| allocator.unprepared_fragments.contains(&record));
+        let classic = self
+            .classic_allocator
+            .as_ref()
+            .map(|allocator| allocator.0.borrow().unprepared_fragments.contains(&record));
+        (native.is_some() || classic.is_some()) && native.unwrap_or(true) && classic.unwrap_or(true)
+    }
+
     /// Allocate tracked implementation-owned scratch without changing MemErr.
     pub(crate) fn new_native_scratch(&mut self, memory: &mut GuestAddressSpace, size: u32) -> u32 {
         let error = self.native_heap_state().map(|heap| heap.last_mem_error);
@@ -8370,7 +9560,7 @@ impl ProcessNativeMemoryManager {
             self.set_native_mem_error(Self::MEM_FULL_ERR);
             return Err(Self::MEM_FULL_ERR);
         }
-        let handle = allocator.allocate(4, 4, self.classic_heap_ceiling());
+        let handle = allocator.allocate_master_pointer(self.classic_heap_ceiling());
         if handle == 0 {
             *allocator.0.borrow_mut() = allocator_before;
             self.set_native_mem_error(Self::MEM_FULL_ERR);
@@ -8811,14 +10001,17 @@ impl ProcessNativeMemoryManager {
     fn native_handle_allocation_plan(
         &self,
         memory: &GuestAddressSpace,
-        size: u32,
+        size: Option<u32>,
     ) -> Option<(
         ProcessHandleRecord,
         Option<u32>,
         Option<usize>,
         Option<usize>,
     )> {
-        let required = Self::native_allocation_size(size)?;
+        let required = match size {
+            Some(size) => Self::native_allocation_size(size)?,
+            None => 0,
+        };
         let allocator = self.native_allocator.as_ref()?;
         let allocation_limit = self.native_allocation_limit(allocator.heap.heap_limit);
         let reusable_handle_index = allocator
@@ -8836,6 +10029,7 @@ impl ProcessNativeMemoryManager {
                 }
                 let capacity = Self::native_allocation_size(record.capacity)?;
                 (handle_fits
+                    && required != 0
                     && capacity >= required
                     && record
                         .ptr
@@ -8864,7 +10058,7 @@ impl ProcessNativeMemoryManager {
         let (record, next_cursor) = if let Some(index) = reusable_handle_index {
             let mut record = allocator.free_handle_blocks[index];
             let mut next_cursor = None;
-            if record.ptr == 0 {
+            if record.ptr == 0 && required != 0 {
                 reusable_ptr_index = allocator
                     .free_ptr_blocks
                     .iter()
@@ -8892,9 +10086,9 @@ impl ProcessNativeMemoryManager {
                     record.ptr = ptr;
                     next_cursor = Some(next);
                 }
-                record.capacity = size;
+                record.capacity = size.unwrap_or(0);
             }
-            record.size = size;
+            record.size = size.unwrap_or(0);
             (record, next_cursor)
         } else {
             let handle_required = Self::native_allocation_size(4)?;
@@ -8904,18 +10098,22 @@ impl ProcessNativeMemoryManager {
                 handle_required,
                 |ptr, len| memory.readonly_allocation_overlap_end(ptr, len),
             )?;
-            let (ptr, after_ptr) = Self::native_allocation_bounds(
-                after_handle,
-                allocation_limit,
-                required,
-                |ptr, len| memory.readonly_allocation_overlap_end(ptr, len),
-            )?;
+            let (ptr, after_ptr) = if required == 0 {
+                (0, after_handle)
+            } else {
+                Self::native_allocation_bounds(
+                    after_handle,
+                    allocation_limit,
+                    required,
+                    |ptr, len| memory.readonly_allocation_overlap_end(ptr, len),
+                )?
+            };
             (
                 ProcessHandleRecord {
                     handle,
                     ptr,
-                    size,
-                    capacity: size,
+                    size: size.unwrap_or(0),
+                    capacity: size.unwrap_or(0),
                 },
                 Some(after_ptr),
             )
@@ -8938,7 +10136,7 @@ impl ProcessNativeMemoryManager {
         while low < high {
             let middle = low + (high - low + 1) / 2;
             if self
-                .native_handle_allocation_plan(memory, middle * Self::NATIVE_HEAP_ALIGNMENT)
+                .native_handle_allocation_plan(memory, Some(middle * Self::NATIVE_HEAP_ALIGNMENT))
                 .is_some()
             {
                 low = middle;
@@ -8957,7 +10155,7 @@ impl ProcessNativeMemoryManager {
     fn allocate_native_handle(
         &mut self,
         memory: &mut GuestAddressSpace,
-        size: u32,
+        size: Option<u32>,
         clear: bool,
     ) -> u32 {
         let Some((record, next_cursor, reusable_handle_index, reusable_ptr_index)) =
@@ -8966,14 +10164,15 @@ impl ProcessNativeMemoryManager {
             self.set_native_mem_error(Self::MEM_FULL_ERR);
             return 0;
         };
-        let required = Self::native_allocation_size(size).expect("planned handle size fits");
+        let required = Self::native_allocation_size(record.size).expect("planned handle size fits");
 
         if !Self::prepare_native_allocation(
             memory,
             record.handle,
             Self::native_allocation_size(4).expect("four-byte master pointer fits"),
             true,
-        ) || !Self::prepare_native_allocation(memory, record.ptr, required, clear)
+        ) || (size.is_some()
+            && !Self::prepare_native_allocation(memory, record.ptr, required, clear))
             || PpcMemory::write_u32_be(memory, record.handle, record.ptr).is_none()
         {
             self.set_native_mem_error(Self::MEM_FULL_ERR);
@@ -8997,6 +10196,11 @@ impl ProcessNativeMemoryManager {
         self.commit_new_handle_record(record, true);
         self.native_allocator_dirty = true;
         record.handle
+    }
+
+    /// Allocate a native master pointer initialized to NIL, with no data block.
+    pub(crate) fn new_empty_native_handle(&mut self, memory: &mut GuestAddressSpace) -> u32 {
+        self.allocate_native_handle(memory, None, false)
     }
 
     /// Compatibility wrapper for process-owned native callers that already
@@ -9631,8 +10835,17 @@ impl ProcessNativeMemoryManager {
             return Self::MEM_FULL_ERR;
         };
         // Locked blocks may grow in place but cannot move to a new block.
-        // Inside Macintosh: Memory (1992), pp. 2-40--2-41.
-        if new_ptr != record.ptr && self.state_for_handle(handle).unwrap_or(0) & 0x80 != 0 {
+        // Inside Macintosh: Memory (1992), pp. 2-40--2-41. An empty block
+        // holds no bytes the application could address, so it may still
+        // move. This heap keeps master pointers between data blocks, unlike
+        // the separate master-pointer blocks of the real Memory Manager
+        // (pp. 1-18--1-20), so an empty block reusing a small freed gap can
+        // have no room to grow. Quake's options dialog locks each empty
+        // NewHandle before SetHandleSize and crashes if that fails.
+        if new_ptr != record.ptr
+            && record.size != 0
+            && self.state_for_handle(handle).unwrap_or(0) & 0x80 != 0
+        {
             self.set_native_mem_error(Self::MEM_FULL_ERR);
             return Self::MEM_FULL_ERR;
         }
@@ -9867,6 +11080,7 @@ impl ProcessNativeMemoryManager {
                 ptrs: Vec::new(),
                 free_ptr_blocks: Vec::new(),
                 free_handle_blocks: Vec::new(),
+                unprepared_fragments: BTreeSet::new(),
             });
         allocator.heap = heap;
         if allocator.ptrs != ptrs {
@@ -10710,6 +11924,14 @@ impl ProcessContext {
         adapter.attach_to(&self.input_state);
     }
 
+    pub(crate) fn note_presentation_settled(&self, settled: bool) {
+        self.input_state.note_presentation_settled(settled);
+    }
+
+    pub(crate) fn presentation_settled(&self) -> Option<bool> {
+        self.input_state.presentation_settled()
+    }
+
     pub(crate) fn attach_classic_file_system(
         &self,
         data_forks: &mut SharedProcessValue<ProcessForkMap>,
@@ -10733,8 +11955,8 @@ impl ProcessContext {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn attach_classic_vfs_catalogue(
         &self,
-        directories: &mut SharedProcessValue<Vec<ProcessVfsDirectory>>,
-        metadata: &mut SharedProcessValue<HashMap<String, ProcessVfsMetadata>>,
+        directories: &mut SharedProcessValue<ProcessVfsDirectoryRecords>,
+        metadata: &mut SharedProcessValue<ProcessVfsMetadataMap>,
         locked_files: &mut SharedProcessValue<HashSet<String>>,
         next_dir_id: &mut SharedProcessValue<u32>,
         next_file_id: &mut SharedProcessValue<u32>,
@@ -10744,7 +11966,7 @@ impl ProcessContext {
         directories.attach_to(&self.file_system.vfs_directories, |directories| {
             process_vfs_directories_are_pristine(directories)
         });
-        metadata.attach_to(&self.file_system.classic_vfs_metadata, HashMap::is_empty);
+        metadata.attach_to(&self.file_system.classic_vfs_metadata, |map| map.is_empty());
         locked_files.attach_to(&self.file_system.classic_locked_files, HashSet::is_empty);
         next_dir_id.attach_to(&self.file_system.next_vfs_dir_id, |value| {
             matches!(*value, 0 | 16 | 18 | 19)
@@ -10903,6 +12125,100 @@ impl ProcessContext {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn classic_heap_range_is_reserved_only_when_reservations_cover_it() {
+        let allocator = SharedClassicHeapAllocator::default();
+        allocator.reserve_range(0x2000, 0x3000);
+        allocator.reserve_range(0x1000, 0x2000);
+        allocator.reserve_range(0x5000, 0x6000);
+        assert!(allocator.range_is_reserved(0x1000, 0x3000));
+        assert!(allocator.range_is_reserved(0x1800, 0x2800));
+        assert!(!allocator.range_is_reserved(0x1000, 0x3004));
+        assert!(!allocator.range_is_reserved(0x0ffc, 0x2000));
+        assert!(!allocator.range_is_reserved(0x2000, 0x6000));
+    }
+    use super::{ProcessForkBytes, SharedImageRange};
+    use std::rc::Rc;
+
+    /// An image that counts reads of its bytes.
+    struct CountingImage {
+        bytes: Vec<u8>,
+        reads: std::cell::Cell<usize>,
+    }
+
+    impl AsRef<[u8]> for CountingImage {
+        fn as_ref(&self) -> &[u8] {
+            self.reads.set(self.reads.get() + 1);
+            &self.bytes
+        }
+    }
+
+    #[test]
+    fn views_of_one_image_range_compare_equal_without_reading_it() {
+        let image = Rc::new(CountingImage {
+            bytes: b"abcdabcd".to_vec(),
+            reads: std::cell::Cell::new(0),
+        });
+        let shared: Rc<dyn AsRef<[u8]>> = image.clone();
+        let fork = |start, len| {
+            ProcessForkBytes::from(SharedImageRange::new(Rc::clone(&shared), start, len).unwrap())
+        };
+        let (first, same, later, shorter) = (fork(0, 4), fork(0, 4), fork(4, 4), fork(0, 3));
+        let reads = image.reads.get();
+        assert!(first == same);
+        assert!(first == first.clone());
+        assert_eq!(image.reads.get(), reads, "one range compares without reading");
+
+        // Other ranges, and owned bytes, are compared by their bytes.
+        assert!(first == later);
+        assert!(image.reads.get() > reads, "another range is read");
+        assert!(first != shorter);
+        assert!(first == ProcessForkBytes::from(b"abcd".to_vec()));
+    }
+
+    #[test]
+    fn fork_content_hash_tracks_attached_writes_and_detached_snapshots() {
+        let fork = super::ProcessForkBytes::from(b"hello".to_vec());
+        assert_eq!(fork.content_hash(), 0xa430_d846_80aa_bd0b);
+        let mut attached = fork.shared_handle();
+        let mut detached = fork.clone();
+        let snapshot = fork.resource_snapshot();
+        attached.with_mut(|bytes| bytes[0] = b'j');
+        assert_eq!(fork.content_hash(), super::ProcessForkBytes::from(b"jello".to_vec()).content_hash());
+        assert_eq!(attached.content_hash(), fork.content_hash());
+        assert_eq!(detached.content_hash(), 0xa430_d846_80aa_bd0b);
+        assert_eq!(snapshot, b"hello");
+        detached.with_mut(|bytes| bytes.clear());
+        assert_eq!(detached.content_hash(), 0xcbf2_9ce4_8422_2325);
+        attached.with_mut(|bytes| *bytes = b"hello".to_vec());
+        assert_eq!(fork.content_hash(), 0xa430_d846_80aa_bd0b);
+    }
+
+    #[test]
+    fn fork_content_hash_is_invalidated_before_a_panicking_write() {
+        let mut fork = super::ProcessForkBytes::from(b"hello".to_vec());
+        assert_eq!(fork.content_hash(), 0xa430_d846_80aa_bd0b);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            fork.with_mut(|bytes| {
+                bytes.clear();
+                panic!("write interrupted");
+            });
+        }));
+        assert!(result.is_err());
+        assert_eq!(fork.content_hash(), 0xcbf2_9ce4_8422_2325);
+    }
+
+    #[test]
+    fn resource_snapshot_preserves_the_live_image_backing() {
+        let image = std::rc::Rc::new(b"abcd".to_vec());
+        let range = super::SharedImageRange::new(image, 1, 2).unwrap();
+        let fork = super::ProcessForkBytes::from(range);
+        let snapshot = fork.resource_snapshot();
+        assert!(fork.is_image_backed());
+        assert_eq!(snapshot.slice(0..2), b"bc");
+    }
+
     #[test]
     fn resource_snapshots_survive_attached_file_writes_and_detached_clones() {
         let mut fork = super::ProcessForkBytes::from(b"abcdef".to_vec());
@@ -11149,7 +12465,7 @@ mod tests {
             }],
             library_fragments: vec![crate::cfm::CfmLibraryFragment {
                 name: "library".into(),
-                bytes: vec![1, 2],
+                bytes: vec![1, 2].into(),
             }],
             next_connection_id: 8,
         });
@@ -11548,6 +12864,8 @@ mod tests {
         context.attach_classic_memory_bus(&mut bus);
 
         let original = context.memory_manager_mut().new_classic_ptr(&mut bus, 64);
+        let fixed_after = context.memory_manager_mut().new_classic_ptr(&mut bus, 8);
+        assert_eq!(fixed_after, original + 64);
         context
             .memory_manager_mut()
             .dispose_process_ptr(&mut bus, original);
@@ -12673,6 +13991,56 @@ mod tests {
     }
 
     #[test]
+    fn locked_empty_native_handle_moves_to_grow_but_locked_data_stays() {
+        // Quake's options dialog locks each empty NewHandle before sizing it.
+        // An empty block has no bytes to keep in place, so it may move;
+        // a locked block with data still cannot. Inside Macintosh: Memory
+        // (1992), pp. 2-40--2-41.
+        const HEAP_BASE: u32 = 0x0300_0000;
+        let mut native = GuestAddressSpace::new();
+        native.add_region(HEAP_BASE, vec![0xA5; 0x200]);
+        let mut manager = ProcessMemoryManager::default();
+        manager.publish_native_allocator(
+            ProcessNativeHeapState {
+                heap_base: HEAP_BASE,
+                heap_cursor: HEAP_BASE,
+                heap_limit: HEAP_BASE + 0x200,
+                last_mem_error: 0,
+                heap_maximized: false,
+                master_pointer_blocks_requested: 0,
+            },
+            &[],
+            &[],
+            &[],
+        );
+        let empty = manager.new_native_handle(&mut native, 0, false);
+        let filled = manager.new_native_handle(&mut native, 8, false);
+        let _pinned = manager.new_native_ptr(&mut native, 16, false);
+        let empty_block = manager.native_allocation(empty).unwrap().ptr;
+        let filled_block = manager.native_allocation(filled).unwrap().ptr;
+        manager.set_state_for_handle(empty, 0x80);
+        manager.set_state_for_handle(filled, 0x80);
+
+        assert_eq!(
+            manager.set_native_handle_size(&mut native, empty, 28),
+            ProcessMemoryManager::NO_ERR
+        );
+        let grown = manager.native_allocation(empty).unwrap();
+        assert_ne!(grown.ptr, empty_block);
+        assert_eq!(grown.size, 28);
+        assert_eq!(native.read_u32_be(empty), Some(grown.ptr));
+        assert!((0..28).all(|offset| native.read_u8(grown.ptr + offset) == Some(0)));
+        assert_eq!(manager.state_for_handle(empty), Some(0x80));
+
+        assert_eq!(
+            manager.set_native_handle_size(&mut native, filled, 28),
+            ProcessMemoryManager::MEM_FULL_ERR
+        );
+        let kept = manager.native_allocation(filled).unwrap();
+        assert_eq!((kept.ptr, kept.size), (filled_block, 8));
+    }
+
+    #[test]
     fn process_memory_manager_releases_relocated_native_handle_blocks() {
         // SetHandleSize moves a block that cannot grow in place; the old
         // block becomes free and a later relocation may use free space.
@@ -13402,17 +14770,20 @@ mod tests {
     #[test]
     fn attached_classic_catalogues_share_mutations_while_clones_detach() {
         let context = ProcessContext::default();
-        let mut first_directories = SharedProcessValue::from_value(vec![ProcessVfsDirectory {
-            dir_id: 2,
-            parent_dir_id: 1,
-            path: String::new(),
-            creator: u32::from_be_bytes(*b"MACS"),
-            file_type: u32::from_be_bytes(*b"fold"),
-            finder_flags: 0,
-            dirty: false,
-        }]);
+        let mut first_directories = SharedProcessValue::from_value(
+            vec![ProcessVfsDirectory {
+                dir_id: 2,
+                parent_dir_id: 1,
+                path: String::new(),
+                creator: u32::from_be_bytes(*b"MACS"),
+                file_type: u32::from_be_bytes(*b"fold"),
+                finder_flags: 0,
+                dirty: false,
+            }]
+            .into(),
+        );
         let mut first_metadata =
-            SharedProcessValue::<HashMap<String, ProcessVfsMetadata>>::default();
+            SharedProcessValue::<ProcessVfsMetadataMap>::default();
         let mut first_locked_files = SharedProcessValue::<HashSet<String>>::default();
         let mut first_next_dir_id = SharedProcessValue::from_value(16);
         let mut first_next_file_id = SharedProcessValue::from_value(32);
@@ -13430,8 +14801,8 @@ mod tests {
         );
 
         let mut second_metadata =
-            SharedProcessValue::<HashMap<String, ProcessVfsMetadata>>::default();
-        let mut second_directories = SharedProcessValue::<Vec<ProcessVfsDirectory>>::default();
+            SharedProcessValue::<ProcessVfsMetadataMap>::default();
+        let mut second_directories = SharedProcessValue::<ProcessVfsDirectoryRecords>::default();
         let mut second_locked_files = SharedProcessValue::<HashSet<String>>::default();
         let mut second_next_dir_id = SharedProcessValue::from_value(16);
         let mut second_next_file_id = SharedProcessValue::from_value(32);
@@ -13512,15 +14883,18 @@ mod tests {
                 created_date: 1,
                 modified_date: 2,
             }]),
-            vfs_directories: SharedProcessValue::from_value(vec![ProcessVfsDirectory {
-                dir_id: 2,
-                parent_dir_id: 1,
-                path: String::new(),
-                creator: 0,
-                file_type: 0,
-                finder_flags: 0,
-                dirty: false,
-            }]),
+            vfs_directories: SharedProcessValue::from_value(
+                vec![ProcessVfsDirectory {
+                    dir_id: 2,
+                    parent_dir_id: 1,
+                    path: String::new(),
+                    creator: 0,
+                    file_type: 0,
+                    finder_flags: 0,
+                    dirty: false,
+                }]
+                .into(),
+            ),
             next_vfs_dir_id: SharedProcessValue::from_value(16),
             default_dir_id: SharedProcessValue::from_value(2),
             ..ProcessFileSystemState::default()
@@ -13838,6 +15212,279 @@ mod tests {
     }
 
     #[test]
+    fn native_catalogue_finds_parents_case_insensitively_with_the_first_match() {
+        let directory = |dir_id, path: &str| ProcessVfsDirectory {
+            dir_id,
+            parent_dir_id: 2,
+            path: path.into(),
+            creator: 0,
+            file_type: 0,
+            finder_flags: 0,
+            dirty: false,
+        };
+        let file = |path: &str, dirty| ProcessVfsFileRecord {
+            path: path.into(),
+            data: Vec::new().into(),
+            creator: 0,
+            file_type: u32::from_be_bytes(*b"TEXT"),
+            finder_flags: 0,
+            dirty,
+        };
+        let mut state = ProcessFileSystemState::default();
+        state.vfs_directories.with_mut(|directories| {
+            directories.extend([
+                directory(20, "Disc/Data"),
+                // A second directory equal to the first ignoring case loses.
+                directory(21, "DISC/DATA"),
+                directory(22, "Disc/Data/Movies"),
+            ]);
+        });
+        for path in [
+            "disc/data/Clip",
+            "disc/data/Notes",
+            "DISC/DATA/Credits",
+            "Disc/Data/MOVIES/Intro",
+            "Disc/Data/MOVIES/Outro",
+            "Loose",
+            "Missing/File",
+        ] {
+            state.vfs_files.push(file(path, false));
+        }
+        state.vfs_files.push(file("Disc/Data/Saved", true));
+        state.publish_native_vfs_catalogue();
+
+        let parent = |state: &ProcessFileSystemState, path: &str| {
+            state.classic_vfs_metadata[path].parent_dir_id
+        };
+        assert_eq!(parent(&state, "disc/data/Clip"), 20);
+        assert_eq!(parent(&state, "disc/data/Notes"), 20);
+        assert_eq!(parent(&state, "Disc/Data/MOVIES/Intro"), 22);
+        assert_eq!(parent(&state, "Disc/Data/MOVIES/Outro"), 22);
+        assert_eq!(parent(&state, "DISC/DATA/Credits"), 20);
+        assert_eq!(parent(&state, "Loose"), 2);
+        assert_eq!(parent(&state, "Missing/File"), 2);
+        assert_eq!(parent(&state, "Disc/Data/Saved"), 20);
+        // A file first published while dirty was modified after it was created.
+        let saved = state.classic_vfs_metadata["Disc/Data/Saved"];
+        assert!(saved.modified_date > saved.created_date);
+        let clip = state.classic_vfs_metadata["disc/data/Clip"];
+        assert_eq!(clip.modified_date, clip.created_date);
+
+        // Republishing keeps file IDs and creation dates, and touches only
+        // dirty files.
+        let before = (*state.classic_vfs_metadata).clone();
+        state.publish_native_vfs_catalogue();
+        for (path, metadata) in state.classic_vfs_metadata.iter() {
+            let previous = &before[path];
+            assert_eq!(metadata.file_id, previous.file_id, "{path}");
+            assert_eq!(metadata.created_date, previous.created_date, "{path}");
+            if path == "Disc/Data/Saved" {
+                assert!(metadata.modified_date > previous.modified_date);
+            } else {
+                assert_eq!(metadata.modified_date, previous.modified_date, "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn publish_native_vfs_catalogue_cache_invalidates_on_file_and_directory_changes() {
+        let mut state = ProcessFileSystemState::default();
+        state.vfs_directories.with_mut(|dirs| {
+            dirs.push(ProcessVfsDirectory {
+                path: "Disc".to_string(),
+                dir_id: 100,
+                parent_dir_id: 2,
+                creator: 0,
+                file_type: 0,
+                finder_flags: 0,
+                dirty: false,
+            });
+        });
+        state.vfs_files.push(ProcessVfsFileRecord {
+            path: "Disc/ReadOnly".to_string(),
+            data: ProcessForkBytes::from(vec![1, 2, 3]),
+            creator: u32::from_be_bytes(*b"TEST"),
+            file_type: u32::from_be_bytes(*b"TEXT"),
+            finder_flags: 0,
+            dirty: false,
+        });
+        state.vfs_files.push(ProcessVfsFileRecord {
+            path: "Disc/SaveFile".to_string(),
+            data: ProcessForkBytes::from(vec![4, 5]),
+            creator: u32::from_be_bytes(*b"TEST"),
+            file_type: u32::from_be_bytes(*b"SAVE"),
+            finder_flags: 0,
+            dirty: true,
+        });
+
+        state.publish_native_vfs_catalogue();
+        assert_eq!(
+            state.classic_vfs_metadata["Disc/ReadOnly"].parent_dir_id,
+            100
+        );
+        let save_mod_1 = state.classic_vfs_metadata["Disc/SaveFile"].modified_date;
+
+        // Unchanged second publish hits the fast path while still advancing
+        // the dirty file's modification timestamp.
+        state.publish_native_vfs_catalogue();
+        let save_mod_2 = state.classic_vfs_metadata["Disc/SaveFile"].modified_date;
+        assert!(save_mod_2 > save_mod_1);
+
+        let classic = state.classic_vfs_metadata.shared_handle();
+        classic.with_mut(|map| {
+            let replacement = map["Disc/SaveFile"];
+            map.remove("Disc/ReadOnly");
+            map.insert("Disc/Another".into(), replacement);
+        });
+        state.publish_native_vfs_catalogue();
+        assert!(state.classic_vfs_metadata.contains_key("Disc/ReadOnly"));
+
+        // Mutating an existing record through DerefMut invalidates the cache.
+        state.vfs_files[0].file_type = u32::from_be_bytes(*b"DATA");
+        state.publish_native_vfs_catalogue();
+        assert_eq!(
+            state.classic_vfs_metadata["Disc/ReadOnly"].file_type,
+            u32::from_be_bytes(*b"DATA")
+        );
+
+        // Adding a new directory and file under it invalidates the cache.
+        state.vfs_directories.with_mut(|dirs| {
+            dirs.push(ProcessVfsDirectory {
+                path: "Disc/Sub".to_string(),
+                dir_id: 200,
+                parent_dir_id: 100,
+                creator: 0,
+                file_type: 0,
+                finder_flags: 0,
+                dirty: false,
+            });
+        });
+        state.vfs_files.push(ProcessVfsFileRecord {
+            path: "Disc/Sub/NewFile".to_string(),
+            data: ProcessForkBytes::from(vec![9]),
+            creator: u32::from_be_bytes(*b"TEST"),
+            file_type: u32::from_be_bytes(*b"TEXT"),
+            finder_flags: 0,
+            dirty: false,
+        });
+        state.publish_native_vfs_catalogue();
+        assert_eq!(
+            state.classic_vfs_metadata["Disc/Sub/NewFile"].parent_dir_id,
+            200
+        );
+
+        // Read-only access through with_mut(&mut ProcessVfsDirectoryRecords -> &[...])
+        // keeps the revision intact, while mutating via a shared handle or replacing
+        // the SharedProcessValue invalidates the cached catalogue.
+        let cached_rev = state.vfs_directories.revision();
+        state.vfs_directories.with_mut(|dirs| {
+            assert_eq!(dirs.len(), 2);
+        });
+        assert_eq!(state.vfs_directories.revision(), cached_rev);
+
+        let shared_dirs = state.vfs_directories.shared_handle();
+        shared_dirs.with_mut(|dirs| dirs[1].dir_id = 250);
+        state.publish_native_vfs_catalogue();
+        assert_eq!(
+            state.classic_vfs_metadata["Disc/Sub/NewFile"].parent_dir_id,
+            250
+        );
+
+        state.vfs_directories = SharedProcessValue::from_value(
+            vec![
+                ProcessVfsDirectory {
+                    path: "Disc".to_string(),
+                    dir_id: 100,
+                    parent_dir_id: 2,
+                    creator: 0,
+                    file_type: 0,
+                    finder_flags: 0,
+                    dirty: false,
+                },
+                ProcessVfsDirectory {
+                    path: "Disc/Sub".to_string(),
+                    dir_id: 300,
+                    parent_dir_id: 100,
+                    creator: 0,
+                    file_type: 0,
+                    finder_flags: 0,
+                    dirty: false,
+                },
+            ]
+            .into(),
+        );
+        state.publish_native_vfs_catalogue();
+        assert_eq!(
+            state.classic_vfs_metadata["Disc/Sub/NewFile"].parent_dir_id,
+            300
+        );
+    }
+
+    #[test]
+    fn native_catalogue_parent_index_matches_the_linear_case_insensitive_search() {
+        // The index must agree with the linear `eq_ignore_ascii_case` search it
+        // replaced, including non-ASCII names, which neither folds, and paths
+        // that repeat across mounted volumes or differ only by case.
+        fn linear_parent_dir_id(directories: &[ProcessVfsDirectory], path: &str) -> u32 {
+            let parent_path = path
+                .rsplit_once('/')
+                .map(|(parent, _)| parent)
+                .unwrap_or("");
+            directories
+                .iter()
+                .find(|directory| directory.path.eq_ignore_ascii_case(parent_path))
+                .map(|directory| directory.dir_id)
+                .unwrap_or(2)
+        }
+        let directories = [
+            (30, ""),
+            (31, "Titanic"),
+            (32, "TITANIC"),
+            (33, "Titanic/Data"),
+            (34, "Spare/Data"),
+            (35, "Spare/Caf\u{e9}"),
+            (36, "Spare/CAF\u{c9}"),
+            (37, "Spare/\u{2022}Folder"),
+            (38, "Spare/Data"),
+            (39, "Spare/Mac Roman \u{a5}/Sub"),
+        ]
+        .map(|(dir_id, path)| ProcessVfsDirectory {
+            dir_id,
+            parent_dir_id: 2,
+            path: path.into(),
+            creator: 0,
+            file_type: 0,
+            finder_flags: 0,
+            dirty: false,
+        });
+        let index = process_vfs_parent_dir_index(&directories);
+        let mut key = String::new();
+        for path in [
+            "Loose",
+            "/Rooted",
+            "titanic/File",
+            "TITANIC/File",
+            "Titanic/data/Clip",
+            "spare/DATA/Saved",
+            "Spare/Caf\u{e9}/Menu",
+            "Spare/caf\u{e9}/Menu",
+            "Spare/CAF\u{c9}/Menu",
+            "Spare/Caf\u{c9}/Menu",
+            "spare/\u{2022}folder/Item",
+            "SPARE/MAC ROMAN \u{a5}/SUB/Item",
+            "Spare/Mac Roman \u{a5}/Sub/",
+            "Missing/File",
+            "",
+        ] {
+            assert_eq!(
+                process_vfs_parent_dir_id(&index, &mut key, path),
+                linear_parent_dir_id(&directories, path),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
     fn native_catalogue_preserves_recreated_file_after_pending_delete() {
         let mut state = ProcessFileSystemState::default();
         let path = "Pilots/Test Pilot";
@@ -13900,7 +15547,7 @@ mod tests {
         state.remove_classic_vfs_path(removed);
 
         assert!(state.vfs_files.data_forks.get(removed).is_none());
-        assert_eq!(state.vfs_files.data_forks.get(backing), Some(&b"fork".to_vec()));
+        assert_eq!(state.vfs_files.data_forks.get(backing), Some(&b"fork".to_vec()[..]));
     }
 
     #[test]
@@ -14292,6 +15939,32 @@ mod tests {
     }
 
     #[test]
+    fn caller_dialog_private_storage_is_shared_but_snapshots_detach() {
+        let context = ProcessContext::default();
+        let mut classic = SharedProcessWindowList::from_value(vec![0x1000]);
+        let mut native = SharedProcessWindowList::default();
+        context.attach_window_list(&mut classic);
+        context.attach_window_list(&mut native);
+        assert_eq!(
+            classic.set_caller_dialog_private_storage(0x1000, 0x3000),
+            None
+        );
+        assert_eq!(native.dialog_private_address(0x1000, 172), 0x3002);
+        assert_eq!(native.dialog_private_address(0x2000, 172), 0x20ac);
+        let detached = native.clone();
+        native.remove_window(0x1000);
+        // CloseWindow is distinct from disposing the dialog record.
+        assert!(classic.has_caller_dialog_private_storage(0x1000));
+        assert_eq!(
+            native.take_caller_dialog_private_storage(0x1000),
+            Some(0x3000)
+        );
+        assert!(!classic.has_caller_dialog_private_storage(0x1000));
+        assert_eq!(detached.dialog_private_address(0x1000, 216), 0x302e);
+        assert_eq!(classic.dialog_private_address(0x1000, 216), 0x10d8);
+    }
+
+    #[test]
     fn process_window_list_encapsulation() {
         let list = SharedProcessWindowList::default();
         assert!(list.is_empty());
@@ -14583,6 +16256,8 @@ mod tests {
                 selected: [(0, 0)].into(),
                 last_click: (0, 0),
                 last_click_tick: 10,
+                definition: 0,
+                definition_messages: Default::default(),
             },
         );
         context.attach_list_manager(&mut native);

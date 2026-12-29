@@ -10,8 +10,13 @@ use std::{
 };
 
 use crate::mac_roman::decode_mac_roman;
+use crate::managers::resource::ResourceFork;
+use crate::systems::macintosh::file_manager::VFS_HFS_LITERAL_SLASH;
 
 mod hfs;
+mod ndif;
+#[cfg(test)]
+pub(crate) use hfs::tests::volume_with_whole_and_split_data_forks;
 mod udif;
 
 use hfs::HfsVolume;
@@ -63,6 +68,10 @@ pub struct DiskImageFile {
     pub file_type: [u8; 4],
     pub creator: [u8; 4],
     pub finder_flags: u16,
+    /// Catalog creation and modification dates, seconds since 1904; 0 when
+    /// the source did not record one.
+    pub created_date: u32,
+    pub modified_date: u32,
 }
 
 pub fn looks_like_dc42_or_hfs(bytes: &[u8]) -> bool {
@@ -77,14 +86,51 @@ pub fn looks_like_dc42_or_hfs(bytes: &[u8]) -> bool {
 pub fn extract_dc42_or_hfs(bytes: &[u8]) -> Result<Option<DiskImageContents>, String> {
     if udif::recognizes(bytes) {
         let decoded = udif::decode(bytes)?;
-        return extract_uncompressed(&decoded)?
-            .map(Some)
+        return extract_uncompressed(&decoded, false)?
+            .map(|(contents, _)| Some(contents))
             .ok_or_else(|| "UDIF image contains no supported HFS filesystem".to_owned());
     }
-    extract_uncompressed(bytes)
+    extract_uncompressed(bytes, false).map(|image| image.map(|(contents, _)| contents))
 }
 
-fn extract_uncompressed(bytes: &[u8]) -> Result<Option<DiskImageContents>, String> {
+/// Extract an image whose format may be described by its resource fork.
+pub fn extract_forked_image(data: &[u8], rsrc: &[u8]) -> Result<Option<DiskImageContents>, String> {
+    let fork = ResourceFork::parse(rsrc);
+    let Some(bcem) = fork.as_ref().and_then(|fork| fork.get(*b"bcem", 128)) else {
+        return extract_dc42_or_hfs(data);
+    };
+    let decoded = ndif::decode(data, &bcem.data)?;
+    extract_uncompressed(&decoded, false)?
+        .map(|(contents, _)| Some(contents))
+        .ok_or_else(|| "NDIF image contains no supported HFS filesystem".to_owned())
+}
+
+/// Byte ranges, within the image passed in, of data forks left unread.
+pub type DeferredDataRanges = Vec<Option<std::ops::Range<usize>>>;
+
+/// Like [`extract_dc42_or_hfs`], but a classic HFS data fork held whole in one
+/// extent is left unread: its `data` is empty and the matching entry of the
+/// returned ranges (one per file) gives where its bytes lie in `bytes`. A
+/// caller that keeps `bytes` alive can then serve those forks without copying
+/// them. UDIF images are decoded into a new buffer, so they read every fork.
+pub fn extract_dc42_or_hfs_deferring_data(
+    bytes: &[u8],
+) -> Result<Option<(DiskImageContents, DeferredDataRanges)>, String> {
+    if udif::recognizes(bytes) {
+        return extract_dc42_or_hfs(bytes).map(|image| {
+            image.map(|contents| {
+                let ranges = vec![None; contents.files.len()];
+                (contents, ranges)
+            })
+        });
+    }
+    extract_uncompressed(bytes, true)
+}
+
+fn extract_uncompressed(
+    bytes: &[u8],
+    defer_data: bool,
+) -> Result<Option<(DiskImageContents, DeferredDataRanges)>, String> {
     if !looks_like_dc42_or_hfs(bytes) {
         return Ok(None);
     }
@@ -92,7 +138,10 @@ fn extract_uncompressed(bytes: &[u8]) -> Result<Option<DiskImageContents>, Strin
     let filesystem = filesystem_payload(bytes);
     match raw_filesystem_signature(filesystem) {
         Some(HFS_PLUS_SIGNATURE | HFSX_SIGNATURE) => {
-            return extract_hfsplus(filesystem).map(Some);
+            return extract_hfsplus(filesystem).map(|contents| {
+                let ranges = vec![None; contents.files.len()];
+                Some((contents, ranges))
+            });
         }
         Some(HFS_SIGNATURE | MFS_SIGNATURE) => {}
         Some(_) | None => {}
@@ -101,7 +150,7 @@ fn extract_uncompressed(bytes: &[u8]) -> Result<Option<DiskImageContents>, Strin
     let volume =
         HfsVolume::parse(filesystem).map_err(|e| format!("failed to parse HFS image: {e}"))?;
     let volume_name = hfs_volume_name_from_mdb(filesystem)
-        .or_else(|| clean_component(&volume.volume_name))
+        .or_else(|| clean_volume_name(&volume.volume_name))
         .unwrap_or_else(|| "Disk Image".into());
     let volume_info = hfs_volume_info(filesystem, volume.files.len());
     let mut dirs = vec![volume_name.clone()];
@@ -112,15 +161,29 @@ fn extract_uncompressed(bytes: &[u8]) -> Result<Option<DiskImageContents>, Strin
         }
     }
 
+    // `filesystem` is a sub-slice of `bytes`; deferred ranges are reported in
+    // `bytes` coordinates.
+    let filesystem_offset = filesystem.as_ptr() as usize - bytes.as_ptr() as usize;
     let mut files = Vec::with_capacity(volume.files.len());
+    let mut ranges = Vec::with_capacity(volume.files.len());
     for file in &volume.files {
         let Some(rel_path) = path_to_vfs_path(&file.rel_path) else {
             continue;
         };
         let path = prefixed_path(&volume_name, &rel_path);
-        let data = volume
-            .read_data_fork(file)
-            .map_err(|e| format!("failed to read HFS data fork for {path}: {e}"))?;
+        let range = defer_data
+            .then(|| volume.contiguous_data_fork_range(file))
+            .flatten();
+        let data = if range.is_some() {
+            Vec::new()
+        } else {
+            volume
+                .read_data_fork(file)
+                .map_err(|e| format!("failed to read HFS data fork for {path}: {e}"))?
+        };
+        ranges.push(range.map(|range| {
+            range.start + filesystem_offset..range.end + filesystem_offset
+        }));
         let rsrc = volume
             .read_rsrc_fork(file)
             .map_err(|e| format!("failed to read HFS resource fork for {path}: {e}"))?;
@@ -132,17 +195,22 @@ fn extract_uncompressed(bytes: &[u8]) -> Result<Option<DiskImageContents>, Strin
             file_type: file.file_type,
             creator: file.creator,
             finder_flags: file.finder_flags,
+            created_date: file.created_date,
+            modified_date: file.modified_date,
         });
     }
 
     dirs.sort_unstable();
     dirs.dedup();
-    Ok(Some(DiskImageContents {
-        volume_name,
-        volume_info,
-        dirs,
-        files,
-    }))
+    Ok(Some((
+        DiskImageContents {
+            volume_name,
+            volume_info,
+            dirs,
+            files,
+        },
+        ranges,
+    )))
 }
 
 fn hfs_volume_info(bytes: &[u8], file_count: usize) -> DiskImageVolumeInfo {
@@ -211,7 +279,7 @@ fn hfs_volume_name_from_mdb(filesystem: &[u8]) -> Option<String> {
     }
     let name_start = HFS_MDB_VOLUME_NAME_OFFSET + 1;
     let name = filesystem.get(name_start..name_start.checked_add(name_len)?)?;
-    clean_component(&decode_mac_roman(name))
+    clean_volume_name(&decode_mac_roman(name))
 }
 
 /// Locate the first supported HFS-family partition in an Apple Partition Map image.
@@ -257,8 +325,15 @@ fn apple_hfs_partition_range(bytes: &[u8]) -> Option<(usize, usize)> {
 
         let partition_start_blocks = read_u32_at(bytes, entry + 8)? as usize;
         let partition_block_count = read_u32_at(bytes, entry + 12)? as usize;
-        let data_start_blocks = read_u32_at(bytes, entry + 80)? as usize;
-        let data_block_count = read_u32_at(bytes, entry + 84)? as usize;
+        let mut data_start_blocks = read_u32_at(bytes, entry + 80)? as usize;
+        let mut data_block_count = read_u32_at(bytes, entry + 84)? as usize;
+        // Some mastering tools leave the data area (pmLgDataStart, pmDataCnt)
+        // zero, as on hybrid ISO 9660/HFS CDs; the volume then fills the whole
+        // partition, as hfsutils' libhfs reads it.
+        if data_block_count == 0 {
+            data_start_blocks = 0;
+            data_block_count = partition_block_count;
+        }
         if data_block_count == 0
             || data_start_blocks > partition_block_count
             || data_block_count > partition_block_count.saturating_sub(data_start_blocks)
@@ -354,7 +429,6 @@ fn extract_hfsplus(bytes: &[u8]) -> Result<DiskImageContents, String> {
         &volume_name,
         hfsplus::catalog::CNID_ROOT_FOLDER,
         "",
-        "",
         &mut dirs,
         &mut files,
     )?;
@@ -390,7 +464,6 @@ fn collect_hfsplus_directory<R: Read + Seek>(
     extents: Option<&hfsplus::btree::BTreeHeaderRecord>,
     volume_name: &str,
     parent_cnid: u32,
-    raw_dir: &str,
     vfs_dir: &str,
     dirs: &mut Vec<String>,
     files: &mut Vec<DiskImageFile>,
@@ -402,7 +475,6 @@ fn collect_hfsplus_directory<R: Read + Seek>(
         let Some(cleaned_name) = clean_component(&entry.name) else {
             continue;
         };
-        let raw_path = join_path(raw_dir, &entry.name);
         let vfs_path = join_path(vfs_dir, &cleaned_name);
 
         match entry.kind {
@@ -415,17 +487,23 @@ fn collect_hfsplus_directory<R: Read + Seek>(
                     extents,
                     volume_name,
                     entry.cnid,
-                    &raw_path,
                     &vfs_path,
                     dirs,
                     files,
                 )?;
             }
             hfsplus::EntryKind::File | hfsplus::EntryKind::Symlink => {
-                let lookup_path = format!("/{raw_path}");
-                let (record, _) =
-                    hfsplus::catalog::resolve_path(reader, volume, catalog, &lookup_path)
-                        .map_err(|e| format!("failed to resolve HFS+ file {vfs_path}: {e}"))?;
+                // Look the file up by its parent and name: a path would split
+                // a name that contains a slash.
+                let record = hfsplus::catalog::lookup_catalog(
+                    reader,
+                    volume,
+                    catalog,
+                    parent_cnid,
+                    &entry.name,
+                )
+                .map_err(|e| format!("failed to look up HFS+ file {vfs_path}: {e}"))?
+                .ok_or_else(|| format!("HFS+ file {vfs_path} is missing from the catalog"))?;
                 let hfsplus::catalog::CatalogRecord::File(file) = record else {
                     continue;
                 };
@@ -463,6 +541,8 @@ fn collect_hfsplus_directory<R: Read + Seek>(
                     file_type: metadata.file_type,
                     creator: metadata.creator,
                     finder_flags: metadata.finder_flags,
+                    created_date: metadata.created_date,
+                    modified_date: metadata.modified_date,
                 });
             }
         }
@@ -476,6 +556,8 @@ struct HfsPlusFinderMetadata {
     file_type: [u8; 4],
     creator: [u8; 4],
     finder_flags: u16,
+    created_date: u32,
+    modified_date: u32,
 }
 
 impl Default for HfsPlusFinderMetadata {
@@ -484,6 +566,8 @@ impl Default for HfsPlusFinderMetadata {
             file_type: *b"????",
             creator: *b"????",
             finder_flags: 0,
+            created_date: 0,
+            modified_date: 0,
         }
     }
 }
@@ -535,6 +619,10 @@ fn hfsplus_file_finder_metadata_from_record(record_data: &[u8]) -> Option<HfsPlu
         file_type,
         creator,
         finder_flags: u16::from_be_bytes([finder[8], finder[9]]),
+        // HFSPlusCatalogFile createDate and contentModDate (Technical Note
+        // TN1150).
+        created_date: u32::from_be_bytes(record[12..16].try_into().ok()?),
+        modified_date: u32::from_be_bytes(record[16..20].try_into().ok()?),
     })
 }
 
@@ -716,11 +804,19 @@ fn prefixed_path(volume_name: &str, rel_path: &str) -> String {
     }
 }
 
+/// A volume name is given to applications as it is, so a slash in one is
+/// replaced instead of encoded.
+fn clean_volume_name(raw: &str) -> Option<String> {
+    clean_component(&raw.replace('/', "_"))
+}
+
+/// One file or folder name as a VFS key component.
 fn clean_component(raw: &str) -> Option<String> {
     let cleaned: String = raw
         .chars()
         .map(|ch| match ch {
-            '/' | ':' | '\\' => '_',
+            '/' => VFS_HFS_LITERAL_SLASH,
+            ':' | '\\' => '_',
             ch if ch.is_control() => '_',
             ch => ch,
         })
@@ -831,6 +927,64 @@ mod tests {
             ))
         );
         assert!(looks_like_dc42_or_hfs(&bytes));
+    }
+
+    #[test]
+    fn zero_data_count_uses_whole_apple_hfs_partition() {
+        // Hybrid ISO 9660/HFS CDs are mastered with pmLgDataStart and
+        // pmDataCnt left zero, beside an "ISO" entry for the ISO 9660 side.
+        const PARTITION_START: usize = 32;
+        const PARTITION_BLOCKS: usize = 16;
+        let mut bytes = apm_fixture(PARTITION_START + PARTITION_BLOCKS + 2, 3);
+        write_apm_partition(&mut bytes, 2, 4, 8, 0, 0, b"ISO");
+        write_apm_partition(
+            &mut bytes,
+            3,
+            PARTITION_START,
+            PARTITION_BLOCKS,
+            0,
+            0,
+            APPLE_HFS_PARTITION_TYPE,
+        );
+        let filesystem_start = PARTITION_START * APM_BLOCK_SIZE;
+        bytes[filesystem_start + 1024..filesystem_start + 1026]
+            .copy_from_slice(&HFS_SIGNATURE.to_be_bytes());
+
+        assert_eq!(
+            apple_hfs_partition_range(&bytes),
+            Some((
+                filesystem_start,
+                (PARTITION_START + PARTITION_BLOCKS) * APM_BLOCK_SIZE
+            ))
+        );
+        assert!(looks_like_dc42_or_hfs(&bytes));
+    }
+
+    #[test]
+    fn zero_data_count_ignores_data_start() {
+        const PARTITION_START: usize = 32;
+        const PARTITION_BLOCKS: usize = 16;
+        let mut bytes = apm_fixture(PARTITION_START + PARTITION_BLOCKS + 2, 2);
+        write_apm_partition(
+            &mut bytes,
+            2,
+            PARTITION_START,
+            PARTITION_BLOCKS,
+            4,
+            0,
+            APPLE_HFS_PARTITION_TYPE,
+        );
+        let filesystem_start = PARTITION_START * APM_BLOCK_SIZE;
+        bytes[filesystem_start + 1024..filesystem_start + 1026]
+            .copy_from_slice(&HFS_SIGNATURE.to_be_bytes());
+
+        assert_eq!(
+            apple_hfs_partition_range(&bytes),
+            Some((
+                filesystem_start,
+                (PARTITION_START + PARTITION_BLOCKS) * APM_BLOCK_SIZE
+            ))
+        );
     }
 
     #[test]
@@ -993,6 +1147,20 @@ mod tests {
         }
         assert_eq!(clean_component(" : "), Some(" _ ".to_string()));
         assert_eq!(clean_component(".."), None);
+    }
+
+    #[test]
+    fn keeps_a_literal_slash_in_hfsplus_names() {
+        let mut builder = hfsplus::testutil::HfsPlusImageBuilder::new();
+        builder.add_file("Read/Me", b"slash", 0o100644);
+        let image = extract_dc42_or_hfs(&builder.build())
+            .expect("HFS+ extraction should succeed")
+            .expect("HFS+ signature should be detected");
+
+        let path = format!("HFS+ Disk Image/Read{VFS_HFS_LITERAL_SLASH}Me");
+        let file = image.files.iter().find(|file| file.path == path);
+        assert_eq!(file.expect("the name should stay whole").data, b"slash");
+        assert_eq!(image.dirs, vec!["HFS+ Disk Image".to_string()]);
     }
 
     #[test]

@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn pef_preferred_addresses_relocate_application_transition_vectors_and_imports() {
+    // Mac OS Runtime Architectures (1997), p. 8-23. Includes downward moves,
+    // a zero relocation delta, and modular arithmetic across address zero.
+    for (code_preferred, data_preferred) in [
+        (0u32, 0u32),
+        (0x1000_0000, 0x2000_0000),
+        (PPC_CODE_BASE, PPC_DATA_BASE),
+        (0xffff_0000, 0xffff_f000),
+    ] {
+        let loader = synthetic_loader_with_chunks(
+            b"InterfaceLib",
+            b"TestImport",
+            &[run_reloc(0x23, 1), run_reloc(0x25, 1)],
+        );
+        let bytes: Vec<_> = [code_preferred, data_preferred.wrapping_add(0x8000), 0]
+            .into_iter()
+            .flat_map(u32::to_be_bytes)
+            .collect();
+        let mut pef = synthetic_pef_with_loader_and_data(loader, &bytes);
+        write_u32(&mut pef, 44, code_preferred);
+        write_u32(&mut pef, 72, data_preferred);
+        let mut loaded = load_pef_application(&pef).unwrap();
+        assert_eq!(loaded.cpu.pc, PPC_CODE_BASE);
+        assert_eq!(loaded.cpu.gpr[2], PPC_DATA_BASE + 0x8000);
+        assert_eq!(
+            loaded.memory.read_u32_be(PPC_DATA_BASE),
+            Some(PPC_CODE_BASE)
+        );
+        assert_eq!(
+            loaded.memory.read_u32_be(PPC_DATA_BASE + 4),
+            Some(PPC_DATA_BASE + 0x8000)
+        );
+        assert_eq!(
+            loaded.memory.read_u32_be(PPC_DATA_BASE + 8),
+            Some(PPC_IMPORT_TVECTOR_BASE)
+        );
+    }
+}
+
+#[test]
 fn load_pef_application_honors_configured_stack_size() {
     let pef = synthetic_pef();
     let loaded = load_pef_application_with_config(
@@ -380,6 +420,11 @@ fn display_manager_set_rejects_unknown_modes_and_accepts_opaque_display_state() 
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
     assert_eq!(loaded.memory.read_u32_be(depth_mode_ptr), Some(depth_mode));
+    // A successful mode set redraws the menu bar and desktop; the rejected
+    // call below must leave that redrawn screen alone.
+    let screen_before =
+        ppc_memory_read_bytes(&mut loaded.memory, PPC_MAIN_SCREEN_BASE, screen_row_bytes)
+            .unwrap();
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -813,8 +858,11 @@ fn import_bindings_preserve_symbol_metadata_and_synthetic_addresses() {
     assert!(!bindings[0].weak);
 
     assert_eq!(bindings[1].symbol_name, "FindSymbol");
-    assert_eq!(bindings[1].address, PPC_IMPORT_TRAP_BASE + 4);
-    assert_eq!(bindings[1].tvector_address, None);
+    assert_eq!(bindings[1].address, PPC_IMPORT_TVECTOR_BASE + 8);
+    assert_eq!(
+        bindings[1].tvector_address,
+        Some(PPC_IMPORT_TVECTOR_BASE + 8)
+    );
     assert_eq!(bindings[1].trap_pc, PPC_IMPORT_TRAP_BASE + 4);
     assert!(bindings[1].weak);
     assert_eq!(
@@ -1201,7 +1249,7 @@ fn ppc_loader_rejects_system_reservation_layout_collisions() {
             Some(initializers_reservation),
             vec![PpcCfmLibraryFragment {
                 name: "BundledInitializer".to_string(),
-                bytes: synthetic_pef_with_initializer(),
+                bytes: synthetic_pef_with_initializer().into(),
             }],
             None,
         )
@@ -1597,6 +1645,10 @@ fn marathon_runtime_imports_have_native_dispatch_targets() {
     assert_eq!(
         dispatcher_target_for_import("InterfaceLib", "QDError"),
         PpcImportDispatcherTarget::QDError
+    );
+    assert_eq!(
+        dispatcher_target_for_import("InterfaceLib", "HSL2RGB"),
+        PpcImportDispatcherTarget::HSL2RGB
     );
     assert_eq!(
         dispatcher_target_for_import("InterfaceLib", "RGB2HSL"),

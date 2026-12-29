@@ -11,7 +11,7 @@ pub(super) struct PpcColorTableDispatchContext<'a> {
     pub(super) heap_limit: u32,
     pub(super) last_mem_error: &'a mut i16,
     pub(super) handles: &'a mut Vec<PpcHandleRecord>,
-    pub(super) vfs_resources: &'a mut Vec<PpcVfsResourceRecord>,
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) current_resource_refnum: &'a i16,
     pub(super) current_gworld: &'a u32,
     pub(super) quickdraw_hilite_colors: &'a SharedProcessQuickDrawHiliteColors,
@@ -241,6 +241,19 @@ pub(super) fn dispatch_color_table_import(
             handles,
             *current_gdevice,
         ))),
+        PpcImportDispatcherTarget::CopyPixMap => {
+            ppc_copy_pixmap(
+                cpu.gpr[3],
+                cpu.gpr[4],
+                process_memory_manager,
+                memory,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+            );
+            Some(PpcImportAction::ReturnPreserve)
+        }
         PpcImportDispatcherTarget::DisposePixMap => {
             ppc_dispose_pixmap(
                 cpu.gpr[3],

@@ -77,6 +77,9 @@ fn sound_dispatch_param_bytes(selector: u32) -> u32 {
     }
 
     match selector {
+        // MACE expansion uses seven four-byte arguments and no result slot.
+        // These legacy selectors do not encode their Pascal parameter size.
+        0x0008_0010 | 0x0010_0010 => 28,
         // The Inside Macintosh VI selector table documents these SoundDispatch
         // selectors with a zero param-size byte even though the Pascal
         // routines have stack arguments. Some clients pass those literals.
@@ -469,6 +472,31 @@ impl super::TrapDispatcher {
         cpu: &mut C,
         bus: &mut MacMemoryBus,
     ) -> Option<Result<()>> {
+        let result = self.dispatch_sound_trap(is_tool, trap_num, cpu, bus)?;
+        // The Sound Manager's Pascal entry points ($A801 SndDisposeChannel
+        // .. $A807 SndNewChannel) store their OSErr in the caller's result
+        // slot, and the ROM/Sound Manager 3.x implementation still has that
+        // value in D0.W when the trap returns. Compiled callers rely on it:
+        // MacAttack's sound helper returns straight after `_SndDoCommand`
+        // without setting D0 and its caller treats a non-zero D0.W as a
+        // sound error ("Err#12" from the stale sound index). Mirror the
+        // result slot into D0 so such callers see noErr as on hardware.
+        // $A800 SoundDispatch already manages D0 itself.
+        if is_tool && (0x001..=0x007).contains(&trap_num) && result.is_ok() {
+            let sp = cpu.read_reg(Register::A7);
+            let err = bus.read_word(sp) as i16;
+            cpu.write_reg(Register::D0, err as i32 as u32);
+        }
+        Some(result)
+    }
+
+    fn dispatch_sound_trap<C: CpuOps>(
+        &mut self,
+        is_tool: bool,
+        trap_num: u16,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+    ) -> Option<Result<()>> {
         Some(match (is_tool, trap_num) {
             // SndPlay ($A805)
             // FUNCTION SndPlay(chan: SndChannelPtr; sndHdl: SndListHandle; async: BOOLEAN): OSErr;
@@ -600,6 +628,29 @@ impl super::TrapDispatcher {
                         selector, routine, param_bytes
                     );
                 }
+                if matches!(selector, 0x0008_0010 | 0x0010_0010) {
+                    // Exp1to3 / Exp1to6, Inside Macintosh: Sound.
+                    // Dispatch the complete selector: the routine byte alone
+                    // aliases SndStopFilePlay / SndChannelStatus. Leaving these
+                    // 28 bytes on the stack corrupts the caller's saved registers.
+                    let compression = if selector == 0x0008_0010 {
+                        MaceCompression::ThreeToOne
+                    } else {
+                        MaceCompression::SixToOne
+                    };
+                    let args = MaceExpansion {
+                        input: bus.read_long(sp + 24),
+                        output: bus.read_long(sp + 20),
+                        packets: bus.read_long(sp + 16),
+                        input_state: bus.read_long(sp + 12),
+                        output_state: bus.read_long(sp + 8),
+                        channels: bus.read_long(sp + 4),
+                        channel: bus.read_long(sp),
+                    };
+                    expand_mace_guest(bus, compression, args);
+                    cpu.write_reg(Register::A7, sp + param_bytes);
+                    return Some(Ok(()));
+                }
                 if operation == Some(&MIDI_STOP_TIME_OPERATION_ROUTE) {
                     // MIDIStopTime
                     // Stops the current MIDI time for the referenced client.
@@ -610,6 +661,29 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 }
                 match routine {
+                    // GetSoundOutputInfo(Component, OSType, void *).
+                    // Sound.h uses $06440018 and NIL selects the default output.
+                    0x44 if selector == 0x0644_0018 => {
+                        let info_ptr = bus.read_long(sp);
+                        let info_type = bus.read_long(sp + 4).to_be_bytes();
+                        let device = bus.read_long(sp + 8);
+                        let err: i16 = match &info_type {
+                            _ if device != 0 || info_ptr == 0 => -50, // paramErr
+                            b"srat" if bus.is_guest_address_writable(info_ptr, 4) => {
+                                bus.write_long(info_ptr, crate::sound::OUTPUT_RATE << 16);
+                                0
+                            }
+                            b"ssiz" if bus.is_guest_address_writable(info_ptr, 2) => {
+                                bus.write_word(info_ptr, 8);
+                                0
+                            }
+                            b"srat" | b"ssiz" => -50, // paramErr
+                            _ => -231,               // siUnknownInfoType
+                        };
+                        bus.write_word(sp + param_bytes, err as u16);
+                        cpu.write_reg(Register::A7, sp + param_bytes);
+                    }
+
                     // SndSoundManagerVersion and UnsignedFixedMulDiv share
                     // routine byte $0C across different selector families.
                     0x0C => {
@@ -1459,11 +1533,22 @@ impl super::TrapDispatcher {
             }
 
             let active = chan.has_active_playback() || chan.double_buffer.is_some();
-            bus.write_word(
-                chan.guest_ptr + GUEST_SND_CHANNEL_FLAGS_OFFSET,
-                if active { 1 } else { 0 },
+            let expected_flags: u16 = if active { 1 } else { 0 };
+            // `cmdInProgress` (offset 20, 8 bytes) and `flags` (offset 28, 2 bytes)
+            // are contiguous; read both in one pass and skip writes when unchanged.
+            let mut state_bytes = [0u8; 10];
+            bus.read_bytes_into(
+                chan.guest_ptr + GUEST_SND_CHANNEL_CMD_IN_PROGRESS_OFFSET,
+                &mut state_bytes,
             );
-            if !active {
+            let current_flags = u16::from_be_bytes([state_bytes[8], state_bytes[9]]);
+            if current_flags != expected_flags {
+                bus.write_word(
+                    chan.guest_ptr + GUEST_SND_CHANNEL_FLAGS_OFFSET,
+                    expected_flags,
+                );
+            }
+            if !active && state_bytes[..8] != [0u8; 8] {
                 self.write_guest_snd_command(
                     bus,
                     chan.guest_ptr + GUEST_SND_CHANNEL_CMD_IN_PROGRESS_OFFSET,
@@ -1480,19 +1565,41 @@ impl super::TrapDispatcher {
     /// Some games update it directly instead of calling SndDoCommand for every
     /// command. Keep the guest-visible queue/head/tail authoritative here.
     pub(crate) fn service_guest_sound_queues(&mut self, bus: &mut MacMemoryBus) {
-        let channel_ptrs: Vec<u32> = self
-            .sound_manager
-            .channels
-            .iter()
-            .map(|chan| chan.guest_ptr)
-            .filter(|ptr| *ptr != 0)
-            .collect();
+        if self.sound_manager.channels.is_empty() {
+            return;
+        }
+        let mut stack_ptrs = [0u32; 8];
+        let mut stack_len = 0usize;
+        let mut heap_ptrs = Vec::new();
+        let mut use_heap = false;
+        for chan in &self.sound_manager.channels {
+            if chan.guest_ptr == 0 {
+                continue;
+            }
+            if !use_heap && stack_len < stack_ptrs.len() {
+                stack_ptrs[stack_len] = chan.guest_ptr;
+                stack_len += 1;
+            } else {
+                if !use_heap {
+                    heap_ptrs.extend_from_slice(&stack_ptrs[..stack_len]);
+                    use_heap = true;
+                }
+                heap_ptrs.push(chan.guest_ptr);
+            }
+        }
+        let channel_ptrs: &[u32] = if use_heap {
+            &heap_ptrs
+        } else {
+            &stack_ptrs[..stack_len]
+        };
 
-        for chan_ptr in channel_ptrs {
+        let mut any_channel_needs_sync = false;
+        for &chan_ptr in channel_ptrs {
             let mut serviced = 0usize;
             loop {
                 serviced += 1;
                 if serviced > 16 {
+                    any_channel_needs_sync = true;
                     break;
                 }
 
@@ -1502,20 +1609,34 @@ impl super::TrapDispatcher {
                     .map(|chan| chan.has_active_playback() || chan.double_buffer.is_some())
                     .unwrap_or(false);
                 if active {
+                    any_channel_needs_sync = true;
                     break;
                 }
 
-                let q_length = bus
-                    .read_word(chan_ptr + GUEST_SND_CHANNEL_Q_LENGTH_OFFSET)
-                    .max(1) as usize;
-                let q_head = bus.read_word(chan_ptr + GUEST_SND_CHANNEL_Q_HEAD_OFFSET) as usize;
-                let q_tail = bus.read_word(chan_ptr + GUEST_SND_CHANNEL_Q_TAIL_OFFSET) as usize;
+                // `cmdInProgress` (20..28), `flags` (28..30), `qLength` (30..32),
+                // `qHead` (32..34), and `qTail` (34..36) are contiguous.
+                let mut header = [0u8; 16];
+                bus.read_bytes_into(
+                    chan_ptr + GUEST_SND_CHANNEL_CMD_IN_PROGRESS_OFFSET,
+                    &mut header,
+                );
+                let q_length = u16::from_be_bytes([header[10], header[11]]).max(1) as usize;
+                let q_head = u16::from_be_bytes([header[12], header[13]]) as usize;
+                let q_tail = u16::from_be_bytes([header[14], header[15]]) as usize;
                 if q_head == q_tail {
-                    let cmd = self
-                        .read_snd_command(bus, chan_ptr + GUEST_SND_CHANNEL_CMD_IN_PROGRESS_OFFSET);
-                    if cmd.cmd == 0 {
+                    let cmd_code = u16::from_be_bytes([header[0], header[1]]);
+                    if cmd_code == 0 {
+                        let current_flags = u16::from_be_bytes([header[8], header[9]]);
+                        if current_flags != 0 || header[..8] != [0u8; 8] {
+                            any_channel_needs_sync = true;
+                        }
                         break;
                     }
+                    let cmd = SndCommand {
+                        cmd: cmd_code,
+                        param1: i16::from_be_bytes([header[2], header[3]]),
+                        param2: u32::from_be_bytes([header[4], header[5], header[6], header[7]]),
+                    };
                     if trace_sound_enabled() {
                         eprintln!(
                             "[SOUND] guest cmdInProgress chan=${:08X} cmd={} param1={} param2=${:08X}",
@@ -1523,6 +1644,7 @@ impl super::TrapDispatcher {
                         );
                     }
                     self.execute_sound_command(bus, chan_ptr, cmd);
+                    any_channel_needs_sync = true;
                     let still_active = self
                         .sound_manager
                         .find_channel(chan_ptr)
@@ -1538,6 +1660,7 @@ impl super::TrapDispatcher {
                     continue;
                 }
 
+                any_channel_needs_sync = true;
                 let slot = q_head % q_length;
                 let cmd_addr = chan_ptr + GUEST_SND_CHANNEL_QUEUE_OFFSET + (slot as u32) * 8;
                 let cmd = self.read_snd_command(bus, cmd_addr);
@@ -1560,7 +1683,9 @@ impl super::TrapDispatcher {
             }
         }
 
-        self.sync_guest_sound_channel_state(bus);
+        if any_channel_needs_sync {
+            self.sync_guest_sound_channel_state(bus);
+        }
     }
 
     /// Execute a sound command on a channel, handling bufferCmd to load samples.
@@ -2483,7 +2608,7 @@ impl super::TrapDispatcher {
         let Some(filename) = self.open_files.get(&(f_ref_num as u16)).cloned() else {
             return -51; // rfNumErr
         };
-        let Some(file_data) = self.vfs.get(&filename).cloned() else {
+        let Some(file_data) = self.vfs.get(&filename).map(<[u8]>::to_vec) else {
             return -43; // fnfErr
         };
         let Some((samples, sample_rate_fixed)) = parse_aiff_samples(&file_data) else {
@@ -2552,6 +2677,108 @@ struct MaceChannelState {
     prev2: i32,
     previous: i32,
     level: i32,
+}
+
+struct MaceExpansion {
+    input: u32,
+    output: u32,
+    packets: u32,
+    input_state: u32,
+    output_state: u32,
+    channels: u32,
+    channel: u32,
+}
+
+fn expand_mace_guest(bus: &mut MacMemoryBus, compression: MaceCompression, args: MaceExpansion) {
+    // https://developer.apple.com/library/archive/documentation/mac/Sound/Sound-119.html
+    // Input is interleaved by packet, but the selected channel's
+    // six output samples per packet are contiguous. Callers interleave PCM.
+    let packet_bytes = (compression.packet_size_bits() / 8) as u32;
+    if args.packets == 0 || args.channels == 0 || !(1..=args.channels).contains(&args.channel) {
+        return;
+    }
+    let Some(stride) = args.channels.checked_mul(packet_bytes) else {
+        return;
+    };
+    let Some(input_len) = (args.packets - 1)
+        .checked_mul(stride)
+        .and_then(|size| size.checked_add(args.channel * packet_bytes))
+    else {
+        return;
+    };
+    let Some(output_len) = args.packets.checked_mul(6) else {
+        return;
+    };
+    let valid = |addr: u32, len: u32| {
+        addr != 0
+            && addr
+                .checked_add(len)
+                .is_some_and(|end| end <= bus.ram_size())
+    };
+    if !valid(args.input, input_len)
+        || !valid(args.output, output_len)
+        || (args.input_state != 0 && !valid(args.input_state, 128))
+        || (args.output_state != 0 && !valid(args.output_state, 128))
+    {
+        return;
+    }
+
+    // StateBlock is an opaque 128-byte caller-owned buffer, initially zero.
+    // Keep the predictor in guest memory so copying a state block, using it
+    // in-place, and continuing in a later call all have the same semantics.
+    let mut state = MaceChannelState::default();
+    if args.input_state != 0 {
+        let p = args.input_state;
+        state.index = i32::from(bus.read_word(p) as i16).max(0);
+        state.factor = i32::from(bus.read_word(p + 2) as i16);
+        state.prev2 = i32::from(bus.read_word(p + 4) as i16);
+        state.previous = i32::from(bus.read_word(p + 6) as i16);
+        state.level = i32::from(bus.read_word(p + 8) as i16);
+    }
+    for packet in 0..args.packets {
+        let input = args.input + packet * stride + (args.channel - 1) * packet_bytes;
+        let output = args.output + packet * 6;
+        let mut samples = [0; 6];
+        match compression {
+            MaceCompression::ThreeToOne => {
+                for byte in 0..2 {
+                    let value = bus.read_byte(input + byte);
+                    for (table, code) in [value & 7, (value >> 3) & 3, value >> 5]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        samples[byte as usize * 3 + table] = mace3_chomp(&mut state, code, table);
+                    }
+                }
+            }
+            MaceCompression::SixToOne => {
+                let value = bus.read_byte(input);
+                for (table, code) in [value >> 5, (value >> 3) & 3, value & 7]
+                    .into_iter()
+                    .enumerate()
+                {
+                    samples[table * 2..table * 2 + 2]
+                        .copy_from_slice(&mace6_chomp(&mut state, code, table));
+                }
+            }
+        }
+        bus.write_bytes(output, &samples);
+    }
+    if args.output_state != 0 {
+        bus.fill_bytes(args.output_state, 128, 0);
+        for (i, value) in [
+            state.index,
+            state.factor,
+            state.prev2,
+            state.previous,
+            state.level,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            bus.write_word(args.output_state + i as u32 * 2, value as u16);
+        }
+    }
 }
 
 // MACE predictor tables, ported from FFmpeg's LGPL MACE decoder.

@@ -51,8 +51,39 @@ pub(super) fn dispatch_toolbox_import(
             }
             Some(PpcImportAction::ReturnPreserve)
         }
+        PpcImportDispatcherTarget::ScreenRes => {
+            // void ScreenRes(short *scrnHRes, short *scrnVRes): reports the
+            // ScrHRes and ScrVRes low-memory globals, which the loader seeds
+            // at 72 dpi (Inside Macintosh Volume I, Toolbox Utilities).
+            use crate::memory::globals::addr;
+            for (out, global) in [(cpu.gpr[3], addr::SCR_H_RES), (cpu.gpr[4], addr::SCR_V_RES)] {
+                if out != 0 {
+                    let value = memory.read_u16_be(global).unwrap_or(72);
+                    let _ = memory.write_u16_be(out, value);
+                }
+            }
+            Some(PpcImportAction::ReturnPreserve)
+        }
         PpcImportDispatcherTarget::EqualCString => {
             Some(PpcImportAction::Return(ppc_equal_c_string(cpu, memory)))
+        }
+        PpcImportDispatcherTarget::RelCString => {
+            // short relstring(const char *, const char *, Boolean caseSens,
+            // Boolean diacSens): the C glue for RelString. An unreadable or
+            // unterminated string compares as equal, as equalstring treats it.
+            let (Some(left), Some(right)) = (
+                ppc_read_bounded_c_string(memory, cpu.gpr[3]),
+                ppc_read_bounded_c_string(memory, cpu.gpr[4]),
+            ) else {
+                return Some(PpcImportAction::Return(0));
+            };
+            let result = crate::text_utils::evaluate_rel_string(
+                &left,
+                &right,
+                cpu.gpr[5] & 0xff != 0,
+                cpu.gpr[6] & 0xff != 0,
+            );
+            Some(PpcImportAction::Return(ppc_i16_result(result)))
         }
         PpcImportDispatcherTarget::RelString => {
             let left = ppc_read_pstring_bytes(memory, cpu.gpr[3])?;
@@ -135,6 +166,10 @@ pub(super) fn dispatch_toolbox_import(
             ppc_string_to_num(cpu, memory);
             Some(PpcImportAction::ReturnPreserve)
         }
+        PpcImportDispatcherTarget::CStringToNum => {
+            ppc_c_string_to_num(cpu, memory);
+            Some(PpcImportAction::ReturnPreserve)
+        }
         PpcImportDispatcherTarget::GetQDGlobalsRandomSeed => {
             // Quickdraw.h: long GetQDGlobalsRandomSeed(void). A query must
             // preserve all seed bits and must not advance Random's state.
@@ -164,6 +199,24 @@ pub(super) fn dispatch_toolbox_import(
         }
         PpcImportDispatcherTarget::BitAnd => Some(PpcImportAction::Return(cpu.gpr[3] & cpu.gpr[4])),
         PpcImportDispatcherTarget::BitOr => Some(PpcImportAction::Return(cpu.gpr[3] | cpu.gpr[4])),
+        PpcImportDispatcherTarget::BitXor => Some(PpcImportAction::Return(cpu.gpr[3] ^ cpu.gpr[4])),
+        PpcImportDispatcherTarget::BitShift => {
+            // Inside Macintosh Volume I, I-472 / Operating System Utilities 3-13:
+            // BitShift(long value, short count) logically shifts value left for
+            // positive count and right for negative count; |count| mod 64 >= 32
+            // yields 0, matching the 68K BitShift ($A85C) trap implementation.
+            let value = cpu.gpr[3];
+            let count = cpu.gpr[4] as i16;
+            let shift = u32::from(count.unsigned_abs()) & 63;
+            let result = if shift >= 32 {
+                0
+            } else if count >= 0 {
+                value << shift
+            } else {
+                value >> shift
+            };
+            Some(PpcImportAction::Return(result))
+        }
         PpcImportDispatcherTarget::BitTst => {
             // Inside Macintosh: Operating System Utilities (1992), 3-13:
             // bit zero is the high-order bit of the first addressed byte.
@@ -185,6 +238,23 @@ pub(crate) fn ppc_string_to_num(cpu: &PpcCpu, memory: &mut PpcSectionMem) {
         return;
     }
     let Some(bytes) = ppc_read_pstring_bytes(memory, string_ptr) else {
+        return;
+    };
+    let value = crate::text_utils::evaluate_string_to_num(&bytes);
+    let _ = memory.write_u32_be(number_ptr, value as u32);
+}
+
+/// `void stringtonum(char *theString, long *theNum)`: the C-string glue for
+/// StringToNum. NumberFormatting.h lists it for InterfaceLib 7.1 and later and
+/// not for Carbon; older interfaces declare it in TextUtils.h. Parsing rules
+/// are StringToNum's.
+pub(crate) fn ppc_c_string_to_num(cpu: &PpcCpu, memory: &mut PpcSectionMem) {
+    let string_ptr = cpu.gpr[3];
+    let number_ptr = cpu.gpr[4];
+    if string_ptr == 0 || number_ptr == 0 || !ppc_memory_can_write_bytes(memory, number_ptr, 4) {
+        return;
+    }
+    let Some(bytes) = ppc_read_bounded_c_string(memory, string_ptr) else {
         return;
     };
     let value = crate::text_utils::evaluate_string_to_num(&bytes);
@@ -219,7 +289,7 @@ pub(crate) fn ppc_read_pstring(memory: &mut PpcSectionMem, addr: u32) -> Option<
 
 /// Read a NUL-terminated string of at most 255 bytes, the Str255 bound used by
 /// the lowercase C-string glue. Unreadable or unterminated strings fail.
-fn ppc_read_bounded_c_string(memory: &mut PpcSectionMem, address: u32) -> Option<Vec<u8>> {
+pub(crate) fn ppc_read_bounded_c_string(memory: &mut PpcSectionMem, address: u32) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     for offset in 0..=u32::from(u8::MAX) {
         match memory.read_u8(address.checked_add(offset)?)? {
@@ -228,6 +298,22 @@ fn ppc_read_bounded_c_string(memory: &mut PpcSectionMem, address: u32) -> Option
         }
     }
     None
+}
+
+/// The text a C-string argument has once converted for a routine that takes a
+/// Pascal string: at most 255 characters. The caller's string is not changed.
+pub(crate) fn ppc_read_c_string_argument(
+    memory: &mut PpcSectionMem,
+    address: u32,
+) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while bytes.len() < usize::from(u8::MAX) {
+        match memory.read_u8(address.checked_add(bytes.len() as u32)?)? {
+            0 => break,
+            byte => bytes.push(byte),
+        }
+    }
+    Some(bytes)
 }
 
 /// `Boolean equalstring(const char *str1, const char *str2, Boolean caseSens,

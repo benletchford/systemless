@@ -86,8 +86,10 @@ impl PpcLoadedApp {
                 file_system.writable_refnums.with_mut(|writable| {
                     file_system.files.with_mut(|files| {
                         ppc_open_resource_fork_access(
+                            None,
                             &path,
                             1,
+                            false,
                             &mut file_system.vfs_files,
                             &mut resources.vfs_resource_files,
                             &resources.vfs_resources,
@@ -121,13 +123,13 @@ impl PpcLoadedApp {
         resource_files: Vec<PpcVfsResourceFileRecord>,
         resources: Vec<PpcVfsResourceRecord>,
     ) {
-        ppc_register_vfs_resource_fonts(&resources);
+        ppc_register_vfs_resource_fonts(resources.iter());
         self.process_file_system.with_mut(|file_system| {
             file_system.vfs_files.replace(files);
             file_system.deleted_vfs_file_paths.clear();
             file_system.with_resource_manager_mut(|resource_manager| {
                 resource_manager.vfs_resource_files.replace(resource_files);
-                resource_manager.vfs_resources = resources;
+                resource_manager.vfs_resources.replace(resources);
                 ppc_publish_resource_fork_bytes(
                     &mut resource_manager.vfs_resource_files,
                     &resource_manager.vfs_resources,

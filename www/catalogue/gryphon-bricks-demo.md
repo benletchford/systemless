@@ -1,7 +1,7 @@
 ---
 id: gryphon-bricks-demo
 kind: game
-title: Gryphon Bricks Demo
+title: Gryphon Bricks 1.0 Demo
 summary: Build on a virtual baseplate with Gryphon's limited brick set.
 developer: Gryphon Software Corporation
 publisher: Gryphon Software Corporation
@@ -10,6 +10,8 @@ architectures:
 - 68k
 default_architecture: 68k
 category: Simulation
+aliases:
+- /gryphon-bricks-10-demo
 launch_enabled: true
 compatibility:
   status: playable
@@ -35,6 +37,21 @@ compatibility:
       minimum audio queue.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/3708
+  - date: "2026-12-23"
+    tester: Catalogue maintainer
+    systemless_version: 59493809b
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged Gryphon Bricks 1.0 Demo
+      BinHex archive (Gryphon Bricks 1.0 Demo/Gryphon Bricks™ Demo) on Classic
+      68K. Boots cleanly to the 256-color isometric green baseplate and tool
+      palette, selects the brick placement tool, switches colors (red, blue,
+      yellow, white) and brick shapes (2x4, 2x3, 2x2, 1x1), snaps bricks onto
+      the baseplate, and stacks bricks vertically with click sound feedback
+      across 417 frontend ticks (1,017 guest ticks) with zero budget-exhausted
+      frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8792
 runtime:
   runtime_pacing:
     cpu_mhz: 10
@@ -80,8 +97,48 @@ artifacts:
     notes: >-
       523-by-410 content-only capture of the baseplate after placing a brick.
       The promoted public screenshot matched its recorded hash and byte count.
+- id: alternate-package
+  role: supplement
+  format: hqx
+  source:
+    type: url
+    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/com/gryphon-bricks-10-demo.hqx
+    expected_sha256: 7892b045b65a37d05178a71ca6addcf2ef85ec8403b62729a0c0e77a3cb28c28
+    expected_size: 242174
+  provenance:
+    redistribution: permitted
+    original: true
+    sources:
+    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/com/gryphon-bricks-10-demo.hqx
+    - https://github.com/benletchford/systemless/issues/8792
+    license: Demo
+    rights_holder: Gryphon Software
+    permission: Freely redistributable official Macintosh demo submitted directly by Michael Peay
+      (mpeay@gryphonsw.com) of Gryphon Software to the Info-Mac archives (/info-mac/game/com/).
+    notes: Original BinHex archive containing the Gryphon Bricks™ Demo application (242,174 bytes,
+      SHA-256 7892b045b65a37d05178a71ca6addcf2ef85ec8403b62729a0c0e77a3cb28c28).
+- id: capture-gryphon-bricks-10-demo
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/gryphon-bricks-demo/gryphon-bricks-10-demo.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8792
+    rights_holder: Gryphon Software
+    permission: Fresh Systemless capture from the freely redistributable official demo of Gryphon
+      Bricks 1.0 classic Macintosh application.
+    notes: Content-only 520x417 gameplay capture of Gryphon Bricks 1.0 Demo on 68K showing red,
+      blue, yellow, and stacked white interlocking bricks on the isometric green baseplate, with
+      no Classic Mac menu bar or window chrome.
 references:
 - https://classicmacdemos.com/gryphon-bricks
+- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/com/gryphon-bricks-10-demo.hqx
+- https://github.com/benletchford/systemless/issues/8792
 ---
 
 ## Build on the baseplate

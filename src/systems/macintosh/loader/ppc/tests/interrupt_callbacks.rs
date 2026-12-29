@@ -243,6 +243,79 @@ use super::*;
         }
     }
 
+    /// Rebel Assault II runs its movie decoder on a stack it keeps in its own
+    /// data section. Time Manager, VBL and sound interrupts that arrive there
+    /// must still run below that stack's Red Zone; refusing them stopped the
+    /// game's timers for good at its first fade.
+    #[test]
+    fn interrupt_callbacks_run_on_an_application_allocated_stack() {
+        const OUTPUT: u32 = PPC_DATA_BASE + 0x3000;
+        const VECTOR: u32 = PPC_DATA_BASE + 0x4000;
+        const PRIVATE_STACK: u32 = PPC_DATA_BASE + 0x8000;
+        const PRIVATE_STACK_SIZE: u32 = 0x1000;
+        const ENTRY: u32 = PPC_CODE_BASE + 0x2000;
+        for kind in 0..4 {
+            let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+            loaded.memory.add_region(OUTPUT, vec![0; 4]);
+            loaded.memory.add_region(VECTOR, vec![0; 8]);
+            loaded.memory.write_u32_be(VECTOR, ENTRY).unwrap();
+            loaded
+                .memory
+                .write_u32_be(VECTOR + 4, PPC_DATA_BASE)
+                .unwrap();
+            loaded.memory.add_region(
+                ENTRY,
+                [d_form_u(36, 1, 3, 0), BLR]
+                    .into_iter()
+                    .flat_map(u32::to_be_bytes)
+                    .collect(),
+            );
+            loaded
+                .memory
+                .add_region(PRIVATE_STACK, vec![0; PRIVATE_STACK_SIZE as usize]);
+            let private_sp = PRIVATE_STACK + PRIVATE_STACK_SIZE - 0x100;
+            assert!(private_sp < loaded.stack_base);
+            loaded.cpu.gpr[1] = private_sp;
+            let protected_base = private_sp - PPC_INTERRUPT_RED_ZONE_SIZE;
+            let protected = vec![0xa5; (PPC_INTERRUPT_RED_ZONE_SIZE + 64) as usize];
+            loaded
+                .memory
+                .write_bytes(protected_base, &protected)
+                .unwrap();
+            let saved = loaded.cpu.clone();
+
+            let result = invoke_worker_interrupt_for_test(&mut loaded, kind);
+
+            assert!(
+                matches!(result, PpcRunResult::Halted { .. }),
+                "callback family {kind}: {result:?}"
+            );
+            let frame = ppc_interrupt_callback_stack_pointer(private_sp);
+            assert_eq!(loaded.memory.read_u32_be(OUTPUT), Some(frame), "{kind}");
+            assert_eq!(loaded.memory.read_u32_be(frame), Some(private_sp), "{kind}");
+            assert_eq!(
+                ppc_memory_read_bytes(&mut loaded.memory, protected_base, protected.len() as u32),
+                Some(protected),
+                "{kind}"
+            );
+            assert_eq!(loaded.cpu.gpr, saved.gpr, "{kind}");
+            assert_eq!(loaded.cpu.pc, saved.pc, "{kind}");
+
+            // A private stack whose Red Zone is not wholly writable is still
+            // refused without touching memory or registers.
+            let partial_sp = PRIVATE_STACK + 0x40;
+            loaded.cpu.gpr[1] = partial_sp;
+            let saved = loaded.cpu.clone();
+            let result = invoke_worker_interrupt_for_test(&mut loaded, kind);
+            assert!(
+                matches!(result, PpcRunResult::MemoryFault { cycles: 0, .. }),
+                "callback family {kind}: {result:?}"
+            );
+            assert_eq!(loaded.cpu.gpr, saved.gpr, "{kind}");
+            assert_eq!(loaded.cpu.pc, saved.pc, "{kind}");
+        }
+    }
+
     #[test]
     fn interrupt_callbacks_protect_worker_frames_and_refuse_exhausted_stacks() {
         use crate::guest_call::ExecutionTaskId;
@@ -541,6 +614,139 @@ fn ppc_timer_manager_schedules_and_invokes_native_callbacks() {
 }
 
 #[test]
+fn ppc_timer_task_with_sub_tick_period_fires_several_times_per_tick() {
+    // The Dig's PowerPC SMUSH player paces frames with a Time Manager task
+    // that re-primes itself every 3333 microseconds (300 Hz). Delivering it
+    // only once per 60 Hz tick ran its intro five times too slowly.
+    let pef = synthetic_pef_with_import(b"InsTime");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let task_ptr = ppc_heap_alloc(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        20,
+        true,
+    );
+    let callback_entry = ppc_heap_alloc(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        24,
+        true,
+    );
+    let entry = loaded.entry_pc;
+    // li r4, -3333; lis r12, entry@h; ori r12, r12, entry@l; mtctr r12; bctr
+    // The entry stub calls the PrimeTime import with r3 = the task record.
+    for (index, word) in [
+        0x3880_0000 | u32::from((-3_333i16) as u16),
+        0x3d80_0000 | (entry >> 16),
+        0x618c_0000 | (entry & 0xffff),
+        0x7d89_03a6,
+        0x4e80_0420,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        loaded
+            .memory
+            .write_u32_be(callback_entry + 4 * index as u32, word)
+            .unwrap();
+    }
+    loaded
+        .memory
+        .write_u32_be(task_ptr + 6, callback_entry)
+        .unwrap();
+    loaded.cpu.gpr[3] = task_ptr;
+    loaded.run_with_hle_imports(64);
+    assert_eq!(loaded.timer_tasks.len(), 1);
+
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::PrimeTime;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = task_ptr;
+    loaded.cpu.gpr[4] = (-3_333i32) as u32;
+    loaded.set_tick_count(10);
+    loaded.set_clock_cycle_timing(1_000, 0);
+    loaded.run_with_hle_imports(64);
+    // 3333 us is 199,980 millionths of a tick.
+    assert_eq!(loaded.timer_tasks[0].fire_at_subtick, 10_199_980);
+
+    let probes = loaded.fire_timer_tasks_for_ticks(10, 1, 64, 256, false, false);
+    assert_eq!(
+        probes.len(),
+        5,
+        "deadlines 10.2, 10.4, 10.6, 10.8 and 11.0 ticks all fall in tick 11"
+    );
+    assert!(loaded.timer_tasks[0].active);
+    assert_eq!(loaded.timer_tasks[0].fire_at_subtick, 11_199_880);
+    assert_eq!(loaded.timer_tasks[0].fire_at_tick, 12);
+
+    let probes = loaded.fire_timer_tasks_for_ticks(11, 1, 64, 256, false, false);
+    assert_eq!(probes.len(), 5);
+    assert_eq!(loaded.timer_tasks[0].fire_at_subtick, 12_199_780);
+}
+
+#[test]
+fn ppc_timer_task_with_tiny_period_is_capped_per_tick() {
+    let pef = synthetic_pef_with_import(b"InsTime");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let task_ptr = ppc_heap_alloc(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        20,
+        true,
+    );
+    let callback_entry = ppc_heap_alloc(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        24,
+        true,
+    );
+    let entry = loaded.entry_pc;
+    // Re-prime with a one-microsecond delay from inside the callback.
+    for (index, word) in [
+        0x3880_ffff,
+        0x3d80_0000 | (entry >> 16),
+        0x618c_0000 | (entry & 0xffff),
+        0x7d89_03a6,
+        0x4e80_0420,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        loaded
+            .memory
+            .write_u32_be(callback_entry + 4 * index as u32, word)
+            .unwrap();
+    }
+    loaded
+        .memory
+        .write_u32_be(task_ptr + 6, callback_entry)
+        .unwrap();
+    loaded.cpu.gpr[3] = task_ptr;
+    loaded.run_with_hle_imports(64);
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::PrimeTime;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = task_ptr;
+    loaded.cpu.gpr[4] = u32::MAX;
+    loaded.set_tick_count(10);
+    loaded.set_clock_cycle_timing(1_000, 0);
+    loaded.run_with_hle_imports(64);
+
+    let probes = loaded.fire_timer_tasks_for_ticks(10, 1, 100_000, 256, false, false);
+    assert_eq!(probes.len(), 64);
+    assert!(loaded.timer_tasks[0].active);
+    // Left behind by the cap, the task resumes next tick from that tick's
+    // start rather than replaying the whole backlog.
+    let probes = loaded.fire_timer_tasks_for_ticks(11, 1, 100_000, 256, false, false);
+    assert_eq!(probes.len(), 64);
+    assert!(loaded.timer_tasks[0].fire_at_subtick >= 11_000_000);
+}
+
+#[test]
 fn native_extended_timer_uses_process_owned_scheduling_metadata() {
     let pef = synthetic_pef_with_import(b"InsXTime");
     let mut native = load_pef_application(&pef).unwrap();
@@ -780,6 +986,61 @@ fn tick_count_poll_fast_forward_requires_stable_caller_and_tick() {
 }
 
 #[test]
+fn tick_count_poll_run_survives_input_polls_and_idle_movie_service_only() {
+    let mut cpu = PpcCpu::new();
+    cpu.lr = 0x0103_4560;
+    let polled = |idle_poll: &mut PpcTickCountIdlePollState| {
+        idle_poll.note_import(Some(&PpcImportDispatcherTarget::TickCount), 7, 3);
+        dispatch_tick_count_import(&cpu, 42, 500, Some(idle_poll));
+        idle_poll.repeat_count
+    };
+
+    for target in [
+        PpcImportDispatcherTarget::GetKeys,
+        PpcImportDispatcherTarget::GetMouse,
+        PpcImportDispatcherTarget::Button,
+        PpcImportDispatcherTarget::StillDown,
+        PpcImportDispatcherTarget::MpYield,
+        PpcImportDispatcherTarget::QtMoviesTask,
+        PpcImportDispatcherTarget::EventAvail,
+        PpcImportDispatcherTarget::OSEventAvail,
+    ] {
+        let mut idle_poll = PpcTickCountIdlePollState::default();
+        idle_poll.note_import(None, 7, 3);
+        assert_eq!(polled(&mut idle_poll), 1);
+        idle_poll.note_import(Some(&target), 7, 3);
+        assert_eq!(polled(&mut idle_poll), 2, "{target:?} keeps the run");
+    }
+
+    let mut idle_poll = PpcTickCountIdlePollState::default();
+    idle_poll.note_import(None, 7, 3);
+    assert_eq!(polled(&mut idle_poll), 1);
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::Random), 7, 3);
+    assert_eq!(polled(&mut idle_poll), 1, "any other import restarts detection");
+
+    // A MoviesTask that drew or entered a callback has moved the epoch by
+    // the time the next import is noted.
+    assert_eq!(polled(&mut idle_poll), 2);
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::QtMoviesTask), 7, 3);
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::TickCount), 8, 3);
+    assert_eq!(idle_poll.repeat_count, 0, "movie work restarts detection");
+    dispatch_tick_count_import(&cpu, 42, 500, Some(&mut idle_poll));
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::TickCount), 8, 3);
+    dispatch_tick_count_import(&cpu, 42, 500, Some(&mut idle_poll));
+    assert_eq!(idle_poll.repeat_count, 2, "and the new epoch is the baseline");
+
+    // An EventAvail / OSEventAvail that returned an event or serviced work has
+    // moved the event-avail work epoch by the time the next import is noted.
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::EventAvail), 8, 3);
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::TickCount), 8, 4);
+    assert_eq!(idle_poll.repeat_count, 0, "event-avail work restarts detection");
+    dispatch_tick_count_import(&cpu, 42, 500, Some(&mut idle_poll));
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::TickCount), 8, 4);
+    dispatch_tick_count_import(&cpu, 42, 500, Some(&mut idle_poll));
+    assert_eq!(idle_poll.repeat_count, 2, "and the new event-avail epoch is the baseline");
+}
+
+#[test]
 fn hle_import_runner_fast_forwards_tick_count_poll_to_boundary() {
     let pef = synthetic_pef_with_import(b"LMGetTicks");
     let mut loaded = load_pef_application(&pef).unwrap();
@@ -996,6 +1257,70 @@ fn hle_import_runner_fast_forwards_microseconds_poll_loops() {
         probe.handled_import_count
     );
     assert_ne!(loaded.memory.read_u32_be(microseconds_ptr + 4), Some(0));
+}
+
+/// Run a guest loop that calls `import` forever for one slice of `cycles`.
+fn run_event_poll_loop_slice(loaded: &mut PpcLoadedApp, loop_pc: u32, cycles: u64) -> u32 {
+    loaded.cpu.pc = loop_pc;
+    loaded.cpu.gpr[3] = 0; // event mask: nothing can be delivered
+    loaded.cpu.gpr[4] = 0;
+    loaded.run_with_hle_imports(cycles).handled_import_count
+}
+
+fn loaded_event_poll_loop(import: &[u8]) -> (PpcLoadedApp, u32) {
+    let pef = synthetic_pef_with_import(import);
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let loop_pc = PPC_DATA_BASE + 0x1100;
+    let trap_hi = (PPC_IMPORT_TRAP_BASE >> 16) as u16;
+    let trap_lo = (PPC_IMPORT_TRAP_BASE & 0xffff) as u16;
+    let mut loop_code = Vec::new();
+    for word in [
+        d_form_u(15, 12, 0, trap_hi),  // lis r12, trap@ha
+        d_form_u(24, 12, 12, trap_lo), // ori r12, r12, trap@l
+        xfx_form(31, 12, 9, 467),      // mtctr r12
+        xl_form(19, 20, 0, 528, true), // bctrl
+        0x4bff_fffc,                   // b -4
+    ] {
+        loop_code.extend_from_slice(&word.to_be_bytes());
+    }
+    loaded.memory.add_region(loop_pc, loop_code);
+    loaded.set_tick_count(100);
+    loaded.set_clock_cycle_timing(1_000_000, 0);
+    (loaded, loop_pc)
+}
+
+#[test]
+fn hle_import_runner_ends_empty_event_poll_loops_once_per_slice_within_a_tick() {
+    for import in [&b"GetNextEvent"[..], b"GetOSEvent"] {
+        let name = String::from_utf8_lossy(import);
+        let (mut loaded, loop_pc) = loaded_event_poll_loop(import);
+
+        assert_eq!(
+            run_event_poll_loop_slice(&mut loaded, loop_pc, 10_000),
+            PPC_OS_EVENT_IDLE_POLL_FAST_FORWARD_THRESHOLD + 1,
+            "{name}: the first slice of a tick polls up to the threshold"
+        );
+        assert_eq!(
+            run_event_poll_loop_slice(&mut loaded, loop_pc, 10_000),
+            1,
+            "{name}: a later slice of the same tick ends at its first empty poll"
+        );
+        loaded.set_tick_count(101);
+        assert_eq!(
+            run_event_poll_loop_slice(&mut loaded, loop_pc, 10_000),
+            PPC_OS_EVENT_IDLE_POLL_FAST_FORWARD_THRESHOLD + 1,
+            "{name}: a new tick restarts detection"
+        );
+    }
+}
+
+#[test]
+fn hle_import_runner_leaves_event_avail_poll_loops_running() {
+    let (mut loaded, loop_pc) = loaded_event_poll_loop(b"EventAvail");
+    assert!(
+        run_event_poll_loop_slice(&mut loaded, loop_pc, 10_000) > 100,
+        "only the dequeuing polls end the slice"
+    );
 }
 
 #[test]
@@ -1352,4 +1677,364 @@ fn dtinstall_runs_the_deferred_task_with_its_parameter() {
     run_test_import(&mut loaded, PpcImportDispatcherTarget::DTInstall);
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
     assert_eq!(loaded.memory.read_u32_be(result), Some(0x1234_5678));
+}
+
+#[test]
+fn empty_os_event_polls_end_at_the_next_tick_after_the_threshold() {
+    let lr = 0x0103_4560;
+    let mut idle_poll = PpcEventIdlePollState::default();
+    let empty = PpcImportAction::Return(0);
+
+    for _ in 0..PPC_OS_EVENT_IDLE_POLL_FAST_FORWARD_THRESHOLD {
+        assert_eq!(
+            ppc_event_idle_poll_action(empty.clone(), lr, 42, 500, &mut idle_poll),
+            empty
+        );
+    }
+    assert_eq!(
+        ppc_event_idle_poll_action(empty.clone(), lr, 42, 500, &mut idle_poll),
+        PpcImportAction::ReturnWithExtraCycles(0, 499)
+    );
+    assert_eq!(
+        ppc_event_idle_poll_action(empty.clone(), lr, 43, 500, &mut idle_poll),
+        empty,
+        "the first poll of the next tick runs normally"
+    );
+
+    assert_eq!(
+        ppc_event_idle_poll_action(empty.clone(), lr + 0x40, 42, 500, &mut idle_poll),
+        empty,
+        "a different polling caller must restart detection"
+    );
+    assert_eq!(
+        ppc_event_idle_poll_action(empty.clone(), lr + 0x40, 43, 500, &mut idle_poll),
+        empty,
+        "a new tick must restart detection"
+    );
+
+    for _ in 0..PPC_OS_EVENT_IDLE_POLL_FAST_FORWARD_THRESHOLD {
+        ppc_event_idle_poll_action(empty.clone(), lr, 44, 500, &mut idle_poll);
+    }
+    assert_eq!(
+        ppc_event_idle_poll_action(PpcImportAction::Return(1), lr, 44, 500, &mut idle_poll),
+        PpcImportAction::Return(1),
+        "a delivered event is returned unchanged"
+    );
+    assert_eq!(
+        ppc_event_idle_poll_action(empty.clone(), lr, 44, 500, &mut idle_poll),
+        empty,
+        "a delivered event must restart detection"
+    );
+}
+
+#[test]
+fn recurring_unvalidated_update_polls_end_at_the_next_tick_after_the_threshold() {
+    let lr = 0x0103_4560;
+    let w1 = 0x0306_b880;
+    let w2 = 0x030b_6c30;
+    let bbox = (0, 0, 600, 800);
+    let queued_update = |window: u32| PpcQueuedEvent {
+        what: 6,
+        message: window,
+        when: 0,
+        where_v: 0,
+        where_h: 0,
+        modifiers: 0,
+    };
+    let w1_queue = VecDeque::from([queued_update(w1)]);
+    let both_queue = VecDeque::from([queued_update(w2), queued_update(w1)]);
+
+    let wait_next_event_extra = ppc_import_extra_cycles_for_target(
+        &PpcImportDispatcherTarget::GetNextEvent(PpcEventPollOperation::WaitNextEvent),
+    );
+    for delivered in [
+        PpcImportAction::Return(1),
+        PpcImportAction::ReturnWithExtraCycles(1, wait_next_event_extra),
+    ] {
+        let mut poll = PpcRecurringUpdatePollState::default();
+        for _ in 0..PPC_OS_EVENT_IDLE_POLL_FAST_FORWARD_THRESHOLD {
+            assert_eq!(
+                ppc_recurring_update_poll_action(
+                    delivered.clone(),
+                    lr,
+                    10,
+                    Some((w1, bbox)),
+                    &w1_queue,
+                    1_000,
+                    &mut poll,
+                ),
+                delivered
+            );
+        }
+        assert_eq!(
+            ppc_recurring_update_poll_action(
+                delivered.clone(),
+                lr,
+                10,
+                Some((w1, bbox)),
+                &w1_queue,
+                1_000,
+                &mut poll,
+            ),
+            PpcImportAction::ReturnWithExtraCycles(1, 999)
+        );
+        assert_eq!(
+            ppc_recurring_update_poll_action(
+                delivered.clone(),
+                lr,
+                11,
+                Some((w1, bbox)),
+                &w1_queue,
+                1_000,
+                &mut poll,
+            ),
+            delivered,
+            "the first recurring update poll of the next tick runs normally"
+        );
+    }
+
+    // Partial validation changing updateRgn bounds restarts the same-tick count.
+    let delivered = PpcImportAction::Return(1);
+    let mut poll = PpcRecurringUpdatePollState::default();
+    for _ in 0..PPC_OS_EVENT_IDLE_POLL_FAST_FORWARD_THRESHOLD {
+        ppc_recurring_update_poll_action(
+            delivered.clone(),
+            lr,
+            11,
+            Some((w1, bbox)),
+            &w1_queue,
+            1_000,
+            &mut poll,
+        );
+    }
+    assert_eq!(
+        ppc_recurring_update_poll_action(
+            delivered.clone(),
+            lr,
+            11,
+            Some((w1, (20, 0, 600, 800))),
+            &w1_queue,
+            1_000,
+            &mut poll,
+        ),
+        delivered
+    );
+
+    // A second window dirtied mid-tick after w1 is already past the threshold
+    // prevents premature fast-forwarding so w2 receives its same-tick deliveries.
+    let mut mid_tick_poll = PpcRecurringUpdatePollState::default();
+    for _ in 0..=PPC_OS_EVENT_IDLE_POLL_FAST_FORWARD_THRESHOLD {
+        ppc_recurring_update_poll_action(
+            delivered.clone(),
+            lr,
+            12,
+            Some((w1, bbox)),
+            &w1_queue,
+            1_000,
+            &mut mid_tick_poll,
+        );
+    }
+    assert_eq!(
+        ppc_recurring_update_poll_action(
+            delivered.clone(),
+            lr,
+            12,
+            Some((w1, bbox)),
+            &both_queue,
+            1_000,
+            &mut mid_tick_poll,
+        ),
+        delivered,
+        "must not fast-forward while a newly dirtied window is still queued unseen"
+    );
+
+    // Alternating between two unvalidated windows gives each window full deliveries
+    // before ending the tick slice.
+    let mut two_win_poll = PpcRecurringUpdatePollState::default();
+    for _ in 0..PPC_OS_EVENT_IDLE_POLL_FAST_FORWARD_THRESHOLD {
+        for win in [w1, w2] {
+            assert_eq!(
+                ppc_recurring_update_poll_action(
+                    delivered.clone(),
+                    lr,
+                    13,
+                    Some((win, bbox)),
+                    &both_queue,
+                    1_000,
+                    &mut two_win_poll,
+                ),
+                delivered
+            );
+        }
+    }
+    assert_eq!(
+        ppc_recurring_update_poll_action(
+            delivered.clone(),
+            lr,
+            13,
+            Some((w1, bbox)),
+            &both_queue,
+            1_000,
+            &mut two_win_poll,
+        ),
+        delivered,
+        "w2 has not yet exceeded the threshold"
+    );
+    assert_eq!(
+        ppc_recurring_update_poll_action(
+            delivered.clone(),
+            lr,
+            13,
+            Some((w2, bbox)),
+            &both_queue,
+            1_000,
+            &mut two_win_poll,
+        ),
+        PpcImportAction::ReturnWithExtraCycles(1, 999)
+    );
+
+    // Any non-recurring event clears the tracker.
+    assert_eq!(
+        ppc_recurring_update_poll_action(
+            delivered.clone(),
+            lr,
+            13,
+            None,
+            &w1_queue,
+            1_000,
+            &mut two_win_poll,
+        ),
+        delivered
+    );
+    assert_eq!(
+        ppc_recurring_update_poll_action(
+            delivered.clone(),
+            lr,
+            13,
+            Some((w1, bbox)),
+            &w1_queue,
+            1_000,
+            &mut two_win_poll,
+        ),
+        delivered
+    );
+}
+
+#[test]
+fn hle_import_runner_fast_forwards_recurring_update_polls_for_get_and_wait_next_event() {
+    for (import_name, target) in [
+        (
+            &b"GetNextEvent"[..],
+            PpcImportDispatcherTarget::GetNextEvent(PpcEventPollOperation::GetNextEvent),
+        ),
+        (
+            &b"WaitNextEvent"[..],
+            PpcImportDispatcherTarget::GetNextEvent(PpcEventPollOperation::WaitNextEvent),
+        ),
+    ] {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(import_name)).unwrap();
+        let scratch = PPC_DATA_BASE + 0x1400;
+        loaded.memory.add_region(scratch, vec![0; 0x100]);
+        let window = super::window_manager::create_test_cwindow(
+            &mut loaded,
+            scratch,
+            (0, 0, 600, 800),
+            0,
+            true,
+            u32::MAX,
+        );
+        loaded.imports[0].dispatcher_target = target;
+        let update_rgn = loaded
+            .memory
+            .read_u32_be(window + PPC_CWINDOW_UPDATE_RGN_OFFSET)
+            .unwrap();
+        ppc_write_rgn_bbox(&mut loaded.memory, update_rgn, 0, 0, 600, 800);
+        loaded.set_event_queue([PpcQueuedEvent {
+            what: 6,
+            message: window,
+            when: 0,
+            where_v: 0,
+            where_h: 0,
+            modifiers: 0,
+        }]);
+        let event_ptr = scratch + 0x80;
+        let event_hi = (event_ptr >> 16) as u16;
+        let event_lo = (event_ptr & 0xffff) as u16;
+        let loop_pc = PPC_DATA_BASE + 0x1600;
+        let trap_hi = (PPC_IMPORT_TRAP_BASE >> 16) as u16;
+        let trap_lo = (PPC_IMPORT_TRAP_BASE & 0xffff) as u16;
+        let mut loop_code = Vec::new();
+        for word in [
+            d_form_u(15, 12, 0, trap_hi),  // lis r12, trap@ha
+            d_form_u(24, 12, 12, trap_lo), // ori r12, r12, trap@l
+            xfx_form(31, 12, 9, 467),      // mtctr r12
+            d_form_u(14, 3, 0, 0xffff),    // li r3, -1 (everyEvent)
+            d_form_u(15, 4, 0, event_hi),  // lis r4, event@ha
+            d_form_u(24, 4, 4, event_lo),  // ori r4, r4, event@l
+            d_form_u(14, 5, 0, 201),       // li r5, 201
+            d_form_u(14, 6, 0, 0),         // li r6, 0
+            xl_form(19, 20, 0, 528, true), // bctrl
+            0x4bff_ffe8,                   // b -24
+        ] {
+            loop_code.extend_from_slice(&word.to_be_bytes());
+        }
+        loaded.memory.add_region(loop_pc, loop_code);
+        loaded.cpu.pc = loop_pc;
+        loaded.set_tick_count(42);
+        loaded.set_clock_cycle_timing(100_000, 0);
+
+        let probe = loaded.run_with_hle_imports(100_000);
+
+        assert_eq!(ppc_run_result_cycles(probe.result), 100_000);
+        assert!(
+            probe.handled_import_count
+                <= PPC_OS_EVENT_IDLE_POLL_FAST_FORWARD_THRESHOLD.saturating_add(1),
+            "{} executed {} imports instead of ending at the tick boundary",
+            String::from_utf8_lossy(import_name),
+            probe.handled_import_count
+        );
+        assert_eq!(loaded.memory.read_u16_be(event_ptr), Some(6));
+        assert_eq!(loaded.memory.read_u32_be(event_ptr + 2), Some(window));
+        assert!(
+            loaded
+                .event_queue()
+                .iter()
+                .any(|queued| queued.what == 6 && queued.message == window),
+            "recurring updateEvt must stay queued across ticks until updateRgn is emptied"
+        );
+    }
+}
+
+#[test]
+fn serviced_update_reinvalidated_at_the_same_bounds_keeps_its_poll_cost() {
+    let mut app = load_pef_application(&synthetic_pef_with_import(b"GetNextEvent")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1400;
+    app.memory.add_region(scratch, vec![0; 0x100]);
+    let window = super::window_manager::create_test_cwindow(
+        &mut app, scratch, (0, 0, 100, 100), 0, true, u32::MAX,
+    );
+    app.current_gworld.with_mut(|port| *port = window);
+    let rect = scratch + 0x80;
+    let event = scratch + 0xa0;
+    ppc_write_rect(&mut app.memory, rect, 4, 4, 20, 20).unwrap();
+    app.set_tick_count(42);
+    app.set_clock_cycle_timing(100_000, 0);
+    let mut normal_cost = None;
+    for _ in 0..PPC_OS_EVENT_IDLE_POLL_FAST_FORWARD_THRESHOLD + 2 {
+        app.cpu.gpr[3] = window;
+        run_test_import(&mut app, PpcImportDispatcherTarget::EndUpdate);
+        app.cpu.gpr[3] = rect;
+        run_test_import(&mut app, PpcImportDispatcherTarget::InvalRect);
+        app.cpu.pc = app.entry_pc;
+        app.cpu.lr = PPC_HALT_PC;
+        app.cpu.gpr[3] = 1 << 6;
+        app.cpu.gpr[4] = event;
+        app.imports[0].dispatcher_target =
+            PpcImportDispatcherTarget::GetNextEvent(PpcEventPollOperation::GetNextEvent);
+        let probe = app.run_with_hle_imports(1_000);
+        assert_eq!(app.memory.read_u16_be(event), Some(6));
+        assert_eq!(app.memory.read_u32_be(event + 2), Some(window));
+        let cost = ppc_run_result_cycles(probe.result);
+        assert_eq!(cost, *normal_cost.get_or_insert(cost));
+    }
 }

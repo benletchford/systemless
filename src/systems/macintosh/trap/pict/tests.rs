@@ -1,7 +1,7 @@
 use super::{
     blit_row, build_device_itable, build_pict_indexed_transfer_table, build_src_to_dst_table,
     clear_src_to_dst_table_cache_for_tests, closest_grayscale_luminance_index, draw_picture,
-    dst_clip_row_spans, peek_initial_packbits_clut, picture_stream_len, read_color_table,
+    dst_clip_row_spans, parse_bits_rect, peek_initial_packbits_clut, picture_stream_len, read_color_table,
     try_blit_packbits_8bpp_src_copy_fast, try_blit_row_8bpp_src_copy_fast, DstClip, DstClipRegion,
     PictIndexedTransfer, PictureRegion, PixMapInfo,
 };
@@ -145,6 +145,161 @@ fn render_text_picture(picture: &[u8], width: u16, height: u16) -> Vec<u8> {
 
     assert!(drawn);
     bus.read_bytes(screen, usize::from(width) * usize::from(height))
+}
+
+fn push_origin_test_op(commands: &mut Vec<u8>, v2: bool, opcode: u16, words: &[i16]) {
+    if v2 {
+        super::recording_push_word(commands, opcode);
+    } else {
+        commands.push(opcode as u8);
+    }
+    for &word in words {
+        commands.extend_from_slice(&word.to_be_bytes());
+    }
+}
+
+fn finish_origin_test_picture(frame: (i16, i16, i16, i16), v2: bool, commands: Vec<u8>) -> Vec<u8> {
+    if v2 {
+        super::finish_recording(frame, commands)
+    } else {
+        finish_v1_picture(frame, &commands)
+    }
+}
+
+#[test]
+fn pict_origin_moves_shapes_and_preserves_existing_clip_at_multiple_scales() {
+    // Origin is signed dh,dv (IM:Imaging With QuickDraw, Appendix A, A-5).
+    // These three rectangles have explicit destination coordinates; the
+    // third crosses a clip established before the second origin change.
+    for v2 in [false, true] {
+        let mut commands = Vec::new();
+        push_origin_test_op(&mut commands, v2, 0x0C, &[10, 20]);
+        push_origin_test_op(&mut commands, v2, 0x01, &[10, 20, 10, 32, 26]);
+        push_origin_test_op(&mut commands, v2, 0x31, &[22, 13, 25, 17]);
+        push_origin_test_op(&mut commands, v2, 0x0C, &[-4, -6]);
+        push_origin_test_op(&mut commands, v2, 0x31, &[16, 8, 18, 10]);
+        push_origin_test_op(&mut commands, v2, 0x31, &[24, 18, 28, 24]);
+        let picture = finish_origin_test_picture((0, 0, 24, 32), v2, commands);
+        for scale in [1u16, 2] {
+            let width = 32 * scale;
+            let pixels = render_text_picture(&picture, width, 24 * scale);
+            for y in 0..24 * scale {
+                for x in 0..width {
+                    let (px, py) = (x / scale, y / scale);
+                    let inside = ((2..5).contains(&py) && (3..7).contains(&px))
+                        || ((2..4).contains(&py) && (2..4).contains(&px))
+                        || ((10..12).contains(&py) && (12..16).contains(&px));
+                    assert_eq!(
+                        pixels[usize::from(y * width + x)],
+                        if inside { 255 } else { 0 },
+                        "v2={v2} scale={scale} pixel=({x},{y})"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pict_origin_keeps_relative_text_positions_in_the_shifted_coordinate_plane() {
+    let frame = (0, 0, 48, 80);
+    let mut shifted = Vec::new();
+    push_origin_test_op(&mut shifted, true, 0x0C, &[8, 16]);
+    push_origin_test_op(&mut shifted, true, 0x01, &[10, 16, 8, 64, 88]);
+    push_v2_relative_text(&mut shifted, 0x2B, &[12, 28], b"A");
+    push_origin_test_op(&mut shifted, true, 0x0C, &[-4, 6]);
+    push_v2_relative_text(&mut shifted, 0x2A, &[12], b"B");
+    super::recording_push_long_text(&mut shifted, 46, 24, b"C");
+    let shifted = super::finish_recording(frame, shifted);
+    let mut plain = Vec::new();
+    for (v, h, text) in [(12, 4, b"A"), (18, 8, b"B"), (24, 20, b"C")] {
+        super::recording_push_long_text(&mut plain, v, h, text);
+    }
+    let plain = super::finish_recording(frame, plain);
+    for scale in [1, 2] {
+        let expected = render_text_picture(&plain, 80 * scale, 48 * scale);
+        assert!(expected.contains(&255));
+        assert_eq!(
+            render_text_picture(&shifted, 80 * scale, 48 * scale),
+            expected
+        );
+    }
+}
+
+#[test]
+fn pict_origin_preserves_reused_rectangle_and_graphics_pen_device_positions() {
+    let frame = (0, 0, 32, 48);
+    let mut shifted = Vec::new();
+    push_origin_test_op(&mut shifted, true, 0x31, &[2, 2, 6, 8]);
+    push_origin_test_op(&mut shifted, true, 0x20, &[20, 3, 20, 10]);
+    push_origin_test_op(&mut shifted, true, 0x0C, &[10, 8]);
+    push_origin_test_op(&mut shifted, true, 0x0E, &[0, 30]); // whiteColor
+    push_origin_test_op(&mut shifted, true, 0x39, &[]); // paintSameRect erases the first rect
+    push_origin_test_op(&mut shifted, true, 0x0E, &[0, 33]); // blackColor
+    push_origin_test_op(&mut shifted, true, 0x21, &[28, 30]); // lineFrom
+    let shifted = super::finish_recording(frame, shifted);
+    let mut plain = Vec::new();
+    push_origin_test_op(&mut plain, true, 0x20, &[20, 3, 20, 20]);
+    let plain = super::finish_recording(frame, plain);
+    for scale in [1, 2] {
+        let expected = render_text_picture(&plain, 48 * scale, 32 * scale);
+        assert!(expected.contains(&255));
+        assert_eq!(
+            render_text_picture(&shifted, 48 * scale, 32 * scale),
+            expected
+        );
+    }
+}
+
+#[test]
+fn pict_origin_moves_bitmap_destination_without_changing_source_coordinates() {
+    for v2 in [false, true] {
+        let mut commands = Vec::new();
+        push_origin_test_op(&mut commands, v2, 0x0C, &[8, 6]);
+        push_origin_test_op(
+            &mut commands,
+            v2,
+            0x90,
+            &[1, 0, 0, 1, 8, 0, 0, 1, 8, 8, 11, 9, 19, 0],
+        );
+        commands.push(0xAA);
+        if v2 && !commands.len().is_multiple_of(2) {
+            commands.push(0);
+        }
+        let picture = finish_origin_test_picture((0, 0, 16, 32), v2, commands);
+        let mut plain = Vec::new();
+        push_origin_test_op(
+            &mut plain,
+            v2,
+            0x90,
+            &[1, 0, 0, 1, 8, 0, 0, 1, 8, 2, 3, 3, 11, 0],
+        );
+        plain.push(0xAA);
+        if v2 && !plain.len().is_multiple_of(2) {
+            plain.push(0);
+        }
+        let plain = finish_origin_test_picture((0, 0, 16, 32), v2, plain);
+        for scale in [1u16, 2] {
+            let width = 32 * scale;
+            let pixels = render_text_picture(&picture, width, 16 * scale);
+            let expected = render_text_picture(&plain, width, 16 * scale);
+            assert_eq!(pixels, expected, "unshifted control v2={v2} scale={scale}");
+            if scale != 1 {
+                continue;
+            }
+            for y in 0..16 * scale {
+                for x in 0..width {
+                    let (px, py) = (x / scale, y / scale);
+                    let black = py == 2 && [3, 5, 7, 9].contains(&px);
+                    assert_eq!(
+                        pixels[usize::from(y * width + x)],
+                        if black { 255 } else { 0 },
+                        "v2={v2} scale={scale} pixel=({x},{y})"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -3126,4 +3281,687 @@ fn callback_commands_validate_v2_comment_padding_and_following_shapes() {
     assert_eq!(commands[1].data, [0, 150, 0, 3, 1, 2, 3, 0]);
     assert_eq!(commands[2].opcode, 0x31);
     assert_eq!(commands[2].data, [0, 1, 0, 2, 0, 6, 0, 7]);
+}
+
+#[test]
+fn v1_fg_color_selects_quickdraw_colors_from_cmy_plane_bits() {
+    // 500 Cards draws its heart and diamond pips as 1-bit srcOr BitsRect
+    // pictures after FgColor 197 ($C5: normal + yellow + magenta + blue bit).
+    // ForeColor (QDUtil.a) selects QuickDraw red from the CMY plane bits; the
+    // picture must not paint standard CLUT entry 197 (green).
+    let clut = TrapDispatcher::standard_mac_8bpp_clut();
+    for (fg_color, expected_rgb) in [
+        (197u32, (0xDD6B, 0x08C2, 0x06A2)),
+        (205, (0xDD6B, 0x08C2, 0x06A2)),
+        (341, (0x0000, 0x8000, 0x11B0)),
+        (69, (0xFC00, 0xF37D, 0x052F)),
+    ] {
+        let mut commands = vec![0x0E];
+        commands.extend_from_slice(&fg_color.to_be_bytes());
+        commands.push(0x90); // BitsRect
+        commands.extend_from_slice(&2u16.to_be_bytes()); // rowBytes
+        for _ in 0..3 {
+            for value in [0i16, 0, 2, 2] {
+                commands.extend_from_slice(&value.to_be_bytes());
+            }
+        }
+        commands.extend_from_slice(&1u16.to_be_bytes()); // srcOr
+        commands.extend_from_slice(&[0xC0, 0x00, 0xC0, 0x00]);
+        let pixels = render_text_picture(&finish_v1_picture((0, 0, 2, 2), &commands), 2, 2);
+
+        let expected = super::closest_clut_index(expected_rgb.0, expected_rgb.1, expected_rgb.2, &clut);
+        assert_ne!(expected, 197);
+        assert_eq!(pixels, vec![expected; 4], "FgColor {fg_color}");
+    }
+}
+
+/// Paints the whole 16x16 frame green, then paints (4,4)-(12,12) in black
+/// and white with `pen_mode` and `pattern` (pattern rows as big-endian words).
+fn render_pen_mode_picture(pen_mode: i16, pattern: [i16; 4]) -> Vec<u8> {
+    let mut commands = Vec::new();
+    push_origin_test_op(&mut commands, true, 0x1A, &[0, 0x6600, 0]);
+    push_origin_test_op(&mut commands, true, 0x31, &[0, 0, 16, 16]);
+    push_origin_test_op(&mut commands, true, 0x1A, &[0, 0, 0]);
+    push_origin_test_op(&mut commands, true, 0x08, &[pen_mode]);
+    push_origin_test_op(&mut commands, true, 0x09, &pattern);
+    push_origin_test_op(&mut commands, true, 0x31, &[4, 4, 12, 12]);
+    let picture = finish_origin_test_picture((0, 0, 16, 16), true, commands);
+    render_text_picture(&picture, 16, 16)
+}
+
+#[test]
+fn pict_paint_rect_honours_arithmetic_pen_mode() {
+    // Awesome Blackjack's table PICT paints a white-pattern rectangle in
+    // adMin (39) before a transparent card-shoe PixMap; adMin keeps the
+    // darker green table, so nothing white may appear. Inside Macintosh:
+    // Imaging With QuickDraw (1994), pp. 4-38--4-40 and A-6.
+    let pixels = render_pen_mode_picture(39, [0; 4]);
+    let green = pixels[0];
+    assert_ne!(green, 0, "table must not be white");
+    assert!(
+        pixels.iter().all(|&pixel| pixel == green),
+        "adMin painted over the table"
+    );
+}
+
+#[test]
+fn pict_paint_rect_honours_boolean_pen_modes() {
+    // Checkerboard pen pattern: set bits draw the foreground (black).
+    let checker = [0xAA55u16 as i16; 4];
+    let at = |pixels: &[u8], x: usize, y: usize| pixels[y * 16 + x];
+    let copy = render_pen_mode_picture(8, checker);
+    let or = render_pen_mode_picture(9, checker);
+    let xor = render_pen_mode_picture(10, checker);
+    let green = copy[0];
+    for y in 4..12 {
+        for x in 4..12 {
+            let set = (x + y) % 2 == 0;
+            // patCopy: clear bits draw the background (white).
+            assert_eq!(
+                at(&copy, x, y),
+                if set { 255 } else { 0 },
+                "patCopy ({x},{y})"
+            );
+            // patOr leaves the destination under clear bits.
+            assert_eq!(
+                at(&or, x, y),
+                if set { 255 } else { green },
+                "patOr ({x},{y})"
+            );
+            // patXor inverts the destination under set bits.
+            assert_eq!(
+                at(&xor, x, y),
+                if set { !green } else { green },
+                "patXor ({x},{y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn pict_reserved_line_mode_moves_pen_without_drawing() {
+    let mut commands = Vec::new();
+    push_origin_test_op(&mut commands, true, 0x08, &[23]);
+    push_origin_test_op(&mut commands, true, 0x22, &[4, 2, 0x0500]);
+    push_origin_test_op(&mut commands, true, 0x08, &[8]);
+    push_origin_test_op(&mut commands, true, 0x23, &[0x0200]);
+    let picture = finish_origin_test_picture((0, 0, 16, 16), true, commands);
+    let pixels = render_text_picture(&picture, 16, 16);
+    assert_eq!(
+        &pixels[4 * 16..5 * 16],
+        &[0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 0, 0, 0, 0, 0, 0]
+    );
+}
+
+#[test]
+fn directbitsrect_fills_every_enlarged_destination_pixel() {
+    // Super Mac Freecell draws a 58x58 32-bit DirectBitsRect PICT into a
+    // 290x290 rectangle. CopyBits stretches each source pixel over its whole
+    // share of the destination; only plotting each pixel origin left a
+    // one-in-25 stipple over the table. Imaging With QuickDraw (1994),
+    // pp. 3-113, 3-116.
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen_base = 0x08_0000u32;
+    let (screen_w, screen_h): (u16, u16) = (4, 4);
+    let row_bytes = u32::from(screen_w) * 2;
+    bus.write_bytes(screen_base, &[0x11; 32]);
+
+    let pic = 0x10_0000u32;
+    let mut p = pic + 10;
+    for byte in [0x11u8, 0x02, 0xFF, 0x00] {
+        bus.write_byte(p, byte);
+        p += 1; // VersionOp, PICT v2, padding, alignment
+    }
+    bus.write_word(p, 0x009A);
+    p += 2; // DirectBitsRect
+    bus.write_long(p, 0x0000_00FF);
+    p += 4; // baseAddr
+    bus.write_word(p, 0x8000 | 8);
+    p += 2; // PixMap rowBytes: 2 pixels * 4 bytes
+    for value in [0u16, 0, 2, 2] {
+        bus.write_word(p, value);
+        p += 2;
+    }
+    for (value, width) in [
+        (0u32, 2u32), // version
+        (4, 2),       // packType 4: component PackBits
+        (0, 4),       // packSize
+        (0x0048_0000, 4),
+        (0x0048_0000, 4),
+        (16, 2), // direct pixelType
+        (32, 2), // pixelSize
+        (3, 2),  // cmpCount: RGB only
+        (8, 2),  // cmpSize
+        (0, 4),  // planeBytes
+        (0, 4),  // pmTable
+        (0, 4),  // pmReserved
+    ] {
+        if width == 2 {
+            bus.write_word(p, value as u16);
+        } else {
+            bus.write_long(p, value);
+        }
+        p += width;
+    }
+    for _ in 0..2 {
+        for value in [0u16, 0, 2, 2] {
+            bus.write_word(p, value);
+            p += 2;
+        }
+    }
+    bus.write_word(p, 64);
+    p += 2; // ditherCopy, as recorded by the game's picture
+
+    // Rows of R, G and B planes: red, green / blue, white.
+    for planes in [
+        [0xFFu8, 0x00, 0x00, 0xFF, 0x00, 0x00],
+        [0x00, 0xFF, 0x00, 0xFF, 0xFF, 0xFF],
+    ] {
+        bus.write_byte(p, 7);
+        p += 1; // packed byte count
+        bus.write_byte(p, 5);
+        p += 1; // six literal bytes
+        for byte in planes {
+            bus.write_byte(p, byte);
+            p += 1;
+        }
+    }
+    bus.write_word(p, 0x00FF);
+    p += 2; // EndOfPicture
+
+    bus.write_word(pic, (p - pic) as u16);
+    for (offset, value) in [(2u32, 0u16), (4, 0), (6, 2), (8, 2)] {
+        bus.write_word(pic + offset, value);
+    }
+
+    let clut = [[0u16; 3]; 256];
+    let (ok, _) = draw_picture(
+        &mut bus,
+        pic,
+        0,
+        0,
+        screen_h as i16,
+        screen_w as i16,
+        (screen_base, row_bytes, screen_w, screen_h, 16),
+        &clut,
+        0,
+        None,
+    );
+
+    assert!(ok);
+    let (red, green, blue, white) = (0x7C00u16, 0x03E0, 0x001F, 0x7FFF);
+    let expected = [
+        [red, red, green, green],
+        [red, red, green, green],
+        [blue, blue, white, white],
+        [blue, blue, white, white],
+    ];
+    for (y, row) in expected.iter().enumerate() {
+        for (x, &pixel) in row.iter().enumerate() {
+            assert_eq!(
+                bus.read_word(screen_base + y as u32 * row_bytes + x as u32 * 2),
+                pixel,
+                "destination pixel ({x}, {y})"
+            );
+        }
+    }
+}
+
+fn blit_low_depth_row_enlarged(
+    bus: &mut MacMemoryBus,
+    screen_base: u32,
+    pixel_size: u16,
+    row: u32,
+    row_data: &[u8],
+    src_to_dst: &[u8; 256],
+) {
+    let pm = PixMapInfo {
+        row_bytes: 1,
+        bounds_top: 0,
+        bounds_left: 0,
+        bounds_bottom: 2,
+        bounds_right: 2,
+        pixel_size,
+        cmp_count: 1,
+        pack_type: 0,
+    };
+    let device_clut = [[0u16; 3]; 256];
+    let transfer = build_pict_indexed_transfer_table(0, &[], src_to_dst, &device_clut, 0, 0);
+    let mut scratch = Vec::new();
+    blit_row(
+        bus,
+        row_data,
+        0,
+        &pm,
+        &device_clut,
+        &device_clut,
+        src_to_dst,
+        false,
+        &transfer,
+        row,
+        0,
+        0,
+        2,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        2,
+        2.0,
+        2.0,
+        screen_base,
+        4,
+        4,
+        4,
+        8,
+        30,
+        40,
+        None,
+        None,
+        &mut scratch,
+    );
+}
+
+#[test]
+fn one_bit_indexed_rows_fill_enlarged_destination_pixels() {
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen_base = 0x08_0000u32;
+    bus.write_bytes(screen_base, &[0xEE; 16]);
+    let src_to_dst = [0u8; 256];
+
+    blit_low_depth_row_enlarged(&mut bus, screen_base, 1, 0, &[0b1000_0000], &src_to_dst);
+    blit_low_depth_row_enlarged(&mut bus, screen_base, 1, 1, &[0b0100_0000], &src_to_dst);
+
+    assert_eq!(
+        bus.read_bytes(screen_base, 16),
+        vec![
+            30, 30, 40, 40, //
+            30, 30, 40, 40, //
+            40, 40, 30, 30, //
+            40, 40, 30, 30,
+        ]
+    );
+}
+
+#[test]
+fn two_bit_indexed_rows_fill_enlarged_destination_pixels() {
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen_base = 0x08_0000u32;
+    bus.write_bytes(screen_base, &[0xEE; 16]);
+    let mut src_to_dst = [0u8; 256];
+    src_to_dst[1] = 10;
+    src_to_dst[2] = 20;
+
+    blit_low_depth_row_enlarged(&mut bus, screen_base, 2, 0, &[0b0110_0000], &src_to_dst);
+    blit_low_depth_row_enlarged(&mut bus, screen_base, 2, 1, &[0b1001_0000], &src_to_dst);
+
+    assert_eq!(
+        bus.read_bytes(screen_base, 16),
+        vec![
+            10, 10, 20, 20, //
+            10, 10, 20, 20, //
+            20, 20, 10, 10, //
+            20, 20, 10, 10,
+        ]
+    );
+}
+
+#[test]
+fn bits_rect_fills_every_column_of_a_slightly_enlarged_bitmap() {
+    // Nubb draws its 23-pixel-wide 1-bit tile pictures into 24-pixel cells;
+    // mapping only each source pixel's origin left the last column unpainted.
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen_base = 0x08_0000u32;
+    bus.write_bytes(screen_base, &[0xEE; 4]);
+    let pos = 0x04_0000u32;
+    let mut opcode = Vec::new();
+    for word in [
+        2u16, // rowBytes
+        0, 0, 1, 3, // bounds
+        0, 0, 1, 3, // srcRect
+        0, 0, 1, 3, // dstRect
+        0, // srcCopy
+    ] {
+        opcode.extend_from_slice(&word.to_be_bytes());
+    }
+    opcode.extend_from_slice(&[0b1110_0000, 0]);
+    bus.write_bytes(pos, &opcode);
+
+    let end = parse_bits_rect(
+        &mut bus,
+        pos,
+        false,
+        0,
+        0,
+        0,
+        0,
+        4.0 / 3.0,
+        1.0,
+        (screen_base, 4, 4, 1, 8),
+        &[[0u16; 3]; 256],
+        255,
+        0,
+        None,
+        None,
+    );
+
+    assert_eq!(end, pos + opcode.len() as u32);
+    assert_eq!(bus.read_bytes(screen_base, 4), vec![255; 4]);
+}
+
+#[test]
+fn bits_rect_ors_pixels_of_a_shrunk_bitmap() {
+    // Achi draws its 1-bit notepad picture at about half size; QuickDraw ORs
+    // the source pixels that share a destination pixel (Stretch.a SHRINK and
+    // ONEDEEP), so the thin page edges must not be lost to white neighbours.
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen_base = 0x08_0000u32;
+    bus.write_bytes(screen_base, &[0xEE; 2]);
+    let pos = 0x04_0000u32;
+    let mut opcode = Vec::new();
+    for word in [
+        2u16, // rowBytes
+        0, 0, 2, 4, // bounds
+        0, 0, 2, 4, // srcRect
+        0, 0, 2, 4, // dstRect
+        0, // srcCopy
+    ] {
+        opcode.extend_from_slice(&word.to_be_bytes());
+    }
+    // Row 0 has one black pixel in each destination column; row 1 is white.
+    opcode.extend_from_slice(&[0b0110_0000, 0, 0, 0]);
+    bus.write_bytes(pos, &opcode);
+
+    let end = parse_bits_rect(
+        &mut bus,
+        pos,
+        false,
+        0,
+        0,
+        0,
+        0,
+        0.5,
+        0.5,
+        (screen_base, 2, 2, 1, 8),
+        &[[0u16; 3]; 256],
+        255,
+        0,
+        None,
+        None,
+    );
+
+    assert_eq!(end, pos + opcode.len() as u32);
+    assert_eq!(bus.read_bytes(screen_base, 2), vec![255, 255]);
+}
+
+#[test]
+fn packed_one_bit_picture_ors_rows_and_columns_when_shrunk() {
+    // 64x2 bitmap (rowBytes 8, so rows are PackBits-compressed) drawn into a
+    // 32x1 destination: each destination pixel covers a 2x2 source block.
+    let mut picture = Vec::new();
+    picture.push(0x98); // PackBitsRect
+    for word in [
+        8u16, // rowBytes
+        0, 0, 2, 64, // bounds
+        0, 0, 2, 64, // srcRect
+        0, 0, 2, 64, // dstRect
+        0, // srcCopy
+    ] {
+        picture.extend_from_slice(&word.to_be_bytes());
+    }
+    // Row 0: pixel 1 black. Row 1: pixel 14 black. Both are followed by a
+    // white pixel (or row) that lands on the same destination pixel.
+    for row in [[0b0100_0000u8, 0, 0, 0, 0, 0, 0, 0], [0, 0b0000_0010, 0, 0, 0, 0, 0, 0]] {
+        picture.push(9);
+        picture.push(7);
+        picture.extend_from_slice(&row);
+    }
+    let picture = finish_v1_picture((0, 0, 2, 64), &picture);
+
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen = 0x08_0000u32;
+    let pic = 0x10_0000u32;
+    bus.write_bytes(pic, &picture);
+    bus.write_bytes(screen, &[0xEE; 32]);
+    let clut = TrapDispatcher::standard_mac_8bpp_clut();
+    let (drawn, _) = draw_picture(
+        &mut bus,
+        pic,
+        0,
+        0,
+        1,
+        32,
+        (screen, 32, 32, 1, 8),
+        &clut,
+        0,
+        None,
+    );
+    assert!(drawn);
+
+    let mut expected = vec![0u8; 32];
+    expected[0] = 255;
+    expected[7] = 255;
+    assert_eq!(bus.read_bytes(screen, 32), expected);
+}
+
+#[test]
+fn one_bit_pict_row_fast_path_matches_clipped_8bpp_and_1bpp_with_write_probe() {
+    // Build a v1 PICT with a 16x4 1bpp BitsRect (alternating bit runs),
+    // exercising both `srcCopy` (mode 0) and `srcOr` (mode 1) onto 8bpp and
+    // 1bpp destinations under simple rectangular clip, complex multi-span clip,
+    // and active MacMemoryBus write-probe observation.
+    let make_1bpp_pict = |mode: u16| -> Vec<u8> {
+        let mut body = Vec::new();
+        body.push(0x90); // BitsRect (1bpp BitMap)
+        for v in [
+            2u16, // rowBytes = 2
+            0, 0, 4, 16, // bounds
+            0, 0, 4, 16, // srcRect
+            0, 0, 4, 16, // dstRect
+            mode,
+        ] {
+            body.extend_from_slice(&v.to_be_bytes());
+        }
+        // 4 rows of 2 bytes each: sparse runs, full byte, mixed bits.
+        for row in [
+            [0b1111_0000u8, 0b0000_1111],
+            [0b1010_1010, 0b1111_1111],
+            [0b0000_0000, 0b0011_1100],
+            [0b1111_1111, 0b0000_0000],
+        ] {
+            body.extend_from_slice(&row);
+        }
+        finish_v1_picture((0, 0, 4, 16), &body)
+    };
+
+    let clut = TrapDispatcher::standard_mac_8bpp_clut();
+    // Complex two-span clip region: allows x in [2..7) and [10..15) for y in [0..4).
+    let complex_clip = DstClip::new(
+        (0, 0, 4, 16),
+        vec![DstClipRegion::complex(
+            0,
+            2,
+            4,
+            15,
+            vec![vec![2, 7, 10, 15]; 4],
+        )],
+    );
+    let simple_clip = DstClip::new((1, 3, 4, 14), vec![]);
+
+    let rows: [[u8; 2]; 4] = [
+        [0b1111_0000, 0b0000_1111],
+        [0b1010_1010, 0b1111_1111],
+        [0b0000_0000, 0b0011_1100],
+        [0b1111_1111, 0b0000_0000],
+    ];
+
+    for (mode, src_copy) in [(0u16, true), (1u16, false)] {
+        let pict_bytes = make_1bpp_pict(mode);
+        for (clip_name, clip_opt) in [
+            ("none", None),
+            ("simple", Some(&simple_clip)),
+            ("complex", Some(&complex_clip)),
+        ] {
+            // 8bpp destination
+            {
+                let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+                let screen = 0x08_0000u32;
+                let pic = 0x10_0000u32;
+                bus.write_bytes(pic, &pict_bytes);
+                bus.write_bytes(screen, &[0x5A; 64]);
+                bus.begin_write_probe();
+                let (ok, _) = draw_picture(
+                    &mut bus,
+                    pic,
+                    0,
+                    0,
+                    4,
+                    16,
+                    (screen, 16, 16, 4, 8),
+                    &clut,
+                    0,
+                    clip_opt,
+                );
+                let probed = bus.finish_write_probe_ranges();
+                assert!(ok, "8bpp mode={mode} clip={clip_name}");
+
+                let mut expected = vec![0x5Au8; 64];
+                for y in 0..4i32 {
+                    for x in 0..16i32 {
+                        let bit = rows[y as usize][(x / 8) as usize] & (0x80 >> (x % 8)) != 0;
+                        if clip_opt.is_some_and(|c| !c.contains(x, y)) {
+                            continue;
+                        }
+                        if bit {
+                            expected[(y * 16 + x) as usize] = 255;
+                        } else if src_copy {
+                            expected[(y * 16 + x) as usize] = 0;
+                        }
+                    }
+                }
+                let actual = bus.read_bytes(screen, 64);
+                assert_eq!(actual, expected, "8bpp pixels mode={mode} clip={clip_name}");
+                // Every modified byte must be covered by the write probe, and
+                // untouched bytes under srcOr / clipped-out spans must not be probed.
+                for (i, (&exp, &orig)) in expected.iter().zip(std::iter::repeat(&0x5Au8)).enumerate()
+                {
+                    let addr = screen + i as u32;
+                    let is_probed = probed.iter().any(|r| r.contains(&addr));
+                    if exp != orig {
+                        assert!(
+                            is_probed,
+                            "write probe missed 8bpp addr {addr:#x} mode={mode} clip={clip_name}"
+                        );
+                    } else if !src_copy || clip_opt.is_some_and(|c| !c.contains((i % 16) as i32, (i / 16) as i32)) {
+                        assert!(
+                            !is_probed,
+                            "write probe spuriously recorded untouched 8bpp addr {addr:#x} mode={mode} clip={clip_name}"
+                        );
+                    }
+                }
+            }
+
+            // 1bpp destination
+            {
+                let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+                let screen = 0x08_0000u32;
+                let pic = 0x10_0000u32;
+                bus.write_bytes(pic, &pict_bytes);
+                bus.write_bytes(screen, &[0x3C; 8]);
+                bus.begin_write_probe();
+                let (ok, _) = draw_picture(
+                    &mut bus,
+                    pic,
+                    0,
+                    0,
+                    4,
+                    16,
+                    (screen, 2, 16, 4, 1),
+                    &clut,
+                    0,
+                    clip_opt,
+                );
+                let probed = bus.finish_write_probe_ranges();
+                assert!(ok, "1bpp mode={mode} clip={clip_name}");
+
+                let mut expected = vec![0x3Cu8; 8];
+                for y in 0..4i32 {
+                    for x in 0..16i32 {
+                        let bit = rows[y as usize][(x / 8) as usize] & (0x80 >> (x % 8)) != 0;
+                        if clip_opt.is_some_and(|c| !c.contains(x, y)) {
+                            continue;
+                        }
+                        let byte_i = (y * 2 + x / 8) as usize;
+                        let mask = 1u8 << (7 - (x % 8));
+                        if bit {
+                            expected[byte_i] |= mask;
+                        } else if src_copy {
+                            expected[byte_i] &= !mask;
+                        }
+                    }
+                }
+                let actual = bus.read_bytes(screen, 8);
+                assert_eq!(actual, expected, "1bpp pixels mode={mode} clip={clip_name}");
+                for (i, (&exp, &orig)) in expected.iter().zip(std::iter::repeat(&0x3Cu8)).enumerate()
+                {
+                    let addr = screen + i as u32;
+                    let is_probed = probed.iter().any(|r| r.contains(&addr));
+                    if exp != orig {
+                        assert!(
+                            is_probed,
+                            "write probe missed 1bpp addr {addr:#x} mode={mode} clip={clip_name}"
+                        );
+                    }
+                }
+                // Under srcOr row 2 byte 0 has all 8 source bits clear -> must never be probed.
+                if !src_copy {
+                    let untouched_addr = screen + 4;
+                    assert!(
+                        !probed.iter().any(|r| r.contains(&untouched_addr)),
+                        "write probe spuriously recorded untouched 1bpp byte {untouched_addr:#x} clip={clip_name}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Verify 1bpp `srcCopy` full-byte rows still report read+write hits when
+    // `access_watch` is armed (falling back cleanly from the read-skipping fast path).
+    {
+        let pict_bytes = make_1bpp_pict(0);
+        let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+        let screen = 0x08_0000u32;
+        let pic = 0x10_0000u32;
+        bus.write_bytes(pic, &pict_bytes);
+        bus.write_bytes(screen, &[0xAA; 8]);
+        bus.begin_write_probe();
+        bus.arm_access_watch(screen, screen + 8);
+        let (ok, _) = draw_picture(
+            &mut bus,
+            pic,
+            0,
+            0,
+            4,
+            16,
+            (screen, 2, 16, 4, 1),
+            &clut,
+            0,
+            None,
+        );
+        assert!(ok);
+        let hits = bus.take_access_watch().unwrap_or_default();
+        bus.cancel_write_probe();
+        assert!(
+            hits.iter().any(|h| !h.write && h.address == screen),
+            "1bpp access_watch must still observe destination reads on full-byte rows"
+        );
+        assert!(
+            hits.iter().any(|h| h.write && h.address == screen),
+            "1bpp access_watch must still observe destination writes on full-byte rows"
+        );
+    }
 }

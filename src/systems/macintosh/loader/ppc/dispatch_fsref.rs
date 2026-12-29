@@ -2,6 +2,7 @@
 //! CarbonLib), layered over the FSSpec-based File Manager emulation.
 
 use super::*;
+use crate::process_context::process_hfs_dir_id;
 use crate::trap::types::decode_mac_roman;
 
 /// FSRef is 80 opaque bytes (Files.h). This runtime stores a magic tag and
@@ -23,7 +24,6 @@ const PPC_FS_CATALOG_INFO_SIZE: u32 = 144;
 const PPC_RESOURCE_FORK_NAME: &str = "RESOURCE_FORK";
 
 // Files.h result codes.
-const PPC_NOT_A_FILE_ERR: i16 = -1302;
 const PPC_ERR_FS_NOT_A_FOLDER: i16 = -1407;
 const PPC_ERR_FS_FORK_NOT_FOUND: i16 = -1409;
 const PPC_ERR_FS_REFS_DIFFERENT: i16 = -1420;
@@ -110,12 +110,12 @@ pub(super) struct PpcFsRefContext<'a> {
     pub(super) files: &'a mut Vec<PpcFileRecord>,
     pub(super) writable_refnums: &'a mut HashSet<u16>,
     pub(super) vfs_files: &'a mut ProcessVfsFileRecords,
-    pub(super) vfs_directories: &'a mut Vec<PpcVfsDirectory>,
+    pub(super) vfs_directories: &'a mut ProcessVfsDirectoryRecords,
     pub(super) next_vfs_dir_id: &'a mut u32,
     pub(super) deleted_vfs_file_paths: &'a mut Vec<String>,
     pub(super) vfs_resource_files: &'a mut ProcessVfsResourceFileRecords,
     pub(super) resource_files: &'a mut Vec<PpcResourceFileRecord>,
-    pub(super) vfs_resources: &'a mut Vec<PpcVfsResourceRecord>,
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) next_file_ref_num: &'a mut i16,
     pub(super) default_dir_id: u32,
     pub(super) vfs_volumes: &'a [PpcVfsVolumeRecord],
@@ -215,6 +215,18 @@ fn ppc_write_fsref(memory: &mut PpcSectionMem, ref_ptr: u32, object: &PpcFsRefOb
         object.parent_dir_id,
         &object.name,
     )
+}
+
+/// Writes an object's FSSpec for the caller, with caller-visible IDs.
+fn ppc_write_fsref_guest_spec(
+    memory: &mut PpcSectionMem,
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    spec_ptr: u32,
+    object: &PpcFsRefObject,
+) -> bool {
+    let mut object = object.clone();
+    object.parent_dir_id = process_hfs_dir_id(vfs_volumes, object.vref, object.parent_dir_id);
+    ppc_write_fsref_spec(memory, spec_ptr, &object)
 }
 
 fn ppc_write_fsref_spec(
@@ -317,7 +329,13 @@ fn ppc_fsref_resolve(
     ctx: &PpcFsRefContext,
     (vref, parent_dir_id, name): (i16, u32, Vec<u8>),
 ) -> Result<PpcFsRefObject, i16> {
-    let parent_dir_id = ppc_resolve_directory_id(vref, parent_dir_id, ctx.default_dir_id);
+    let parent_dir_id = ppc_resolve_volume_directory_id(
+        ctx.vfs_volumes,
+        None,
+        vref,
+        parent_dir_id,
+        ctx.default_dir_id,
+    );
     let vref = ppc_resolve_volume_ref_num(vref);
     if parent_dir_id == PPC_FS_RT_PAR_ID {
         let (root_dir_id, _) = ppc_fsref_volume_root(ctx.vfs_volumes, vref).ok_or(PPC_NSV_ERR)?;
@@ -481,9 +499,14 @@ fn ppc_fill_fs_catalog_info(
         ),
         None => ppc_finder_info_for_path(ctx.vfs_files, ctx.vfs_resource_files, &object.path),
     };
-    let node_id = object
-        .dir_id
-        .unwrap_or_else(|| ppc_synthetic_file_id(&object.path));
+    // A mounted volume's root is fsRtDirID on that volume, and an item at
+    // that root has parent fsRtDirID. Inside Macintosh: Files (1992),
+    // pp. 1-27 and 2-85.
+    let node_id = object.dir_id.map_or_else(
+        || ppc_synthetic_file_id(&object.path),
+        |dir_id| process_hfs_dir_id(ctx.vfs_volumes, object.vref, dir_id),
+    );
+    let parent_dir_id = process_hfs_dir_id(ctx.vfs_volumes, object.vref, object.parent_dir_id);
     let valence = object.dir_id.map_or(0, |dir_id| {
         ppc_vfs_directory_valence(
             ctx.vfs_directories,
@@ -513,7 +536,7 @@ fn ppc_fill_fs_catalog_info(
         memory.write_u16_be(info + 2, object.vref as u16)?;
     }
     if which & PPC_FS_CAT_INFO_PARENT_DIR_ID != 0 {
-        memory.write_u32_be(info + 4, object.parent_dir_id)?;
+        memory.write_u32_be(info + 4, parent_dir_id)?;
     }
     if which & PPC_FS_CAT_INFO_NODE_ID != 0 {
         memory.write_u32_be(info + 8, node_id)?;
@@ -583,7 +606,8 @@ fn ppc_fs_get_catalog_info(ctx: &mut PpcFsRefContext) -> Result<i16, i16> {
     {
         return Err(PPC_PARAM_ERR);
     }
-    if spec_out != 0 && !ppc_write_fsref_spec(ctx.memory, spec_out, &object) {
+    if spec_out != 0 && !ppc_write_fsref_guest_spec(ctx.memory, ctx.vfs_volumes, spec_out, &object)
+    {
         return Err(PPC_PARAM_ERR);
     }
     if parent_out != 0 {
@@ -695,6 +719,7 @@ fn ppc_fs_open_fork(ctx: &mut PpcFsRefContext) -> Result<i16, i16> {
             ctx.files,
             ctx.writable_refnums,
             ctx.next_file_ref_num,
+            ctx.vfs_volumes,
         )
     } else {
         ppc_fsp_open_df(
@@ -705,6 +730,7 @@ fn ppc_fs_open_fork(ctx: &mut PpcFsRefContext) -> Result<i16, i16> {
             ctx.files,
             ctx.writable_refnums,
             ctx.next_file_ref_num,
+            ctx.vfs_volumes,
         )
     })
 }
@@ -776,6 +802,8 @@ fn ppc_fs_transfer_fork(ctx: &mut PpcFsRefContext, write: bool) -> Result<i16, i
             ctx.files,
             ctx.writable_refnums,
             ctx.vfs_files,
+            ctx.vfs_directories,
+            ctx.vfs_volumes,
         )
     } else {
         ppc_fs_read(&mut call, ctx.memory, ctx.files, ctx.vfs_files)
@@ -799,6 +827,7 @@ fn ppc_fs_close_fork(ctx: &mut PpcFsRefContext) -> Result<i16, i16> {
     }
     Ok(ppc_fs_close(
         ctx.cpu,
+        ctx.memory,
         ctx.files,
         ctx.writable_refnums,
         ctx.vfs_files,
@@ -860,6 +889,8 @@ fn ppc_fs_set_fork_size(ctx: &mut PpcFsRefContext) -> Result<i16, i16> {
         ctx.files,
         ctx.writable_refnums,
         ctx.vfs_files,
+        ctx.vfs_directories,
+        ctx.vfs_volumes,
     ))
 }
 
@@ -907,6 +938,7 @@ fn ppc_fs_delete_object(ctx: &mut PpcFsRefContext) -> Result<i16, i16> {
         ctx.vfs_resource_files,
         ctx.resource_files,
         ctx.vfs_resources,
+        ctx.vfs_volumes,
     ))
 }
 
@@ -937,7 +969,8 @@ fn ppc_fsref_write_created(
 ) -> Result<PpcFsRefObject, i16> {
     let object = ppc_fsref_resolve(ctx, (vref, parent_dir_id, name))?;
     ppc_fsref_write_output(ctx, ref_out, &object)?;
-    if spec_out != 0 && !ppc_write_fsref_spec(ctx.memory, spec_out, &object) {
+    if spec_out != 0 && !ppc_write_fsref_guest_spec(ctx.memory, ctx.vfs_volumes, spec_out, &object)
+    {
         return Err(PPC_PARAM_ERR);
     }
     Ok(object)
@@ -968,7 +1001,13 @@ fn ppc_fs_create_file_unicode(ctx: &mut PpcFsRefContext) -> Result<i16, i16> {
     call.gpr[3] = spec;
     call.gpr[4] = creator;
     call.gpr[5] = file_type;
-    let result = ppc_fsp_create(&mut call, ctx.memory, ctx.vfs_directories, ctx.vfs_files);
+    let result = ppc_fsp_create(
+        &mut call,
+        ctx.memory,
+        ctx.vfs_directories,
+        ctx.vfs_files,
+        ctx.vfs_volumes,
+    );
     if result != PPC_NO_ERR {
         return Err(result);
     }
@@ -1000,6 +1039,7 @@ fn ppc_fs_create_directory_unicode(ctx: &mut PpcFsRefContext) -> Result<i16, i16
         ctx.vfs_directories,
         ctx.next_vfs_dir_id,
         ctx.default_dir_id,
+        ctx.vfs_volumes,
     );
     if result != PPC_NO_ERR {
         return Err(result);
@@ -1048,6 +1088,10 @@ fn ppc_fs_rename_unicode(ctx: &mut PpcFsRefContext) -> Result<i16, i16> {
         ctx.resource_files,
         ctx.vfs_resources,
         ctx.default_dir_id,
+        // An FSRef names a real volume and directory, never a working
+        // directory.
+        &std::collections::HashMap::new(),
+        ctx.vfs_volumes,
     );
     if result != PPC_NO_ERR {
         return Err(result);

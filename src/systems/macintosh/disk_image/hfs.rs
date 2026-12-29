@@ -10,6 +10,7 @@ use std::{
 };
 
 use crate::mac_roman::decode_mac_roman;
+use crate::systems::macintosh::file_manager::encode_hfs_component_for_vfs;
 
 const MDB_OFFSET: usize = 1024;
 const HFS_SIGNATURE: u16 = 0x4244;
@@ -39,10 +40,14 @@ struct Fork {
 
 #[derive(Debug)]
 pub(crate) struct HfsFileEntry {
+    /// Names joined as VFS components, so a literal slash in one is encoded.
     pub(crate) rel_path: PathBuf,
     pub(crate) file_type: [u8; 4],
     pub(crate) creator: [u8; 4],
     pub(crate) finder_flags: u16,
+    /// filCrDat and filMdDat: seconds since 1904, 0 when not recorded.
+    pub(crate) created_date: u32,
+    pub(crate) modified_date: u32,
     cnid: u32,
     data_fork: Fork,
     resource_fork: Fork,
@@ -86,6 +91,8 @@ struct RawFile {
     file_type: [u8; 4],
     creator: [u8; 4],
     finder_flags: u16,
+    created_date: u32,
+    modified_date: u32,
     data_fork: Fork,
     resource_fork: Fork,
 }
@@ -178,12 +185,14 @@ impl<'a> HfsVolume<'a> {
                     )
                 })?;
                 let mut rel_path = parent.clone();
-                rel_path.push(file.name);
+                rel_path.push(encode_hfs_component_for_vfs(&file.name));
                 Ok(HfsFileEntry {
                     rel_path,
                     file_type: file.file_type,
                     creator: file.creator,
                     finder_flags: file.finder_flags,
+                    created_date: file.created_date,
+                    modified_date: file.modified_date,
                     cnid: file.cnid,
                     data_fork: file.data_fork,
                     resource_fork: file.resource_fork,
@@ -203,6 +212,36 @@ impl<'a> HfsVolume<'a> {
             files,
             dirs,
         })
+    }
+
+    /// Byte range of `file`'s data fork within the volume, when its first
+    /// extent holds the whole fork, so the fork can be served from the image
+    /// without copying it. `None` for any record `read_data_fork` would
+    /// reject, so the caller's fallback read reports the same error.
+    pub(crate) fn contiguous_data_fork_range(
+        &self,
+        file: &HfsFileEntry,
+    ) -> Option<std::ops::Range<usize>> {
+        extent_block_count(&file.data_fork.extents).ok()?;
+        let logical_size = usize::try_from(file.data_fork.logical_size).ok()?;
+        let extent = file.data_fork.extents[0];
+        if logical_size == 0
+            || extent
+                .start_block
+                .checked_add(extent.block_count)
+                .is_none_or(|end| end > self.allocation_block_count)
+        {
+            return None;
+        }
+        let block_size = usize::try_from(self.allocation_block_size).ok()?;
+        if usize::from(extent.block_count).checked_mul(block_size)? < logical_size {
+            return None;
+        }
+        let start = usize::from(self.allocation_start)
+            .checked_mul(512)?
+            .checked_add(usize::from(extent.start_block).checked_mul(block_size)?)?;
+        let end = start.checked_add(logical_size)?;
+        (end <= self.bytes.len()).then_some(start..end)
     }
 
     pub(crate) fn read_data_fork(&self, file: &HfsFileEntry) -> Result<Vec<u8>, String> {
@@ -462,6 +501,10 @@ fn parse_catalog_btree(bytes: &[u8]) -> Result<(HashMap<u32, RawDir>, Vec<RawFil
                     // Essentials, pp. 7-32 and 7-47: fdFlags follows the
                     // four-byte type and creator fields in FInfo.
                     finder_flags: be_u16(data, 12)?,
+                    // filCrDat and filMdDat of the catalog file record
+                    // (cdrFilRec in MPW HFSVolumes.h).
+                    created_date: be_u32(data, 44)?,
+                    modified_date: be_u32(data, 48)?,
                     data_fork: Fork {
                         logical_size: be_u32(data, 26)?,
                         extents: parse_extent_record(data, 74)?,
@@ -520,7 +563,7 @@ fn reconstruct_dir_paths(dirs: &HashMap<u32, RawDir>) -> Result<HashMap<u32, Pat
             .cloned()
             .ok_or_else(|| "internal HFS path reconstruction error".to_string())?;
         while let Some((child_cnid, name)) = chain.pop() {
-            path.push(name);
+            path.push(encode_hfs_component_for_vfs(&name));
             paths.insert(child_cnid, path.clone());
         }
     }
@@ -685,7 +728,7 @@ fn array_4(bytes: &[u8], offset: usize) -> Result<[u8; 4], String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const BLOCK_SIZE: usize = 512;
@@ -734,6 +777,8 @@ mod tests {
         assert_eq!(file.file_type, *b"APPL");
         assert_eq!(file.creator, *b"TEST");
         assert_eq!(file.finder_flags, 0x4000);
+        assert_eq!(file.created_date, FIXTURE_CREATED_DATE);
+        assert_eq!(file.modified_date, FIXTURE_MODIFIED_DATE);
         assert_eq!(volume.read_data_fork(file).unwrap(), b"hello");
         assert_eq!(volume.read_rsrc_fork(file).unwrap(), b"rsrc");
 
@@ -754,6 +799,168 @@ mod tests {
         // Inside Macintosh: Macintosh Toolbox Essentials, p. 7-47 defines
         // isInvisible as Finder flag bit 14 (0x4000).
         assert_eq!(extracted.finder_flags, 0x4000);
+        assert_eq!(extracted.created_date, FIXTURE_CREATED_DATE);
+        assert_eq!(extracted.modified_date, FIXTURE_MODIFIED_DATE);
+    }
+
+    #[test]
+    fn keeps_a_literal_slash_in_file_and_folder_names() {
+        let file = |parent, name: &[u8], cnid| {
+            let fork = [extent(2, 1), Extent::default(), Extent::default()];
+            file_record(
+                parent,
+                name,
+                cnid,
+                *b"MooV",
+                *b"TEST",
+                0,
+                5,
+                fork,
+                0,
+                Default::default(),
+            )
+        };
+        let records = vec![
+            dir_record(ROOT_PARENT_CNID, b"A/B", ROOT_CNID),
+            dir_record(ROOT_CNID, b"Sea/Sky", 10),
+            file(10, b"Gulls/Water", 20),
+            file(ROOT_CNID, b"/First", 21),
+        ];
+        let mut bytes = volume_fixture(records, Vec::new(), 8);
+        write_allocation_block(&mut bytes, 2, b"hello");
+        // The name in the master directory block: a Str27 at offset 36.
+        bytes[MDB_OFFSET + 36..MDB_OFFSET + 40].copy_from_slice(b"\x03A/B");
+
+        let image = super::super::extract_dc42_or_hfs(&bytes)
+            .expect("disk-image extraction should succeed")
+            .expect("classic HFS signature should be detected");
+
+        // Applications see the volume name as it is stored here.
+        assert_eq!(image.volume_name, "A_B");
+        assert_eq!(image.dirs, ["A_B", "A_B/Sea\u{f02f}Sky"]);
+        let mut paths: Vec<_> = image.files.iter().map(|file| file.path.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            ["A_B/Sea\u{f02f}Sky/Gulls\u{f02f}Water", "A_B/\u{f02f}First"]
+        );
+        assert!(image.files.iter().all(|file| file.data == b"hello"));
+    }
+
+    /// A classic HFS volume named "Test" holding the application `Whole`,
+    /// whose data fork `whole` lies in one extent and whose resource fork is
+    /// `rsrc`, and `Split`, whose data fork ends in a second extent.
+    pub(crate) fn volume_with_whole_and_split_data_forks(whole: &[u8], rsrc: &[u8]) -> Vec<u8> {
+        assert!(whole.len() <= BLOCK_SIZE && rsrc.len() <= BLOCK_SIZE);
+        let records = vec![
+            dir_record(ROOT_PARENT_CNID, b"Test", ROOT_CNID),
+            file_record(
+                ROOT_CNID,
+                b"Split",
+                21,
+                *b"DATA",
+                *b"TEST",
+                0,
+                BLOCK_SIZE as u32 + 4,
+                [extent(3, 1), extent(5, 1), Extent::default()],
+                0,
+                [Extent::default(); 3],
+            ),
+            file_record(
+                ROOT_CNID,
+                b"Whole",
+                20,
+                *b"APPL",
+                *b"TEST",
+                0,
+                whole.len() as u32,
+                [extent(2, 1), Extent::default(), Extent::default()],
+                rsrc.len() as u32,
+                [extent(4, 1), Extent::default(), Extent::default()],
+            ),
+        ];
+        let mut bytes = volume_fixture(records, Vec::new(), 8);
+        write_allocation_block(&mut bytes, 2, whole);
+        write_allocation_block(&mut bytes, 3, &[b'S'; BLOCK_SIZE]);
+        write_allocation_block(&mut bytes, 4, rsrc);
+        write_allocation_block(&mut bytes, 5, b"tail");
+        bytes
+    }
+
+    #[test]
+    fn contiguous_data_fork_ranges_cover_only_forks_held_in_one_extent() {
+        let bytes = volume_with_whole_and_split_data_forks(b"hello", b"rsrc");
+        let volume = HfsVolume::parse(&bytes).expect("synthetic HFS volume should parse");
+        let file = |name: &str| {
+            volume
+                .files
+                .iter()
+                .find(|file| file.rel_path == PathBuf::from(name))
+                .expect("file should be enumerated")
+        };
+
+        let whole = file("Whole");
+        let range = volume
+            .contiguous_data_fork_range(whole)
+            .expect("a fork in one extent has a range");
+        assert_eq!(range, ALLOCATION_START + 2 * BLOCK_SIZE..ALLOCATION_START + 2 * BLOCK_SIZE + 5);
+        assert_eq!(&bytes[range], volume.read_data_fork(whole).unwrap());
+        assert_eq!(volume.contiguous_data_fork_range(file("Split")), None);
+
+        // An extent that runs past the volume's allocation blocks is not
+        // served, even when the image holds bytes there, and neither is an
+        // empty fork.
+        let whole_index = volume
+            .files
+            .iter()
+            .position(|file| file.rel_path == PathBuf::from("Whole"))
+            .unwrap();
+        let mut padded = bytes.clone();
+        padded.extend_from_slice(&[0; BLOCK_SIZE]);
+        let mut altered = HfsVolume::parse(&padded).unwrap();
+        altered.files[whole_index].data_fork.extents[0] = extent(8, 1);
+        assert_eq!(altered.contiguous_data_fork_range(&altered.files[whole_index]), None);
+        altered.files[whole_index].data_fork.extents[0] = extent(2, 1);
+        // A malformed extent record is left to the reader, which rejects it.
+        altered.files[whole_index].data_fork.extents[2] = extent(6, 1);
+        assert_eq!(altered.contiguous_data_fork_range(&altered.files[whole_index]), None);
+        assert!(altered.read_data_fork(&altered.files[whole_index]).is_err());
+        altered.files[whole_index].data_fork.extents[2] = Extent::default();
+        altered.files[whole_index].data_fork.logical_size = 0;
+        assert_eq!(altered.contiguous_data_fork_range(&altered.files[whole_index]), None);
+    }
+
+    #[test]
+    fn deferred_extraction_reports_ranges_in_wrapped_image_coordinates() {
+        let volume = volume_with_whole_and_split_data_forks(b"hello", b"rsrc");
+        let mut wrapped = vec![0; 84];
+        wrapped[64..68].copy_from_slice(&(volume.len() as u32).to_be_bytes());
+        wrapped[82..84].copy_from_slice(&[0x01, 0x00]);
+        wrapped.extend_from_slice(&volume);
+
+        for image in [volume, wrapped] {
+            let copied = super::super::extract_dc42_or_hfs(&image)
+                .unwrap()
+                .expect("classic HFS image");
+            let (deferred, ranges) = super::super::extract_dc42_or_hfs_deferring_data(&image)
+                .unwrap()
+                .expect("classic HFS image");
+            assert_eq!(ranges.len(), deferred.files.len());
+            for ((copied, deferred), range) in copied.files.iter().zip(&deferred.files).zip(ranges) {
+                assert_eq!(copied.path, deferred.path);
+                assert_eq!(copied.rsrc, deferred.rsrc);
+                match range {
+                    Some(range) => {
+                        assert!(deferred.data.is_empty());
+                        assert_eq!(image[range], copied.data[..]);
+                    }
+                    None => {
+                        assert_eq!(deferred.path, "Test/Split");
+                        assert_eq!(deferred.data, copied.data);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1011,6 +1218,10 @@ mod tests {
         record
     }
 
+    /// Catalog dates every fixture file carries: 1998-01-15 and 1998-01-16.
+    const FIXTURE_CREATED_DATE: u32 = 2_967_667_200;
+    const FIXTURE_MODIFIED_DATE: u32 = 2_967_753_600;
+
     #[allow(clippy::too_many_arguments)]
     fn file_record(
         parent_cnid: u32,
@@ -1033,6 +1244,8 @@ mod tests {
         put_u32(data, 20, cnid);
         put_u32(data, 26, data_size);
         put_u32(data, 36, resource_size);
+        put_u32(data, 44, FIXTURE_CREATED_DATE);
+        put_u32(data, 48, FIXTURE_MODIFIED_DATE);
         put_extent_record(data, 74, data_extents);
         put_extent_record(data, 86, resource_extents);
         record

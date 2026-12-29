@@ -42,12 +42,34 @@ use super::*;
 /// rather than observed again, so only sites that keep failing are capped.
 const VIRTUAL_IDLE_FAILED_ATTEMPTS_PER_TICK: u8 = 3;
 
+/// Maximum exponential backoff shift (64 ticks, ~1.07s) for a site whose
+/// pass observations keep failing without producing a recorded cycle.
+const VIRTUAL_IDLE_MAX_BACKOFF_SHIFT: u8 = 6;
+
+/// Per-site failed observation tracking and cross-tick cooldown for
+/// [`FixtureRunner::pass_recorder`].
+/// Maximum number of per-tick retries refunded when a poll-anchor recording
+/// fails solely because the parking prover is still settling across sibling
+/// poll sites in the same loop (or preempted the journal to probe one).
+const VIRTUAL_IDLE_MAX_PROVER_SETTLE_RETRIES: u8 = 24;
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VirtualIdleSiteAttempt {
+    pub(crate) site: u32,
+    pub(crate) tick: u32,
+    pub(crate) tick_failures: u8,
+    pub(crate) prover_settle_retries: u8,
+    pub(crate) consecutive_failures: u8,
+    pub(crate) backoff_shift: u8,
+    pub(crate) retry_tick: u32,
+}
+
 /// Longest pass observed or recorded. Poll loops are a few hundred steps;
 /// an observation still open well past that is following ordinary code
 /// with the write journal (and so the slow store paths) armed.
 const VIRTUAL_IDLE_MAX_PASS_STEPS: u64 = 1 << 13;
 
-/// Traps a recorded pass may call: everything the parking prover admits,
+/// Traps a recorded pass may call: the parking prover’s set outside UI tracking,
 /// plus pure transforms and save/restore pairs whose effects are all
 /// journaled guest writes or stack results. The additions are withheld
 /// during Toolbox UI tracking, whose frames end on tracking refires rather
@@ -60,14 +82,21 @@ pub(crate) fn virtual_idle_trap_is_journal_complete(
     selector: u32,
     ui_tracking: bool,
 ) -> bool {
+    // Point operations are safe for exact parking, but the virtual recorder
+    // must still stop at them during Toolbox tracking refires.
+    if ui_tracking && matches!(canonical_trap_number(opcode), (true, 0x007E..=0x0081)) {
+        return false;
+    }
     idle_cycle_trap_is_journal_complete(
         opcode,
         null_event,
         system_task_idle,
         sound_command_rejected,
         selector,
-        // This recorder lacks the pre-dispatch menu-clear fact. Keep menu
-        // drawing out; only the exact parking prover admits its no-op path.
+        // This recorder lacks the pre-dispatch menu-clear and DialogSelect
+        // null-event facts and does not track self-posted application events.
+        // Keep both in the exact parking prover only.
+        false,
         false,
     ) || (!ui_tracking
         && canonical_trap_number(opcode) == (true, 0x0000)
@@ -79,11 +108,11 @@ pub(crate) fn virtual_idle_trap_is_journal_complete(
         || (!ui_tracking
         && matches!(
             canonical_trap_number(opcode),
-            // AddPt, SubPt, SetPt, EqualPt; EqualRect .. Pt2Rect, EmptyRect
-            // (quickdraw.rs): operands from the stack and the records it
-            // points to, results on the stack or in VAR records.
-            (true, 0x007E..=0x0081)
-                | (true, 0x00A6..=0x00AC)
+            // EqualRect .. Pt2Rect, EmptyRect (quickdraw.rs): operands from
+            // the stack and the records it points to, results on the stack or
+            // in VAR records. (AddPt..=EqualPt are already admitted by
+            // `idle_cycle_trap_is_journal_complete`.)
+            (true, 0x00A6..=0x00AC)
                 | (true, 0x00AE)
                 // BitAnd .. BitClr (toolbox.rs): pure bit arithmetic.
                 | (true, 0x0058..=0x005F)
@@ -104,12 +133,23 @@ pub(crate) fn virtual_idle_trap_is_journal_complete(
         ))
 }
 
-/// These admitted traps read or consume the host event queue. In particular,
-/// StillDown and Button inspect queued mouse-up/down events even though they
-/// are input polls rather than Event Manager calls.
+/// These admitted traps read or consume the host OS event queue. In particular,
+/// StillDown, Button, and FlushEvents inspect queued OS events even though they
+/// are not GetNextEvent/WaitNextEvent polls and never see synthesized Toolbox
+/// events (such as updateEvt or pending native menu selections).
 fn virtual_idle_trap_reads_event_queue(opcode: u16) -> bool {
     event_manager_yield_trap(opcode)
-        || matches!(canonical_trap_number(opcode), (true, 0x0173 | 0x0174))
+        || matches!(
+            canonical_trap_number(opcode),
+            (true, 0x0173 | 0x0174) | (false, 0x0032)
+        )
+}
+
+/// Admitted Toolbox Event Manager polls that can observe synthesized Toolbox
+/// events (updateEvt, open-application high-level events, native menu events)
+/// beyond the OS event queue itself.
+fn virtual_idle_trap_reads_toolbox_events(opcode: u16) -> bool {
+    event_manager_yield_trap(opcode)
 }
 
 /// The parking prover's state, which a recorded pass must leave unchanged.
@@ -119,6 +159,7 @@ pub(crate) struct IdleProverState {
     counter: bool,
     sleep: bool,
     last_seen: Option<(u32, u32)>,
+    other_site_arrivals: u8,
     sites: [IdleCycleSiteRecord; IDLE_CYCLE_SITE_SLOTS],
 }
 
@@ -132,8 +173,10 @@ pub(crate) struct RecordedPass {
     pub(crate) extra_units: Vec<(u64, i64)>,
     /// Every word the pass writes, with its value at the pass start.
     pub(crate) start_values: Vec<(u32, u32)>,
-    /// The pass reads or consumes the host event queue.
+    /// The pass reads or consumes the host OS event queue.
     pub(crate) reads_event_queue: bool,
+    /// The pass calls a Toolbox Event Manager poll that sees synthesized events.
+    pub(crate) reads_toolbox_events: bool,
     /// Every trap in the pass may run within a browser CPU slice.
     pub(crate) browser_bounded: bool,
 }
@@ -195,8 +238,10 @@ pub(crate) struct PassRecorder {
     pub(crate) executed: u64,
     /// `(offset, units)` for each trap that charged extra units.
     pub(crate) extra_units: Vec<(u64, i64)>,
-    /// Event Manager polls and mouse-button queries read the host queue.
+    /// Event Manager polls, mouse-button queries, and FlushEvents read the host OS queue.
     pub(crate) reads_event_queue: bool,
+    /// Toolbox Event Manager polls also observe synthesized Toolbox events.
+    pub(crate) reads_toolbox_events: bool,
     pub(crate) browser_bounded: bool,
     /// Return PCs of trap-patch calls into native traps that were in flight
     /// when the pass began. A pass that starts or retires one is not a
@@ -204,6 +249,7 @@ pub(crate) struct PassRecorder {
     /// further up the guest's call stack) cannot retire during a skipped
     /// pass, because that takes executing its return PC.
     pub(crate) native_returns: Vec<u32>,
+    pub(crate) native_call_count: usize,
 }
 
 /// A proven cycle whose passes are being skipped: the CPU is held at the
@@ -222,6 +268,7 @@ pub(crate) struct PassStart {
     pub(crate) cpu: CpuArchitecturalSnapshot,
     pub(crate) prover: IdleProverState,
     pub(crate) native_returns: Vec<u32>,
+    pub(crate) native_call_count: usize,
 }
 
 /// A recording carried across a slice boundary, with a write journal armed
@@ -256,6 +303,7 @@ impl FixtureRunner {
             counter: self.idle_counter.is_some(),
             sleep: self.idle_cycle_sleep.is_some(),
             last_seen: self.idle_cycle_last_seen,
+            other_site_arrivals: self.idle_cycle_other_site_arrivals,
             sites: self.idle_cycle_sites,
         }
     }
@@ -265,10 +313,108 @@ impl FixtureRunner {
         self.idle_cycle_probe.is_some() || self.idle_cycle_sleep.is_some()
     }
 
+    pub(crate) fn capture_probe_virtual_tracking(&self) -> Option<idle::ProbeVirtualTracking> {
+        if !self.virtual_idle_allowed() || self.virtual_idle_cycle.is_some() {
+            return None;
+        }
+        let native_call_count = self.native_trap_call_count();
+        let native_returns = if native_call_count == 0 {
+            Vec::new()
+        } else {
+            self.native_trap_return_pcs()
+        };
+        Some(idle::ProbeVirtualTracking {
+            start_instructions: self.total_instructions,
+            executed: 0,
+            extra_units: Vec::new(),
+            reads_event_queue: false,
+            reads_toolbox_events: false,
+            browser_bounded: true,
+            native_returns,
+            native_call_count,
+            eligible: true,
+        })
+    }
+
+    /// Promote an active parking probe directly into a `PassRecorder` when a
+    /// non-quiescent trap is still journal-complete for `virtual_idle`. Keeps
+    /// the bus's armed write journal open so the loop proves on pass 1 instead
+    /// of burning two failed parking probes and re-probing a third time.
+    pub(crate) fn try_promote_probe_to_virtual_recorder(
+        &mut self,
+        opcode: u16,
+        null_event: bool,
+        input_selector: u32,
+    ) -> bool {
+        if !self.virtual_idle_allowed()
+            || self.virtual_idle_cycle.is_some()
+            || self.pass_recorder.is_some()
+            || self.idle_counter.is_some()
+        {
+            return false;
+        }
+        let can_promote = self.idle_cycle_probe.as_ref().is_some_and(|probe| {
+            probe.slice_host.is_none()
+                && probe.resources.is_empty()
+                && probe.trap_queries.is_empty()
+                && probe.memory_guards.is_empty()
+                && probe.menus.is_empty()
+                && probe.virtual_pass.as_ref().is_some_and(|vp| {
+                    vp.eligible
+                        && self.total_instructions.saturating_sub(vp.start_instructions)
+                            <= VIRTUAL_IDLE_MAX_PASS_STEPS
+                        && self.native_trap_call_count() == vp.native_call_count
+                })
+        });
+        let flush_events_noop = self
+            .idle_cycle_probe
+            .as_ref()
+            .is_some_and(|probe| probe.host.event_queue.is_empty())
+            && self.dispatcher.event_queue.is_empty();
+        if !can_promote
+            || !self.virtual_pass_trap_is_plain_ignoring_journal(
+                opcode,
+                null_event,
+                input_selector,
+                flush_events_noop,
+            )
+            || self.bus.take_write_probe_overflow()
+        {
+            return false;
+        }
+        let Some(probe) = self.idle_cycle_probe.take() else {
+            return false;
+        };
+        let Some(vp) = probe.virtual_pass else {
+            self.idle_cycle_probe = Some(probe);
+            return false;
+        };
+        self.mark_idle_cycle_site_busy(probe.trap_pc, probe.tick);
+        let prover = self.idle_prover_state();
+        self.pass_recorder = Some(Box::new(PassRecorder {
+            prover,
+            host: probe.host,
+            trap_pc: probe.trap_pc,
+            tick: probe.tick,
+            cpu: probe.cpu,
+            arrivals: probe.arrivals,
+            start_instructions: vp.start_instructions,
+            start_budget: probe.budget,
+            executed: vp.executed,
+            extra_units: vp.extra_units,
+            reads_event_queue: vp.reads_event_queue,
+            reads_toolbox_events: vp.reads_toolbox_events,
+            browser_bounded: vp.browser_bounded,
+            native_returns: vp.native_returns,
+            native_call_count: vp.native_call_count,
+        }));
+        true
+    }
+
     /// Start observing a pass from the poll site at `trap_pc`.
     fn begin_pass_recording(&mut self, trap_pc: u32, tick: u32, cpu: CpuArchitecturalSnapshot) {
         self.bus.begin_write_probe();
-        self.pass_recorder = Some(PassRecorder {
+        self.pass_recorder = Some(Box::new(PassRecorder {
             prover: self.idle_prover_state(),
             host: IdleCycleHostSnapshot::capture(&self.dispatcher),
             trap_pc,
@@ -280,9 +426,11 @@ impl FixtureRunner {
             executed: 0,
             extra_units: Vec::new(),
             reads_event_queue: false,
+            reads_toolbox_events: false,
             browser_bounded: true,
             native_returns: self.native_trap_return_pcs(),
-        });
+            native_call_count: self.native_trap_call_count(),
+        }));
     }
 
     fn native_trap_call_count(&self) -> usize {
@@ -305,6 +453,7 @@ impl FixtureRunner {
     /// Check a trap dispatched during an observed pass: an unadmitted trap
     /// or outcome, a callback, a guest patch, or the parking prover taking
     /// the journal ends the observation.
+    #[inline]
     pub(crate) fn record_pass_trap(
         &mut self,
         opcode: u16,
@@ -312,21 +461,82 @@ impl FixtureRunner {
         input_selector: u32,
         extra_units: i32,
     ) {
-        let Some(mut recorder) = self.pass_recorder.take() else {
+        if self.pass_recorder.is_none() && self.idle_cycle_probe.is_none() {
+            return;
+        }
+        self.record_pass_trap_active(opcode, null_event, input_selector, extra_units);
+    }
+
+    #[inline(never)]
+    fn record_pass_trap_active(
+        &mut self,
+        opcode: u16,
+        null_event: bool,
+        input_selector: u32,
+        extra_units: i32,
+    ) {
+        if let Some((start_instructions, native_call_count)) = self
+            .idle_cycle_probe
+            .as_ref()
+            .and_then(|probe| probe.virtual_pass.as_ref())
+            .filter(|vp| vp.eligible)
+            .map(|vp| (vp.start_instructions, vp.native_call_count))
+        {
+            // `note_idle_cycle_trap_result` already verified parking
+            // quiescence (otherwise `idle_cycle_probe` would have been
+            // promoted or canceled). Only check the virtual_idle-specific
+            // restrictions here: step cap, native-return balance, no active
+            // interrupt callback, and excluding parking-only `HiliteMenu(0)`.
+            let offset = self.total_instructions.saturating_sub(start_instructions);
+            let reads_event_queue = virtual_idle_trap_reads_event_queue(opcode);
+            let reads_toolbox_events = virtual_idle_trap_reads_toolbox_events(opcode);
+            let browser_bounded = self.dispatcher.last_trap_is_bounded_query(&self.bus);
+            let plain = offset <= VIRTUAL_IDLE_MAX_PASS_STEPS
+                && self.native_trap_call_count() == native_call_count
+                && self.active_interrupt_callback.is_none()
+                && canonical_trap_number(opcode) != (true, 0x0138);
+            if let Some(vp) = self
+                .idle_cycle_probe
+                .as_mut()
+                .and_then(|probe| probe.virtual_pass.as_mut())
+            {
+                vp.reads_event_queue |= reads_event_queue;
+                vp.reads_toolbox_events |= reads_toolbox_events;
+                vp.browser_bounded &= browser_bounded;
+                if extra_units > 0 {
+                    vp.extra_units.push((offset, i64::from(extra_units)));
+                }
+                if !plain {
+                    vp.eligible = false;
+                }
+            }
+            return;
+        }
+        let Some((start_instructions, native_call_count)) = self
+            .pass_recorder
+            .as_ref()
+            .map(|r| (r.start_instructions, r.native_call_count))
+        else {
             return;
         };
-        let offset = self.total_instructions - recorder.start_instructions;
-        recorder.reads_event_queue |= virtual_idle_trap_reads_event_queue(opcode);
-        recorder.browser_bounded &= self.dispatcher.last_trap_is_bounded_query(&self.bus);
+        let offset = self.total_instructions - start_instructions;
+        let reads_event_queue = virtual_idle_trap_reads_event_queue(opcode);
+        let reads_toolbox_events = virtual_idle_trap_reads_toolbox_events(opcode);
+        let browser_bounded = self.dispatcher.last_trap_is_bounded_query(&self.bus);
         let plain = offset <= VIRTUAL_IDLE_MAX_PASS_STEPS
-            && self.native_trap_call_count() == recorder.native_returns.len()
+            && self.native_trap_call_count() == native_call_count
             && self.virtual_pass_trap_is_plain(opcode, null_event, input_selector);
-        if extra_units > 0 {
-            recorder.extra_units.push((offset, i64::from(extra_units)));
-        }
-        self.pass_recorder = Some(recorder);
         if !plain {
             self.cancel_pass_recording();
+            return;
+        }
+        if let Some(recorder) = self.pass_recorder.as_deref_mut() {
+            recorder.reads_event_queue |= reads_event_queue;
+            recorder.reads_toolbox_events |= reads_toolbox_events;
+            recorder.browser_bounded &= browser_bounded;
+            if extra_units > 0 {
+                recorder.extra_units.push((offset, i64::from(extra_units)));
+            }
         }
     }
 
@@ -336,24 +546,44 @@ impl FixtureRunner {
         null_event: bool,
         input_selector: u32,
     ) -> bool {
+        !self.idle_prover_owns_journal()
+            && self.virtual_pass_trap_is_plain_ignoring_journal(
+                opcode,
+                null_event,
+                input_selector,
+                self.dispatcher.last_flush_events_noop,
+            )
+    }
+
+    fn virtual_pass_trap_is_plain_ignoring_journal(
+        &self,
+        opcode: u16,
+        null_event: bool,
+        input_selector: u32,
+        flush_events_noop: bool,
+    ) -> bool {
         let sound_command_rejected = canonical_trap_number(opcode) == (true, 0x0003)
             && self.bus.read_word(self.m68k.cpu.core.a(7)) as i16 == SOUND_QUEUE_FULL;
-        !self.idle_prover_owns_journal()
-            && self.active_interrupt_callback.is_none()
+        let ui_tracking = self.is_ui_tracking_active();
+        let empty_flush_events = !ui_tracking
+            && flush_events_noop
+            && canonical_trap_number(opcode) == (false, 0x0032);
+        self.active_interrupt_callback.is_none()
             && !(matches!(
                 canonical_trap_number(opcode),
-                (true, 0x0053 | 0x0055 | 0x0231 | 0x0232)
+                (true, 0x0053 | 0x0055 | 0x0231 | 0x0232) | (false, 0x0032)
             )
                 && self.dispatcher.has_native_trap_patch(&self.bus, opcode))
             && !self.idle_query_has_unsafe_dispatch(opcode)
-            && virtual_idle_trap_is_journal_complete(
-                opcode,
-                null_event,
-                !self.dispatcher.system_task_has_periodic_work(&self.bus),
-                sound_command_rejected,
-                input_selector,
-                self.is_ui_tracking_active(),
-            )
+            && (empty_flush_events
+                || virtual_idle_trap_is_journal_complete(
+                    opcode,
+                    null_event,
+                    !self.dispatcher.system_task_has_periodic_work(&self.bus),
+                    sound_command_rejected,
+                    input_selector,
+                    ui_tracking,
+                ))
     }
 
     /// An arrival at a poll site, after the parking prover has seen it.
@@ -367,10 +597,31 @@ impl FixtureRunner {
         self.note_virtual_anchor_arrival_inner(trap_pc, true);
     }
 
+    fn refund_prover_settle_attempt(&mut self, site: u32, tick: u32) {
+        if let Some(entry) = self
+            .virtual_idle_attempts
+            .iter_mut()
+            .find(|entry| entry.site == site && entry.tick == tick)
+        {
+            if entry.retry_tick == tick
+                && entry.tick_failures > 0
+                && entry.prover_settle_retries < VIRTUAL_IDLE_MAX_PROVER_SETTLE_RETRIES
+            {
+                entry.tick_failures -= 1;
+                entry.consecutive_failures = entry.consecutive_failures.saturating_sub(1);
+                entry.prover_settle_retries += 1;
+            }
+        }
+    }
+
     fn note_virtual_anchor_arrival_inner(&mut self, trap_pc: u32, device_anchor: bool) {
         if self.pass_recorder.is_some() && self.idle_prover_owns_journal() {
-            // The parking prover began a probe and took the journal.
-            self.pass_recorder = None;
+            // The parking prover began a probe at another site and took the
+            // journal. Do not burn this site's per-tick retry budget while the
+            // parking prover is still settling across sibling poll sites.
+            if let Some(recorder) = self.pass_recorder.take() {
+                self.refund_prover_settle_attempt(recorder.trap_pc, recorder.tick);
+            }
         }
         if !self.virtual_idle_allowed() || self.virtual_idle_cycle.is_some() {
             return;
@@ -413,26 +664,74 @@ impl FixtureRunner {
         {
             return;
         }
-        // Failed observations per (site, tick), one slot per recent site
-        // (several poll sites interleave within a tick).
+        // Failed observations per site, one slot per recent site (several poll
+        // sites interleave within a tick). Device anchors bypass the parking
+        // prover's per-site backoff, so back off repeatedly failing device
+        // anchors across ticks instead of re-arming the write journal every
+        // tick during active rendering. Poll anchors already wait for the
+        // parking prover and must stay ready on the next tick.
         let slot = self
             .virtual_idle_attempts
             .iter()
-            .position(|&(site, _, _)| site == trap_pc)
+            .position(|entry| entry.site == trap_pc)
             .unwrap_or_else(|| {
                 self.virtual_idle_attempts
                     .iter()
                     .enumerate()
-                    .min_by_key(|(_, &(_, at, _))| at)
+                    .min_by_key(|(_, entry)| entry.tick)
                     .map(|(index, _)| index)
                     .unwrap()
             });
-        let (site, at, failures) = self.virtual_idle_attempts[slot];
-        let failures = if site == trap_pc && at == tick { failures } else { 0 };
-        if failures >= VIRTUAL_IDLE_FAILED_ATTEMPTS_PER_TICK {
-            return;
-        }
-        self.virtual_idle_attempts[slot] = (trap_pc, tick, failures + 1);
+        let entry = self.virtual_idle_attempts[slot];
+        let (tick_failures, prover_settle_retries, consecutive_failures, backoff_shift) =
+            if entry.site == trap_pc {
+                if entry.retry_tick.wrapping_sub(tick) as i32 > 0 {
+                    return;
+                }
+                if entry.tick == tick && entry.tick_failures >= VIRTUAL_IDLE_FAILED_ATTEMPTS_PER_TICK
+                {
+                    return;
+                }
+                (
+                    if entry.tick == tick {
+                        entry.tick_failures
+                    } else {
+                        0
+                    },
+                    if entry.tick == tick {
+                        entry.prover_settle_retries
+                    } else {
+                        0
+                    },
+                    entry.consecutive_failures,
+                    entry.backoff_shift,
+                )
+            } else {
+                (0, 0, 0, 0)
+            };
+        let next_tick_failures = tick_failures + 1;
+        let next_consecutive_failures = consecutive_failures.saturating_add(1);
+        let (next_backoff_shift, next_retry_tick) =
+            if device_anchor && next_consecutive_failures >= VIRTUAL_IDLE_FAILED_ATTEMPTS_PER_TICK {
+                let cooldown = 1u32 << backoff_shift.min(VIRTUAL_IDLE_MAX_BACKOFF_SHIFT);
+                (
+                    backoff_shift
+                        .saturating_add(1)
+                        .min(VIRTUAL_IDLE_MAX_BACKOFF_SHIFT),
+                    tick.wrapping_add(cooldown),
+                )
+            } else {
+                (backoff_shift, tick)
+            };
+        self.virtual_idle_attempts[slot] = VirtualIdleSiteAttempt {
+            site: trap_pc,
+            tick,
+            tick_failures: next_tick_failures,
+            prover_settle_retries,
+            consecutive_failures: next_consecutive_failures,
+            backoff_shift: next_backoff_shift,
+            retry_tick: next_retry_tick,
+        };
         let cpu = snapshot(self);
         self.begin_pass_recording(trap_pc, tick, cpu);
     }
@@ -448,25 +747,38 @@ impl FixtureRunner {
         // The pass is recorded only when its own accounting closes: every
         // counted step was executed, and the budget it spent is exactly
         // those steps plus its traps' extra units.
-        if !journal_ok
-            || restored.as_ref().is_none_or(|changes| !changes.is_empty())
-            || recorder.prover != self.idle_prover_state()
-            || recorder.host != IdleCycleHostSnapshot::capture(&self.dispatcher)
-            || recorder.native_returns != self.native_trap_return_pcs()
-            || steps == 0
-            || steps > VIRTUAL_IDLE_MAX_PASS_STEPS
-            || recorder.executed != steps
-            || i64::from(recorder.start_budget) - i64::from(self.tick_budget) != steps as i64 + extra
-        {
+        let pass_valid = journal_ok
+            && restored.as_ref().is_some_and(Vec::is_empty)
+            && recorder.host == IdleCycleHostSnapshot::capture(&self.dispatcher)
+            && recorder.native_call_count == self.native_trap_call_count()
+            && recorder.native_returns == self.native_trap_return_pcs()
+            && steps > 0
+            && steps <= VIRTUAL_IDLE_MAX_PASS_STEPS
+            && recorder.executed == steps
+            && i64::from(recorder.start_budget) - i64::from(self.tick_budget)
+                == steps as i64 + extra;
+        if !pass_valid {
+            return;
+        }
+        if recorder.prover != self.idle_prover_state() {
+            // The pass itself was an exact idle cycle, but the parking prover's
+            // per-tick state is still settling across sibling poll sites in the
+            // same loop. Refund this attempt so the site can record once the
+            // parking prover reaches its fixed point for the tick.
+            self.refund_prover_settle_attempt(recorder_site, tick);
             return;
         }
         start_values.sort_unstable();
         if let Some(slot) = self
             .virtual_idle_attempts
             .iter_mut()
-            .find(|(site, _, _)| *site == recorder_site)
+            .find(|entry| entry.site == recorder_site)
         {
-            slot.2 = 0;
+            slot.tick_failures = 0;
+            slot.prover_settle_retries = 0;
+            slot.consecutive_failures = 0;
+            slot.backoff_shift = 0;
+            slot.retry_tick = tick;
         }
         self.virtual_idle_entries += 1;
         self.virtual_idle_cycle = Some(VirtualIdleCycle {
@@ -476,6 +788,7 @@ impl FixtureRunner {
                 extra_units: recorder.extra_units,
                 start_values,
                 reads_event_queue: recorder.reads_event_queue,
+                reads_toolbox_events: recorder.reads_toolbox_events,
                 browser_bounded: recorder.browser_bounded,
             },
             offset: 0,
@@ -485,6 +798,7 @@ impl FixtureRunner {
                 cpu: recorder.cpu,
                 prover: recorder.prover,
                 native_returns: recorder.native_returns,
+                native_call_count: recorder.native_call_count,
             },
         });
     }
@@ -496,8 +810,12 @@ impl FixtureRunner {
         let Some(cycle) = self.virtual_idle_cycle.as_ref() else {
             return false;
         };
-        let (tick, host, reads_event_queue) =
-            (cycle.tick, cycle.host.clone(), cycle.pass.reads_event_queue);
+        let (tick, host, reads_event_queue, reads_toolbox_events) = (
+            cycle.tick,
+            cycle.host.clone(),
+            cycle.pass.reads_event_queue,
+            cycle.pass.reads_toolbox_events,
+        );
         !sound_work_only
             && !self.halted
             && self.guest_tick() == tick
@@ -528,7 +846,8 @@ impl FixtureRunner {
                 .next_m68k_timer_subtick()
                 .is_none_or(|due| due > self.current_timer_subtick())
             && host == IdleCycleHostSnapshot::capture(&self.dispatcher)
-            && (!reads_event_queue
+            && (!reads_event_queue || self.dispatcher.event_queue.is_empty())
+            && (!reads_toolbox_events
                 || self.dispatcher.peek_toolbox_event(&self.bus, u16::MAX).is_none())
     }
 
@@ -648,6 +967,7 @@ impl FixtureRunner {
             || tick != kept.tick
             || *cpu != kept.start.cpu
             || self.idle_prover_state() != kept.start.prover
+            || self.native_trap_call_count() != kept.start.native_call_count
             || self.native_trap_return_pcs() != kept.start.native_returns
             || IdleCycleHostSnapshot::capture(&self.dispatcher) != kept.host
         {
@@ -695,13 +1015,11 @@ impl FixtureRunner {
     fn replay_idle_steps(&mut self, mut steps: u64) {
         while steps > 0 && !self.halted {
             let previous_mouse = self.bus.read_long(crate::memory::globals::addr::MOUSE_LOC2);
-            let batch = self
-                .m68k
-                .cpu
-                .run_batch(&mut self.bus, steps.min(u64::from(u32::MAX)) as u32, &[0]);
+            let limit = self.dispatcher.native_trap_batch_limit(steps.min(u64::from(u32::MAX)) as u32);
+            let batch = self.m68k.cpu.run_batch(&mut self.bus, limit, &[0]);
             self.sync_guest_mouse_position(previous_mouse);
             self.dispatcher
-                .retire_returned_native_trap_call(&mut self.m68k.cpu);
+                .retire_returned_native_trap_call(&mut self.m68k.cpu, &self.bus);
             let executed = u64::from(batch.instructions)
                 + u64::from(matches!(
                     batch.exit,
@@ -749,17 +1067,73 @@ mod tests {
                 cpu: CpuArchitecturalSnapshot::capture(&runner.m68k.cpu.core),
                 prover: runner.idle_prover_state(),
                 native_returns: runner.native_trap_return_pcs(),
+                native_call_count: runner.native_trap_call_count(),
             },
         });
         assert!(runner.virtual_idle_cycle_is_quiet(false), "a cycle that never reads events can proceed");
         runner.virtual_idle_cycle.as_mut().unwrap().pass.reads_event_queue = true;
         assert!(!runner.virtual_idle_cycle_is_quiet(false), "an event-reading cycle must materialize");
-        for trap in [0xA860u16, 0xA970, 0xA971, 0xA973, 0xA974] {
+        for trap in [0xA860u16, 0xA970, 0xA971, 0xA973, 0xA974, 0xA032] {
             assert!(virtual_idle_trap_reads_event_queue(trap), "{trap:04x}");
         }
         for trap in [0xA800u16, 0xA972, 0xA975, 0xA976] {
             assert!(!virtual_idle_trap_reads_event_queue(trap), "{trap:04x}");
         }
+        for trap in [0xA860u16, 0xA970, 0xA971] {
+            assert!(virtual_idle_trap_reads_toolbox_events(trap), "{trap:04x}");
+        }
+        for trap in [0xA030u16, 0xA032, 0xA973, 0xA974, 0xA975, 0xA976] {
+            assert!(!virtual_idle_trap_reads_toolbox_events(trap), "{trap:04x}");
+        }
+        // Synthesized Toolbox events (a flushed updateEvt on a visible dirty
+        // window while the OS event queue itself is empty) must block only
+        // Toolbox event polls, not OS-queue-only loops (`Button` / `StillDown`
+        // / `FlushEvents`).
+        runner.dispatcher.event_queue.clear();
+        let window = runner.bus.alloc(160);
+        runner.bus.write_byte(window + 110, 0xFF); // WindowRecord.visible
+        let region = runner.bus.alloc(10);
+        runner.bus.write_word(region, 10);
+        runner.bus.write_word(region + 2, 0);
+        runner.bus.write_word(region + 4, 0);
+        runner.bus.write_word(region + 6, 20);
+        runner.bus.write_word(region + 8, 20);
+        let update_handle = runner.bus.alloc(4);
+        runner.bus.write_long(update_handle, region);
+        runner.bus.write_long(window + 122, update_handle); // WindowRecord.updateRgn
+        runner.dispatcher.window_list.push(window);
+        runner
+            .dispatcher
+            .flushed_update_events
+            .push_back(QueuedEvent {
+                what: 6,
+                message: window,
+                when: runner.guest_tick(),
+                where_v: 0,
+                where_h: 0,
+                modifiers: 0,
+            });
+        assert!(runner.dispatcher.event_queue.is_empty());
+        assert_eq!(
+            runner
+                .dispatcher
+                .peek_toolbox_event(&runner.bus, u16::MAX)
+                .map(|ev| ev.what),
+            Some(6)
+        );
+        runner.virtual_idle_cycle.as_mut().unwrap().host =
+            IdleCycleHostSnapshot::capture(&runner.dispatcher);
+        runner.virtual_idle_cycle.as_mut().unwrap().pass.reads_event_queue = true;
+        runner.virtual_idle_cycle.as_mut().unwrap().pass.reads_toolbox_events = false;
+        assert!(
+            runner.virtual_idle_cycle_is_quiet(false),
+            "OS-queue-only loop must not be blocked by synthesized Toolbox events"
+        );
+        runner.virtual_idle_cycle.as_mut().unwrap().pass.reads_toolbox_events = true;
+        assert!(
+            !runner.virtual_idle_cycle_is_quiet(false),
+            "Toolbox-event loop must materialize for synthesized Toolbox events"
+        );
     }
 
     #[test]
@@ -786,6 +1160,7 @@ mod tests {
                 cpu: CpuArchitecturalSnapshot::capture(&runner.m68k.cpu.core),
                 prover: runner.idle_prover_state(),
                 native_returns: runner.native_trap_return_pcs(),
+                native_call_count: runner.native_trap_call_count(),
             },
         });
         assert!(
@@ -833,6 +1208,7 @@ mod tests {
             extra_units: vec![(3, 5), (10, 2)],
             start_values: Vec::new(),
             reads_event_queue: false,
+            reads_toolbox_events: false,
             browser_bounded: true,
         }
     }
@@ -876,5 +1252,141 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn device_anchor_backs_off_across_ticks_while_poll_anchors_retry_each_tick() {
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        let dev_anchor = 0x0002_0000u32;
+        let poll_anchor = 0x0002_0100u32;
+        let set_tick = |runner: &mut FixtureRunner, tick: u32| {
+            runner.bus.write_long(0x016A, tick);
+            runner.set_guest_tick_for_test(tick);
+        };
+
+        // Device anchor: 3 failed observations on tick 100 arm 1-tick cooldown
+        // (retry_tick = 101); subsequent failures double cooldown (2, 4, ...).
+        set_tick(&mut runner, 100);
+        for _ in 0..VIRTUAL_IDLE_FAILED_ATTEMPTS_PER_TICK {
+            runner.note_virtual_device_anchor_arrival(dev_anchor);
+            assert!(runner.pass_recorder.is_some());
+            // Plain trap records metadata in place, unadmitted trap cancels.
+            runner.record_pass_trap(0xA975, false, 0, 5); // TickCount (admitted)
+            assert!(runner.pass_recorder.is_some());
+            assert_eq!(runner.pass_recorder.as_ref().unwrap().extra_units, vec![(0, 5)]);
+            runner.record_pass_trap(0xA8EC, false, 0, 0); // CopyBits (unadmitted)
+            assert!(runner.pass_recorder.is_none());
+        }
+        // 4th arrival on tick 100 is capped.
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.pass_recorder.is_none());
+
+        // Tick 101: 1 retry allowed; failure sets cooldown = 2 -> retry_tick = 103.
+        set_tick(&mut runner, 101);
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.pass_recorder.is_some());
+        runner.cancel_pass_recording();
+        set_tick(&mut runner, 102);
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.pass_recorder.is_none(), "tick 102 must stay in cooldown");
+
+        // Tick 103: retry allowed; failure sets cooldown = 4 -> retry_tick = 107.
+        set_tick(&mut runner, 103);
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.pass_recorder.is_some());
+        runner.cancel_pass_recording();
+        for skipped in 104..=106 {
+            set_tick(&mut runner, skipped);
+            runner.note_virtual_device_anchor_arrival(dev_anchor);
+            assert!(runner.pass_recorder.is_none(), "tick {skipped} must stay in cooldown");
+        }
+
+        // Tick 107: a successful pass recording resets backoff completely.
+        set_tick(&mut runner, 107);
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.pass_recorder.is_some());
+        runner.total_instructions += 1;
+        runner.tick_budget -= 1;
+        runner.pass_recorder.as_mut().unwrap().executed = 1;
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.virtual_idle_cycle.is_some());
+        runner.virtual_idle_cycle = None;
+        set_tick(&mut runner, 108);
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.pass_recorder.is_some(), "backoff must reset after a recorded pass");
+        runner.cancel_pass_recording();
+
+        // Poll anchor (device_anchor == false): per-tick cap still applies,
+        // but next tick retries immediately without cross-tick cooldown.
+        let arm_busy_poll = |runner: &mut FixtureRunner, tick: u32| {
+            set_tick(runner, tick);
+            runner.idle_cycle_sites[0].site = poll_anchor;
+            runner.idle_cycle_sites[0].tick = tick;
+            runner.idle_cycle_sites[0].probes = IDLE_CYCLE_MAX_PROBES_PER_TICK + 1;
+        };
+        arm_busy_poll(&mut runner, 200);
+        for _ in 0..VIRTUAL_IDLE_FAILED_ATTEMPTS_PER_TICK {
+            runner.note_virtual_anchor_arrival(poll_anchor);
+            assert!(runner.pass_recorder.is_some());
+            runner.cancel_pass_recording();
+        }
+        runner.note_virtual_anchor_arrival(poll_anchor);
+        assert!(runner.pass_recorder.is_none(), "poll anchor capped within tick 200");
+
+        arm_busy_poll(&mut runner, 201);
+        for attempt in 0..VIRTUAL_IDLE_FAILED_ATTEMPTS_PER_TICK {
+            runner.note_virtual_anchor_arrival(poll_anchor);
+            assert!(
+                runner.pass_recorder.is_some(),
+                "poll anchor must retry immediately on tick 201 (attempt {attempt})"
+            );
+            runner.cancel_pass_recording();
+        }
+    }
+
+    #[test]
+    fn virtual_idle_pass_succeeds_with_duplicate_pending_native_return_pcs() {
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        let dev_anchor = 0x0002_0000u32;
+        let shared_return = 0x0003_0000u32;
+        let handler = 0x0004_0000u32;
+        runner.bus.write_long(0x016A, 100);
+        runner.set_guest_tick_for_test(100);
+        runner
+            .dispatcher
+            .install_trap_address(&mut runner.bus, 0xA975, handler)
+            .unwrap();
+
+        // Dispatch two nested native calls sharing the same return PC so
+        // pending_native_trap_call_count() (2) != native_trap_return_pcs().len() (1).
+        runner.m68k.cpu.write_reg(Register::PC, shared_return);
+        runner.m68k.cpu.write_reg(Register::A7, 0x007F_FF00);
+        runner
+            .dispatcher
+            .dispatch(0xA975, &mut runner.m68k.cpu, &mut runner.bus)
+            .unwrap();
+        runner.m68k.cpu.write_reg(Register::PC, shared_return);
+        runner.m68k.cpu.write_reg(Register::A7, 0x007F_FE00);
+        runner
+            .dispatcher
+            .dispatch(0xA975, &mut runner.m68k.cpu, &mut runner.bus)
+            .unwrap();
+        assert_eq!(runner.native_trap_call_count(), 2);
+        assert_eq!(runner.native_trap_return_pcs(), vec![shared_return]);
+
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.pass_recorder.is_some());
+        runner.total_instructions += 1;
+        runner.tick_budget -= 1;
+        runner.pass_recorder.as_mut().unwrap().executed = 1;
+        // Dispatching a plain admitted trap during the pass must not cancel
+        // solely because duplicate pending calls collapse to 1 distinct return PC.
+        runner.record_pass_trap(0xA881, false, 0, 0);
+        assert!(
+            runner.pass_recorder.is_some(),
+            "PassRecorder must compare total native_call_count, not distinct native_returns.len()"
+        );
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.virtual_idle_cycle.is_some());
     }
 }

@@ -73,6 +73,56 @@ fn layer_dispatch_is_layer_returns_false_and_consumes_its_pointer() {
     assert_eq!(bus.read_word(sp + 4), 0);
 }
 
+#[test]
+fn layer_dispatch_reports_one_root_layer_holding_the_window_list() {
+    let (mut disp, mut cpu, mut bus) = setup();
+
+    // Selector 3: FUNCTION with no arguments returning the current layer.
+    let sp = TEST_SP - 4;
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 3);
+    bus.write_long(sp, 0);
+    assert!(dispatch(&mut disp, 0x029, &mut cpu, &mut bus).unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::A7), sp);
+    let layer = bus.read_long(sp);
+    assert_ne!(layer, 0);
+
+    // The layer is stable across calls.
+    cpu.write_reg(Register::D0, 3);
+    bus.write_long(sp, 0);
+    assert!(dispatch(&mut disp, 0x029, &mut cpu, &mut bus).unwrap().is_ok());
+    assert_eq!(bus.read_long(sp), layer);
+
+    // Selector 2 recognises the root layer.
+    let sp = TEST_SP - 6;
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 2);
+    bus.write_long(sp, layer);
+    bus.write_word(sp + 4, 0);
+    assert!(dispatch(&mut disp, 0x029, &mut cpu, &mut bus).unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::A7), sp + 4);
+    assert_eq!(bus.read_byte(sp + 4), 1);
+
+    // Selector 6: the layer's first window is the head of WindowList.
+    let front = bus.alloc(156);
+    bus.write_long(0x09D6, front);
+    let sp = TEST_SP - 8;
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 6);
+    bus.write_long(sp, layer);
+    bus.write_long(sp + 4, 0xFFFF_FFFF);
+    assert!(dispatch(&mut disp, 0x029, &mut cpu, &mut bus).unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::A7), sp + 4);
+    assert_eq!(bus.read_long(sp + 4), front);
+
+    bus.write_long(0x09D6, 0);
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 6);
+    bus.write_long(sp, layer);
+    assert!(dispatch(&mut disp, 0x029, &mut cpu, &mut bus).unwrap().is_ok());
+    assert_eq!(bus.read_long(sp + 4), 0);
+}
+
 fn make_window(bus: &mut crate::memory::MacMemoryBus, visible: bool, dirty: bool) -> u32 {
     let window_ptr = bus.alloc(160);
     bus.write_byte(
@@ -347,23 +397,26 @@ fn fullscreen_window_erase_uses_resolved_screen_address_and_preserves_low_memory
             for (address, value) in probes {
                 bus.write_long(address, value);
             }
-            let window = bus.alloc(256);
-            disp.init_cgraf_window(
-                &mut bus,
-                &mut cpu,
-                window,
+            bus.write_long(
+                crate::memory::globals::addr::SCREEN_BITS,
                 if missing_address { 0 } else { screen },
-                0,
-                0,
-                600,
-                800,
-                "",
-                2,
-                true,
-                false,
-                false,
-                0,
             );
+            let bounds = bus.alloc(8);
+            bus.write_word(bounds + 4, 600);
+            bus.write_word(bounds + 6, 800);
+            let sp = TEST_SP - 26;
+            for offset in 0..26 {
+                bus.write_byte(sp + offset, 0);
+            }
+            bus.write_word(sp + 10, 2); // plainDBox
+            bus.write_byte(sp + 12, 1);
+            bus.write_long(sp + 18, bounds);
+            cpu.write_reg(Register::A7, sp);
+            dispatch(&mut disp, 0x245, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            let window = bus.read_long(TEST_SP);
+            assert_ne!(window, 0);
             for (address, value) in probes {
                 assert_eq!(bus.read_long(address), value, "system cell ${address:04X}");
             }
@@ -659,7 +712,7 @@ fn init_cgraf_window_sets_user_window_kind_independent_of_wdef_proc_id() {
         bus.read_word(window_addr + super::super::TrapDispatcher::WINDOW_KIND_OFFSET),
         super::super::TrapDispatcher::USER_WINDOW_KIND
     );
-    assert_eq!(disp.window_proc_ids.get(&window_addr), Some(&2));
+    assert_eq!(disp.window_list.window_proc_id(window_addr), Some(2));
 }
 
 #[test]
@@ -1033,6 +1086,7 @@ fn getnewcwindow_visible_custom_wdef_arms_wnew_wcalcrgns_then_wdraw_trampoline()
     bus.write_word(sp + 8, 600); // windowID
     bus.write_long(sp + 10, 0);
 
+    let caller_port = *disp.current_port;
     let result = dispatch(&mut disp, 0x246, &mut cpu, &mut bus);
     assert!(result.is_some());
     assert!(result.unwrap().is_ok());
@@ -1068,7 +1122,7 @@ fn getnewcwindow_visible_custom_wdef_arms_wnew_wcalcrgns_then_wdraw_trampoline()
     assert_eq!(bus.read_long(tramp + 16), window_ptr);
     assert_eq!(
         bus.read_word(tramp + 22),
-        super::super::TrapDispatcher::WDEF_WNEW_MSG as u16
+        crate::systems::macintosh::window_definition::WNEW as u16
     );
     assert_eq!(bus.read_long(tramp + 26), 0);
     assert_eq!(bus.read_long(tramp + 32), wdef_proc);
@@ -1085,7 +1139,7 @@ fn getnewcwindow_visible_custom_wdef_arms_wnew_wcalcrgns_then_wdraw_trampoline()
     assert_eq!(bus.read_long(calc_tramp + 16), window_ptr);
     assert_eq!(
         bus.read_word(calc_tramp + 22),
-        super::super::TrapDispatcher::WDEF_WCALC_RGNS_MSG as u16
+        crate::systems::macintosh::window_definition::WCALC_RGNS as u16
     );
     assert_eq!(bus.read_long(calc_tramp + 26), 0);
     assert_eq!(bus.read_long(calc_tramp + 32), wdef_proc);
@@ -1102,7 +1156,7 @@ fn getnewcwindow_visible_custom_wdef_arms_wnew_wcalcrgns_then_wdraw_trampoline()
     assert_eq!(bus.read_long(draw_tramp + 16), window_ptr);
     assert_eq!(
         bus.read_word(draw_tramp + 22),
-        super::super::TrapDispatcher::WDEF_WDRAW_MSG as u16
+        crate::systems::macintosh::window_definition::WDRAW as u16
     );
     assert_eq!(bus.read_long(draw_tramp + 26), 0);
     assert_eq!(bus.read_long(draw_tramp + 32), wdef_proc);
@@ -1121,7 +1175,15 @@ fn getnewcwindow_visible_custom_wdef_arms_wnew_wcalcrgns_then_wdraw_trampoline()
         "final callback should restore chExtra and pnLocHFrac"
     );
     assert_eq!(bus.read_long(draw_tramp + 62), window_ptr + 12);
-    assert_eq!(bus.read_word(draw_tramp + 66), 0x4E75);
+    // Then the port current before the definition returns (WindowMgr.a
+    // SetWPort/RestorePort).
+    assert_eq!(bus.read_word(draw_tramp + 66), 0x2F3C);
+    // NewWindowCommon ends with SetPort(savePort), so once the creation
+    // callbacks finish the caller's port is current again, not the window.
+    assert_ne!(caller_port, window_ptr);
+    assert_eq!(bus.read_long(draw_tramp + 68), caller_port);
+    assert_eq!(bus.read_word(draw_tramp + 72), 0xA873);
+    assert_eq!(bus.read_word(draw_tramp + 74), 0x4E75);
     assert_eq!(
         *disp.current_port, disp.window_manager_cport,
         "wDraw should run in the color Window Manager port"
@@ -1424,11 +1486,11 @@ fn run_new_window_with_visible(visible_arg: u16) -> (u32, u8) {
 }
 
 #[test]
-fn new_window_with_visible_true_sets_visible_byte_to_ff() {
+fn new_window_with_visible_true_sets_visible_byte_to_pascal_true() {
     let (window_ptr, visible_byte) = run_new_window_with_visible(1);
     assert_ne!(window_ptr, 0);
     assert_eq!(
-        visible_byte, 0xFF,
+        visible_byte, 0x01,
         "NewWindow(visible=true) must mark window visible"
     );
 }
@@ -1472,18 +1534,14 @@ fn hidden_new_window_preserves_current_port() {
     };
 
     let base = create_window(&mut disp, &mut cpu, &mut bus, true);
-    assert_eq!(*disp.current_port, base);
+    let gdevice = *disp.current_gdevice;
+    disp.set_current_port_state(&mut bus, &mut cpu, base, Some(gdevice));
 
     let hidden = create_window(&mut disp, &mut cpu, &mut bus, false);
     assert_ne!(hidden, 0);
     assert_eq!(
         *disp.current_port, base,
         "hidden NewWindow must preserve the caller's current port"
-    );
-    assert_eq!(
-        bus.read_long(crate::memory::globals::addr::THE_PORT),
-        base,
-        "hidden NewWindow must preserve low-memory thePort"
     );
     let qd_globals = bus.read_long(cpu.read_reg(Register::A5));
     assert_eq!(
@@ -1522,7 +1580,8 @@ fn backmost_visible_new_window_preserves_current_port() {
     };
 
     let base = create_window(&mut disp, &mut cpu, &mut bus, 0xFFFF_FFFF);
-    assert_eq!(*disp.current_port, base);
+    let gdevice = *disp.current_gdevice;
+    disp.set_current_port_state(&mut bus, &mut cpu, base, Some(gdevice));
 
     let back = create_window(&mut disp, &mut cpu, &mut bus, 0);
     assert_ne!(back, 0);
@@ -1530,17 +1589,82 @@ fn backmost_visible_new_window_preserves_current_port() {
         *disp.current_port, base,
         "visible NewWindow with behind=NIL must preserve the caller's current port"
     );
-    assert_eq!(
-        bus.read_long(crate::memory::globals::addr::THE_PORT),
-        base,
-        "backmost NewWindow must preserve low-memory thePort"
-    );
     let qd_globals = bus.read_long(cpu.read_reg(Register::A5));
     assert_eq!(
         bus.read_long(qd_globals),
         base,
         "backmost NewWindow must preserve qd.thePort"
     );
+}
+
+// Dome Wars saves the port straight after GetNewCWindow and restores it after
+// disposing that window, so a creation trap that leaves the new window current
+// sends the game's later drawing into a disposed port. NewWindowCommon
+// (System 7 LayerMgr.c) brackets creation with GetPort/SetPort.
+#[test]
+fn frontmost_visible_window_creation_preserves_current_port() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    install_wind_resource(&mut disp, &mut bus, 128, (60, 60, 200, 300), 0, true, false, 0, b"W");
+    let bounds_rect_ptr: u32 = 0x300000;
+    bus.write_word(bounds_rect_ptr, 40);
+    bus.write_word(bounds_rect_ptr + 2, 0);
+    bus.write_word(bounds_rect_ptr + 4, 342);
+    bus.write_word(bounds_rect_ptr + 6, 512);
+
+    let new_window = |disp: &mut super::super::TrapDispatcher,
+                      cpu: &mut super::super::test_helpers::MockCpu,
+                      bus: &mut crate::memory::MacMemoryBus,
+                      selector: u16| {
+        let sp = TEST_SP - 26;
+        cpu.write_reg(Register::A7, sp);
+        for i in 0..30u32 {
+            bus.write_byte(sp + i, 0);
+        }
+        bus.write_long(sp + 18, bounds_rect_ptr);
+        bus.write_byte(sp + 12, 1); // visible
+        bus.write_long(sp + 6, 0xFFFF_FFFF); // behind = frontmost
+        assert!(dispatch(disp, selector, cpu, bus).unwrap().is_ok());
+        bus.read_long(cpu.read_reg(Register::A7))
+    };
+    let get_new_window = |disp: &mut super::super::TrapDispatcher,
+                          cpu: &mut super::super::test_helpers::MockCpu,
+                          bus: &mut crate::memory::MacMemoryBus,
+                          selector: u16| {
+        let sp = TEST_SP - 10;
+        cpu.write_reg(Register::A7, sp);
+        for i in 0..14u32 {
+            bus.write_byte(sp + i, 0);
+        }
+        bus.write_word(sp + 8, 128); // windowID
+        bus.write_long(sp, 0xFFFF_FFFF); // behind = frontmost
+        assert!(dispatch(disp, selector, cpu, bus).unwrap().is_ok());
+        bus.read_long(cpu.read_reg(Register::A7))
+    };
+
+    let caller = new_window(&mut disp, &mut cpu, &mut bus, 0x245);
+    let gdevice = *disp.current_gdevice;
+    disp.set_current_port_state(&mut bus, &mut cpu, caller, Some(gdevice));
+
+    for (name, selector, from_template) in [
+        ("NewWindow", 0x113, false),
+        ("NewCWindow", 0x245, false),
+        ("GetNewWindow", 0x1BD, true),
+        ("GetNewCWindow", 0x246, true),
+    ] {
+        let window = if from_template {
+            get_new_window(&mut disp, &mut cpu, &mut bus, selector)
+        } else {
+            new_window(&mut disp, &mut cpu, &mut bus, selector)
+        };
+        assert_ne!(window, 0, "{name} should create a window");
+        assert_eq!(disp.front_window, window, "{name} window should be frontmost");
+        assert_eq!(
+            *disp.current_port, caller,
+            "{name} must restore the caller's current port"
+        );
+        let qd_globals = bus.read_long(cpu.read_reg(Register::A5));
+        assert_eq!(bus.read_long(qd_globals), caller, "{name} must restore qd.thePort");
+    }
 }
 
 // NewWindow must honor the `behind` parameter at SP+6 per IM:I I-299:
@@ -1898,6 +2022,74 @@ fn new_cwindow_behind_nil_places_new_window_at_back() {
         "NewCWindow(behind=NIL) must insert at the back"
     );
     assert_eq!(disp.front_window, existing);
+}
+
+#[test]
+fn new_cwindow_created_hidden_behind_does_not_invalidate_windows_in_front() {
+    // A window created hidden draws nothing, so placing it behind an
+    // existing window clobbers nothing there (Inside Macintosh Volume I,
+    // I-283). THINK Class Library creates each dialog hidden at the screen
+    // origin before moving and showing it; invalidating the window in front
+    // made Fluffy's Adventure 1.2 repaint that corner over its dialogs.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(800 * 600);
+    bus.write_long(0x0824, screen_base);
+    disp.set_screen_mode_for_test(screen_base, 800, 800, 600, 8);
+
+    let existing = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        existing,
+        screen_base,
+        40,
+        4,
+        420,
+        540,
+        "Game",
+        0,
+        true,
+        true,
+        true,
+        0,
+    );
+    disp.window_list.replace(vec![existing]);
+    disp.sync_window_list_links(&mut bus);
+    disp.front_window = existing;
+    let update_handle = bus.read_long(existing + 122);
+    super::super::TrapDispatcher::write_region_handle_rect(&mut bus, update_handle, None);
+    disp.clear_queued_update_events(existing);
+
+    let bounds_rect_ptr = 0x301200u32;
+    bus.write_word(bounds_rect_ptr, 0);
+    bus.write_word(bounds_rect_ptr + 2, 0);
+    bus.write_word(bounds_rect_ptr + 4, 178);
+    bus.write_word(bounds_rect_ptr + 6, 335);
+
+    let sp = TEST_SP - 30;
+    cpu.write_reg(Register::A7, sp);
+    for i in 0..30u32 {
+        bus.write_byte(sp + i, 0);
+    }
+    bus.write_word(sp + 10, 4); // procID: dBoxProc
+    bus.write_word(sp + 12, 0); // visible = FALSE
+    bus.write_long(sp + 18, bounds_rect_ptr);
+    bus.write_long(sp + 6, 0); // behind = NIL (backmost)
+
+    let result = dispatch(&mut disp, 0x245, &mut cpu, &mut bus);
+    assert!(result.unwrap().is_ok());
+    assert_eq!(
+        disp.window_update_rect(&bus, existing),
+        None,
+        "a hidden new window must not add to the update region of a window in front"
+    );
+    assert!(
+        !disp
+            .event_queue
+            .iter()
+            .any(|event| event.what == 6 && event.message == existing),
+        "a hidden new window must not queue an update event for a window in front"
+    );
 }
 
 #[test]
@@ -2366,6 +2558,45 @@ fn test_new_cwindow_0x245() {
 }
 
 #[test]
+fn new_fullscreen_window_behind_preserves_the_front_window_pixels() {
+    // Ultima III adds a full-screen plain backdrop after drawing its
+    // foreground window. NewWindow must erase only the exposed backdrop.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(800 * 600);
+    bus.write_long(crate::memory::globals::addr::SCREEN_BITS, screen_base);
+    disp.set_screen_mode_for_test(screen_base, 800, 800, 600, 8);
+    let front = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, front, screen_base, 100, 200, 300, 500, "", 4, true, false, false, 0,
+    );
+    let front_pixel = screen_base + 150 * 800 + 300;
+    let backdrop_pixel = screen_base + 150 * 800 + 600;
+    bus.write_byte(front_pixel, 0x42);
+    bus.write_byte(backdrop_pixel, 0x43);
+
+    let bounds = bus.alloc(8);
+    bus.write_word(bounds + 4, 600);
+    bus.write_word(bounds + 6, 800);
+    let sp = TEST_SP - 26;
+    for offset in 0..26 {
+        bus.write_byte(sp + offset, 0);
+    }
+    bus.write_word(sp + 10, 2); // plainDBox
+    bus.write_byte(sp + 12, 1);
+    bus.write_long(sp + 18, bounds);
+    cpu.write_reg(Register::A7, sp);
+    dispatch(&mut disp, 0x113, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+
+    let backdrop = bus.read_long(TEST_SP);
+    assert_ne!(backdrop, 0);
+    assert_eq!(disp.window_list, vec![front, backdrop]);
+    assert_eq!(bus.read_byte(front_pixel), 0x42);
+    assert_eq!(bus.read_byte(backdrop_pixel), 0);
+}
+
+#[test]
 fn kiosk_new_cwindow_suppresses_initial_document_chrome_erase() {
     let (mut disp, mut cpu, mut bus) = setup();
     disp.set_menu_bar_policy(crate::runner::MenuBarPolicy::ForceHidden);
@@ -2736,6 +2967,53 @@ fn disposewindow_front_promotion_highlights_next_visible_and_queues_activate_eve
             .iter()
             .any(|event| event.what == 8 && event.message == next && (event.modifiers & 1) == 1),
         "DisposeWindow front promotion must queue activate event for new front window"
+    );
+}
+
+#[test]
+fn disposewindow_front_promotion_skips_hidden_remaining_window() {
+    // IM:I I-283: only a visible window behind the closed front window is
+    // highlighted and activated. THINK Class Library applications keep a
+    // hidden clipboard window; activating it moves TCL's gGopher away from
+    // the next document window (Fluffy's Adventure 1.2 never starts its
+    // first scene).
+    let (mut disp, mut cpu, mut bus) = setup();
+    let front = 0x200040u32;
+    let hidden = 0x200140u32;
+    disp.window_list.replace(vec![front, hidden]);
+    disp.front_window = front;
+    disp.current_port
+        .with_mut(|current_port| *current_port = front);
+    for &base in &[front, hidden] {
+        bus.write_word(base + 16, 10);
+        bus.write_word(base + 18, 10);
+        bus.write_word(base + 20, 50);
+        bus.write_word(base + 22, 100);
+    }
+    bus.write_byte(front + 110u32, 0xFF);
+    bus.write_byte(front + 111u32, 0xFF);
+    bus.write_byte(hidden + 110u32, 0x00);
+    bus.write_byte(hidden + 111u32, 0x00);
+
+    let sp = TEST_SP - 4;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, front);
+
+    let result = dispatch(&mut disp, 0x114, &mut cpu, &mut bus);
+    assert!(result.unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
+    assert_eq!(disp.window_list, vec![hidden]);
+    assert_eq!(
+        bus.read_byte(hidden + 111u32),
+        0x00,
+        "a hidden window must not be highlighted when the front window is disposed"
+    );
+    assert!(
+        !disp
+            .event_queue
+            .iter()
+            .any(|event| event.what == 8 && event.message == hidden),
+        "a hidden window must not receive an activate event when the front window is disposed"
     );
 }
 
@@ -3158,6 +3436,138 @@ fn showwindow_already_visible_does_not_requeue_full_update() {
         (0, 0, 0, 0),
         "ShowWindow must not expand an already visible window's updateRgn"
     );
+}
+
+// ShowHide exits when the window is already in the requested state, so
+// ShowWindow on a visible window leaves its visRgn alone (boot3
+// WindowMgr.a ShowWindow/ShowHide; IM:I I-285). Expert Backgammon calls
+// ShowWindow on its visible board window while the "Cube action" window
+// sits in front; rebuilding the board's visRgn from its content let the
+// board redraw wipe the dialog.
+#[test]
+fn showwindow_already_visible_keeps_vis_region_clipped_by_windows_above() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let window = 0x300000u32;
+    let (vis_data, _) = setup_window_with_regions(&mut bus, window, 0, 0, 400, 600);
+    bus.write_byte(window + 110, 0xFF);
+    // The window above covers the top of this one: visRgn starts at v=150.
+    bus.write_word(vis_data + 2, 150);
+    disp.window_list.replace(vec![window]);
+    disp.front_window = window;
+
+    let sp = TEST_SP - 4;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, window);
+    let result = dispatch(&mut disp, 0x115, &mut cpu, &mut bus);
+    assert!(result.unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
+
+    let vis_data = bus.read_long(bus.read_long(window + 24));
+    assert_eq!(
+        (
+            bus.read_word(vis_data + 2) as i16,
+            bus.read_word(vis_data + 4) as i16,
+            bus.read_word(vis_data + 6) as i16,
+            bus.read_word(vis_data + 8) as i16,
+        ),
+        (150, 0, 400, 600),
+        "ShowWindow on a visible window must not rebuild its visRgn"
+    );
+}
+
+// ShowWindow of a hidden window that becomes frontmost selects it: ROM
+// ShowWindow calls SelectWindow, which unhighlights the window that was
+// active and posts its deactivate event before the new window's activate
+// (boot3 WindowMgr.a ShowWindow/SelectWindow; IM:I I-285). Expert
+// Backgammon's "Cube action" window left the board window drawn active.
+#[test]
+fn showwindow_new_front_window_deactivates_the_previous_front() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let board = bus.alloc(256);
+    let cube = bus.alloc(256);
+    disp.menu_bar_hidden = false;
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    let screen = disp.screen_mode.0;
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, board, screen, 60, 40, 400, 600, "Board", 0, true, false, false, 0,
+    );
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, cube, screen, 100, 100, 200, 300, "Cube", 4, false, false, false, 0,
+    );
+    disp.window_list.replace(vec![cube, board]);
+    disp.front_window = board;
+    bus.write_byte(board + 111, 0xFF);
+    bus.write_byte(cube + 111, 0x00);
+    disp.event_queue.with_mut(|queue| queue.clear());
+
+    let sp = TEST_SP - 4;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, cube);
+    assert!(dispatch(&mut disp, 0x115, &mut cpu, &mut bus)
+        .unwrap()
+        .is_ok());
+
+    assert_eq!(disp.front_window, cube);
+    assert_eq!(
+        bus.read_byte(cube + 111),
+        0xFF,
+        "the shown window is active"
+    );
+    assert_eq!(
+        bus.read_byte(board + 111),
+        0x00,
+        "the old front is unhighlighted"
+    );
+    let activations: Vec<_> = disp
+        .event_queue
+        .iter()
+        .filter(|event| event.what == 8)
+        .map(|event| (event.message, event.modifiers & 1))
+        .collect();
+    assert_eq!(activations, vec![(board, 0), (cube, 1)]);
+    assert_eq!(
+        bus.read_long(super::super::TrapDispatcher::LOWMEM_CUR_DEACTIVATE),
+        board
+    );
+}
+
+#[test]
+fn showwindow_hidden_dialog_repaints_the_visible_document_as_inactive() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let board = bus.alloc(256);
+    let dialog = bus.alloc(256);
+    let screen = bus.alloc(640 * 480);
+    disp.set_screen_mode_for_test(screen, 640, 640, 480, 8);
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, board, screen, 88, 65, 428, 573, "Board", 4, true, true, true, 0,
+    );
+    let stripes = |bus: &crate::memory::MacMemoryBus| {
+        (71..86)
+            .map(|y| bus.read_byte(screen + y * 640 + 100))
+            .collect::<Vec<_>>()
+    };
+    disp.draw_window_chrome(&mut bus, false);
+    let inactive = stripes(&bus);
+    disp.draw_window_chrome(&mut bus, true);
+    assert_ne!(stripes(&bus), inactive);
+
+    // Like Backgammon's GetNewDialog, cache the hidden dialog as front
+    // while the visible document still owns the highlight.
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, dialog, screen, 86, 228, 238, 411, "", 1, false, false, false, 0,
+    );
+    disp.window_list.replace(vec![dialog, board]);
+    bus.write_byte(board + 111, 0xFF);
+    assert_eq!(disp.front_window, dialog);
+    let sp = TEST_SP - 4;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, dialog);
+    dispatch(&mut disp, 0x115, &mut cpu, &mut bus).unwrap().unwrap();
+
+    assert_eq!(stripes(&bus), inactive);
+    assert_eq!(bus.read_byte(board + 111), 0);
+    assert_eq!(bus.read_byte(dialog + 111), 0xFF);
 }
 
 #[test]
@@ -3645,6 +4055,295 @@ fn hide_window_restores_saved_under_pixels_for_non_document_window() {
 }
 
 #[test]
+fn hide_covered_window_preserves_foreground_pixels_with_and_without_save_under() {
+    for proc_id in [0, 2] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let (base, stride, _, _, _) = disp.screen_mode;
+        let background = bus.alloc(256);
+        disp.init_cgraf_window(
+            &mut bus,
+            &mut cpu,
+            background,
+            base,
+            60,
+            60,
+            200,
+            260,
+            "Background",
+            proc_id,
+            true,
+            true,
+            false,
+            0,
+        );
+        let front = bus.alloc(256);
+        disp.init_cgraf_window(
+            &mut bus,
+            &mut cpu,
+            front,
+            base,
+            90,
+            100,
+            160,
+            220,
+            "Foreground",
+            2,
+            true,
+            true,
+            false,
+            0,
+        );
+        disp.window_list.replace(vec![front, background]);
+        disp.sync_window_list_links(&mut bus);
+        let (top, left, bottom, right) = disp.window_structure_rect(&bus, front).unwrap();
+        for y in top..bottom {
+            for x in left..right {
+                bus.write_byte(base + y as u32 * stride + x as u32, 5);
+            }
+        }
+        disp.event_queue.clear();
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, background);
+        assert!(dispatch(&mut disp, 0x116, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+        assert_eq!(disp.front_window, front);
+        assert!(disp.window_visible(&bus, front));
+        assert!(!disp.window_visible(&bus, background));
+        assert!(!disp.event_queue.iter().any(|event| event.what == 8));
+        for y in top..bottom {
+            for x in left..right {
+                assert_eq!(
+                    bus.read_byte(base + y as u32 * stride + x as u32),
+                    5,
+                    "foreground pixel ({x},{y}) changed while hiding proc {proc_id}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn removing_covered_window_preserves_foreground_pixels_with_and_without_save_under() {
+    // CloseWindow/DisposeWindow expose only the part of the structure region
+    // that no window in front still covers. Glypha 3.0 disposes its splash
+    // window after showing a full-screen main window in front of it.
+    // Inside Macintosh Volume I (1985), pp. I-283 and I-296--I-297.
+    for trap in [0x12D, 0x114] {
+        for proc_id in [0, 2] {
+            let (mut disp, mut cpu, mut bus) = setup();
+            let (base, stride, _, _, _) = disp.screen_mode;
+            let background = bus.alloc(256);
+            disp.init_cgraf_window(
+                &mut bus, &mut cpu, background, base, 60, 60, 200, 260, "Background", proc_id,
+                true, true, false, 0,
+            );
+            let front = bus.alloc(256);
+            disp.init_cgraf_window(
+                &mut bus, &mut cpu, front, base, 90, 100, 160, 220, "Foreground", 2, true,
+                true, false, 0,
+            );
+            disp.window_list.replace(vec![front, background]);
+            disp.sync_window_list_links(&mut bus);
+            let (top, left, bottom, right) = disp.window_structure_rect(&bus, front).unwrap();
+            for y in top..bottom {
+                for x in left..right {
+                    bus.write_byte(base + y as u32 * stride + x as u32, 5);
+                }
+            }
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, background);
+            assert!(dispatch(&mut disp, trap, &mut cpu, &mut bus).unwrap().is_ok());
+            for y in top..bottom {
+                for x in left..right {
+                    assert_eq!(
+                        bus.read_byte(base + y as u32 * stride + x as u32),
+                        5,
+                        "foreground pixel ({x},{y}) changed by trap ${trap:03X} proc {proc_id}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn disposing_moved_window_does_not_restore_stale_save_under_pixels() {
+    // Glypha 3.0 opens its visible splash window at the WIND position, moves
+    // it to the centre, and later disposes it. The save-under snapshot taken
+    // at the original position no longer describes the screen there, so the
+    // disposal must not paste it back over the game's later drawing.
+    // Inside Macintosh Volume I (1985), pp. I-289 and I-296--I-297.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let (base, stride, _, _, _) = disp.screen_mode;
+    let splash = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, splash, base, 40, 40, 120, 160, "", 2, true, false, false, 0,
+    );
+    assert!(disp.window_saved_under_pixels.contains_key(&splash));
+
+    let sp = TEST_SP - 10;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_word(sp, 0);
+    bus.write_word(sp + 2, 300);
+    bus.write_word(sp + 4, 400);
+    bus.write_long(sp + 6, splash);
+    assert!(dispatch(&mut disp, 0x11B, &mut cpu, &mut bus).unwrap().is_ok());
+
+    // The application now draws over the splash window's former area.
+    for y in 30..130u32 {
+        for x in 30..170u32 {
+            bus.write_byte(base + y * stride + x, 9);
+        }
+    }
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, splash);
+    assert!(dispatch(&mut disp, 0x114, &mut cpu, &mut bus).unwrap().is_ok());
+
+    for y in 30..130u32 {
+        for x in 30..170u32 {
+            assert_eq!(
+                bus.read_byte(base + y * stride + x),
+                9,
+                "pixel ({x},{y}) at the splash window's former position was overwritten"
+            );
+        }
+    }
+}
+
+#[test]
+fn hide_covered_window_preserves_packed_edges_and_direct_colour_pixels() {
+    for depth in [1, 2, 4, 8, 16, 32] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let base = 0x300000;
+        let stride = 320 * u32::from(depth) / 8 + 16;
+        disp.set_screen_mode_for_test(base, stride, 320, 240, depth);
+        let background = bus.alloc(256);
+        disp.init_cgraf_window(
+            &mut bus, &mut cpu, background, base, 20, 20, 180, 280, "", 2, true, true, false, 0,
+        );
+        let front = bus.alloc(256);
+        disp.init_cgraf_window(
+            &mut bus, &mut cpu, front, base, 50, 62, 130, 182, "", 2, true, true, false, 0,
+        );
+        disp.window_list.replace(vec![front, background]);
+        disp.sync_window_list_links(&mut bus);
+        let (top, left, bottom, right) = disp.window_structure_rect(&bus, front).unwrap();
+        assert_eq!(left % 8, 5); // neither packed edge is byte-aligned
+        let colour = match depth {
+            1 => 1,
+            2 => 2,
+            4 | 8 => 5,
+            16 => 0x1234,
+            _ => 0x00123456,
+        };
+        for y in top..bottom {
+            for x in left - 1..=right {
+                let value = if x == left - 1 || x == right {
+                    1
+                } else {
+                    colour
+                };
+                match depth {
+                    16 => bus.write_word(base + y as u32 * stride + x as u32 * 2, value as u16),
+                    32 => bus.write_long(base + y as u32 * stride + x as u32 * 4, value),
+                    _ => super::super::TrapDispatcher::fb_set_pixel_index(
+                        &mut bus,
+                        base,
+                        stride,
+                        depth,
+                        320,
+                        240,
+                        x,
+                        y,
+                        value as u8,
+                    ),
+                }
+            }
+        }
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, background);
+        assert!(dispatch(&mut disp, 0x116, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+        for y in top..bottom {
+            for x in left - 1..=right {
+                // Packed formats additionally exercise the shared boundary
+                // bytes. Direct-colour checks concern foreground pixels.
+                if depth >= 16 && (x == left - 1 || x == right) {
+                    continue;
+                }
+                let expected = if x == left - 1 || x == right {
+                    0
+                } else {
+                    colour
+                };
+                let actual = match depth {
+                    16 => u32::from(bus.read_word(base + y as u32 * stride + x as u32 * 2)),
+                    32 => bus.read_long(base + y as u32 * stride + x as u32 * 4),
+                    _ => u32::from(
+                        super::super::TrapDispatcher::fb_get_pixel_index(
+                            &bus, base, stride, depth, 320, 240, x, y,
+                        )
+                        .unwrap(),
+                    ),
+                };
+                assert_eq!(actual, expected, "depth {depth} pixel ({x},{y})");
+            }
+        }
+    }
+}
+
+#[test]
+fn hide_covered_window_does_not_preserve_background_inside_foreground_region_holes() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let (base, stride, _, _, _) = disp.screen_mode;
+    // The background's saved-under is entirely zero. Its visible content
+    // is marked 17, including the hole in the foreground structure region.
+    let background = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, background, base, 60, 60, 200, 260, "", 2, true, true, false, 0,
+    );
+    let front = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, front, base, 90, 100, 160, 220, "", 2, true, true, false, 0,
+    );
+    let hidden = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, hidden, base, 90, 140, 160, 180, "Hidden", 2, false, false, false, 0,
+    );
+    disp.front_window = front;
+    disp.window_list.replace(vec![hidden, front, background]);
+    disp.sync_window_list_links(&mut bus);
+    let (top, left, bottom, right) = disp.window_structure_rect(&bus, front).unwrap();
+    let rows = vec![vec![left, 140, 180, right]; (bottom - top) as usize];
+    let structure = bus.read_long(front + 114);
+    assert!(disp.write_region_from_rows(&mut bus, structure, top, &rows));
+    for y in top..bottom {
+        for x in left..right {
+            bus.write_byte(
+                base + y as u32 * stride + x as u32,
+                if (140..180).contains(&x) { 17 } else { 5 },
+            );
+        }
+    }
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, background);
+    assert!(dispatch(&mut disp, 0x116, &mut cpu, &mut bus)
+        .unwrap()
+        .is_ok());
+    for y in top..bottom {
+        for x in left..right {
+            assert_eq!(
+                bus.read_byte(base + y as u32 * stride + x as u32),
+                if (140..180).contains(&x) { 0 } else { 5 },
+                "pixel ({x},{y})"
+            );
+        }
+    }
+}
+
+#[test]
 fn hide_window_clears_visible_dialog_snapshot_before_chrome_redraw() {
     let (mut disp, mut cpu, mut bus) = setup();
     let screen_base = bus.alloc(800 * 600);
@@ -3825,7 +4524,7 @@ fn showhide_true_makes_target_visible_without_front_reorder_or_activate_events()
 
     assert_eq!(
         bus.read_byte(target_window + 110),
-        0xFF,
+        0x01,
         "ShowHide(TRUE) must set visible byte"
     );
     assert_eq!(
@@ -3940,6 +4639,175 @@ fn showhide_true_erases_content_and_recovers_stale_front_window_cache() {
     assert!(
         disp.event_queue.iter().all(|event| event.what != 8),
         "ShowHide must not synthesize activate or deactivate events"
+    );
+}
+
+fn show_hide_for_test(
+    disp: &mut super::super::TrapDispatcher,
+    cpu: &mut super::super::test_helpers::MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    window: u32,
+    show: bool,
+) {
+    let sp = TEST_SP - 6;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_byte(sp, u8::from(show));
+    bus.write_byte(sp + 1, 0);
+    bus.write_long(sp + 2, window);
+    dispatch(disp, 0x108, cpu, bus).unwrap().unwrap();
+}
+
+fn hidden_full_screen_backdrop_for_test(
+    disp: &mut super::super::TrapDispatcher,
+    cpu: &mut super::super::test_helpers::MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+) -> (u32, u32) {
+    let screen_base = bus.alloc(800 * 600);
+    bus.write_long(crate::memory::globals::addr::SCREEN_BITS, screen_base);
+    disp.set_screen_mode_for_test(screen_base, 800, 800, 600, 8);
+    let window = bus.alloc(256);
+    // MegaPong's WIND 1005: an invisible plainDBox at (0,0,9999,9999),
+    // shown later with ShowHide as the backdrop behind its splash screen.
+    disp.init_cgraf_window(
+        bus, cpu, window, screen_base, 0, 0, 9999, 9999, "", 2, false, true, true, 0,
+    );
+    (screen_base, window)
+}
+
+#[test]
+fn window_visible_flag_stores_pascal_true_like_the_rom() {
+    // WindowMgr.a: ShowWindow pushes #1 ("set boolean WVISIBLE to $01, not
+    // $FF") and ShowHide stores its showFlag byte verbatim, testing only bit
+    // 0. Moria re-hides its main window unless `visible == 1`.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(800 * 600);
+    bus.write_long(crate::memory::globals::addr::SCREEN_BITS, screen_base);
+    disp.set_screen_mode_for_test(screen_base, 800, 800, 600, 8);
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        window,
+        screen_base,
+        60,
+        40,
+        200,
+        300,
+        "Moria",
+        4,
+        true,
+        true,
+        true,
+        0,
+    );
+    assert_eq!(bus.read_byte(window + 110), 0x01, "NewWindow(visible=TRUE)");
+
+    show_hide_for_test(&mut disp, &mut cpu, &mut bus, window, false);
+    assert_eq!(bus.read_byte(window + 110), 0x00);
+    show_hide_for_test(&mut disp, &mut cpu, &mut bus, window, true);
+    assert_eq!(bus.read_byte(window + 110), 0x01, "ShowHide(window, TRUE)");
+
+    show_hide_for_test(&mut disp, &mut cpu, &mut bus, window, false);
+    let sp = TEST_SP - 4;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, window);
+    dispatch(&mut disp, 0x115, &mut cpu, &mut bus).unwrap().unwrap();
+    assert_eq!(bus.read_byte(window + 110), 0x01, "ShowWindow");
+
+    // An already-visible window keeps its byte: only bit 0 is compared.
+    let sp = TEST_SP - 6;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_byte(sp, 0xFF);
+    bus.write_long(sp + 2, window);
+    dispatch(&mut disp, 0x108, &mut cpu, &mut bus).unwrap().unwrap();
+    assert_eq!(bus.read_byte(window + 110), 0x01);
+}
+
+#[test]
+fn showhide_true_erases_full_screen_window_created_hidden() {
+    // Creation fills a full-screen window only when it starts visible.
+    // Revealing one later still runs PaintOne's erase, so the desktop must
+    // not show through the backdrop. Inside Macintosh Volume I, I-285, I-296.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.menu_bar_hidden = false;
+    let (screen_base, window) = hidden_full_screen_backdrop_for_test(&mut disp, &mut cpu, &mut bus);
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    let probe = screen_base + 590 * 800 + 790;
+    bus.write_byte(probe, 0x42);
+    let menu_bar_probe = screen_base + 5 * 800 + 400;
+    bus.write_byte(menu_bar_probe, 0x42);
+
+    show_hide_for_test(&mut disp, &mut cpu, &mut bus, window, true);
+
+    assert_eq!(
+        bus.read_byte(probe),
+        0x00,
+        "ShowHide(TRUE) must erase a revealed full-screen window to white"
+    );
+    assert_eq!(
+        bus.read_byte(menu_bar_probe),
+        0x42,
+        "the window's visRgn excludes the menu bar, so the erase stops below it"
+    );
+}
+
+#[test]
+fn showhide_true_keeps_kiosk_stage_for_full_screen_window_created_hidden() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.menu_bar_hidden = true;
+    let (screen_base, window) = hidden_full_screen_backdrop_for_test(&mut disp, &mut cpu, &mut bus);
+    let probe = screen_base + 590 * 800 + 790;
+    bus.write_byte(probe, 0xFF);
+
+    show_hide_for_test(&mut disp, &mut cpu, &mut bus, window, true);
+
+    assert_eq!(
+        bus.read_byte(probe),
+        0xFF,
+        "kiosk mode keeps its black stage behind a revealed full-screen window"
+    );
+}
+
+#[test]
+fn show_window_erases_whole_content_despite_a_narrower_application_clip() {
+    // Spin Doctor builds its alert hidden, clips to the window's first
+    // 66-pixel portRect, grows it with SizeWindow and then shows it. PaintOne
+    // erases the content region from the Window Manager port, so the stale
+    // application clipRgn must not leave the lower content unerased.
+    // boot3 WindowMgr.a, PaintOneGuts; Inside Macintosh Volume I, I-285.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(800 * 600);
+    bus.write_long(crate::memory::globals::addr::SCREEN_BITS, screen_base);
+    disp.set_screen_mode_for_test(screen_base, 800, 800, 600, 8);
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, window, screen_base, 40, 235, 124, 564, "", 1, false, true, false, 0,
+    );
+    let clip = bus.read_long(window + 28);
+    super::super::TrapDispatcher::write_region_handle_rect(&mut bus, clip, Some((0, 0, 66, 329)));
+    let inside_clip = screen_base + (40 + 30) * 800 + 300;
+    let below_clip = screen_base + (40 + 75) * 800 + 300;
+    let outside_window = screen_base + (124 + 20) * 800 + 300;
+    for probe in [inside_clip, below_clip, outside_window] {
+        bus.write_byte(probe, 0x42);
+    }
+
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, window);
+    dispatch(&mut disp, 0x115, &mut cpu, &mut bus).unwrap().unwrap();
+
+    assert_eq!(bus.read_byte(inside_clip), 0x00);
+    assert_eq!(
+        bus.read_byte(below_clip),
+        0x00,
+        "ShowWindow must erase content below the application's clipRgn"
+    );
+    assert_eq!(bus.read_byte(outside_window), 0x42, "the erase stays inside the content");
+    assert_eq!(bus.read_long(window + 28), clip, "the application keeps its clipRgn handle");
+    assert_eq!(
+        super::super::TrapDispatcher::region_handle_rect(&bus, clip),
+        Some((0, 0, 66, 329)),
+        "the application's clip region is left unchanged"
     );
 }
 
@@ -4073,6 +4941,70 @@ fn showhide_false_invalidates_visible_content_behind_target() {
         .iter()
         .any(|event| { event.what == 6 && event.message == back }));
     assert!(!disp.dialog_visible_snapshots.contains_key(&target));
+}
+
+fn hide_target_over_back_with_paint_white(paint_white: u16) -> (u8, bool) {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(800 * 600);
+    bus.write_long(0x0824, screen_base);
+    disp.set_screen_mode_for_test(screen_base, 800, 800, 600, 8);
+    bus.write_word(crate::memory::globals::addr::PAINT_WHITE, paint_white);
+
+    let back = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, back, screen_base, 40, 40, 300, 500, "Back", 0, true, true, true, 0,
+    );
+    let target = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, target, screen_base, 80, 100, 220, 420, "Target", 1, true, true,
+        false, 0,
+    );
+    disp.window_list.replace(vec![target, back]);
+    disp.sync_window_list_links(&mut bus);
+    disp.front_window = back;
+    disp.current_port
+        .with_mut(|current_port| *current_port = back);
+    let update_handle = bus.read_long(back + 122);
+    super::super::TrapDispatcher::write_region_handle_rect(&mut bus, update_handle, None);
+    disp.clear_queued_update_events(back);
+
+    // A pixel the hidden window leaves behind, over the back window's content.
+    let exposed_pixel = screen_base + 150 * 800 + 250;
+    bus.write_byte(exposed_pixel, 0xA5);
+
+    let sp = TEST_SP - 6;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_byte(sp, 0);
+    bus.write_byte(sp + 1, 0xA5);
+    bus.write_long(sp + 2, target);
+    let result = dispatch(&mut disp, 0x108, &mut cpu, &mut bus);
+    assert!(result.unwrap().is_ok());
+    let invalidated = disp
+        .event_queue
+        .iter()
+        .any(|event| event.what == 6 && event.message == back);
+    (bus.read_byte(exposed_pixel), invalidated)
+}
+
+#[test]
+fn showhide_false_erases_exposed_content_behind_when_paint_white_is_set() {
+    // With PaintWhite set (its boot value), hiding a window erases the
+    // content it uncovers in the windows behind and adds it to their update
+    // regions (Inside Macintosh Volume I, I-285, I-296 to I-297). On a genuine
+    // Quadra 650 ROM with Mac OS 7.5.3, the state after Fluffy's Adventure 1.2
+    // closes its Keyboard Settings dialog with Cancel is a clean status bar,
+    // although the game's own update skips its erase on that path; that was
+    // observed after the update, not sampled before event dispatch.
+    let (pixel, invalidated) = hide_target_over_back_with_paint_white(1);
+    assert_ne!(pixel, 0xA5, "the hidden window's pixels must be erased");
+    assert!(invalidated, "the back window must still receive an update event");
+}
+
+#[test]
+fn showhide_false_keeps_exposed_pixels_when_paint_white_is_clear() {
+    let (pixel, invalidated) = hide_target_over_back_with_paint_white(0);
+    assert_eq!(pixel, 0xA5, "PaintWhite clear leaves exposed pixels for the update");
+    assert!(invalidated, "the back window must still receive an update event");
 }
 
 // ---------------------------------------------------------------
@@ -4215,6 +5147,64 @@ fn redraw_chrome_reads_front_window_title_handle() {
         before,
         "front-window chrome redraw should use the live WindowRecord titleHandle"
     );
+}
+
+#[test]
+fn draw_grow_icon_respects_the_target_windows_local_clip_region() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(800 * 600);
+    disp.screen_mode = (screen_base, 800, 800, 600, 8);
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        window,
+        screen_base,
+        50,
+        60,
+        150,
+        260,
+        "Grow",
+        0,
+        true,
+        false,
+        false,
+        0,
+    );
+    bus.write_byte(
+        window + super::super::TrapDispatcher::WINDOW_HILITED_OFFSET,
+        1,
+    );
+
+    let clip = bus.read_long(window + 28);
+    let clip_data = bus.read_long(clip);
+    for (offset, value) in [(2, 85), (4, 185), (6, 100), (8, 200)] {
+        bus.write_word(clip_data + offset, value);
+    }
+
+    let scroll_lines = [
+        screen_base + 70 * 800 + 245,
+        screen_base + 135 * 800 + 100,
+    ];
+    let size_box_corner = screen_base + 135 * 800 + 245;
+    let size_box_interior = screen_base + 136 * 800 + 246;
+    for pixel in scroll_lines
+        .into_iter()
+        .chain([size_box_corner, size_box_interior])
+    {
+        bus.write_byte(pixel, 0x7B);
+    }
+
+    let sp = TEST_SP - 4;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, window);
+    disp.dispatch(0xA904, &mut cpu, &mut bus).unwrap();
+
+    for pixel in scroll_lines {
+        assert_eq!(bus.read_byte(pixel), 0x7B);
+    }
+    assert_eq!(bus.read_byte(size_box_corner), 255);
+    assert_eq!(bus.read_byte(size_box_interior), 0);
 }
 
 #[test]
@@ -4623,8 +5613,17 @@ fn front_window_returns_active_document_behind_custom_utility_layer() {
     bus.write_word(find_sp + 6, 10);
     bus.write_word(find_sp + 8, 0);
 
-    let result = dispatch(&mut disp, 0x12C, &mut cpu, &mut bus);
-    assert!(result.unwrap().is_ok());
+    // The utility layer's application definition is asked first; it
+    // answers wInContent.
+    enter_trap(&mut disp, &mut cpu, &mut bus, 0x12C, find_sp);
+    let pending = disp
+        .find_window_hits
+        .last()
+        .copied()
+        .expect("FindWindow asks the utility's WDEF");
+    assert_eq!(pending.window_ptr, utility);
+    bus.write_long(pending.answer, 1);
+    enter_trap(&mut disp, &mut cpu, &mut bus, 0x12C, find_sp);
     assert_eq!(
         bus.read_word(TEST_SP - 2),
         3,
@@ -4834,18 +5833,27 @@ fn findwindow_reports_ingoaway_for_active_document_close_box() {
 
     let which_window = bus.alloc(4);
     let sp = TEST_SP - 10;
-    cpu.write_reg(Register::A7, sp);
-    bus.write_long(sp, which_window);
-    bus.write_word(sp + 4, 85); // inside [contentTop-18, contentTop)
-    bus.write_word(sp + 6, 105); // inside [contentLeft, contentLeft+18)
-    bus.write_word(sp + 8, 0);
+    // The close box starts at x=108 and its top stroke ends at x=118.
+    for (h, v, part) in [
+        (105, 85, 6),
+        (118, 85, 6),
+        (119, 85, 4),
+        (118, 84, 4),
+        (118, 96, 4),
+    ] {
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, which_window);
+        bus.write_word(sp + 4, v);
+        bus.write_word(sp + 6, h);
+        bus.write_word(sp + 8, 0);
 
-    dispatch(&mut disp, 0x12C, &mut cpu, &mut bus)
-        .unwrap()
-        .unwrap();
-    assert_eq!(cpu.read_reg(Register::A7), sp + 8);
-    assert_eq!(bus.read_word(sp + 8), 6);
-    assert_eq!(bus.read_long(which_window), window);
+        dispatch(&mut disp, 0x12C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), sp + 8);
+        assert_eq!(bus.read_word(sp + 8), part, "x={h}, y={v}");
+        assert_eq!(bus.read_long(which_window), window);
+    }
 }
 
 #[test]
@@ -5775,7 +6783,7 @@ fn checkupdate_redraws_window_picture_and_continues_to_next_update() {
 }
 
 #[test]
-fn toolbox_events_deliver_front_update_before_redrawing_back_window_picture() {
+fn toolbox_events_redraw_window_pictures_when_updates_are_masked() {
     // Event Manager update scans use the same front-to-back CheckUpdate
     // ordering: stop at the first ordinary dirty window, then redraw a
     // pictured window behind it on the following scan.
@@ -5836,15 +6844,15 @@ fn toolbox_events_deliver_front_update_before_redrawing_back_window_picture() {
         "CheckUpdate must stop before redrawing a pictured window behind an ordinary update"
     );
 
-    disp.begin_update_window(&mut bus, ordinary_front);
-    disp.end_update_window(&mut bus, ordinary_front);
-    let (what, _, _, _, _, _, has_event) =
-        disp.dequeue_toolbox_event(&mut cpu, &mut bus, 1u16 << 6);
+    // A mouse/key-only poll still services window pictures behind a dirty
+    // ordinary window.
+    let (what, _, _, _, _, _, has_event) = disp.dequeue_toolbox_event(&mut cpu, &mut bus, 0x000A);
     assert!(!has_event);
     assert_eq!(what, 0);
+    assert!(disp.window_has_pending_update(&bus, ordinary_front));
     assert!(
         !disp.window_has_pending_update(&bus, pictured_back),
-        "the following scan should redraw and clear the pictured window"
+        "masking update events should still redraw and clear the pictured window"
     );
     assert_eq!(
         bus.read_byte(screen_base),
@@ -6207,6 +7215,61 @@ fn getauxwin_returns_false_writes_nil_and_pops_arguments_for_untracked_pointer()
     );
 }
 
+#[test]
+fn getauxwin_exposes_the_dctb_of_a_native_process_dialog() {
+    // DialogMgr.a setUpCDialog installs a dialog's dctb with SetWinColor, so
+    // GetAuxWin returns it. A PowerPC dialog lives in the native heap and has
+    // no 68K AuxWin record; WarCraft II's mixed-mode 68K tab CDEF still reads
+    // the content color through GetAuxWin to paint its pane.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let heap_base = bus.alloc(0x400);
+    let dialog = heap_base;
+    let color_table = heap_base + 0x200;
+    let color_table_ptr = heap_base + 0x210;
+    bus.write_long(color_table, color_table_ptr);
+    // WarCraft II changes the dialog's windowKind after GetNewDialog; the
+    // color table still belongs to the window.
+    bus.write_word(dialog + crate::dialog_manager::DIALOG_WINDOW_KIND_OFFSET, 8);
+    disp.window_list.replace(vec![dialog]);
+    disp.window_list.set_dialog_color_table(dialog, color_table);
+    let aw_out = bus.alloc(4);
+    let get_aux_win = |disp: &mut super::super::TrapDispatcher,
+                       cpu: &mut super::super::test_helpers::MockCpu,
+                       bus: &mut crate::memory::MacMemoryBus| {
+        let sp = TEST_SP - 10;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, aw_out);
+        bus.write_long(sp + 4, dialog);
+        bus.write_word(sp + 8, 0xFFFF);
+        assert!(dispatch(disp, 0x242, cpu, bus).unwrap().is_ok());
+        (bus.read_long(aw_out), bus.read_word(TEST_SP - 2))
+    };
+
+    // Outside any native heap the dialog is unknown: NIL and FALSE.
+    assert_eq!(get_aux_win(&mut disp, &mut cpu, &mut bus), (0, 0));
+
+    disp.process_memory_manager().borrow_mut().publish_native_allocator(
+        crate::process_context::ProcessNativeHeapState {
+            heap_base,
+            heap_cursor: heap_base + 0x300,
+            heap_limit: heap_base + 0x400,
+            last_mem_error: 0,
+            heap_maximized: false,
+            master_pointer_blocks_requested: 0,
+        },
+        &[],
+        &[],
+        &[],
+    );
+    let (aux_handle, result) = get_aux_win(&mut disp, &mut cpu, &mut bus);
+    assert_ne!(aux_handle, 0);
+    assert_eq!(result, 0x0100);
+    let aux_ptr = bus.read_long(aux_handle);
+    assert_eq!(bus.read_long(aux_ptr + 4), dialog, "awOwner");
+    assert_eq!(bus.read_long(aux_ptr + 8), color_table, "awCTable");
+    assert_eq!(get_aux_win(&mut disp, &mut cpu, &mut bus), (aux_handle, 0x0100));
+}
+
 // ---------------------------------------------------------------
 // Helper: set up a window structure at a given address with valid
 // portRect and region handles for MoveWindow/SizeWindow tests.
@@ -6449,6 +7512,8 @@ fn check_moved_dialog_background(visible: bool) {
     let screen = bus.alloc(320 * 240);
     bus.write_long(0x0824, screen);
     disp.screen_mode = (screen, 320, 320, 240, 8);
+    // A booted guest starts with PaintWhite set.
+    bus.write_word(crate::memory::globals::addr::PAINT_WHITE, 1);
     let back = bus.alloc(256);
     disp.init_cgraf_window(
         &mut bus, &mut cpu, back, screen, 20, 20, 220, 300, "Back", 0, true, false, false, 0,
@@ -6479,10 +7544,16 @@ fn check_moved_dialog_background(visible: bool) {
     }
 
     disp.move_window_to_global(&mut bus, &mut cpu, dialog, 100, 60, false);
+    // Destination: a visible dialog's pixels move with it; a hidden move
+    // leaves the background there.
     assert_eq!(
         bus.read_byte(screen + 80 * 320 + 120),
         if visible { 250 } else { 80 }
     );
+    // Vacated area over the back window: erased (PaintWhite set) after a
+    // visible move; untouched after a hidden move, which uncovers nothing.
+    let vacated = screen + 155 * 320 + 90;
+    assert_eq!(bus.read_byte(vacated), if visible { 0 } else { 155 });
     // Simulate showing and drawing the dialog after a hidden move.
     bus.write_byte(dialog + 110, 1);
     for y in 60..130u32 {
@@ -6490,7 +7561,7 @@ fn check_moved_dialog_background(visible: bool) {
             bus.write_byte(screen + y * 320 + x, 250);
         }
     }
-    assert_eq!(bus.read_byte(screen + 155 * 320 + 90), 155);
+    assert_eq!(bus.read_byte(vacated), if visible { 0 } else { 155 });
     // CloseDialog must restore the row that was underneath the new
     // location, including the overlap with the old dialog rectangle.
     cpu.write_reg(Register::A7, TEST_SP);
@@ -6500,7 +7571,7 @@ fn check_moved_dialog_background(visible: bool) {
         .unwrap();
     assert_eq!(bus.read_byte(screen + 80 * 320 + 120), 80);
     assert_eq!(bus.read_byte(screen + 110 * 320 + 120), 110);
-    assert_eq!(bus.read_byte(screen + 155 * 320 + 90), 155);
+    assert_eq!(bus.read_byte(vacated), if visible { 0 } else { 155 });
 }
 
 #[test]
@@ -6570,13 +7641,15 @@ fn move_window_restores_exposed_desktop_when_host_hides_menu_bar() {
 fn move_window_reveals_and_invalidates_background_content() {
     // MoveWindow/DragWindow must pair the screen copy with CalcVisBehind
     // and PaintBehind semantics. The back window's old occlusion hole is
-    // removed and its newly exposed content is queued for application
-    // redraw. Inside Macintosh Volume I, I-289, I-293, I-297.
+    // removed, its newly exposed content is erased (PaintWhite has its boot
+    // value) and queued for application redraw. Inside Macintosh Volume I,
+    // I-289, I-293, I-296--I-297.
     let (mut disp, mut cpu, mut bus) = setup();
     let screen_base = bus.alloc(320 * 240);
     bus.write_long(0x0824, screen_base);
     disp.screen_mode = (screen_base, 320, 320, 240, 8);
     disp.menu_bar_hidden = true;
+    bus.write_word(crate::memory::globals::addr::PAINT_WHITE, 1);
 
     let back = bus.alloc(256);
     let front = bus.alloc(256);
@@ -6620,8 +7693,122 @@ fn move_window_reveals_and_invalidates_background_content() {
     disp.validate_window_rect(&mut bus, back, (0, 0, 200, 280));
     disp.validate_window_rect(&mut bus, front, (0, 0, 80, 120));
 
-    // PaintBehind clears PaintWhite: newly exposed application pixels
-    // stay untouched until its update event is handled (IM:I I-297).
+    // Back-window content that the move uncovers.
+    let exposed_pixel = screen_base + 80 * 320 + 100;
+    bus.write_byte(exposed_pixel, 173);
+
+    disp.move_window_to_global(&mut bus, &mut cpu, front, 190, 140, true);
+
+    assert!(
+        super::super::TrapDispatcher::region_contains_point(&bus, back_vis, 80, 100),
+        "the back visRgn must expose the front window's former location"
+    );
+    assert_eq!(
+        bus.read_byte(exposed_pixel),
+        0,
+        "content uncovered in the back window is erased to white, not desktop"
+    );
+    let back_update = bus.read_long(back + super::super::TrapDispatcher::WINDOW_UPDATE_RGN_OFFSET);
+    assert!(
+        super::super::TrapDispatcher::region_contains_point(&bus, back_update, 80, 100),
+        "the newly exposed back content must be invalidated"
+    );
+    assert!(
+        disp.event_queue
+            .iter()
+            .any(|event| event.what == 6 && event.message == back),
+        "the back window must receive an update event"
+    );
+    assert!(
+        disp.event_queue
+            .iter()
+            .any(|event| event.what == 6 && event.message == front),
+        "the moved window must redraw any newly visible content"
+    );
+}
+
+#[test]
+fn drag_move_preserves_copied_content_and_pending_updates() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen = bus.alloc(320 * 240);
+    bus.write_long(0x0824, screen);
+    disp.screen_mode = (screen, 320, 320, 240, 8);
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, window, screen, 50, 60, 130, 180, "Board", 0, true, false, false, 0,
+    );
+    disp.validate_window_rect(&mut bus, window, (0, 0, 80, 120));
+
+    // DragWindow moves without requesting activation. No pixels are missing.
+    disp.move_window_to_global(&mut bus, &mut cpu, window, 190, 140, false);
+    assert_eq!(disp.window_update_rect(&bus, window), None);
+    assert!(!disp.event_queue.iter().any(|e| e.what == 6 && e.message == window));
+
+    // Moving partly offscreen hides content. Only the return exposes a strip.
+    disp.move_window_to_global(&mut bus, &mut cpu, window, -30, 140, false);
+    assert_eq!(disp.window_update_rect(&bus, window), None);
+    disp.move_window_to_global(&mut bus, &mut cpu, window, 190, 140, false);
+    assert_eq!(disp.window_update_rect(&bus, window), Some((140, 190, 220, 220)));
+    assert!(disp.event_queue.iter().any(|e| e.what == 6 && e.message == window));
+
+    // Pending damage follows the window across a fully visible move.
+    disp.move_window_to_global(&mut bus, &mut cpu, window, 60, 50, false);
+    assert_eq!(disp.window_update_rect(&bus, window), Some((50, 60, 130, 90)));
+}
+
+#[test]
+fn move_window_keeps_exposed_pixels_when_paint_white_is_clear() {
+    // With PaintWhite clear, the content a moved window uncovers in the
+    // windows behind is left for their update events to redraw.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(320 * 240);
+    bus.write_long(0x0824, screen_base);
+    disp.screen_mode = (screen_base, 320, 320, 240, 8);
+    disp.menu_bar_hidden = true;
+    bus.write_word(crate::memory::globals::addr::PAINT_WHITE, 0);
+
+    let back = bus.alloc(256);
+    let front = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        back,
+        screen_base,
+        20,
+        20,
+        220,
+        300,
+        "Back",
+        0,
+        true,
+        false,
+        false,
+        0,
+    );
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        front,
+        screen_base,
+        50,
+        60,
+        130,
+        180,
+        "Front",
+        0,
+        true,
+        false,
+        false,
+        0,
+    );
+    let back_vis = bus.read_long(back + 24);
+    assert!(
+        !super::super::TrapDispatcher::region_contains_point(&bus, back_vis, 80, 100),
+        "precondition: the front structure occludes the back window"
+    );
+    disp.validate_window_rect(&mut bus, back, (0, 0, 200, 280));
+    disp.validate_window_rect(&mut bus, front, (0, 0, 80, 120));
+
     let exposed_pixel = screen_base + 80 * 320 + 100;
     bus.write_byte(exposed_pixel, 173);
 
@@ -6634,7 +7821,7 @@ fn move_window_reveals_and_invalidates_background_content() {
     assert_eq!(
         bus.read_byte(exposed_pixel),
         173,
-        "moving a window must not paint desktop over another window's content"
+        "content uncovered in the back window is kept when PaintWhite is clear"
     );
     let back_update = bus.read_long(back + super::super::TrapDispatcher::WINDOW_UPDATE_RGN_OFFSET);
     assert!(
@@ -6694,25 +7881,95 @@ fn test_size_window() {
         "portRect.right"
     );
 
-    // visRgn updated in local coords (top kept from existing region)
+    // This bare fixture leaves wVisible at 0, so the window is hidden and
+    // SizeWindow must not grow its visRgn (IM:I I-283, I-297). Resizing a
+    // visible window is covered by
+    // size_window_recalculates_background_occlusion_region.
     assert_eq!(bus.read_word(vis_rgn_data + 2) as i16, 40, "visRgn.top");
     assert_eq!(bus.read_word(vis_rgn_data + 4) as i16, 0, "visRgn.left");
-    assert_eq!(bus.read_word(vis_rgn_data + 6) as i16, 480, "visRgn.bottom");
-    assert_eq!(bus.read_word(vis_rgn_data + 8) as i16, 640, "visRgn.right");
+    assert_eq!(bus.read_word(vis_rgn_data + 6) as i16, 342, "visRgn.bottom");
+    assert_eq!(bus.read_word(vis_rgn_data + 8) as i16, 512, "visRgn.right");
 
-    // clipRgn updated in local coords (top kept from existing region)
+    // clipRgn is application state; SizeWindow leaves it alone
+    // (Inside Macintosh Volume I, I-290).
     assert_eq!(bus.read_word(clip_rgn_data + 2) as i16, 40, "clipRgn.top");
     assert_eq!(bus.read_word(clip_rgn_data + 4) as i16, 0, "clipRgn.left");
     assert_eq!(
         bus.read_word(clip_rgn_data + 6) as i16,
-        480,
+        342,
         "clipRgn.bottom"
     );
     assert_eq!(
         bus.read_word(clip_rgn_data + 8) as i16,
-        640,
+        512,
         "clipRgn.right"
     );
+}
+
+#[test]
+fn size_window_keeps_a_hidden_windows_vis_rgn_empty() {
+    // SimEarth creates its GAIA World window hidden (WIND 1002), resizes it
+    // with SizeWindow, then CopyBits its terrain into it on every frame.
+    // A hidden window has an empty visRgn (IM:I I-283, I-297); writing the
+    // new size into it let that terrain and the window's scroll bars paint
+    // over the windows in front.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, window, disp.screen_mode.0, 48, 16, 335, 495, "", 8, false, false,
+        false, 0,
+    );
+    let vis = bus.read_long(window + 24);
+    assert_eq!(
+        super::super::TrapDispatcher::region_handle_rect(&bus, vis),
+        None,
+        "a window created hidden starts with an empty visRgn"
+    );
+
+    let sp = TEST_SP - 10;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_word(sp, 0); // fUpdate = FALSE
+    bus.write_word(sp + 2, 271);
+    bus.write_word(sp + 4, 319);
+    bus.write_long(sp + 6, window);
+    assert!(dispatch(&mut disp, 0x11D, &mut cpu, &mut bus).unwrap().is_ok());
+
+    assert_eq!(bus.read_word(window + 20) as i16, 271, "portRect.bottom");
+    assert_eq!(bus.read_word(window + 22) as i16, 319, "portRect.right");
+    assert_eq!(
+        super::super::TrapDispatcher::region_handle_rect(&bus, vis),
+        None,
+        "SizeWindow must leave a hidden window's visRgn empty"
+    );
+}
+
+#[test]
+fn size_window_keeps_wide_open_clip_for_negative_origin_drawing() {
+    // Glypha 3.0 enlarges its window to the screen with SizeWindow, then
+    // calls SetOrigin(-144,-129) and paints the margins black at negative
+    // local coordinates. SizeWindow must not shrink the default wide-open
+    // clipRgn to (0,0,h,w). Inside Macintosh Volume I (1985), I-166, I-290.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, window, disp.screen_mode.0, 0, 0, 342, 512, "", 2, true, false,
+        false, 0,
+    );
+    let clip = bus.read_long(window + 28);
+    let before = bus.read_bytes(bus.read_long(clip), 10);
+
+    let sp = TEST_SP - 10;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_word(sp, 0);
+    bus.write_word(sp + 2, 600);
+    bus.write_word(sp + 4, 800);
+    bus.write_long(sp + 6, window);
+    assert!(dispatch(&mut disp, 0x11D, &mut cpu, &mut bus).unwrap().is_ok());
+
+    assert_eq!(bus.read_bytes(bus.read_long(clip), 10), before);
+    assert!(super::super::TrapDispatcher::region_contains_point(
+        &bus, clip, 300, -144
+    ));
 }
 
 #[test]
@@ -6782,11 +8039,64 @@ fn size_window_recalculates_background_occlusion_region() {
     );
 }
 
+#[test]
+fn dragwindow_inverts_only_clear_gray_bits_at_each_screen_depth() {
+    for (depth, mask) in [(1, 0x55), (2, 0x33), (4, 0x0F), (8, 0)] {
+        let (mut disp, _, mut bus) = setup();
+        let screen = 0x0030_0000;
+        disp.set_screen_mode_for_test(screen, 64, 64, 64, depth);
+        bus.fill_bytes(screen, 64 * 64, 0x69);
+        let row = screen + 32 * 64;
+        let saved = disp.save_and_draw_window_outline(&mut bus, (32, 0, 35, 16));
+        assert_eq!(bus.read_byte(row), 0x69 ^ mask, "depth {depth}");
+        assert_eq!(bus.read_byte(row + 64), 0x69 ^ (0xFF << (8 - depth)));
+        disp.restore_window_drag_outline_pixels(&mut bus, &saved);
+        assert_eq!(bus.read_byte(row), 0x69);
+        assert_eq!(bus.read_byte(row + 64), 0x69);
+    }
+}
+
+#[test]
+fn dragwindow_clips_frame_to_visible_desktop_without_moving_its_top_edge() {
+    let (mut disp, _, mut bus) = setup();
+    let screen = 0x0030_0000;
+    disp.set_screen_mode_for_test(screen, 816, 800, 600, 8);
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 24);
+    bus.fill_bytes(screen, 816 * 60, 0x55);
+    let rect = (5, 3, 50, 518);
+    disp.menu_bar_hidden = false;
+    disp.draw_window_drag_outline(&mut bus, rect);
+    let at = |x, y| screen + y * 816u32 + x;
+    assert_eq!(bus.read_byte(at(40, 5)), 0x55);
+    assert_eq!(bus.read_byte(at(3, 23)), 0x55);
+    assert_ne!(bus.read_byte(at(3, 24)), 0x55);
+    assert_eq!(bus.read_byte(at(40, 24)), 0x55);
+    assert_ne!(bus.read_byte(at(40, 49)), 0x55);
+
+    bus.fill_bytes(screen, 816 * 60, 0x55);
+    let saved = disp.save_and_draw_window_outline(&mut bus, rect);
+    assert_eq!(bus.read_byte(at(40, 5)), 0x55);
+    assert_ne!(bus.read_byte(at(3, 24)), 0x55);
+    bus.write_byte(at(40, 5), 0x33);
+    disp.restore_window_drag_outline_pixels(&mut bus, &saved);
+    assert_eq!(bus.read_byte(at(40, 5)), 0x33);
+    assert_eq!(bus.read_byte(at(3, 24)), 0x55);
+
+    disp.menu_bar_hidden = true;
+    disp.draw_window_drag_outline(&mut bus, rect);
+    assert_ne!(bus.read_byte(at(40, 5)), 0x33);
+}
+
 // IM:I p.I-296 (with Rect-by-pointer calling convention on p.I-91):
 // DragWindow moves the window by the release-point delta when the
 // mouse-up location is inside the global boundsRect.
 #[test]
 fn dragwindow_moves_window_to_release_delta_inside_boundsrect() {
+    dragwindow_check_release(false);
+    dragwindow_check_release(true);
+}
+
+fn dragwindow_check_release(press_again: bool) {
     let (mut disp, mut cpu, mut bus) = setup();
 
     let window_addr: u32 = 0x300000;
@@ -6831,6 +8141,12 @@ fn dragwindow_moves_window_to_release_delta_inside_boundsrect() {
     );
 
     disp.push_mouse_up(70, 80);
+    // A move before the next guest slice must not change the drop point.
+    if press_again {
+        disp.push_mouse_down(50, 30);
+    } else {
+        disp.set_mouse_position(50, 30);
+    }
     let result = dispatch(&mut disp, 0x125, &mut cpu, &mut bus);
     assert!(result.unwrap().is_ok());
     assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
@@ -6850,6 +8166,151 @@ fn dragwindow_moves_window_to_release_delta_inside_boundsrect() {
         disp.window_bounds,
         (60, 70, 160, 270),
         "front-window hit-test bounds move with DragWindow"
+    );
+}
+
+// ROM DragWindow ends with `_MoveWindow` through the trap table
+// (WindowMgr.a). Deliverance draws straight to the screen and patches
+// MoveWindow to follow its window, so the release must enter that patch
+// with a MoveWindow frame instead of moving the window in Rust.
+#[test]
+fn dragwindow_release_calls_application_move_window_patch() {
+    use crate::trap::dispatch::TrapTableProfile;
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.materialize_trap_tables(&mut bus, TrapTableProfile::M68k68040)
+        .unwrap();
+    let patch = bus.alloc(2);
+    bus.write_word(patch, 0x4E75); // RTS
+    disp.install_trap_address(&mut bus, 0xA91B, patch).unwrap();
+
+    let window_addr: u32 = 0x300000;
+    setup_window_with_regions(&mut bus, window_addr, 0, 0, 100, 200);
+    bus.write_word(window_addr + 6, 0); // GrafPort
+    bus.write_word(window_addr + 8, (-40i16) as u16);
+    bus.write_word(window_addr + 10, (-20i16) as u16);
+    bus.write_word(window_addr + 12, 560);
+    bus.write_word(window_addr + 14, 780);
+    bus.write_byte(window_addr + 110, 0xFF);
+    disp.window_list.replace(vec![window_addr]);
+    disp.front_window = window_addr;
+    disp.window_bounds = (40, 20, 140, 220);
+
+    let bounds_rect_ptr = 0x320000;
+    bus.write_word(bounds_rect_ptr, 0);
+    bus.write_word(bounds_rect_ptr + 2, 0);
+    bus.write_word(bounds_rect_ptr + 4, 400);
+    bus.write_word(bounds_rect_ptr + 6, 600);
+
+    disp.push_mouse_down(50, 30);
+    let continuation = 0x0010_0002;
+    let sp = TEST_SP - 12;
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::PC, continuation);
+    bus.write_long(sp, bounds_rect_ptr);
+    bus.write_long(sp + 4, 0x0032_001E); // startPt v=50, h=30
+    bus.write_long(sp + 8, window_addr);
+    dispatch(&mut disp, 0x125, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert!(disp.window_tracking.is_some());
+
+    disp.set_mouse_position(70, 80);
+    disp.push_mouse_up(70, 80);
+    dispatch(&mut disp, 0x125, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert!(disp.window_tracking.is_none());
+    let stub = disp.drag_window_move_stub;
+    assert_ne!(stub, 0);
+    assert_eq!(bus.read_word(stub), 0xA91B);
+    assert_eq!(bus.read_word(stub + 2), 0x4E75);
+    assert_eq!(cpu.read_reg(Register::PC), stub);
+    let move_sp = cpu.read_reg(Register::A7);
+    assert_eq!(move_sp, sp - 2);
+    assert_eq!(bus.read_word(move_sp), 0x0100, "front = TRUE");
+    assert_eq!(bus.read_word(move_sp + 2) as i16, 60, "vGlobal");
+    assert_eq!(bus.read_word(move_sp + 4) as i16, 70, "hGlobal");
+    assert_eq!(bus.read_long(move_sp + 6), window_addr);
+    assert_eq!(bus.read_long(move_sp + 10), continuation);
+    assert_eq!(
+        bus.read_word(window_addr + 8) as i16,
+        -40,
+        "the patch, not the HLE drag, performs the move"
+    );
+
+    // The stub's `_MoveWindow` enters the application patch.
+    cpu.write_reg(Register::PC, stub + 2);
+    disp.dispatch(0xA91B, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::PC), patch);
+    assert_eq!(bus.read_long(cpu.read_reg(Register::A7)), stub + 2);
+    // The patch pops its 10-byte frame; the stub's RTS returns to the
+    // DragWindow caller with the original 12-byte frame consumed.
+    assert_eq!(move_sp + 10 + 4, TEST_SP);
+}
+
+// QuickTime's DragAlignedWindow (ImageCompressionDispatch $AAA3,
+// selector $004E) drags like DragWindow and then aligns the window to the
+// screen grid. Warcraft calls it when the player drags its main window.
+// Inside Macintosh: QuickTime (1993), pp. 3-143--3-144.
+#[test]
+fn drag_aligned_window_tracks_like_dragwindow_and_aligns_release_position() {
+    let (mut disp, mut cpu, mut bus) = setup();
+
+    let window_addr: u32 = 0x300000;
+    setup_window_with_regions(&mut bus, window_addr, 0, 0, 100, 200);
+    bus.write_word(window_addr + 6, 0); // GrafPort
+    bus.write_word(window_addr + 8, (-40i16) as u16);
+    bus.write_word(window_addr + 10, (-20i16) as u16);
+    bus.write_word(window_addr + 12, 560);
+    bus.write_word(window_addr + 14, 780);
+    bus.write_byte(window_addr + 110, 0xFF);
+    disp.window_list.replace(vec![window_addr]);
+    disp.front_window = window_addr;
+    disp.window_bounds = (40, 20, 140, 220);
+
+    let bounds_rect_ptr = 0x320000;
+    bus.write_word(bounds_rect_ptr, 0);
+    bus.write_word(bounds_rect_ptr + 2, 0);
+    bus.write_word(bounds_rect_ptr + 4, 400);
+    bus.write_word(bounds_rect_ptr + 6, 600);
+
+    disp.push_mouse_down(50, 30);
+
+    let sp = TEST_SP - 20;
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 0x0014_004E);
+    bus.write_long(sp, 0); // standard alignment procedure
+    bus.write_long(sp + 4, 0); // align the whole port
+    bus.write_long(sp + 8, bounds_rect_ptr);
+    bus.write_long(sp + 12, 0x0032_001E); // startPt v=50, h=30
+    bus.write_long(sp + 16, window_addr);
+
+    let result = disp.dispatch_toolbox(true, 0x2A3, &mut cpu, &mut bus);
+    assert!(result.expect("DragAlignedWindow is handled").is_ok());
+    assert_eq!(cpu.read_reg(Register::A7), sp, "frame kept while tracking");
+    assert!(disp.window_tracking.is_some());
+    assert!(disp.is_tracking_refire(0xAAA3));
+    assert_eq!(
+        cpu.read_reg(Register::D0),
+        0x0014_004E,
+        "selector survives the refire"
+    );
+
+    disp.push_mouse_up(70, 81);
+    let result = disp.dispatch_toolbox(true, 0x2A3, &mut cpu, &mut bus);
+    assert!(result.expect("DragAlignedWindow is handled").is_ok());
+    assert_eq!(
+        cpu.read_reg(Register::A7),
+        TEST_SP,
+        "all 20 argument bytes popped"
+    );
+    assert!(disp.window_tracking.is_none());
+    assert!(!disp.is_tracking_refire(0xAAA3));
+    assert_eq!(bus.read_word(window_addr + 8) as i16, -60);
+    assert_eq!(
+        bus.read_word(window_addr + 10) as i16,
+        -72,
+        "release left 71 snaps to the four-pixel grid"
     );
 }
 
@@ -6901,6 +8362,86 @@ fn dragwindow_latches_command_and_moves_without_activating_window() {
     assert_eq!(disp.window_list, vec![front, target]);
     assert_eq!(bus.read_word(target + 8) as i16, -60);
     assert_eq!(bus.read_word(target + 10) as i16, -70);
+}
+
+#[test]
+fn move_window_keeps_the_full_title_in_the_guest_structure_region() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    let bounds = bus.alloc(8);
+    for (offset, value) in [(0, 189), (2, 266), (4, 447), (6, 532)] {
+        bus.write_word(bounds + offset, value);
+    }
+    let sp = TEST_SP - 30;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_bytes(sp, &[0; 30]);
+    bus.write_word(sp + 12, 0x0100); // visible
+    bus.write_long(sp + 6, u32::MAX);
+    bus.write_word(sp + 10, 4);
+    bus.write_long(sp + 18, bounds);
+    dispatch(&mut disp, 0x245, &mut cpu, &mut bus).unwrap().unwrap();
+    let window = bus.read_long(cpu.read_reg(Register::A7));
+    let structure = bus.read_long(window + super::super::TrapDispatcher::WINDOW_STRUC_RGN_OFFSET);
+
+    // Six title rows are behind the menu bar. DragGrayRgn must still
+    // receive those rows so a return drag previews the actual drop.
+    let (screen, stride, _, _, _) = disp.screen_mode;
+    let menu = screen + 16 * stride + 150;
+    bus.write_byte(menu, 42);
+    disp.move_window_to_global(&mut bus, &mut cpu, window, 106, 33, false);
+    assert_eq!(bus.read_byte(menu), 42, "title copy overwrote the menu bar");
+    let rect = super::super::TrapDispatcher::region_handle_rect(&bus, structure).unwrap();
+    assert_eq!(rect, (14, 105, 293, 374));
+    disp.move_window_to_global(&mut bus, &mut cpu, window, 266, 189, false);
+    assert_eq!(bus.read_byte(menu), 42, "desktop erase overwrote the menu bar");
+    let restored = super::super::TrapDispatcher::region_handle_rect(&bus, structure).unwrap();
+    assert_eq!(restored.0, rect.0 + 156);
+}
+
+#[test]
+fn dragwindow_hides_outline_outside_bounds_and_redraws_on_reentry() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen = bus.alloc(800 * 600);
+    disp.screen_mode = (screen, 800, 800, 600, 8);
+    let window = bus.alloc(256);
+    setup_window_with_regions(&mut bus, window, 40, 20, 140, 220);
+    let structure = bus.read_long(window + 24);
+    bus.write_long(window + super::super::TrapDispatcher::WINDOW_STRUC_RGN_OFFSET, structure);
+    let bounds = bus.alloc(8);
+    for (offset, value) in [(0, 24), (2, 4), (4, 596), (6, 796)] {
+        bus.write_word(bounds + offset, value);
+    }
+    let sp = TEST_SP - 12;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, bounds);
+    bus.write_long(sp + 4, 0x0032_001E);
+    bus.write_long(sp + 8, window);
+
+    disp.push_mouse_down(50, 30);
+    let edge_pixel = screen + 40 * 800 + 101;
+    bus.write_byte(edge_pixel, 0x33);
+    bus.write_byte(edge_pixel + 1, 0x66);
+    for h in [30, 4, 3, 2, 4, 796] {
+        disp.set_mouse_position(50, h);
+        dispatch(&mut disp, 0x125, &mut cpu, &mut bus).unwrap().unwrap();
+        let tracking = disp.window_tracking.as_ref().unwrap();
+        assert_eq!(
+            !tracking.outline_saved_pixels.is_empty(),
+            (4..796).contains(&h),
+            "outline visibility at h={h}"
+        );
+        for _ in 0..2 {
+            disp.redraw_chrome(&mut bus);
+            let expected = if (4..796).contains(&h) { !0x33u8 } else { 0x33 };
+            assert_eq!(bus.read_byte(edge_pixel), expected);
+            assert_eq!(bus.read_byte(edge_pixel + 1), 0x66);
+        }
+        assert_eq!(cpu.read_reg(Register::A7), sp);
+    }
+    disp.push_mouse_up(50, 796);
+    dispatch(&mut disp, 0x125, &mut cpu, &mut bus).unwrap().unwrap();
+    assert!(disp.window_tracking.is_none());
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
 }
 
 // IM:I p.I-296 (with Rect-by-pointer calling convention on p.I-91):
@@ -7048,6 +8589,106 @@ fn port_changed_resync_follows_a_port_rect_the_application_rewrote_itself() {
 }
 
 #[test]
+fn window_parked_off_screen_then_moved_on_screen_draws_its_frame_on_show_hide() {
+    // Moria creates its windows hidden at h=16384, moves them into place
+    // with MoveWindow and reveals them with ShowHide. The off-screen mark
+    // must follow the move, and ShowHide's DrawNew paints the frame
+    // (Inside Macintosh Volume I, I-285, I-289; boot3 WindowMgr.a ShowHide).
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(800 * 600);
+    bus.write_long(crate::memory::globals::addr::SCREEN_BITS, screen_base);
+    disp.set_screen_mode_for_test(screen_base, 800, 800, 600, 8);
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        window,
+        screen_base,
+        0,
+        16384,
+        100,
+        16484,
+        "Moria",
+        4,
+        false,
+        true,
+        true,
+        0,
+    );
+    assert!(disp.windows_placed_offscreen.contains(&window));
+
+    disp.move_window_to_global(&mut bus, &mut cpu, window, 158, 88, false);
+    assert!(
+        !disp.windows_placed_offscreen.contains(&window),
+        "MoveWindow onto the screen must clear the off-screen mark"
+    );
+
+    for offset in 0..800 * 600 {
+        bus.write_byte(screen_base + offset, 0x42);
+    }
+    show_hide_for_test(&mut disp, &mut cpu, &mut bus, window, true);
+    // The title bar spans the rows just above the content's top edge (88).
+    let title_row = (70..88).map(|v| screen_base + v * 800);
+    let painted = title_row
+        .flat_map(|row| (158..258).map(move |h| row + h))
+        .filter(|&addr| bus.read_byte(addr) != 0x42)
+        .count();
+    assert!(
+        painted > 0,
+        "ShowHide(TRUE) must draw the window's title bar"
+    );
+
+    disp.move_window_to_global(&mut bus, &mut cpu, window, 16384, 0, false);
+    assert!(
+        disp.windows_placed_offscreen.contains(&window),
+        "MoveWindow off the screen must restore the off-screen mark"
+    );
+}
+
+#[test]
+fn size_window_brings_an_empty_edge_window_on_screen_and_draws_its_frame() {
+    // MaciGame creates its zoomNoGrow window with the empty rectangle
+    // (40,0,40,0), shows it and then sizes it to 640x400 with SizeWindow.
+    // The empty rectangle at the left screen edge was marked as parked
+    // off-screen and only MoveWindow cleared the mark, so the window never
+    // drew its frame and the Standard File dialog erased it as desktop.
+    // SizeWindow redraws the frame of the resized window (Inside Macintosh
+    // Volume I (1985), I-289 and I-290).
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(800 * 600);
+    bus.write_long(crate::memory::globals::addr::SCREEN_BITS, screen_base);
+    disp.set_screen_mode_for_test(screen_base, 800, 800, 600, 8);
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, window, screen_base, 40, 0, 40, 0, "MaciGame", 12, false, false,
+        false, 0,
+    );
+    show_hide_for_test(&mut disp, &mut cpu, &mut bus, window, true);
+    for offset in 0..800 * 600 {
+        bus.write_byte(screen_base + offset, 0x42);
+    }
+
+    let sp = TEST_SP - 10;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_word(sp, 0); // fUpdate = FALSE
+    bus.write_word(sp + 2, 400);
+    bus.write_word(sp + 4, 640);
+    bus.write_long(sp + 6, window);
+    assert!(dispatch(&mut disp, 0x11D, &mut cpu, &mut bus).unwrap().is_ok());
+
+    assert!(
+        !disp.windows_placed_offscreen.contains(&window),
+        "SizeWindow onto the screen must clear the off-screen mark"
+    );
+    // The title bar spans the rows just above the content's top edge (40).
+    let painted = (22..39u32)
+        .flat_map(|v| (100..540u32).map(move |h| screen_base + v * 800 + h))
+        .filter(|&addr| bus.read_byte(addr) != 0x42)
+        .count();
+    assert!(painted > 0, "SizeWindow must draw the resized window's title bar");
+}
+
+#[test]
 fn windows_created_wholly_off_screen_get_no_synthesised_chrome() {
     // An application that parks a window off-screen intends to drive its
     // content itself; real hardware draws that window's frame where it was
@@ -7100,7 +8741,7 @@ fn windows_created_wholly_off_screen_get_no_synthesised_chrome() {
     );
     assert!(!disp.windows_placed_offscreen.contains(&on_screen));
 
-    disp.untrack_window(&mut bus, parked);
+    disp.untrack_window(&mut bus, &mut cpu, parked);
     assert!(!disp.windows_placed_offscreen.contains(&parked));
 }
 
@@ -7223,13 +8864,17 @@ fn dragthergn_uses_low_memory_dragpattern_for_retained_outline() {
     write_test_rect(&mut bus, limit_rect, (0, 0, 100, 100));
     write_test_rect(&mut bus, slop_rect, (0, 0, 120, 120));
     write_drag_region_frame(&mut bus, sp, (10, 20), limit_rect, slop_rect, 0);
-    let region = make_region_handle(&mut bus, 0x300000, 0x300020, 10, (5, 10, 45, 70));
+    let region = make_region_handle(&mut bus, 0x300000, 0x300020, 10, (45, 10, 85, 70));
     bus.write_long(sp + 18, region);
     let pattern = [0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01];
     for (offset, byte) in pattern.iter().copied().enumerate() {
         bus.write_byte(0x0A34 + offset as u32, byte);
     }
 
+    let screen = 0x0031_0000;
+    disp.set_screen_mode_for_test(screen, 816, 800, 600, 8);
+    let row = screen + 45 * 816;
+    bus.fill_bytes(row, 80, 0x69);
     disp.push_mouse_down(10, 20);
     let result = dispatch(&mut disp, 0x126, &mut cpu, &mut bus);
 
@@ -7239,6 +8884,57 @@ fn dragthergn_uses_low_memory_dragpattern_for_retained_outline() {
         disp.region_tracking.as_ref().unwrap().outline_pattern,
         pattern
     );
+    // Row 45 uses 0x04. Its set bit at x=13 preserves the destination.
+    for _ in 0..2 {
+        assert_eq!(bus.read_byte(row + 12), 0x96);
+        assert_eq!(bus.read_byte(row + 13), 0x69);
+        disp.redraw_chrome(&mut bus);
+    }
+    disp.push_mouse_up(10, 20);
+    dispatch(&mut disp, 0x126, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bus.read_byte(row + 12), 0x69);
+    assert_eq!(bus.read_byte(row + 13), 0x69);
+}
+
+#[test]
+fn region_drag_clips_the_frame_to_both_port_regions_before_saving_pixels() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let sp = TEST_SP - 22;
+    cpu.write_reg(Register::A7, sp);
+    write_test_rect(&mut bus, 0x240000, (0, 0, 100, 100));
+    write_drag_region_frame(&mut bus, sp, (10, 20), 0x240000, 0x240000, 0);
+    let region = make_region_handle(&mut bus, 0x300000, 0x300020, 10, (5, 10, 30, 70));
+    bus.write_long(sp + 18, region);
+    let port = 0x250000;
+    disp.current_port.with_mut(|p| *p = port);
+    write_test_rect(&mut bus, port + 8, (-40, 0, 560, 800));
+    let vis = make_region_handle(&mut bus, 0x300100, 0x300120, 10, (10, 0, 100, 100));
+    let clip = make_region_handle(&mut bus, 0x300200, 0x300220, 10, (0, 0, 100, 60));
+    bus.write_long(port + 24, vis);
+    bus.write_long(port + 28, clip);
+    let screen = 0x0031_0000;
+    disp.set_screen_mode_for_test(screen, 816, 800, 600, 8);
+    bus.fill_bytes(screen, 816 * 80, 0x69);
+    bus.fill_bytes(0x0A34, 8, 0);
+    disp.push_mouse_down(50, 20);
+    dispatch(&mut disp, 0x126, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    let pixel = |x: u32, y: u32| screen + y * 816 + x;
+    assert_eq!(bus.read_byte(pixel(10, 49)), 0x69);
+    assert_eq!(bus.read_byte(pixel(10, 50)), 0x96);
+    assert_eq!(bus.read_byte(pixel(20, 50)), 0x69);
+    assert_eq!(bus.read_byte(pixel(69, 55)), 0x69);
+    bus.write_byte(pixel(10, 49), 0x42);
+    disp.redraw_chrome(&mut bus);
+    disp.push_mouse_up(50, 20);
+    dispatch(&mut disp, 0x126, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bus.read_byte(pixel(10, 49)), 0x42);
+    assert_eq!(bus.read_byte(pixel(10, 50)), 0x69);
 }
 
 #[test]
@@ -7300,6 +8996,15 @@ fn trackgoaway_returns_false_and_consumes_window_and_point_arguments() {
 
 #[test]
 fn trackgoaway_retains_until_mouseup_and_returns_true_inside_close_box() {
+    check_inside_close_release(false);
+}
+
+#[test]
+fn trackgoaway_finishes_before_a_second_press_and_preserves_that_press() {
+    check_inside_close_release(true);
+}
+
+fn check_inside_close_release(press_again: bool) {
     // MTE 1992 pp. 4-103 to 4-104: TrackGoAway keeps control while the
     // button is held, highlights inside the region, removes highlighting
     // at release, and returns TRUE for an inside release.
@@ -7346,6 +9051,11 @@ fn trackgoaway_retains_until_mouseup_and_returns_true_inside_close_box() {
     assert!(disp.is_tracking_refire(0xA91E));
 
     disp.push_mouse_up(85, 105);
+    if press_again {
+        disp.push_mouse_down(130, 200);
+    } else {
+        disp.set_mouse_position(130, 200);
+    }
     dispatch(&mut disp, 0x11E, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
@@ -7353,10 +9063,30 @@ fn trackgoaway_retains_until_mouseup_and_returns_true_inside_close_box() {
     assert_eq!(bus.read_word(sp + 8), 0x0100);
     assert!(disp.go_away_tracking.is_none());
     assert!(disp.event_queue.iter().all(|event| event.what != 2));
+    if press_again {
+        let next = disp.event_queue.back().unwrap();
+        assert_eq!((next.what, next.where_v, next.where_h), (1, 130, 200));
+    }
 }
 
 #[test]
 fn trackgoaway_unhighlights_and_returns_false_after_dragging_out() {
+    check_close_drag_out(100, 85, 110, 85..96);
+    check_close_drag_out(100, 85, 118, 85..96);
+}
+
+#[test]
+fn trackgoaway_clips_highlight_to_the_visible_title_interior() {
+    // Trist dragged under the menu leaves three interior rows above the board.
+    check_close_drag_out(24, 20, 110, 20..23);
+}
+
+fn check_close_drag_out(
+    content_top: i16,
+    press_v: i16,
+    press_h: i16,
+    expected_rows: std::ops::Range<usize>,
+) {
     let (mut disp, mut cpu, mut bus) = setup();
     bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
     let window = bus.alloc(256);
@@ -7365,7 +9095,7 @@ fn trackgoaway_unhighlights_and_returns_false_after_dragging_out() {
         &mut cpu,
         window,
         disp.screen_mode.0,
-        100,
+        content_top,
         100,
         260,
         360,
@@ -7383,16 +9113,29 @@ fn trackgoaway_unhighlights_and_returns_false_after_dragging_out() {
         0xFF,
     );
 
+    // Sample a column through the glyph, including the menu and content.
+    let (base, stride, _, _, depth) = disp.screen_mode;
+    assert_eq!(depth, 8);
+    let column = |bus: &crate::memory::MacMemoryBus| {
+        (0..110)
+            .map(|y| bus.read_byte(base + y * stride + 110))
+            .collect::<Vec<_>>()
+    };
+    let before = column(&bus);
     let sp = TEST_SP - 8;
     cpu.write_reg(Register::A7, sp);
-    bus.write_word(sp, 85);
-    bus.write_word(sp + 2, 105);
+    bus.write_word(sp, press_v as u16);
+    bus.write_word(sp + 2, press_h as u16);
     bus.write_long(sp + 4, window);
-    disp.push_mouse_down(85, 105);
+    disp.push_mouse_down(press_v, press_h);
     disp.event_queue.pop_front();
     dispatch(&mut disp, 0x11E, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
+
+    let held = column(&bus);
+    let changed: Vec<_> = (0..held.len()).filter(|&y| held[y] != before[y]).collect();
+    assert_eq!(changed, expected_rows.collect::<Vec<_>>());
 
     disp.set_mouse_position(130, 200);
     dispatch(&mut disp, 0x11E, &mut cpu, &mut bus)
@@ -7400,7 +9143,9 @@ fn trackgoaway_unhighlights_and_returns_false_after_dragging_out() {
         .unwrap();
     assert!(!disp.go_away_tracking.as_ref().unwrap().highlighted);
 
+    assert_eq!(column(&bus), before);
     disp.push_mouse_up(130, 200);
+    disp.set_mouse_position(press_v, 110); // Returning after release must not close the window.
     dispatch(&mut disp, 0x11E, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
@@ -7433,6 +9178,11 @@ fn growwindow_returns_zero_when_size_is_unchanged() {
 
 #[test]
 fn growwindow_retains_clamps_and_returns_release_dimensions() {
+    growwindow_check_release(false);
+    growwindow_check_release(true);
+}
+
+fn growwindow_check_release(press_again: bool) {
     let (mut disp, mut cpu, mut bus) = setup();
     let window: u32 = 0x250000;
     setup_window_with_regions(&mut bus, window, 0, 0, 100, 200);
@@ -7498,6 +9248,12 @@ fn growwindow_retains_clamps_and_returns_release_dimensions() {
     assert!(!tracking.outline_saved_pixels.is_empty());
 
     disp.push_mouse_up(190, 300);
+    // Motion after mouse-up must not change the committed size.
+    if press_again {
+        disp.push_mouse_down(135, 210);
+    } else {
+        disp.set_mouse_position(135, 210);
+    }
     dispatch(&mut disp, 0x12B, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
@@ -7711,6 +9467,88 @@ fn trackbox_consumes_windowptr_point_partcode_and_returns_boolean_on_stack() {
     );
 }
 
+#[test]
+fn trackbox_uses_release_point_even_if_pointer_moves_before_refire() {
+    trackbox_check_release(false);
+    trackbox_check_release(true);
+}
+
+fn trackbox_check_release(press_again: bool) {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        window,
+        disp.screen_mode.0,
+        100,
+        100,
+        260,
+        360,
+        "Document",
+        12,
+        true,
+        false,
+        true,
+        0,
+    );
+    bus.write_byte(
+        window + super::super::TrapDispatcher::WINDOW_HILITED_OFFSET,
+        0xFF,
+    );
+
+    disp.event_queue.clear(); // Discard window setup events.
+    for (release_h, live_h, expected) in [(350, 200, 0x0100), (200, 350, 0)] {
+        let sp = TEST_SP - 10;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_word(sp, 8); // inZoomOut
+        bus.write_word(sp + 2, 90);
+        bus.write_word(sp + 4, 350);
+        bus.write_long(sp + 6, window);
+        bus.write_word(TEST_SP, 0xDEAD);
+        let (base, stride, _, _, _) = disp.screen_mode;
+        let center = base + 90 * stride + 352;
+        let margin = base + 90 * stride + 346;
+        let original = bus.read_byte(center);
+        let outside = bus.read_byte(margin);
+        disp.push_mouse_down(90, 350);
+        disp.event_queue.pop_front(); // application received mouseDown
+        dispatch(&mut disp, 0x03B, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), sp);
+        assert!(disp.zoom_box_tracking.is_some());
+
+        assert_ne!(bus.read_byte(center), original);
+        for (h, pressed) in [(350, true), (200, false), (350, true)] {
+            disp.set_mouse_position(90, h);
+            dispatch(&mut disp, 0x03B, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            assert_eq!(bus.read_byte(center) != original, pressed);
+            assert_eq!(bus.read_byte(margin), outside);
+        }
+        disp.push_mouse_up(90, release_h);
+        if press_again {
+            disp.push_mouse_down(90, live_h);
+        } else {
+            disp.set_mouse_position(90, live_h);
+        }
+        dispatch(&mut disp, 0x03B, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
+        assert_eq!(bus.read_word(TEST_SP), expected);
+        assert!(disp.zoom_box_tracking.is_none());
+        assert_eq!(bus.read_byte(center), original);
+        assert!(disp.event_queue.iter().all(|event| event.what != 2));
+        if press_again {
+            let next = disp.event_queue.pop_front().unwrap();
+            assert_eq!((next.what, next.where_v, next.where_h), (1, 90, live_h));
+        }
+    }
+}
+
 // MTE 1992 pp. 4-53..4-54: the standard zoom WDEF creates WStateData
 // and marks spareFlag when it initializes the window record.
 #[test]
@@ -7782,10 +9620,17 @@ fn standard_zoom_window_creation_installs_wstate_data() {
 #[test]
 fn zoomwindow_inzoomin_uses_userstate_rect_from_wstatedata() {
     let (mut disp, mut cpu, mut bus) = setup();
+    // ZoomWindow repaints the desktop it uncovers; keep the screen clear of
+    // the hand-built window record at $300000.
+    let screen_base = bus.alloc(320 * 240);
+    bus.write_long(0x0824, screen_base);
+    disp.screen_mode = (screen_base, 320, 320, 240, 8);
     let window = 0x300000u32;
     let front_window = 0x300100u32;
+    // The window sits at its stdState, so ZoomWindow keeps the userState
+    // (StandardWDEF.a IsItSmall only records a window away from stdState).
     setup_full_window_with_regions(&mut bus, window, 0, 0, 20, 20);
-    install_wstate_data(&mut bus, window, (30, 40, 130, 190), (10, 12, 50, 70));
+    install_wstate_data(&mut bus, window, (30, 40, 130, 190), (0, 0, 20, 20));
     bus.write_byte(window + 110, 0xFF);
     bus.write_byte(front_window + 110, 0xFF);
     disp.window_list.replace(vec![front_window, window]);
@@ -7821,6 +9666,11 @@ fn zoomwindow_inzoomin_uses_userstate_rect_from_wstatedata() {
 #[test]
 fn zoomwindow_inzoomout_uses_stdstate_rect_from_wstatedata() {
     let (mut disp, mut cpu, mut bus) = setup();
+    // ZoomWindow repaints the desktop it uncovers; keep the screen clear of
+    // the hand-built window record at $300000.
+    let screen_base = bus.alloc(320 * 240);
+    bus.write_long(0x0824, screen_base);
+    disp.screen_mode = (screen_base, 320, 320, 240, 8);
     let window = 0x300000u32;
     setup_full_window_with_regions(&mut bus, window, 0, 0, 20, 20);
     install_wstate_data(&mut bus, window, (12, 18, 52, 90), (50, 60, 170, 250));
@@ -7848,6 +9698,107 @@ fn zoomwindow_inzoomout_uses_stdstate_rect_from_wstatedata() {
     assert_eq!(bus.read_word(cont_ptr + 4) as i16, 60, "contRgn.left");
     assert_eq!(bus.read_word(cont_ptr + 6) as i16, 170, "contRgn.bottom");
     assert_eq!(bus.read_word(cont_ptr + 8) as i16, 250, "contRgn.right");
+}
+
+// MoveGuts copies the moved window's image under ClipAbove, so a window
+// moved behind another one cannot paste its old pixels over the window in
+// front. Inside Macintosh Volume I (1985), I-289 and I-296.
+#[test]
+fn move_window_behind_another_keeps_the_front_windows_pixels() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(320 * 240);
+    bus.write_long(0x0824, screen_base);
+    disp.screen_mode = (screen_base, 320, 320, 240, 8);
+    disp.menu_bar_hidden = true;
+
+    let back = bus.alloc(256);
+    let front = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, back, screen_base, 20, 20, 100, 100, "", 2, true, false, false, 0,
+    );
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, front, screen_base, 50, 150, 150, 250, "", 2, true, false, false, 0,
+    );
+    // Back-window content that lands under the front window after the move.
+    bus.write_byte(screen_base + 60 * 320 + 80, 200);
+    let front_pixel = screen_base + 100 * 320 + 200;
+    bus.write_byte(front_pixel, 77);
+
+    disp.move_window_to_global(&mut bus, &mut cpu, back, 140, 60, false);
+
+    assert_eq!(disp.window_list.first(), Some(front));
+    assert_eq!(
+        bus.read_byte(front_pixel),
+        77,
+        "the moved window's old image must not cover the window in front"
+    );
+}
+
+// WindowMgr.a ZoomWindow shares MoveGuts/SizeGuts with MoveWindow and
+// SizeWindow: the zoomed window's visRgn excludes the windows in front of
+// it, the application's clipRgn is untouched, and IsItSmall records the
+// window's rect as the userState so inZoomIn returns it there. Gryphon
+// Bricks zooms its document behind a floating tool palette.
+#[test]
+fn zoomwindow_clips_to_front_windows_and_returns_to_the_users_rect() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.menu_bar_hidden = true;
+    let document = bus.alloc(256);
+    let palette = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, document, disp.screen_mode.0, 60, 100, 160, 300, "", 8, true, false,
+        false, 0,
+    );
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, palette, disp.screen_mode.0, 40, 0, 200, 80, "", 2, true, false,
+        false, 0,
+    );
+    let state = bus.read_long(bus.read_long(document + 130));
+    assert_ne!(state, 0, "zoomDocProc windows own WStateData");
+    for (offset, value) in [(0, 10i16), (2, 10), (4, 20), (6, 20), (8, 40), (10, 2), (12, 400), (14, 600)] {
+        bus.write_word(state + offset, value as u16);
+    }
+    let clip = bus.read_long(document + 28);
+    super::super::TrapDispatcher::write_region_handle_rect(&mut bus, clip, Some((-5, -5, 50, 50)));
+
+    fn zoom(
+        disp: &mut super::super::TrapDispatcher,
+        cpu: &mut super::super::test_helpers::MockCpu,
+        bus: &mut crate::memory::MacMemoryBus,
+        window: u32,
+        part: u16,
+    ) {
+        let sp = TEST_SP - 8;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_byte(sp, 0); // front = FALSE
+        bus.write_word(sp + 2, part);
+        bus.write_long(sp + 4, window);
+        assert!(dispatch(disp, 0x03A, cpu, bus).unwrap().is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
+    }
+    zoom(&mut disp, &mut cpu, &mut bus, document, 8); // inZoomOut
+
+    let vis = bus.read_long(document + 24);
+    // Local = global - (40, 2) once zoomed to the stdState.
+    assert!(
+        !super::super::TrapDispatcher::region_contains_point(&bus, vis, 100 - 40, 40 - 2),
+        "the zoomed window must not draw over the palette in front of it"
+    );
+    assert!(
+        super::super::TrapDispatcher::region_contains_point(&bus, vis, 300 - 40, 400 - 2),
+        "the zoomed window must see its newly covered area"
+    );
+    let clip_ptr = bus.read_long(clip);
+    assert_eq!(
+        (bus.read_word(clip_ptr + 2) as i16, bus.read_word(clip_ptr + 8) as i16),
+        (-5, 50),
+        "ZoomWindow leaves the application's clipRgn alone"
+    );
+    let user_state: Vec<i16> = (0..4).map(|i| bus.read_word(state + i * 2) as i16).collect();
+    assert_eq!(user_state, vec![60, 100, 160, 300], "IsItSmall records the user's rect");
+
+    zoom(&mut disp, &mut cpu, &mut bus, document, 7); // inZoomIn
+    assert_eq!(disp.window_global_port_rect(&bus, document), (60, 100, 160, 300));
 }
 
 // IM:IV IV-50: front=TRUE brings the zoomed window to the front.
@@ -8350,50 +10301,64 @@ fn bringtofront_consumes_windowptr_argument() {
 }
 
 #[test]
-fn bringtofront_repaints_exposed_content_and_preserves_visible_pixels() {
-    let (mut disp, mut cpu, mut bus) = setup();
-    let screen = bus.alloc(800 * 600);
-    bus.write_long(crate::memory::globals::addr::SCREEN_BITS, screen);
-    disp.set_screen_mode_for_test(screen, 800, 800, 600, 8);
-    let target = bus.alloc(256);
-    let front = bus.alloc(256);
-    for (window, top, left, bottom, right) in
-        [(target, 100, 100, 300, 400), (front, 150, 200, 350, 500)]
-    {
-        disp.init_cgraf_window(
-            &mut bus, &mut cpu, window, screen, top, left, bottom, right, "Window", 4, true, false,
-            true, 0,
+fn window_fronting_repaints_exposed_content_and_preserves_visible_pixels() {
+    for trap in [0x120, 0x11F] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let screen = bus.alloc(800 * 600);
+        bus.write_long(crate::memory::globals::addr::SCREEN_BITS, screen);
+        disp.set_screen_mode_for_test(screen, 800, 800, 600, 8);
+        let target = bus.alloc(256);
+        let front = bus.alloc(256);
+        for (window, top, left, bottom, right) in
+            [(target, 100, 100, 300, 400), (front, 150, 200, 350, 500)]
+        {
+            disp.init_cgraf_window(
+                &mut bus, &mut cpu, window, screen, top, left, bottom, right, "Window", 4, true,
+                false, true, 0,
+            );
+        }
+        disp.window_list.replace(vec![front, target]);
+        disp.front_window = front;
+        disp.recalculate_window_vis_regions(&mut bus);
+        disp.set_current_port_state(&mut bus, &mut cpu, front, None);
+        let saved_device = *disp.current_gdevice;
+        let saved_clip = bus.read_long(target + 28);
+        // Window Manager repainting must not inherit the application's clip.
+        super::super::TrapDispatcher::write_region_handle_rect(&mut bus, saved_clip, None);
+        let exposed = screen + 200 * 800 + 220;
+        let already_visible = screen + 120 * 800 + 120;
+        let outside_target = screen + 250 * 800 + 450;
+        for pixel in [exposed, already_visible, outside_target] {
+            bus.write_byte(pixel, 0x7B);
+        }
+        cpu.write_reg(Register::A7, TEST_SP - 4);
+        bus.write_long(TEST_SP - 4, target);
+        dispatch(&mut disp, trap, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_byte(exposed), 0, "erase newly exposed content");
+        assert_eq!(bus.read_byte(already_visible), 0x7B);
+        assert_eq!(bus.read_byte(outside_target), 0x7B);
+        assert_eq!(bus.read_long(target + 28), saved_clip);
+        assert_eq!(*disp.current_port, front);
+        assert_eq!(*disp.current_gdevice, saved_device);
+        assert_eq!(
+            disp.front_window,
+            if trap == 0x120 { front } else { target }
         );
+        assert_eq!(disp.window_list.first(), Some(target));
+        assert!(disp.window_has_pending_update(&bus, target));
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
+
+        // Repeating either operation must preserve already exposed application pixels.
+        bus.write_byte(exposed, 0x6C);
+        cpu.write_reg(Register::A7, TEST_SP - 4);
+        bus.write_long(TEST_SP - 4, target);
+        dispatch(&mut disp, trap, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_byte(exposed), 0x6C);
     }
-    disp.window_list.replace(vec![front, target]);
-    disp.front_window = front;
-    disp.recalculate_window_vis_regions(&mut bus);
-    disp.set_current_port_state(&mut bus, &mut cpu, front, None);
-    let saved_device = *disp.current_gdevice;
-    let saved_clip = bus.read_long(target + 28);
-    // Window Manager repainting must not inherit the application's clip.
-    super::super::TrapDispatcher::write_region_handle_rect(&mut bus, saved_clip, None);
-    let exposed = screen + 200 * 800 + 220;
-    let already_visible = screen + 120 * 800 + 120;
-    let outside_target = screen + 250 * 800 + 450;
-    for pixel in [exposed, already_visible, outside_target] {
-        bus.write_byte(pixel, 0x7B);
-    }
-    cpu.write_reg(Register::A7, TEST_SP - 4);
-    bus.write_long(TEST_SP - 4, target);
-    dispatch(&mut disp, 0x120, &mut cpu, &mut bus)
-        .unwrap()
-        .unwrap();
-    assert_eq!(bus.read_byte(exposed), 0, "erase newly exposed content");
-    assert_eq!(bus.read_byte(already_visible), 0x7B);
-    assert_eq!(bus.read_byte(outside_target), 0x7B);
-    assert_eq!(bus.read_long(target + 28), saved_clip);
-    assert_eq!(*disp.current_port, front);
-    assert_eq!(*disp.current_gdevice, saved_device);
-    assert_eq!(disp.front_window, front, "preserve activation");
-    assert_eq!(disp.window_list.first(), Some(target));
-    assert!(disp.window_has_pending_update(&bus, target));
-    assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
 }
 
 #[test]
@@ -8850,7 +10815,7 @@ fn valid_rgn_clears_region_bbox_from_update_region() {
 // GetWVariant (0x00A) — returns low 4 bits of window's procID per
 // IM:V V-208 + IM:I I-282 (window definition ID = 16*resourceID +
 // variation_code). NewWindow / NewCWindow / GetNewWindow /
-// GetNewCWindow populate the window_proc_ids sidetable; GetWVariant
+// GetNewCWindow record procID in the process window list; GetWVariant
 // recovers procID from it and masks the low 4 bits.
 // ---------------------------------------------------------------
 #[test]
@@ -8865,7 +10830,7 @@ fn getwvariant_returns_variation_code_from_low_four_bits_of_proc_id() {
     ];
     for &(proc_id, expected) in cases {
         let window_ptr = 0x0040_0000u32 + (proc_id as u32) * 0x100;
-        disp.window_proc_ids.insert(window_ptr, proc_id);
+        disp.window_list.set_window_proc_id(window_ptr, proc_id);
         let sp = TEST_SP - 4;
         cpu.write_reg(Register::A7, sp);
         bus.write_long(sp, window_ptr);
@@ -8908,7 +10873,7 @@ fn getwvariant_returns_zero_for_nil_window_ptr() {
 fn getwvariant_function_protocol_pops_windowptr_and_writes_integer_result() {
     let (mut disp, mut cpu, mut bus) = setup();
     let window_ptr = 0x0042_0000u32;
-    disp.window_proc_ids.insert(window_ptr, 8); // zoomDocProc → variant 8
+    disp.window_list.set_window_proc_id(window_ptr, 8); // zoomDocProc → variant 8
     let sp = TEST_SP - 4;
     cpu.write_reg(Register::A7, sp);
     bus.write_long(sp, window_ptr);
@@ -9368,7 +11333,7 @@ fn movewindow_paints_newly_onscreen_content_and_preserves_copied_pixels() {
         disp.validate_window_rect(&mut bus, window, (0, 0, 40, 50));
         assert!(disp.window_update_rect(&bus, window).is_none());
         bus.fill_bytes(screen, 96 * 80, 0x7B);
-        bus.write_word(0x09DC, paint_white);
+        bus.write_word(crate::memory::globals::addr::PAINT_WHITE, paint_white);
         let old_port = *disp.current_port;
         disp.move_window_to_global(&mut bus, &mut cpu, window, 30, 20, false);
         assert_eq!(bus.read_byte(screen + 25 * 96 + 35), 0x7B, "valid screen pixels are copied");
@@ -9379,7 +11344,7 @@ fn movewindow_paints_newly_onscreen_content_and_preserves_copied_pixels() {
             assert_ne!(exposed, 0x7B, "offscreen content has no valid pixels to copy");
         }
         assert_eq!(*disp.current_port, old_port);
-        assert_eq!(bus.read_word(0x09DC) != 0, paint_white != 0, "erase suppression remains unchanged");
+        assert_eq!(bus.read_word(crate::memory::globals::addr::PAINT_WHITE) != 0, paint_white != 0, "erase suppression remains unchanged");
         assert!(disp.window_update_rect(&bus, window).is_some(), "both flag values deliver an update");
     }
 }
@@ -9535,4 +11500,1169 @@ fn null_event_poll_that_redraws_window_picture_is_not_batchable() {
     assert_eq!(bus.read_word(sp + 6), 0);
     assert_eq!(bus.read_byte(screen_base), 0xff);
     assert!(!disp.last_null_event_poll);
+}
+
+#[test]
+fn drag_region_offsets_complete_geometry_and_final_release_position() {
+    drag_region_check_release(false);
+    drag_region_check_release(true);
+}
+
+fn drag_region_check_release(press_again: bool) {
+    for opcode in [0xA905u16, 0xA926, 0xAD05, 0xAD26] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let sp = TEST_SP - 22;
+        write_test_rect(&mut bus, 0x240000, (0, 0, 100, 100));
+        write_test_rect(&mut bus, 0x240008, (0, 0, 120, 120));
+        write_drag_region_frame(&mut bus, sp, (10, 20), 0x240000, 0x240008, 0);
+        // A rectangular region with a rectangular hole. Its differential
+        // edge coordinates must move along with the bounding rectangle.
+        let rows = [5u16, 10, 70, 0x7FFF, 15, 20, 60, 0x7FFF,
+            35, 20, 60, 0x7FFF, 45, 10, 70, 0x7FFF, 0x7FFF];
+        let region = make_region_handle(&mut bus, 0x300000, 0x300020, 44, (5, 10, 45, 70));
+        for (i, word) in rows.into_iter().enumerate() {
+            bus.write_word(0x30002A + i as u32 * 2, word);
+        }
+        bus.write_long(sp + 18, region);
+        bus.write_long(sp + 26, 0x5A5A_1234);
+        let auto_pop = opcode & 0x0400 != 0;
+        bus.write_long(sp - 4, 0x0001_2340);
+        cpu.write_reg(Register::A7, if auto_pop { sp - 4 } else { sp });
+        disp.push_mouse_down(10, 20);
+        disp.dispatch(opcode, &mut cpu, &mut bus).unwrap();
+        disp.set_mouse_position(30, 50);
+        disp.dispatch(opcode, &mut cpu, &mut bus).unwrap();
+        assert_eq!(bus.read_word(0x300022), 25, "{opcode:04x}: region top must follow the drag");
+        assert_eq!(bus.read_word(0x300024), 40);
+        assert!(super::super::TrapDispatcher::region_contains_point(&bus, region, 26, 41));
+        assert!(!super::super::TrapDispatcher::region_contains_point(&bus, region, 40, 70));
+        let moved = bus.read_bytes(0x300020, 44);
+        disp.dispatch(opcode, &mut cpu, &mut bus).unwrap();
+        assert_eq!(bus.read_bytes(0x300020, 44), moved, "stationary polling must not add the delta again");
+        assert_eq!(cpu.read_reg(Register::A7), if auto_pop { sp - 4 } else { sp });
+        assert_eq!(bus.read_long(sp + 22), 0xDEAD_BEEF);
+
+        // Motion after release must not change the returned delta or the region.
+        disp.push_mouse_up(40, 60);
+        if press_again {
+            disp.push_mouse_down(140, 160);
+        } else {
+            disp.set_mouse_position(140, 160);
+        }
+        disp.dispatch(opcode, &mut cpu, &mut bus).unwrap();
+        assert!(disp.region_tracking.is_none());
+        assert_eq!(cpu.read_reg(Register::A7), sp + 22);
+        assert_eq!(bus.read_long(sp + 22), 0x001E_0028);
+        assert_eq!(bus.read_long(sp + 26), 0x5A5A_1234);
+        assert_eq!(bus.read_word(0x300020), 44);
+        assert_eq!(bus.read_word(0x300022), 35);
+        assert_eq!(bus.read_word(0x300024), 50);
+        assert!(super::super::TrapDispatcher::region_contains_point(&bus, region, 36, 51));
+        assert!(!super::super::TrapDispatcher::region_contains_point(&bus, region, 50, 80));
+        for (i, word) in [35u16, 50, 110, 0x7FFF, 45, 60, 100, 0x7FFF,
+            65, 60, 100, 0x7FFF, 75, 50, 110, 0x7FFF, 0x7FFF].into_iter().enumerate()
+        {
+            assert_eq!(bus.read_word(0x30002A + i as u32 * 2), word);
+        }
+        if auto_pop { assert_eq!(cpu.read_reg(Register::PC), 0x0001_2340); }
+    }
+}
+
+#[test]
+fn drag_region_geometry_respects_axis_limits_and_slop_reentry() {
+    for opcode in [0xA905u16, 0xA926] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let sp = TEST_SP - 22;
+        cpu.write_reg(Register::A7, sp);
+        write_test_rect(&mut bus, 0x240000, (0, 0, 30, 70));
+        write_test_rect(&mut bus, 0x240008, (0, 0, 100, 100));
+        write_drag_region_frame(&mut bus, sp, (10, 10), 0x240000, 0x240008, 1);
+        let region = make_region_handle(&mut bus, 0x300000, 0x300020, 10, (5, 10, 45, 70));
+        bus.write_long(sp + 18, region);
+        disp.push_mouse_down(10, 10);
+        disp.dispatch(opcode, &mut cpu, &mut bus).unwrap();
+        disp.set_mouse_position(40, 90);
+        disp.dispatch(opcode, &mut cpu, &mut bus).unwrap();
+        assert_eq!(bus.read_word(0x300022), 5);
+        assert_eq!(bus.read_word(0x300024), 69);
+        let bounded = bus.read_bytes(0x300020, 10);
+        disp.set_mouse_position(120, 90);
+        disp.dispatch(opcode, &mut cpu, &mut bus).unwrap();
+        assert_eq!(bus.read_bytes(0x300020, 10), bounded, "outside slop must not move the region");
+        disp.set_mouse_position(20, 30);
+        disp.dispatch(opcode, &mut cpu, &mut bus).unwrap();
+        assert_eq!(bus.read_word(0x300022), 5);
+        assert_eq!(bus.read_word(0x300024), 30);
+        disp.push_mouse_up(120, 30);
+        disp.dispatch(opcode, &mut cpu, &mut bus).unwrap();
+        assert_eq!(bus.read_long(sp + 22), 0x8000_8000);
+        assert_eq!(bus.read_word(0x300024), 30);
+    }
+}
+
+#[test]
+fn window_removal_keeps_cached_and_guest_current_port_coherent() {
+    for trap in [0x12D, 0x114] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let (front, next, out) = (0x200040, 0x200140, 0x200300);
+        disp.window_list.replace(vec![front, next]);
+        disp.front_window = front;
+        for base in [front, next] {
+            bus.write_word(base + 16, 10);
+            bus.write_word(base + 18, 10);
+            bus.write_word(base + 20, 50);
+            bus.write_word(base + 22, 100);
+            bus.write_byte(base + 110, 0xFF);
+        }
+        disp.set_current_port_state(&mut bus, &mut cpu, front, None);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, front);
+        dispatch(&mut disp, trap, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(*disp.current_port, next); // existing front-promotion behavior
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, out);
+        disp.dispatch_quickdraw(true, 0x074, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bus.read_long(out),
+            next,
+            "GetPort after removal trap {trap:#x}"
+        );
+
+        let a5 = cpu.read_reg(Register::A5);
+        assert_eq!(bus.read_long(bus.read_long(a5)), next);
+    }
+}
+
+#[test]
+fn window_removal_preserves_a_different_current_port() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let (front, other) = (0x200040, 0x200140);
+    disp.window_list.replace(vec![front, other]);
+    disp.front_window = front;
+    for base in [front, other] {
+        bus.write_word(base + 16, 10);
+        bus.write_word(base + 18, 10);
+        bus.write_word(base + 20, 50);
+        bus.write_word(base + 22, 100);
+        bus.write_byte(base + 110, 0xFF);
+    }
+    disp.set_current_port_state(&mut bus, &mut cpu, other, None);
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, front);
+    dispatch(&mut disp, 0x114, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(*disp.current_port, other);
+
+    assert_eq!(
+        disp.effective_the_port(&bus, cpu.read_reg(Register::A5)),
+        other
+    );
+}
+
+#[test]
+fn window_removal_clears_current_port_aliases_when_no_windows_remain() {
+    for trap in [0x12D, 0x114] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let window = 0x200040;
+        disp.window_list.replace(vec![window]);
+        disp.front_window = window;
+        bus.write_word(window + 16, 10);
+        bus.write_word(window + 18, 10);
+        bus.write_word(window + 20, 50);
+        bus.write_word(window + 22, 100);
+        bus.write_byte(window + 110, 0xFF);
+        disp.set_current_port_state(&mut bus, &mut cpu, window, None);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, window);
+        dispatch(&mut disp, trap, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(*disp.current_port, 0);
+
+        assert_eq!(disp.effective_the_port(&bus, cpu.read_reg(Register::A5)), 0);
+    }
+}
+
+#[test]
+fn dbox_chrome_frames_structure_region_after_app_grows_content_region() {
+    // Triazzle's "How to Play" dBoxProc dialog insets its own contRgn and
+    // visRgn by -5 after ShowWindow to paint a bevel inside the frame. The
+    // standard WDEF keeps framing StrucRgn.rgnBBox (StandardWDEF.a
+    // WDefDrawWindow / StructInTemp), so the frame must not move outward
+    // past the strucRgn that DisposeDialog later invalidates.
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    disp.menu_bar_hidden = false;
+    let (screen_base, row_bytes, _, _, depth) = disp.screen_mode;
+    assert_eq!(depth, 8, "test addresses screen bytes as 8-bit pixels");
+
+    let window_addr = bus.alloc(256);
+    let content = (100i16, 100i16, 200i16, 300i16);
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        window_addr,
+        screen_base,
+        content.0,
+        content.1,
+        content.2,
+        content.3,
+        "",
+        1,
+        true,
+        false,
+        false,
+        0,
+    );
+    let structure = super::super::TrapDispatcher::region_handle_rect(
+        &bus,
+        bus.read_long(window_addr + super::super::TrapDispatcher::WINDOW_STRUC_RGN_OFFSET),
+    );
+    assert_eq!(structure, Some((92, 92, 208, 308)));
+
+    // InsetRgn(contRgn, -5, -5) as Triazzle does after ShowWindow.
+    let cont_rgn =
+        bus.read_long(window_addr + super::super::TrapDispatcher::WINDOW_CONT_RGN_OFFSET);
+    super::super::TrapDispatcher::write_region_handle_rect(
+        &mut bus,
+        cont_rgn,
+        Some((95, 95, 205, 305)),
+    );
+
+    let sentinel = 0x5A;
+    let pixel = |x: u32, y: u32| screen_base + y * row_bytes + x;
+    for y in 80..220u32 {
+        for x in 80..320u32 {
+            bus.write_byte(pixel(x, y), sentinel);
+        }
+    }
+    disp.draw_single_window_chrome_inline(&mut bus, window_addr, true);
+
+    for (x, y) in [
+        (87u32, 150u32),
+        (91, 150),
+        (150, 87),
+        (150, 91),
+        (312, 150),
+        (150, 212),
+    ] {
+        assert_eq!(
+            bus.read_byte(pixel(x, y)),
+            sentinel,
+            "frame pixel ({x},{y}) lies outside the strucRgn"
+        );
+    }
+    assert_ne!(
+        bus.read_byte(pixel(92, 150)),
+        sentinel,
+        "the outer frame line sits on the strucRgn edge"
+    );
+    assert_ne!(bus.read_byte(pixel(150, 92)), sentinel);
+}
+
+fn make_structure_window(
+    bus: &mut crate::memory::MacMemoryBus,
+    window_kind: i16,
+    visible: bool,
+    bounds: (i16, i16, i16, i16),
+) -> u32 {
+    let window = bus.alloc(160);
+    bus.write_byte(
+        window + super::super::TrapDispatcher::WINDOW_VISIBLE_OFFSET,
+        if visible { 0xFF } else { 0 },
+    );
+    bus.write_word(
+        window + crate::dialog_manager::DIALOG_WINDOW_KIND_OFFSET,
+        window_kind as u16,
+    );
+    let region = bus.alloc(10);
+    bus.write_word(region, 10);
+    bus.write_word(region + 2, bounds.0 as u16);
+    bus.write_word(region + 4, bounds.1 as u16);
+    bus.write_word(region + 6, bounds.2 as u16);
+    bus.write_word(region + 8, bounds.3 as u16);
+    let handle = bus.alloc(4);
+    bus.write_long(handle, region);
+    bus.write_long(
+        window + super::super::TrapDispatcher::WINDOW_STRUC_RGN_OFFSET,
+        handle,
+    );
+    window
+}
+
+#[test]
+fn main_document_window_area_spans_the_quickdraw_coordinate_range() {
+    let (mut disp, _cpu, mut bus) = setup();
+    let bounds = (-25_000, -25_000, 25_000, 25_000);
+    let large = make_structure_window(&mut bus, 8, true, bounds);
+    let small = make_structure_window(&mut bus, 8, true, (0, 0, 100, 100));
+    disp.window_list.replace(vec![small, large]);
+    assert_eq!(disp.main_document_window_structure_bounds(&bus), Some(bounds));
+}
+
+#[test]
+fn main_document_window_bounds_skip_dialogs_floating_and_hidden_windows() {
+    let (mut disp, _cpu, mut bus) = setup();
+    let document_bounds = (40, 144, 382, 656);
+    let document = make_structure_window(&mut bus, 8, true, document_bounds);
+    let hidden_document = make_structure_window(&mut bus, 8, false, (0, 0, 100, 100));
+    let alert = make_structure_window(&mut bus, 2, true, (300, 500, 420, 760));
+    // WarCraft II changes a dialog's windowKind to userKind after
+    // GetNewDialog; the Dialog Manager still owns its items.
+    let user_kind_dialog = make_structure_window(&mut bus, 8, true, (60, 60, 160, 260));
+    disp.dialog_items.insert(user_kind_dialog, Vec::new());
+    let floating = make_structure_window(&mut bus, 8, true, (20, 0, 80, 60));
+    // Fluffy's Adventure shows its messages in a smaller document window.
+    let message_bounds = (147, 231, 346, 569);
+    let message = make_structure_window(&mut bus, 8, true, message_bounds);
+    disp.window_list.replace(vec![
+        message,
+        floating,
+        alert,
+        user_kind_dialog,
+        hidden_document,
+        document,
+    ]);
+    disp.window_list.set_window_class(
+        floating,
+        crate::window_manager::window_class_for_legacy_proc(1985),
+    );
+    disp.window_list.set_window_class(
+        document,
+        crate::window_manager::window_class_for_legacy_proc(4),
+    );
+
+    assert_eq!(
+        disp.main_document_window_structure_bounds(&bus),
+        Some(document_bounds),
+        "the largest document window stays the anchor while dialogs and a \
+         smaller message window are in front"
+    );
+    assert_eq!(
+        disp.game_document_window_structure_bounds(&bus)
+            .and_then(|(_, in_front)| in_front),
+        Some(message_bounds)
+    );
+
+    bus.write_byte(
+        message + super::super::TrapDispatcher::WINDOW_VISIBLE_OFFSET,
+        0,
+    );
+    assert_eq!(
+        disp.game_document_window_structure_bounds(&bus)
+            .and_then(|(_, in_front)| in_front),
+        None,
+        "closing the message window restores the document alone"
+    );
+
+    bus.write_byte(
+        document + super::super::TrapDispatcher::WINDOW_VISIBLE_OFFSET,
+        0,
+    );
+    assert_eq!(disp.main_document_window_structure_bounds(&bus), None);
+}
+
+#[test]
+fn centring_offset_moves_only_windows_that_stick_out_and_fit() {
+    use super::super::window::centring_offset;
+    let main = (23, 3, 424, 540);
+    // Fluffy's Adventure centres its Message window on the 800x600 screen.
+    assert_eq!(
+        centring_offset((147, 231, 346, 569), main),
+        Some((-23, -129))
+    );
+    assert_eq!(
+        centring_offset((100, 100, 200, 300), main),
+        None,
+        "already inside"
+    );
+    assert_eq!(
+        centring_offset((0, 0, 500, 300), main),
+        None,
+        "too tall to fit"
+    );
+    // A window wider than the main window, with a right edge at i16::MAX:
+    // i16 subtraction used to wrap and report a large bogus move.
+    assert_eq!(
+        centring_offset((40, -100, 220, 32767), (40, 40, 420, 600)),
+        None,
+        "an oversized window is left in place"
+    );
+    assert_eq!(
+        centring_offset(
+            (-32768, -32768, -32700, -32700),
+            (32000, 32000, 32767, 32767)
+        ),
+        None,
+        "a move beyond QuickDraw coordinates is refused"
+    );
+}
+
+fn show_message_window_over_main(fit_game_window: bool) -> (i16, i16, i16, i16) {
+    reveal_window_over_main(fit_game_window, false, (166, 232, 344, 567))
+}
+
+/// Reveal a hidden window with ShowWindow, or ShowHide as Fluffy's Adventure
+/// (THINK Class Library) does, in front of a main window at (23,3)-(424,540).
+fn reveal_window_over_main(
+    fit_game_window: bool,
+    use_show_hide: bool,
+    port: (i16, i16, i16, i16),
+) -> (i16, i16, i16, i16) {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.fit_game_window = fit_game_window;
+    let message = 0x200040u32;
+    setup_full_window_with_regions(&mut bus, message, port.0, port.1, port.2, port.3);
+    bus.write_byte(
+        message + super::super::TrapDispatcher::WINDOW_VISIBLE_OFFSET,
+        0,
+    );
+    let main = make_structure_window(&mut bus, 8, true, (23, 3, 424, 540));
+    disp.window_list.replace(vec![message, main]);
+    disp.front_window = message;
+
+    if use_show_hide {
+        let sp = TEST_SP - 6;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_byte(sp, 1);
+        bus.write_long(sp + 2, message);
+        assert!(dispatch(&mut disp, 0x108, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+    } else {
+        let sp = TEST_SP - 4;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, message);
+        assert!(dispatch(&mut disp, 0x115, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+    }
+    assert!(disp.window_visible(&bus, message));
+    disp.window_structure_rect(&bus, message).unwrap()
+}
+
+#[test]
+fn show_hide_centres_a_sticking_out_window_but_not_one_parked_off_screen() {
+    let (top, left, bottom, right) = reveal_window_over_main(true, true, (166, 232, 344, 567));
+    assert!(
+        top >= 23 && left >= 3 && bottom <= 424 && right <= 540,
+        "ShowHide must centre the window ({top},{left},{bottom},{right}) inside the main window"
+    );
+    // THINK first shows and hides a new window far off screen.
+    let parked = reveal_window_over_main(true, true, (1620, 1800, 1798, 2135));
+    assert!(
+        parked.0 > 600,
+        "an off-screen window stays off screen: {parked:?}"
+    );
+}
+
+#[test]
+fn show_window_centres_a_sticking_out_window_over_the_main_window_when_fitting() {
+    let (top, left, bottom, right) = show_message_window_over_main(true);
+    let (main_top, main_left, main_bottom, main_right) = (23, 3, 424, 540);
+    assert!(
+        top >= main_top && left >= main_left && bottom <= main_bottom && right <= main_right,
+        "the shown window ({top},{left},{bottom},{right}) must lie inside the main window"
+    );
+    assert!(((top + bottom) / 2 - (main_top + main_bottom) / 2).abs() <= 1);
+    assert!(((left + right) / 2 - (main_left + main_right) / 2).abs() <= 1);
+
+    let (_, _, _, unfitted_right) = show_message_window_over_main(false);
+    assert!(
+        unfitted_right > main_right,
+        "without --fit-game-window ShowWindow leaves the window where the game put it"
+    );
+}
+
+#[test]
+fn movewindow_custom_wdef_arms_wcalcrgns_then_wdraw_trampoline() {
+    // Moving a visible window with an application definition asks the
+    // definition to recalculate its regions and draw its frame at the new
+    // position, with the same shared schedule PowerPC uses.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let proc_id = (200i16 << 4) | 3;
+    install_wind_resource(
+        &mut disp,
+        &mut bus,
+        600,
+        (34, 2, 114, 473),
+        proc_id,
+        true,
+        false,
+        0,
+        b"",
+    );
+    let wdef_proc = install_wdef_resource(&mut disp, &mut bus, 200);
+    let sp = TEST_SP - 10;
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::PC, 0x1234_5678);
+    bus.write_long(sp, 0); // behind
+    bus.write_long(sp + 4, 0); // wStorage
+    bus.write_word(sp + 8, 600); // windowID
+    bus.write_long(sp + 10, 0);
+    assert!(dispatch(&mut disp, 0x246, &mut cpu, &mut bus).unwrap().is_ok());
+    let window_ptr = bus.read_long(sp + 10);
+    assert_ne!(window_ptr, 0);
+
+    // MoveWindow(theWindow, h, v, front): SP+0 front, +2 v, +4 h, +6 window.
+    let sp = TEST_SP - 10;
+    let return_pc = 0x2345_6788;
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::PC, return_pc);
+    bus.write_word(sp, 0);
+    bus.write_word(sp + 2, 60);
+    bus.write_word(sp + 4, 40);
+    bus.write_long(sp + 6, window_ptr);
+    assert!(dispatch(&mut disp, 0x11B, &mut cpu, &mut bus).unwrap().is_ok());
+
+    let tramp = disp.window_def_trampoline;
+    assert_eq!(cpu.read_reg(Register::PC), tramp, "MoveWindow should call the WDEF");
+    assert_eq!(bus.read_long(cpu.read_reg(Register::A7)), return_pc);
+    assert_eq!(bus.read_long(tramp + 16), window_ptr);
+    assert_eq!(bus.read_long(tramp + 32), wdef_proc);
+    assert_eq!(
+        bus.read_word(tramp + 22),
+        crate::systems::macintosh::window_definition::WCALC_RGNS as u16
+    );
+    assert_eq!(bus.read_word(tramp + 46), 0x4EF9, "wCalcRgns should chain to wDraw");
+    let draw_tramp = bus.read_long(tramp + 48);
+    assert_eq!(
+        bus.read_word(draw_tramp + 22),
+        crate::systems::macintosh::window_definition::WDRAW as u16
+    );
+}
+
+/// A visible window drawn by application WDEF 128 (procID 2048) whose
+/// definition calculated `structure` as its structure region.
+fn application_wdef_window(
+    disp: &mut super::super::TrapDispatcher,
+    cpu: &mut super::super::test_helpers::MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    structure: (i16, i16, i16, i16),
+) -> (u32, u32) {
+    let proc_addr = install_wdef_resource(disp, bus, 128);
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(
+        bus,
+        cpu,
+        window,
+        disp.screen_mode.0,
+        structure.0 + 10,
+        structure.1,
+        structure.2,
+        structure.3,
+        "",
+        128 << 4,
+        true,
+        false,
+        true,
+        0,
+    );
+    let region = bus.read_long(window + super::super::TrapDispatcher::WINDOW_STRUC_RGN_OFFSET);
+    let region_ptr = bus.read_long(region);
+    bus.write_word(region_ptr, 10);
+    bus.write_word(region_ptr + 2, structure.0 as u16);
+    bus.write_word(region_ptr + 4, structure.1 as u16);
+    bus.write_word(region_ptr + 6, structure.2 as u16);
+    bus.write_word(region_ptr + 8, structure.3 as u16);
+    (window, proc_addr)
+}
+
+const DEFINITION_TRAP_PC: u32 = 0x0001_2000;
+
+/// Enter a trap as the CPU does after fetching the A-line word at
+/// `DEFINITION_TRAP_PC`.
+fn enter_trap(
+    disp: &mut super::super::TrapDispatcher,
+    cpu: &mut super::super::test_helpers::MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    trap_num: u16,
+    sp: u32,
+) {
+    cpu.write_reg(Register::PC, DEFINITION_TRAP_PC + 2);
+    cpu.write_reg(Register::A7, sp);
+    dispatch(disp, trap_num, cpu, bus).unwrap().unwrap();
+}
+
+/// The definition call just armed: its message and param, after checking
+/// that it returns to the trap with the trap's frame intact.
+fn armed_definition_call(
+    cpu: &super::super::test_helpers::MockCpu,
+    bus: &crate::memory::MacMemoryBus,
+    sp: u32,
+    proc_addr: u32,
+) -> (u16, u32) {
+    let tramp = cpu.read_reg(Register::PC);
+    assert_eq!(cpu.read_reg(Register::A7), sp - 4);
+    assert_eq!(bus.read_long(sp - 4), DEFINITION_TRAP_PC);
+    assert_eq!(bus.read_long(tramp + 32), proc_addr);
+    (bus.read_word(tramp + 22), bus.read_long(tramp + 26))
+}
+
+#[test]
+fn findwindow_asks_an_application_definition_with_whit_and_reports_its_part() {
+    use crate::systems::macintosh::window_definition::{hit_parameter, WHIT};
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    let behind = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        behind,
+        disp.screen_mode.0,
+        30,
+        0,
+        300,
+        400,
+        "Behind",
+        0,
+        true,
+        false,
+        true,
+        0,
+    );
+    let (windoid, proc_addr) =
+        application_wdef_window(&mut disp, &mut cpu, &mut bus, (40, 40, 120, 200));
+    disp.window_list.replace(vec![windoid, behind]);
+    disp.front_window = windoid;
+    let caller_port = disp.current_port.get();
+
+    let which_window = bus.alloc(4);
+    let sp = TEST_SP - 10;
+    // wInGoAway (4) is inGoAway (6); wNoHit (0) searches on behind.
+    for (answer, part, window) in [(4u32, 6u16, windoid), (2, 4, windoid), (0, 3, behind)] {
+        bus.write_long(sp, which_window);
+        bus.write_word(sp + 4, 44);
+        bus.write_word(sp + 6, 48);
+        enter_trap(&mut disp, &mut cpu, &mut bus, 0x12C, sp);
+        assert_eq!(
+            armed_definition_call(&cpu, &bus, sp, proc_addr),
+            (WHIT as u16, hit_parameter(44, 48))
+        );
+        let pending = *disp
+            .find_window_hits
+            .last()
+            .expect("FindWindow waits for wHit");
+        bus.write_long(pending.answer, answer);
+
+        // The definition returns to the trap, which runs again.
+        enter_trap(&mut disp, &mut cpu, &mut bus, 0x12C, sp);
+        assert_eq!(cpu.read_reg(Register::PC), DEFINITION_TRAP_PC + 2);
+        assert_eq!(cpu.read_reg(Register::A7), sp + 8);
+        assert_eq!(
+            (bus.read_word(sp + 8), bus.read_long(which_window)),
+            (part, window)
+        );
+        assert_eq!(disp.current_port.get(), caller_port);
+        assert!(disp.find_window_hits.is_empty());
+    }
+
+    // A point outside the structure region never reaches the definition.
+    bus.write_word(sp + 4, 200);
+    bus.write_word(sp + 6, 300);
+    enter_trap(&mut disp, &mut cpu, &mut bus, 0x12C, sp);
+    assert_eq!(cpu.read_reg(Register::A7), sp + 8);
+    assert_eq!(
+        (bus.read_word(sp + 8), bus.read_long(which_window)),
+        (3, behind)
+    );
+}
+
+#[test]
+fn trackgoaway_lets_an_application_definition_test_and_highlight_its_close_box() {
+    use crate::systems::macintosh::window_definition::{hit_parameter, WDRAW, WHIT, W_IN_GO_AWAY};
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    let (windoid, proc_addr) =
+        application_wdef_window(&mut disp, &mut cpu, &mut bus, (40, 40, 120, 200));
+    disp.window_list.replace(vec![windoid]);
+    disp.front_window = windoid;
+    let sp = TEST_SP - 8;
+    let frame = |bus: &mut crate::memory::MacMemoryBus| {
+        bus.write_word(sp, 44);
+        bus.write_word(sp + 2, 48);
+        bus.write_long(sp + 4, windoid);
+    };
+
+    for release_inside in [false, true] {
+        frame(&mut bus);
+        disp.push_mouse_down(44, 48);
+        disp.event_queue.pop_front(); // the application received mouseDown
+        let draw = (WDRAW as u16, W_IN_GO_AWAY);
+
+        // The definition highlights the close box.
+        enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
+        assert_eq!(armed_definition_call(&cpu, &bus, sp, proc_addr), draw);
+        // Unmoved and held: TrackGoAway keeps its frame and refires.
+        enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
+        assert_eq!(cpu.read_reg(Register::A7), sp);
+        assert_eq!(cpu.read_reg(Register::PC), DEFINITION_TRAP_PC + 2);
+        assert!(disp.is_tracking_refire(0xA91E));
+
+        if !release_inside {
+            // A moved pointer is tested; outside, the highlight comes off.
+            disp.input_state.set_mouse_state((100, 100), true);
+            enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
+            assert_eq!(
+                armed_definition_call(&cpu, &bus, sp, proc_addr),
+                (WHIT as u16, hit_parameter(100, 100))
+            );
+            let answer = disp
+                .go_away_tracking
+                .as_ref()
+                .unwrap()
+                .definition
+                .unwrap()
+                .answer
+                .unwrap();
+            bus.write_long(answer, 1); // wInContent
+            enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
+            assert_eq!(armed_definition_call(&cpu, &bus, sp, proc_addr), draw);
+            disp.push_mouse_up(100, 100);
+            disp.set_mouse_position(44, 48);
+            enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
+        } else {
+            // Released inside: the highlight comes off, then TRUE.
+            disp.push_mouse_up(44, 48);
+            disp.push_mouse_down(100, 100); // Already held during the unhighlight callback.
+            enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
+            assert_eq!(armed_definition_call(&cpu, &bus, sp, proc_addr), draw);
+            enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
+        }
+        assert_eq!(cpu.read_reg(Register::A7), sp + 8);
+        assert_eq!(
+            bus.read_word(sp + 8),
+            if release_inside { 0x0100 } else { 0 }
+        );
+        assert!(disp.go_away_tracking.is_none());
+        assert!(disp.event_queue.iter().all(|event| event.what != 2));
+    }
+}
+
+/// An L-shaped region: (0,0)-(20,10) plus (10,10)-(20,20).
+fn l_shaped_region(bus: &mut crate::memory::MacMemoryBus, handle: u32, ptr: u32) {
+    let words: [u16; 18] = [
+        36, 0, 0, 20, 20, // rgnSize, rgnBBox
+        0, 0, 10, 0x7FFF, // v=0: h 0..10
+        10, 10, 20, 0x7FFF, // v=10: add h 10..20
+        20, 0, 20, 0x7FFF, // v=20: clear
+        0x7FFF,
+    ];
+    for (index, word) in words.iter().enumerate() {
+        bus.write_word(ptr + index as u32 * 2, *word);
+    }
+    bus.write_long(handle, ptr);
+}
+
+// WindowMgr.a DragTheRgn drags the region minus its (1,1) inset, so a
+// non-rectangular region keeps its own outline rather than its bounding box.
+#[test]
+fn drag_region_frame_follows_a_non_rectangular_region() {
+    let (_disp, _cpu, mut bus) = setup();
+    l_shaped_region(&mut bus, 0x250000, 0x250010);
+    let runs = crate::trap::dispatch::TrapDispatcher::region_frame_runs(&bus, 0x250000, (0, 0, 20, 20)).unwrap();
+
+    let mut expected = vec![(0, 0, 10)];
+    for v in 1..10 {
+        expected.extend([(v, 0, 1), (v, 9, 10)]);
+    }
+    expected.extend([(10, 0, 1), (10, 9, 20)]);
+    for v in 11..19 {
+        expected.extend([(v, 0, 1), (v, 19, 20)]);
+    }
+    expected.push((19, 0, 20));
+    assert_eq!(runs, expected);
+}
+
+#[test]
+fn drag_region_frame_leaves_rectangles_to_the_bounding_box_outline() {
+    let (_disp, _cpu, mut bus) = setup();
+    for (index, word) in [10u16, 0, 0, 20, 20].iter().enumerate() {
+        bus.write_word(0x250010 + index as u32 * 2, *word);
+    }
+    bus.write_long(0x250000, 0x250010);
+    assert_eq!(
+        crate::trap::dispatch::TrapDispatcher::region_frame_runs(&bus, 0x250000, (0, 0, 20, 20)),
+        None
+    );
+}
+
+#[test]
+fn basic_window_manager_port_shares_an_existing_color_ports_regions() {
+    // A PowerPC process's color Window Manager port exists before classic
+    // code asks for the basic port, which then clips through its clipRgn
+    // and draws in its pixMap, with a visRgn of its own.
+    use super::super::TrapDispatcher;
+    let (mut disp, mut cpu, mut bus) = setup();
+    let color_port = bus.alloc(256);
+    bus.write_word(color_port + 6, 0xC000);
+    let pixmap = bus.alloc(50);
+    let pixmap_handle = bus.alloc_master_pointer();
+    bus.write_long(pixmap_handle, pixmap);
+    bus.write_long(color_port + 2, pixmap_handle);
+    let set_pixmap =
+        |bus: &mut crate::memory::MacMemoryBus, base: u32, row_bytes: u16, bounds: [u16; 4]| {
+            bus.write_long(pixmap, base);
+            bus.write_word(pixmap + 4, 0x8000 | row_bytes);
+            for (i, value) in bounds.iter().enumerate() {
+                bus.write_word(pixmap + 6 + i as u32 * 2, *value);
+            }
+        };
+    let screen = bus.alloc(16);
+    set_pixmap(&mut bus, screen, 640, [0, 0, 480, 640]);
+    let vis = TrapDispatcher::alloc_rect_region_handle(&mut bus, Some((0, 0, 480, 640)));
+    let clip = TrapDispatcher::alloc_rect_region_handle(
+        &mut bus,
+        Some((i16::MIN, i16::MIN, i16::MAX, i16::MAX)),
+    );
+    bus.write_long(color_port + 24, vis);
+    bus.write_long(color_port + 28, clip);
+    disp.window_manager_cport = color_port;
+
+    let port = disp.ensure_window_manager_port(&mut bus);
+
+    assert_ne!(port, color_port);
+    assert_ne!(bus.read_long(port + 24), vis);
+    assert_eq!(
+        TrapDispatcher::region_handle_rect(&bus, bus.read_long(port + 24)),
+        Some((0, 0, 480, 640))
+    );
+    assert_eq!(bus.read_long(port + 28), clip);
+    let port_bits = |bus: &crate::memory::MacMemoryBus| {
+        let rects: Vec<u16> = (0..8).map(|i| bus.read_word(port + 8 + i * 2)).collect();
+        (bus.read_long(port + 2), bus.read_word(port + 6), rects)
+    };
+    assert_eq!(
+        port_bits(&bus),
+        (screen, 640, vec![0, 0, 480, 640, 0, 0, 480, 640])
+    );
+
+    // GetWMgrPort again keeps an origin its owner set, as SetOrigin does.
+    for offset in [8, 16] {
+        bus.write_word(port + offset, (-10i16) as u16);
+        bus.write_word(port + offset + 4, 470);
+    }
+    assert_eq!(disp.ensure_window_manager_port(&mut bus), port);
+    assert_eq!(bus.read_word(port + 8), (-10i16) as u16);
+    assert_eq!(bus.read_word(port + 16), (-10i16) as u16);
+
+    // A port kept across a screen mode change takes the new geometry.
+    let new_screen = bus.alloc(16);
+    set_pixmap(&mut bus, new_screen, 1024, [0, 0, 768, 1024]);
+    disp.sync_basic_window_manager_port_with_screen(&mut bus);
+    assert_eq!(
+        port_bits(&bus),
+        (new_screen, 1024, vec![0, 0, 768, 1024, 0, 0, 768, 1024])
+    );
+    assert_eq!(
+        TrapDispatcher::region_handle_rect(&bus, bus.read_long(port + 24)),
+        Some((0, 0, 768, 1024))
+    );
+
+    // CopyBits reads the basic port's portBits at the pixMap's depth.
+    bus.write_word(pixmap + 32, 8); // pixelSize
+    let bits = disp.resolve_copy_bitmap(&bus, port + 2);
+    assert_eq!((bits.base, bits.row_bytes, bits.pixel_size), (new_screen, 1024, 8));
+
+    // ClipAbove on the basic port clips the color port too.
+    let front = bus.alloc(256);
+    let back = bus.alloc(256);
+    for (i, value) in [i16::MIN, i16::MIN, 100, i16::MAX].iter().enumerate() {
+        bus.write_word(front + 16 + i as u32 * 2, *value as u16);
+    }
+    bus.write_byte(front + 110, 255);
+    bus.write_byte(back + 110, 255);
+    disp.window_list.replace(vec![front, back]);
+    let sp = TEST_SP - 4;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, back);
+    dispatch(&mut disp, 0x10B, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bus.read_long(color_port + 28), clip);
+    assert_eq!(
+        TrapDispatcher::region_handle_rect(&bus, clip),
+        Some((100, i16::MIN, i16::MAX, i16::MAX))
+    );
+}
+
+#[test]
+fn themed_close_box_centres_in_the_remaining_title_interior() {
+    let (mut disp, _, mut bus) = setup();
+    disp.set_ui_theme_id(crate::ui_theme::UiThemeId::SystemlessDefault);
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    disp.window_proc_id = 0;
+    disp.go_away_flag = true;
+    let (base, stride, _, _, depth) = disp.screen_mode;
+    assert_eq!(depth, 8);
+    // Trist dragged under the menu bar, then a fully visible title.
+    for (top, glyph_top) in [(34, 21), (100, 85)] {
+        disp.window_bounds = (top, 100, 260, 360);
+        disp.draw_window_chrome(&mut bus, true);
+        let pixel = |x: u32, y: u32| bus.read_byte(base + stride * y + x);
+        let dark = pixel(99, glyph_top);
+        let light = pixel(107, glyph_top);
+        assert_ne!(dark, light);
+        for y in 0..11 {
+            for x in 0..11 {
+                let stroke = x == 0
+                    || y == 0
+                    || (x == 9 && (2..10).contains(&y))
+                    || (y == 9 && (2..10).contains(&x));
+                assert_eq!(
+                    pixel(108 + x, glyph_top + y),
+                    if stroke { dark } else { light },
+                    "at ({x}, {y}) for top {top}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn classic_close_box_stays_inside_a_shortened_title() {
+    let (mut disp, _, mut bus) = setup();
+    disp.set_ui_theme_id(crate::ui_theme::UiThemeId::ClassicSystem7);
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    disp.window_proc_id = 0;
+    disp.go_away_flag = true;
+    disp.window_bounds = (24, 100, 260, 360);
+    let (base, stride, _, _, _) = disp.screen_mode;
+    for y in 16..28 {
+        for x in 108..119 {
+            bus.write_byte(base + stride * y + x, 42);
+        }
+    }
+    disp.draw_window_chrome(&mut bus, true);
+    for y in (16..20).chain(24..28) {
+        for x in 108..119 {
+            assert_eq!(bus.read_byte(base + stride * y + x), 42, "at ({x}, {y})");
+        }
+    }
+    for y in 20..23 {
+        let pixel = |x| bus.read_byte(base + stride * y + x);
+        assert_ne!(pixel(108), pixel(109));
+        assert_eq!(pixel(108), pixel(117));
+    }
+}
+
+#[test]
+fn find_window_drag_starts_at_the_visible_title_edge() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let window = 0x310000;
+    setup_full_window_with_regions(&mut bus, window, 129, 144, 480, 656);
+    bus.write_byte(window + 110, 0xFF);
+    disp.window_list.replace(vec![window]);
+    disp.front_window = window;
+
+    let output = bus.alloc(4);
+    for (x, y, part, target) in [
+        (400, 110, 4, window),
+        (400, 109, 0, 0),
+        (143, 118, 4, window),
+        (142, 118, 0, 0),
+        (656, 118, 4, window),
+        (657, 118, 4, window),
+        (658, 118, 0, 0),
+        (657, 129, 0, 0),
+        (143, 129, 0, 0),
+        (144, 129, 3, window),
+    ] {
+        let sp = TEST_SP - 10;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, output);
+        bus.write_word(sp + 4, y);
+        bus.write_word(sp + 6, x);
+        dispatch(&mut disp, 0x12C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_word(sp + 8), part, "FindWindow at ({x}, {y})");
+        assert_eq!(bus.read_long(output), target);
+    }
+}
+
+#[test]
+fn zoom_box_fits_the_visible_title_without_painting_the_menu() {
+    use crate::ui_theme::UiThemeId;
+    for theme in [UiThemeId::ClassicSystem7, UiThemeId::SystemlessDefault] {
+        for (top, glyph_top) in [(33, 20), (32, 20), (30, 19), (40, 25)] {
+            let (mut disp, _, mut bus) = setup();
+            disp.set_ui_theme_id(theme);
+            bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+            disp.window_proc_id = 12;
+            disp.window_title = "MaciGame".into();
+            disp.window_bounds = (top, 100, 260, 360);
+            let (base, stride, _, _, _) = disp.screen_mode;
+            let menu = base + stride * 19 + 347;
+            bus.write_byte(menu, 42);
+            disp.draw_window_chrome(&mut bus, true);
+            assert_eq!(bus.read_byte(menu), 42);
+            let pixel = |x: u32, y: u32| bus.read_byte(base + stride * y + x);
+            let dark = pixel(360, 23);
+            let light = pixel(346, 23);
+            assert_ne!(dark, light);
+            let interior_top = (top - 18).max(20) as u32;
+            for row in interior_top..top as u32 - 1 {
+                let y = row.saturating_sub(glyph_top);
+                for x in 0..11 {
+                    let stroke = row >= glyph_top
+                        && y < 11
+                        && (x == 0
+                            || x == 10
+                            || y == 0
+                            || y == 10
+                            || (x == 6 && y < 7)
+                            || (y == 6 && x < 7));
+                    assert_eq!(
+                        pixel(347 + x, row),
+                        if stroke { dark } else { light },
+                        "{theme:?} top {top} at x offset {x}, row {row}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn desktop_reaches_the_unpainted_corner_of_a_document_shadow() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    let (base, stride, _, _, _) = disp.screen_mode;
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, window, base, 129, 144, 471, 656, "Board", 4, true, true, true, 0,
+    );
+    let corner = base + 472 * stride + 143;
+    disp.restore_window_manager_desktop(&mut bus, true);
+    let desktop = bus.read_byte(corner - 2);
+    let stale = !desktop;
+    for addr in [corner, corner + 1, corner - stride] {
+        bus.write_byte(addr, stale);
+    }
+    disp.restore_window_manager_desktop(&mut bus, true);
+    assert_eq!(bus.read_byte(corner), desktop);
+    assert_eq!(bus.read_byte(corner + 1), stale);
+    assert_eq!(bus.read_byte(corner - stride), stale);
+
+    let other = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, other, base, 400, 100, 500, 200, "Cover", 4, true, true, true, 0,
+    );
+    bus.write_byte(corner, stale);
+    disp.restore_window_manager_desktop(&mut bus, true);
+    assert_eq!(bus.read_byte(corner), stale);
+}
+
+#[test]
+fn hidden_title_does_not_draw_a_border_across_game_content() {
+    use crate::ui_theme::UiThemeId;
+    for theme in [UiThemeId::ClassicSystem7, UiThemeId::SystemlessDefault] {
+        for top in [13, 20, 21] {
+            let (mut disp, _, mut bus) = setup();
+            disp.set_ui_theme_id(theme);
+            bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+            disp.window_proc_id = 12;
+            disp.window_title = "Score".into();
+            disp.window_bounds = (top, 60, 420, 700);
+            let (base, stride, _, _, _) = disp.screen_mode;
+            let row = base + 20 * stride;
+            for x in 59..702 {
+                bus.write_byte(row + x, 42);
+            }
+            disp.draw_window_chrome(&mut bus, true);
+            let border = bus.read_byte(row + 59);
+            assert_ne!(border, 42);
+            assert_eq!(bus.read_byte(row + 700), border);
+            assert_eq!(bus.read_byte(row + 701), border);
+            for x in 60..700 {
+                let expected = if top <= 20 { 42 } else { border };
+                assert_eq!(
+                    bus.read_byte(row + x),
+                    expected,
+                    "{theme:?} top {top} x {x}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn border_only_title_does_not_intercept_drags_with_invisible_controls() {
+    for top in [21, 22, 23] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+        let window = bus.alloc(256);
+        disp.init_cgraf_window(
+            &mut bus,
+            &mut cpu,
+            window,
+            disp.screen_mode.0,
+            top,
+            100,
+            260,
+            360,
+            "Document",
+            12,
+            true,
+            false,
+            true,
+            0,
+        );
+        disp.front_window = window;
+        disp.window_list.replace(vec![window]);
+        bus.write_byte(
+            window + super::super::TrapDispatcher::WINDOW_HILITED_OFFSET,
+            0xFF,
+        );
+        // One row shows only the frame. A second exposes one glyph row.
+        for (x, control) in [(110, 6), (352, 8)] {
+            let expected = if top >= 22 { control } else { 4 };
+            assert_eq!(
+                disp.standard_window_part(&bus, window, (top - 2).max(20), x, 20),
+                Some(expected),
+                "top={top}, x={x}"
+            );
+            assert_eq!(disp.standard_window_part(&bus, window, top, x, 20), Some(3));
+        }
+    }
+}
+
+#[test]
+fn menu_clips_title_text_and_stripes_without_repositioning_them() {
+    use crate::ui_theme::UiThemeId;
+    for theme in [UiThemeId::ClassicSystem7, UiThemeId::SystemlessDefault] {
+        let (mut disp, _, mut bus) = setup();
+        disp.set_ui_theme_id(theme);
+        bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+        disp.window_proc_id = 12;
+        disp.window_title = "MaciGame v1.60E".into();
+        let (base, stride, _, _, _) = disp.screen_mode;
+        let mut render = |top: i16| {
+            disp.window_bounds = (top, 100, 260, 360);
+            disp.draw_window_chrome(&mut bus, true);
+            (20..top - 1)
+                .map(|y| {
+                    (130..330)
+                        .map(|x| bus.read_byte(base + stride * y as u32 + x))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let full = render(39);
+        assert!(full.iter().flatten().any(|p| *p != full[0][0]));
+        for top in [38, 33, 31, 30, 26] {
+            let visible = render(top);
+            assert_eq!(
+                visible,
+                full[full.len() - visible.len()..],
+                "{theme:?} top {top}"
+            );
+        }
+    }
 }

@@ -185,10 +185,13 @@ pub(crate) enum CfmOperation {
 }
 
 impl CfmOperation {
-    pub(crate) fn id(self) -> CfmLoadId {
+    /// Whether `id` is this load's connection or a dependency it connected.
+    pub(crate) fn covers(self, id: CfmLoadId) -> bool {
         match self {
-            Self::Load(load) => load.id,
-            Self::Resource(call) => call.id,
+            Self::Load(load) => {
+                load.id == id || (load.first_created_id..=load.id.0).contains(&id.0)
+            }
+            Self::Resource(call) => call.id == id,
         }
     }
 }
@@ -491,8 +494,65 @@ impl CfmState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CfmLibraryFragment {
     pub name: String,
-    pub bytes: Vec<u8>,
+    pub bytes: CfmFragmentBytes,
 }
+
+/// A fragment's container bytes: a range of a file's data fork, held as a
+/// detached snapshot of the fork so finding a library does not copy it.
+#[derive(Clone)]
+pub struct CfmFragmentBytes {
+    fork: crate::systems::macintosh::process_context::ProcessForkBytes,
+    range: std::ops::Range<usize>,
+}
+
+impl CfmFragmentBytes {
+    /// `None` when `range` does not lie inside `fork`.
+    pub(crate) fn from_fork_range(
+        fork: &crate::systems::macintosh::process_context::ProcessForkBytes,
+        range: std::ops::Range<usize>,
+    ) -> Option<Self> {
+        fork.get(range.clone())?;
+        Some(Self {
+            fork: fork.clone(),
+            range,
+        })
+    }
+}
+
+impl From<Vec<u8>> for CfmFragmentBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        let range = 0..bytes.len();
+        Self {
+            fork: bytes.into(),
+            range,
+        }
+    }
+}
+
+impl std::ops::Deref for CfmFragmentBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.fork[self.range.clone()]
+    }
+}
+
+impl std::fmt::Debug for CfmFragmentBytes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CfmFragmentBytes")
+            .field("len", &self.len())
+            .finish()
+    }
+}
+
+impl PartialEq for CfmFragmentBytes {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for CfmFragmentBytes {}
 
 impl CfmResourceCall {
     pub(crate) fn complete(
@@ -584,6 +644,8 @@ pub(crate) struct CfmLoadOperation {
     pub(crate) main_address: u32,
     pub(crate) outputs: CfmLoadOutputs,
     pub(crate) created_connection: bool,
+    /// Dependencies connected for this load hold the ids from here up to `id`.
+    pub(crate) first_created_id: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -653,10 +715,12 @@ impl CfmLoadOperation {
                     let connection = operation.id.0.to_be_bytes();
                     let main_address = operation.main_address.to_be_bytes();
                     let error_name = [0];
-                    let mut writes: Vec<(u32, &[u8])> = vec![
-                        (operation.outputs.connection, &connection),
-                        (operation.outputs.main_address, &main_address),
-                    ];
+                    let mut writes: Vec<(u32, &[u8])> =
+                        vec![(operation.outputs.connection, &connection)];
+                    // mainAddr is optional; PageMaker 7's Sangam passes NULL for its readers.
+                    if operation.outputs.main_address != 0 {
+                        writes.push((operation.outputs.main_address, &main_address));
+                    }
                     if operation.outputs.error_name != 0 {
                         writes.push((operation.outputs.error_name, &error_name));
                     }
@@ -675,7 +739,8 @@ impl CfmLoadOperation {
             }
         };
         if result.is_err() && self.created_connection {
-            connections.retain(|connection| connection.id != self.id.0);
+            connections
+                .retain(|connection| !(self.first_created_id..=self.id.0).contains(&connection.id));
         }
         result
     }
@@ -683,6 +748,22 @@ impl CfmLoadOperation {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fragment_bytes_are_detached_ranges_of_their_fork() {
+        use crate::systems::macintosh::process_context::ProcessForkBytes;
+
+        let mut fork = ProcessForkBytes::from(b"headPEFtail".to_vec());
+        assert!(CfmFragmentBytes::from_fork_range(&fork, 4..12).is_none());
+        let fragment = CfmFragmentBytes::from_fork_range(&fork, 4..7).expect("in range");
+        assert_eq!(*fragment, *b"PEF");
+        assert_eq!(fragment, CfmFragmentBytes::from(b"PEF".to_vec()));
+
+        // A later write to the file leaves the found fragment as it was.
+        fork.with_mut(|bytes| bytes[4] = b'X');
+        assert_eq!(fork[4..7], *b"XEF");
+        assert_eq!(*fragment, *b"PEF");
+    }
+
     #[test]
     fn disk_fragment_initializer_points_to_its_file_specification() {
         let block =
@@ -744,6 +825,7 @@ mod tests {
                 error_name: OUTPUT + 16,
             },
             created_connection,
+            first_created_id: 7,
         }
     }
 
@@ -1448,7 +1530,7 @@ mod tests {
     }
 
     #[test]
-    fn load_output_contract_handles_optional_names_and_rejects_null_required_outputs() {
+    fn load_output_contract_handles_optional_outputs_and_rejects_null_connection() {
         for classic in [false, true] {
             for null_output in 0..3 {
                 let mut memory = GuestAddressSpace::new();
@@ -1477,23 +1559,43 @@ mod tests {
                         memory.try_write_ranges_atomic(writes)
                     }
                 });
-                assert_eq!(called, null_output == 0);
+                assert_eq!(called, null_output != 1);
                 assert_eq!(
                     result,
-                    if null_output == 0 {
-                        Ok(())
-                    } else {
+                    if null_output == 1 {
                         Err(CfmLoadError::InvalidOutputs)
+                    } else {
+                        Ok(())
                     }
                 );
                 let bytes = snapshot(&mut memory);
                 assert_eq!(bytes[16], 0xAA);
-                if null_output != 0 {
-                    assert_eq!(bytes, vec![0xAA; 20]);
+                match null_output {
+                    1 => assert_eq!(bytes, vec![0xAA; 20]),
+                    2 => {
+                        assert_eq!(bytes[..4], 7u32.to_be_bytes());
+                        assert_eq!(bytes[8..12], [0xAA; 4]);
+                    }
+                    _ => {}
                 }
             }
         }
     }
+    #[test]
+    fn failed_initializer_removes_dependencies_connected_for_the_load() {
+        let mut connections = vec![connection(4), connection(5), connection(6), connection(7)];
+        let mut op = operation(true);
+        op.first_created_id = 5;
+        assert_eq!(
+            op.complete(1, &mut connections, |_| true),
+            Err(CfmLoadError::InitializationFailed)
+        );
+        assert_eq!(
+            connections.iter().map(|c| c.id).collect::<Vec<_>>(),
+            vec![4]
+        );
+    }
+
     #[test]
     fn connection_references_commit_only_with_successful_load_and_close_outputs() {
         let mut connections = vec![connection(7)];
@@ -1554,5 +1656,4 @@ mod tests {
         assert!(!published);
         assert_eq!(connections[0].references, u32::MAX);
     }
-
 }

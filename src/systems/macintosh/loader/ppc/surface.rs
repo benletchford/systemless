@@ -7,19 +7,38 @@ pub(crate) fn ppc_live_gworld_ctable_handle(
     gworlds: &[PpcGWorldRecord],
     gworld: u32,
 ) -> Option<u32> {
-    let record = gworlds.iter().find(|record| record.port == gworld)?;
-    let live_pixmap = gworld
+    let record_port = ppc_screen_record_port(gworld);
+    let record = gworlds.iter().find(|record| record.port == record_port)?;
+    let is_color = gworld
         .checked_add(6)
         .and_then(|row_bytes| memory.read_u16_be(row_bytes))
-        .filter(|row_bytes| row_bytes & 0x8000 != 0)
-        .and_then(|_| gworld.checked_add(2))
-        .and_then(|port_bits| memory.read_u32_be(port_bits))
-        .and_then(|pixmap_handle| memory.read_u32_be(pixmap_handle));
-    live_pixmap
-        .or_else(|| (record.pixmap != 0).then_some(record.pixmap))
-        .and_then(|pixmap| pixmap.checked_add(42))
-        .and_then(|pm_table| memory.read_u32_be(pm_table))
-        .filter(|ctable_handle| *ctable_handle != 0)
+        .map(|row_bytes| row_bytes & 0x8000 != 0);
+    let live_pixmap = match is_color {
+        Some(true) => gworld
+            .checked_add(2)
+            .and_then(|port_bits| memory.read_u32_be(port_bits))
+            .and_then(|pixmap_handle| memory.read_u32_be(pixmap_handle)),
+        Some(false) => {
+            let port_bits = gworld.checked_add(2)?;
+            if let Some(screen_pixmap) = ppc_screen_bitmap_pixmap(memory, port_bits) {
+                Some(screen_pixmap)
+            } else if ppc_read_pixmap_bits(memory, port_bits).is_some() {
+                return None;
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+    let pixmap = live_pixmap.or_else(|| (record.pixmap != 0).then_some(record.pixmap))?;
+    let ctable_handle = memory
+        .read_u32_be(pixmap.checked_add(42)?)
+        .filter(|ctable_handle| *ctable_handle != 0)?;
+    let depth = ppc_read_pixmap_bits(memory, pixmap).map_or(0, |bits| bits.depth);
+    Some(
+        ppc_device_ctable_for_device_indexed_pixmap(memory, ctable_handle, record, depth)
+            .unwrap_or(ctable_handle),
+    )
 }
 
 pub(crate) fn ppc_live_gworld_clut(
@@ -88,12 +107,29 @@ pub(crate) fn ppc_rgb_color_to_valid_index_in_clut(
     valid: &[bool; 256],
     entry_count: usize,
 ) -> Option<u8> {
+    let entry_count = entry_count.min(clut.len());
+    // QuickDraw's inverse tables reserve exact black and white for the last
+    // and first CLUT entries when those entries hold them, rather than
+    // picking an arbitrary duplicate. A fade to black with SetEntries
+    // collapses every entry to black; black drawn then must stay on the last
+    // entry, or it turns white once the palette fades back in.
+    // Imaging With QuickDraw (1994), p. 4-82; MakeITable in
+    // references/executor/src/quickdraw/qColorMgr.cpp.
+    let rgb = [color.red, color.green, color.blue];
+    if let Some(terminal) = entry_count.checked_sub(1) {
+        if rgb == [0; 3] && valid[terminal] && clut[terminal] == [0; 3] {
+            return Some(terminal as u8);
+        }
+        if rgb == [u16::MAX; 3] && valid[0] && clut[0] == [u16::MAX; 3] {
+            return Some(0);
+        }
+    }
     let target = ppc_rgb_color_to_rgb555(color);
     let target_r = i64::from((target >> 10) & 0x1f);
     let target_g = i64::from((target >> 5) & 0x1f);
     let target_b = i64::from(target & 0x1f);
     clut.iter()
-        .take(entry_count.min(clut.len()))
+        .take(entry_count)
         .enumerate()
         .filter(|(index, _)| valid[*index])
         .min_by_key(|(_, [red, green, blue])| {
@@ -136,7 +172,7 @@ pub(crate) fn ppc_quickdraw_surface_color_pixel(
 /// The colour table RGB colours are matched against on an indexed surface:
 /// its own table, or the standard table for `depth`.
 #[inline(always)]
-fn ppc_quickdraw_surface_clut(
+pub(crate) fn ppc_quickdraw_surface_clut(
     memory: &mut PpcSectionMem,
     surface: PpcQuickDrawSurface,
     depth: u32,
@@ -351,10 +387,71 @@ pub(crate) fn ppc_live_front_buffer_for_gworld(
     ppc_live_quickdraw_surface(memory, gworlds, gworld).map(|surface| surface.front_buffer)
 }
 
+/// The live colour table of `gdevice` when `ctable_handle` is a device
+/// table (ctFlags high bit) for a PixMap of the device's indexed depth.
+///
+/// Such a PixMap's pixel values are device indices, and Color QuickDraw
+/// matches RGB colours through the current GDevice's inverse table rather
+/// than the port's pmTable. Imaging With QuickDraw (1994), pp. 4-81--4-82;
+/// Inside Macintosh Volume V (1986), p. V-135. Escape Velocity copies the
+/// screen's table with HandToHand while the screen is faded to black, then
+/// draws its main menu into a CGrafPort using that copy after fading back
+/// in; matching against the stale all-black copy loses every colour.
+///
+/// A GWorld made by NewGWorld without `noNewDevice` is drawn through its own
+/// private GDevice, whose table is the GWorld's pmTable (Imaging With
+/// QuickDraw (1994), pp. 6-16--6-20). Its device-flagged table therefore
+/// stays authoritative: ShadowWraith draws its menu art into such GWorlds
+/// with a 'clut' resource while the screen still shows the previous scene.
+fn ppc_device_ctable_for_device_indexed_pixmap(
+    memory: &mut PpcSectionMem,
+    ctable_handle: u32,
+    record: &PpcGWorldRecord,
+    depth: u32,
+) -> Option<u32> {
+    let gdevice = record.gdevice;
+    if !matches!(depth, 1 | 2 | 4 | 8) || gdevice == 0 || record.private_gdevice {
+        return None;
+    }
+    let table = memory.read_u32_be(ctable_handle)?;
+    if memory.read_u16_be(table.checked_add(4)?)? & 0x8000 == 0 {
+        return None;
+    }
+    let device_ctable = ppc_gdevice_ctable_handle(memory, gdevice)?;
+    if device_ctable == ctable_handle {
+        return None;
+    }
+    let device = memory.read_u32_be(gdevice)?;
+    let device_pixmap_handle = memory.read_u32_be(device.checked_add(22)?)?;
+    let device_pixmap = memory.read_u32_be(device_pixmap_handle)?;
+    (ppc_read_pixmap_bits(memory, device_pixmap)?.depth == depth).then_some(device_ctable)
+}
+
 pub(crate) fn ppc_live_quickdraw_surface(
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
     gworld: u32,
+) -> Option<PpcQuickDrawSurface> {
+    ppc_live_quickdraw_surface_with(memory, gworlds, gworld, true)
+}
+
+/// The live surface's pixels and origin, without its color table. Its
+/// `ctable_handle` is the PixMap's own pmTable, not the device table a
+/// device-indexed PixMap draws through; use this only when the table is
+/// not read.
+pub(crate) fn ppc_live_quickdraw_surface_pixels(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    gworld: u32,
+) -> Option<PpcQuickDrawSurface> {
+    ppc_live_quickdraw_surface_with(memory, gworlds, gworld, false)
+}
+
+fn ppc_live_quickdraw_surface_with(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    gworld: u32,
+    device_ctable: bool,
 ) -> Option<PpcQuickDrawSurface> {
     let record = gworlds.iter().find(|record| record.port == gworld);
     // Color QuickDraw permits callers to replace a CGrafPort's portPixMap
@@ -372,9 +469,39 @@ pub(crate) fn ppc_live_quickdraw_surface(
                 .checked_add(42)
                 .and_then(|pm_table| memory.read_u32_be(pm_table))
                 .filter(|handle| *handle != 0);
+            let ctable_handle = ctable_handle.map(|handle| {
+                record
+                    .filter(|_| device_ctable)
+                    .and_then(|record| {
+                        ppc_device_ctable_for_device_indexed_pixmap(
+                            memory, handle, record, bits.depth,
+                        )
+                    })
+                    .unwrap_or(handle)
+            });
             Some((bits, ctable_handle))
         } else {
-            let mut bits = ppc_read_pixmap_bits(memory, port_bits)?;
+            // Inside Macintosh: Imaging With QuickDraw (1994), pp. 2-38--2-40
+            // and 4-5: a basic GrafPort opened with OpenPort starts with
+            // screenBits in portBits, and when portBits addresses the screen
+            // Color QuickDraw draws through the screen's PixMap and ColorTable
+            // at the screen's pixel depth.
+            let raw_bits = ppc_read_pixmap_bits(memory, port_bits)?;
+            let mut bits = ppc_screen_bitmap_as_screen_pixmap(memory, port_bits, raw_bits);
+            let ctable_handle = ppc_screen_bitmap_pixmap(memory, port_bits)
+                .and_then(|pixmap| pixmap.checked_add(42))
+                .and_then(|pm_table| memory.read_u32_be(pm_table))
+                .filter(|handle| *handle != 0)
+                .map(|handle| {
+                    record
+                        .filter(|_| device_ctable)
+                        .and_then(|record| {
+                            ppc_device_ctable_for_device_indexed_pixmap(
+                                memory, handle, record, bits.depth,
+                            )
+                        })
+                        .unwrap_or(handle)
+                });
             let row_capacity = bits.row_bytes.checked_mul(8)?.checked_div(bits.depth)?;
             if bits.width > row_capacity {
                 // Basic GrafPorts commonly start as a copy of screenBits and
@@ -397,7 +524,7 @@ pub(crate) fn ppc_live_quickdraw_surface(
                 bits.width = width;
                 bits.height = height;
             }
-            Some((bits, None))
+            Some((bits, ctable_handle))
         }
     });
     live_bits
@@ -443,20 +570,23 @@ pub(crate) fn ppc_write_rect(
     bottom: i16,
     right: i16,
 ) -> Option<()> {
-    memory.write_u16_be(rect_ptr, top as u16)?;
-    memory.write_u16_be(rect_ptr + 2, left as u16)?;
-    memory.write_u16_be(rect_ptr + 4, bottom as u16)?;
-    memory.write_u16_be(rect_ptr + 6, right as u16)?;
-    Some(())
+    let mut bytes = [0u8; 8];
+    bytes[0..2].copy_from_slice(&(top as u16).to_be_bytes());
+    bytes[2..4].copy_from_slice(&(left as u16).to_be_bytes());
+    bytes[4..6].copy_from_slice(&(bottom as u16).to_be_bytes());
+    bytes[6..8].copy_from_slice(&(right as u16).to_be_bytes());
+    memory.write_bytes(rect_ptr, &bytes)
 }
 
 pub(crate) fn ppc_read_rect(
     memory: &mut PpcSectionMem,
     rect_ptr: u32,
 ) -> Option<(i16, i16, i16, i16)> {
-    let top = memory.read_u16_be(rect_ptr)? as i16;
-    let left = memory.read_u16_be(rect_ptr + 2)? as i16;
-    let bottom = memory.read_u16_be(rect_ptr + 4)? as i16;
-    let right = memory.read_u16_be(rect_ptr + 6)? as i16;
+    let mut bytes = [0u8; 8];
+    memory.read_bytes_into(rect_ptr, &mut bytes)?;
+    let top = i16::from_be_bytes([bytes[0], bytes[1]]);
+    let left = i16::from_be_bytes([bytes[2], bytes[3]]);
+    let bottom = i16::from_be_bytes([bytes[4], bytes[5]]);
+    let right = i16::from_be_bytes([bytes[6], bytes[7]]);
     Some((top, left, bottom, right))
 }

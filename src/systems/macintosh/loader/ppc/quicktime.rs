@@ -4,6 +4,7 @@ pub(crate) mod callbacks;
 pub(crate) mod controller;
 pub(crate) mod decompression;
 pub(crate) mod described_video;
+pub(crate) mod time_base;
 mod toolbox;
 
 pub(crate) use toolbox::{
@@ -21,13 +22,14 @@ use super::{
     format_ppc_fourcc, ppc_decode_aiff_samples, ppc_decoded_sound_data, ppc_draw_pict_bytes_to_16bpp,
     ppc_existing_path_for_fsspec, ppc_i16_result, ppc_live_quickdraw_surface,
     ppc_memory_can_write_bytes, ppc_parse_aiff_metadata, ppc_process_alloc_handle_with_bytes,
-    ppc_quickdraw_surface_color_pixel, ppc_quickdraw_write_raw_pixel, ppc_read_be_u32_from_slice,
+    ppc_quickdraw_surface_clut, ppc_quickdraw_surface_color_pixel, ppc_quickdraw_write_raw_pixel,
+    ppc_read_be_u32_from_slice, ppc_rgb_color_to_rgb555, ppc_rgb_color_to_index_in_clut,
     ppc_read_rect, ppc_sound_codec, ppc_write_rect, qt_trace_enabled, PpcCpu, PpcDecodedAiffData,
     PpcDecodedAiffPlaybackRecord, PpcFileRecord, PpcFrontBuffer, PpcGWorldRecord, PpcHandleRecord,
     PpcImportAction, PpcProcessAllocatorView, PpcQuickDrawSurface, PpcRgbColor, PpcSectionMem,
-    PpcSoundFilePlaybackRecord, PpcSoundState, PpcVfsDirectory, PpcVfsFileRecord,
+    PpcSoundFilePlaybackRecord, PpcSoundState, PpcVfsDirectory, PpcVfsFileRecord, PpcVfsVolumeRecord,
     PpcVfsResourceFileRecord, PpcVfsResourceRecord, PPC_FIRST_FILE_REF_NUM,
-    PPC_INVALID_COMPONENT_ID, PPC_MEM_FULL_ERR, PPC_NO_ERR, PPC_PARAM_ERR,
+    PPC_FNF_ERR, PPC_INVALID_COMPONENT_ID, PPC_MEM_FULL_ERR, PPC_NO_ERR, PPC_PARAM_ERR,
     PPC_QT_GRAPHICS_IMPORTER, PPC_QT_MOVIE, PPC_QT_MOVIE_TASKS_PER_SECOND, PPC_RES_NOT_FOUND_ERR,
 };
 use crate::managers::resource::ResourceFork;
@@ -93,6 +95,9 @@ pub enum PpcQuickTimeCompatibilityOperation {
     SetMovieActive,
     SetMovieVolume,
     SetTimeBaseFlags,
+    /// Application-created time bases; see the `time_base` module.
+    TimeBase(time_base::Operation),
+    DrawPictureFile,
     UpdateMovie,
     GetMovieTrackCount,
     GetMovieIndTrack,
@@ -109,6 +114,7 @@ pub enum PpcQuickTimeCompatibilityOperation {
     SetMovieMatrix,
     GetMovieDisplayBoundsRgn,
     SetMovieDisplayClipRgn,
+    GetMovieDisplayClipRgn,
     SetMovieDrawingCompleteProc,
     GetMoviePict,
     ConvertTimeScale,
@@ -133,6 +139,8 @@ pub enum PpcQuickTimeCompatibilityOperation {
     MediaHasCharacteristic,
     MediaSetGraphicsMode,
     SetIdentityMatrix,
+    ScaleMatrix,
+    TranslateMatrix,
     InverseMatrix,
     RectMatrix,
     TransformRect,
@@ -211,6 +219,17 @@ pub struct PpcQuickTimeVideoDecodeCacheRecord {
     pub(crate) rgb: Vec<u8>,
     pub(crate) cinepak_strips: Vec<PpcQuickTimeCinepakStripState>,
     pub(crate) described_state: Option<described_video::State>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PpcQuickTimeMovieDrawKey {
+    sample_index: usize,
+    surface: PpcQuickDrawSurface,
+    rect: (i16, i16, i16, i16),
+    movie_box: (i16, i16, i16, i16),
+    matrix: Option<[u32; 9]>,
+    clip: Option<Vec<u8>>,
+    palette: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,6 +333,13 @@ pub struct PpcQuickTimeState {
     pub graphics_importer_data: Vec<u8>,
     pub graphics_importer_bounds: Option<(i16, i16, i16, i16)>,
     pub graphics_importer_image: Option<PpcQtGraphicsImage>,
+    /// Immutable source retained by the created Movie, independently of open files.
+    pub movie_data: Vec<u8>,
+    pub movie_sample_fork: Option<Rc<ProcessForkBytes>>,
+    pub movie_duration: u64,
+    pub movie_natural_bounds: Option<(i16, i16, i16, i16)>,
+    pub movie_path: String,
+    pub movie_ref_num: i16,
     pub movie_gworld: u32,
     pub movie_gdevice: u32,
     pub movie_box: (i16, i16, i16, i16),
@@ -329,12 +355,16 @@ pub struct PpcQuickTimeState {
     pub movie_preferred_volume: i16,
     pub movie_task_count: u32,
     pub movie_task_fraction: u16,
+    /// Counts MoviesTask calls that drew a frame or entered a callback. A
+    /// call that leaves it unchanged did nothing a waiting loop could see.
+    pub movies_task_work_epoch: u64,
     pub movie_clock_subtick: Option<u64>,
     pub movie_clock_remainder: i128,
     pub movie_tasks_until_done: u32,
     pub movie_video_track: Option<PpcQuickTimeVideoTrackRecord>,
     pub movie_video_samples: Option<PpcQuickTimeVideoSampleTableRecord>,
     pub movie_video_decode_cache: Option<PpcQuickTimeVideoDecodeCacheRecord>,
+    pub(crate) movie_last_idle_draw: Option<PpcQuickTimeMovieDrawKey>,
     pub movie_audio_track: Option<PpcQuickTimeAudioTrackRecord>,
     pub movie_tracks: Vec<PpcQuickTimeTrackRecord>,
     pub movie_controllers: Vec<PpcQuickTimeControllerRecord>,
@@ -342,6 +372,7 @@ pub struct PpcQuickTimeState {
     pub movie_disposed: bool,
     pub movie_volume: i16,
     pub movie_time_base_flags: u32,
+    pub(crate) time_bases: time_base::TimeBases,
     /// Time scale the movie was created with; stored times use this scale.
     pub movie_creation_time_scale: u32,
     pub movie_matrix: Option<[u32; 9]>,
@@ -391,6 +422,12 @@ impl Default for PpcQuickTimeState {
             graphics_importer_data: Vec::new(),
             graphics_importer_bounds: None,
             graphics_importer_image: None,
+            movie_data: Vec::new(),
+            movie_sample_fork: None,
+            movie_duration: 0,
+            movie_natural_bounds: None,
+            movie_path: String::new(),
+            movie_ref_num: 0,
             movie_gworld: 0,
             movie_gdevice: 0,
             movie_box: (
@@ -411,12 +448,14 @@ impl Default for PpcQuickTimeState {
             movie_preferred_volume: 0x0100,
             movie_task_count: 0,
             movie_task_fraction: 0,
+            movies_task_work_epoch: 0,
             movie_clock_subtick: None,
             movie_clock_remainder: 0,
             movie_tasks_until_done: PPC_QT_FALLBACK_MOVIE_TASKS_UNTIL_DONE,
             movie_video_track: None,
             movie_video_samples: None,
             movie_video_decode_cache: None,
+            movie_last_idle_draw: None,
             movie_audio_track: None,
             movie_tracks: Vec::new(),
             movie_controllers: Vec::new(),
@@ -424,6 +463,7 @@ impl Default for PpcQuickTimeState {
             movie_disposed: false,
             movie_volume: 0x0100,
             movie_time_base_flags: 0,
+            time_bases: time_base::TimeBases::default(),
             movie_creation_time_scale: 600,
             movie_matrix: None,
             movie_display_clip: None,
@@ -484,7 +524,8 @@ pub(super) fn dispatch_quicktime_compatibility(
         PpcQuickTimeCompatibilityOperation::NewCallBack => {
             let time_base = cpu.gpr[3];
             let kind = cpu.gpr[4] as u16;
-            if time_base != PPC_QT_TIME_BASE || quicktime.movie_disposed
+            let movie_base = time_base == PPC_QT_TIME_BASE && !quicktime.movie_disposed;
+            if !(movie_base || quicktime.time_bases.contains(time_base))
                 || !(1..=5).contains(&(kind & 0x3fff)) {
                 ppc_qt_record_error(quicktime, PPC_PARAM_ERR);
                 return PpcImportAction::Return(0);
@@ -716,7 +757,7 @@ pub(super) fn dispatch_quicktime_compatibility(
                 let _ = ppc_qt_record_error(quicktime, -2010); // invalidMovie
                 return PpcImportAction::Return(0);
             }
-            let user_data = if ppc_qt_movie_has_user_data(&quicktime.movie_file_data) {
+            let user_data = if ppc_qt_movie_has_user_data(&quicktime.movie_data) {
                 toolbox::PPC_QT_MOVIE_USER_DATA
             } else {
                 0
@@ -735,7 +776,7 @@ pub(super) fn dispatch_quicktime_compatibility(
                 return PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR));
             }
             let Some(item) =
-                toolbox::ppc_qt_user_data_item(&quicktime.movie_file_data, range, cpu.gpr[5], index)
+                toolbox::ppc_qt_user_data_item(&quicktime.movie_data, range, cpu.gpr[5], index)
             else {
                 return PpcImportAction::Return(ppc_i16_result(-2026)); // userDataItemNotFound
             };
@@ -801,7 +842,7 @@ pub(super) fn dispatch_quicktime_compatibility(
                 return PpcImportAction::ReturnPreserve;
             };
             let Some(description) = ppc_qt_movie_sample_description(
-                &quicktime.movie_file_data,
+                &quicktime.movie_data,
                 ordinal + 1,
                 cpu.gpr[4],
             ) else {
@@ -858,6 +899,12 @@ pub(super) fn dispatch_quicktime_compatibility(
             else {
                 return PpcImportAction::Return(ppc_i16_result(PPC_INVALID_COMPONENT_ID));
             };
+            if qt_trace_enabled() && cpu.gpr[4] as i16 != 1 {
+                eprintln!(
+                    "[QT-TRACE] MCDoAction controller=${:08X} action={} params=${:08X}",
+                    cpu.gpr[3], cpu.gpr[4] as i16, cpu.gpr[5]
+                );
+            }
             match cpu.gpr[4] as i16 {
                 1 => {
                     // mcActionIdle gives the assigned movie processing time.
@@ -866,9 +913,12 @@ pub(super) fn dispatch_quicktime_compatibility(
                     }
                     let controller = cpu.gpr[3];
                     cpu.gpr[3] = movie;
-                    let error =
+                    let (error, drew) =
                         ppc_qt_movies_task(cpu, memory, gworlds, current_gworld, quicktime, sound);
                     cpu.gpr[3] = controller;
+                    if error == PPC_NO_ERR {
+                        ppc_qt_mark_drawing_complete(quicktime, drew);
+                    }
                     PpcImportAction::Return(ppc_i16_result(error))
                 }
                 2 => {
@@ -1053,16 +1103,32 @@ pub(super) fn dispatch_quicktime_compatibility(
         }
         PpcQuickTimeCompatibilityOperation::NewMovieController => {
             // Inside Macintosh: QuickTime Components (1993), p. 2-29.
+            if qt_trace_enabled() {
+                eprintln!(
+                    "[QT-TRACE] NewMovieController movie=${:08X} rect={:?} flags=${:08X} box={:?}",
+                    cpu.gpr[3],
+                    ppc_read_rect(memory, cpu.gpr[4]),
+                    cpu.gpr[5],
+                    quicktime.movie_box
+                );
+            }
             if !compatibility_valid_movie(quicktime, cpu.gpr[3]) || cpu.gpr[4] == 0 {
                 return PpcImportAction::Return(0);
             }
             let Some(rect) = ppc_read_rect(memory, cpu.gpr[4]) else {
                 return PpcImportAction::Return(0);
             };
+            let Some(rect) = toolbox::controller_movie_rect(quicktime.movie_box, rect, cpu.gpr[5]) else {
+                return PpcImportAction::Return(0);
+            };
             let handle = quicktime.next_movie_controller_handle;
             let Some(next) = handle.checked_add(0x10) else {
                 return PpcImportAction::Return(0);
             };
+            if !toolbox::ppc_qt_resize_movie_matrix(quicktime, rect) {
+                return PpcImportAction::Return(0);
+            }
+            quicktime.movie_box = rect;
             quicktime.next_movie_controller_handle = next;
             quicktime
                 .movie_controllers
@@ -1232,12 +1298,13 @@ pub(super) fn dispatch_quicktime_compatibility(
             if movie != 0 {
                 let original = cpu.gpr[3];
                 cpu.gpr[3] = movie;
-                let error =
+                let (error, drew) =
                     ppc_qt_movies_task(cpu, memory, gworlds, current_gworld, quicktime, sound);
                 cpu.gpr[3] = original;
                 if error != PPC_NO_ERR {
                     return PpcImportAction::Return(ppc_i16_result(error));
                 }
+                ppc_qt_mark_drawing_complete(quicktime, drew);
             }
             PpcImportAction::Return(0)
         }
@@ -1291,6 +1358,10 @@ pub(super) fn dispatch_quicktime_compatibility(
             }
             PpcImportAction::ReturnPreserve
         }
+        PpcQuickTimeCompatibilityOperation::TimeBase(_)
+        | PpcQuickTimeCompatibilityOperation::DrawPictureFile => {
+            unreachable!("time base and picture file operations dispatch before compatibility state")
+        }
         PpcQuickTimeCompatibilityOperation::SetTimeBaseFlags => {
             if cpu.gpr[3] == PPC_QT_TIME_BASE {
                 quicktime.movie_time_base_flags = cpu.gpr[4];
@@ -1307,6 +1378,9 @@ pub(super) fn dispatch_quicktime_compatibility(
         }
         PpcQuickTimeCompatibilityOperation::UpdateMovie => {
             let result = if compatibility_valid_movie(quicktime, cpu.gpr[3]) {
+                if quicktime.movie_active {
+                    let _ = ppc_qt_draw_movie_frame(memory, gworlds, current_gworld, quicktime, 0x40);
+                }
                 PPC_NO_ERR
             } else {
                 PPC_PARAM_ERR
@@ -1351,6 +1425,7 @@ pub(super) fn dispatch_quicktime_compatibility(
                 );
             }
             if cpu.gpr[4] as u16 as i16 == quicktime.movie_file_ref_num {
+                ppc_qt_retain_movie_source(quicktime);
                 if let Some(bounds) = quicktime.movie_file_bounds {
                     quicktime.movie_box = bounds;
                 }
@@ -1368,6 +1443,7 @@ pub(super) fn dispatch_quicktime_compatibility(
                 quicktime.movie_preferred_volume = quicktime.movie_file_preferred_volume;
                 quicktime.movie_volume = quicktime.movie_preferred_volume;
             } else {
+                ppc_qt_clear_movie_source(quicktime);
                 quicktime.movie_tasks_until_done = PPC_QT_FALLBACK_MOVIE_TASKS_UNTIL_DONE;
                 quicktime.movie_video_track = None;
                 quicktime.movie_video_samples = None;
@@ -1386,7 +1462,7 @@ pub(super) fn dispatch_quicktime_compatibility(
             quicktime.movie_task_fraction = 0;
             quicktime.movie_clock_remainder = 0;
             quicktime.movie_disposed = false;
-            quicktime.movie_controllers.clear();
+            ppc_qt_detach_movie_controllers(quicktime);
             quicktime.movie_at_beginning = true;
             ppc_qt_reset_movie_video_decode_cache(quicktime);
             ppc_qt_reset_movie_toolbox_state(quicktime);
@@ -1409,10 +1485,10 @@ pub(super) fn dispatch_quicktime_compatibility(
 
 /// The movie's duration in its current time scale.
 pub(crate) fn ppc_qt_movie_duration_value(quicktime: &PpcQuickTimeState) -> u64 {
-    let duration = if quicktime.movie_file_duration == 0 {
+    let duration = if quicktime.movie_duration == 0 {
         600
     } else {
-        quicktime.movie_file_duration
+        quicktime.movie_duration
     };
     toolbox::ppc_qt_to_movie_scale(quicktime, duration.min(i64::MAX as u64) as i64).max(0) as u64
 }
@@ -1817,6 +1893,7 @@ pub(crate) fn ppc_qt_get_graphics_importer_for_file(
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &[PpcVfsFileRecord],
     quicktime: &mut PpcQuickTimeState,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let spec_ptr = cpu.gpr[3];
     let importer_out_ptr = cpu.gpr[4];
@@ -1836,8 +1913,14 @@ pub(crate) fn ppc_qt_get_graphics_importer_for_file(
         return PPC_NO_ERR;
     }
 
-    let Ok(path) = ppc_existing_path_for_fsspec(memory, vfs_directories, vfs_files, &[], spec_ptr)
-    else {
+    let Ok(path) = ppc_existing_path_for_fsspec(
+        memory,
+        vfs_directories,
+        vfs_files,
+        &[],
+        spec_ptr,
+        vfs_volumes,
+    ) else {
         return PPC_NO_ERR;
     };
     let Some(file) = vfs_files
@@ -2351,6 +2434,19 @@ fn ppc_qt_movie_sample_description(data: &[u8], track_index: usize, index: u32) 
     None
 }
 
+/// Data-fork bytes of the open file `ref_num`, as DrawPictureFile reads them.
+pub(crate) fn ppc_qt_open_file_data(
+    files: &[PpcFileRecord],
+    vfs_files: &[PpcVfsFileRecord],
+    ref_num: i16,
+) -> Option<Vec<u8>> {
+    let open_file = files.iter().find(|file| file.ref_num == ref_num)?;
+    let file = vfs_files
+        .iter()
+        .find(|file| file.path.eq_ignore_ascii_case(&open_file.path))?;
+    Some(file.data.as_ref().to_vec())
+}
+
 fn ppc_qt_movie_data_from_open_fork(
     files: &[PpcFileRecord],
     vfs_files: &[PpcVfsFileRecord],
@@ -2423,18 +2519,26 @@ fn ppc_qt_track_metadata(data: &[u8], start: usize, end: usize) -> Option<(u32, 
 }
 
 pub(crate) fn ppc_qt_movie_first_video_track(data: &[u8]) -> Option<PpcQuickTimeVideoTrackRecord> {
-    ppc_qt_scan_movie_video_track(data, 0, data.len(), 0)
+    ppc_qt_find_atom(data, 0, data.len(), 0, b"trak", &mut ppc_qt_parse_video_track)
 }
 
 pub(crate) fn ppc_qt_movie_video_samples(
     data: &[u8],
 ) -> Option<PpcQuickTimeVideoSampleTableRecord> {
-    ppc_qt_scan_movie_video_samples(data, 0, data.len(), 0)
+    ppc_qt_find_atom(
+        data,
+        0,
+        data.len(),
+        0,
+        b"trak",
+        &mut ppc_qt_parse_video_track_samples,
+    )
 }
 
 pub(crate) fn ppc_qt_movie_first_audio_track(data: &[u8]) -> Option<PpcQuickTimeAudioTrackRecord> {
-    ppc_qt_aiff_audio_track(data)
-        .or_else(|| ppc_qt_scan_movie_audio_track(data, 0, data.len(), 0))
+    ppc_qt_aiff_audio_track(data).or_else(|| {
+        ppc_qt_find_atom(data, 0, data.len(), 0, b"trak", &mut ppc_qt_parse_audio_track)
+    })
 }
 
 // Import the source audio without inventing a moov atom or changing the file.
@@ -2562,12 +2666,13 @@ fn ppc_qt_scan_movie_bounds(
     bounds
 }
 
-fn ppc_qt_scan_movie_header<T>(
+fn ppc_qt_find_atom<T>(
     data: &[u8],
     start: usize,
     end: usize,
     depth: u8,
-    read_header: fn(&[u8], usize, usize) -> Option<T>,
+    target: &[u8; 4],
+    parse: &mut impl FnMut(&[u8], usize, usize, u8) -> Option<T>,
 ) -> Option<T> {
     if depth > 8 || start >= end || end > data.len() {
         return None;
@@ -2575,36 +2680,14 @@ fn ppc_qt_scan_movie_header<T>(
 
     let mut offset = start;
     while offset.checked_add(8)? <= end {
-        let size = u32::from_be_bytes(data.get(offset..offset + 4)?.try_into().ok()?);
-        let atom_type = data.get(offset + 4..offset + 8)?;
-        let (content_start, atom_end) = if size == 1 {
-            let extended_size =
-                u64::from_be_bytes(data.get(offset + 8..offset + 16)?.try_into().ok()?);
-            let extended_size = usize::try_from(extended_size).ok()?;
-            if extended_size < 16 {
-                return None;
-            }
-            (offset + 16, offset.checked_add(extended_size)?)
-        } else if size == 0 {
-            (offset + 8, end)
-        } else {
-            let size = usize::try_from(size).ok()?;
-            if size < 8 {
-                return None;
-            }
-            (offset + 8, offset.checked_add(size)?)
-        };
-        if atom_end > end || content_start > atom_end {
-            return None;
-        }
-
-        if atom_type == b"mvhd" {
-            if let Some(value) = read_header(data, content_start, atom_end) {
+        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
+        if atom_type == target {
+            if let Some(value) = parse(data, content_start, atom_end, depth + 1) {
                 return Some(value);
             }
         } else if ppc_qt_is_container_atom(atom_type) {
             if let Some(value) =
-                ppc_qt_scan_movie_header(data, content_start, atom_end, depth + 1, read_header)
+                ppc_qt_find_atom(data, content_start, atom_end, depth + 1, target, parse)
             {
                 return Some(value);
             }
@@ -2616,6 +2699,44 @@ fn ppc_qt_scan_movie_header<T>(
         offset = atom_end;
     }
     None
+}
+
+fn ppc_qt_walk_atoms(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    depth: u8,
+    visit: &mut impl FnMut(&[u8], usize, usize) -> bool,
+) -> Option<()> {
+    if depth > 8 || start >= end || end > data.len() {
+        return Some(());
+    }
+
+    let mut offset = start;
+    while offset.checked_add(8)? <= end {
+        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
+        if !visit(atom_type, content_start, atom_end) && ppc_qt_is_container_atom(atom_type) {
+            ppc_qt_walk_atoms(data, content_start, atom_end, depth + 1, visit)?;
+        }
+
+        if atom_end == end {
+            break;
+        }
+        offset = atom_end;
+    }
+    Some(())
+}
+
+fn ppc_qt_scan_movie_header<T>(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    depth: u8,
+    read_header: fn(&[u8], usize, usize) -> Option<T>,
+) -> Option<T> {
+    ppc_qt_find_atom(data, start, end, depth, b"mvhd", &mut |d, s, e, _| {
+        read_header(d, s, e)
+    })
 }
 
 #[derive(Default)]
@@ -2796,40 +2917,6 @@ pub(crate) struct PpcQuickTimeStscEntry {
     pub(crate) sample_description_id: u32,
 }
 
-fn ppc_qt_scan_movie_video_track(
-    data: &[u8],
-    start: usize,
-    end: usize,
-    depth: u8,
-) -> Option<PpcQuickTimeVideoTrackRecord> {
-    if depth > 8 || start >= end || end > data.len() {
-        return None;
-    }
-
-    let mut offset = start;
-    while offset.checked_add(8)? <= end {
-        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
-        if atom_type == b"trak" {
-            if let Some(track) = ppc_qt_parse_video_track(data, content_start, atom_end, depth + 1)
-            {
-                return Some(track);
-            }
-        } else if ppc_qt_is_container_atom(atom_type) {
-            if let Some(track) =
-                ppc_qt_scan_movie_video_track(data, content_start, atom_end, depth + 1)
-            {
-                return Some(track);
-            }
-        }
-
-        if atom_end == end {
-            break;
-        }
-        offset = atom_end;
-    }
-    None
-}
-
 fn ppc_qt_parse_video_track(
     data: &[u8],
     start: usize,
@@ -2839,41 +2926,6 @@ fn ppc_qt_parse_video_track(
     let mut info = PpcQuickTimeTrackSampleInfo::default();
     ppc_qt_collect_track_sample_info(data, start, end, depth, &mut info)?;
     info.into_video_track(data)
-}
-
-fn ppc_qt_scan_movie_video_samples(
-    data: &[u8],
-    start: usize,
-    end: usize,
-    depth: u8,
-) -> Option<PpcQuickTimeVideoSampleTableRecord> {
-    if depth > 8 || start >= end || end > data.len() {
-        return None;
-    }
-
-    let mut offset = start;
-    while offset.checked_add(8)? <= end {
-        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
-        if atom_type == b"trak" {
-            if let Some(samples) =
-                ppc_qt_parse_video_track_samples(data, content_start, atom_end, depth + 1)
-            {
-                return Some(samples);
-            }
-        } else if ppc_qt_is_container_atom(atom_type) {
-            if let Some(samples) =
-                ppc_qt_scan_movie_video_samples(data, content_start, atom_end, depth + 1)
-            {
-                return Some(samples);
-            }
-        }
-
-        if atom_end == end {
-            break;
-        }
-        offset = atom_end;
-    }
-    None
 }
 
 fn ppc_qt_parse_video_track_samples(
@@ -2890,40 +2942,6 @@ fn ppc_qt_parse_video_track_samples(
     ppc_qt_build_video_sample_table(data, &info)
 }
 
-fn ppc_qt_scan_movie_audio_track(
-    data: &[u8],
-    start: usize,
-    end: usize,
-    depth: u8,
-) -> Option<PpcQuickTimeAudioTrackRecord> {
-    if depth > 8 || start >= end || end > data.len() {
-        return None;
-    }
-
-    let mut offset = start;
-    while offset.checked_add(8)? <= end {
-        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
-        if atom_type == b"trak" {
-            if let Some(track) = ppc_qt_parse_audio_track(data, content_start, atom_end, depth + 1)
-            {
-                return Some(track);
-            }
-        } else if ppc_qt_is_container_atom(atom_type) {
-            if let Some(track) =
-                ppc_qt_scan_movie_audio_track(data, content_start, atom_end, depth + 1)
-            {
-                return Some(track);
-            }
-        }
-
-        if atom_end == end {
-            break;
-        }
-        offset = atom_end;
-    }
-    None
-}
-
 fn ppc_qt_parse_audio_track(
     data: &[u8],
     start: usize,
@@ -2937,7 +2955,16 @@ fn ppc_qt_parse_audio_track(
 
 pub(crate) fn ppc_qt_movie_audio_samples(data: &[u8]) -> Option<PpcDecodedAiffData> {
     ppc_decode_aiff_samples(data)
-        .or_else(|| ppc_qt_scan_movie_audio_samples(data, 0, data.len(), 0))
+        .or_else(|| {
+            ppc_qt_find_atom(
+                data,
+                0,
+                data.len(),
+                0,
+                b"trak",
+                &mut ppc_qt_parse_audio_track_samples,
+            )
+        })
         .or_else(|| ppc_qt_scan_movie_music_samples(data, 0, data.len(), 0))
 }
 
@@ -2963,41 +2990,6 @@ fn ppc_qt_scan_movie_music_samples(
         } else if ppc_qt_is_container_atom(atom_type) {
             if let Some(samples) =
                 ppc_qt_scan_movie_music_samples(data, content_start, atom_end, depth + 1)
-            {
-                return Some(samples);
-            }
-        }
-
-        if atom_end == end {
-            break;
-        }
-        offset = atom_end;
-    }
-    None
-}
-
-fn ppc_qt_scan_movie_audio_samples(
-    data: &[u8],
-    start: usize,
-    end: usize,
-    depth: u8,
-) -> Option<PpcDecodedAiffData> {
-    if depth > 8 || start >= end || end > data.len() {
-        return None;
-    }
-
-    let mut offset = start;
-    while offset.checked_add(8)? <= end {
-        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
-        if atom_type == b"trak" {
-            if let Some(samples) =
-                ppc_qt_parse_audio_track_samples(data, content_start, atom_end, depth + 1)
-            {
-                return Some(samples);
-            }
-        } else if ppc_qt_is_container_atom(atom_type) {
-            if let Some(samples) =
-                ppc_qt_scan_movie_audio_samples(data, content_start, atom_end, depth + 1)
             {
                 return Some(samples);
             }
@@ -3060,84 +3052,81 @@ fn ppc_qt_collect_track_sample_info(
     depth: u8,
     info: &mut PpcQuickTimeTrackSampleInfo,
 ) -> Option<()> {
-    if depth > 8 || start >= end || end > data.len() {
-        return Some(());
-    }
-
-    let mut offset = start;
-    while offset.checked_add(8)? <= end {
-        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
-        if atom_type == b"hdlr" {
-            if let Some(subtype) = ppc_qt_hdlr_subtype(data, content_start, atom_end) {
-                if subtype == u32::from_be_bytes(*b"vide")
-                    || subtype == u32::from_be_bytes(*b"soun")
+    ppc_qt_walk_atoms(data, start, end, depth, &mut |atom_type, content_start, atom_end| {
+        match atom_type {
+            b"hdlr" => {
+                if let Some(subtype) = ppc_qt_hdlr_subtype(data, content_start, atom_end) {
+                    if subtype == u32::from_be_bytes(*b"vide")
+                        || subtype == u32::from_be_bytes(*b"soun")
+                    {
+                        info.handler_subtype = subtype;
+                    }
+                }
+            }
+            b"mdhd" => {
+                if let Some((time_scale, duration)) =
+                    ppc_qt_mvhd_duration(data, content_start, atom_end)
                 {
-                    info.handler_subtype = subtype;
+                    info.media_time_scale = time_scale;
+                    info.media_duration = duration;
                 }
             }
-        } else if atom_type == b"mdhd" {
-            if let Some((time_scale, duration)) =
-                ppc_qt_mvhd_duration(data, content_start, atom_end)
-            {
-                info.media_time_scale = time_scale;
-                info.media_duration = duration;
+            b"stsd" => {
+                if let Some(codec) = ppc_qt_stsd_first_codec(data, content_start, atom_end) {
+                    info.codec = codec;
+                }
+                if let Some((channel_count, sample_size_bits, sample_rate_fixed)) =
+                    ppc_qt_stsd_first_sound_description(data, content_start, atom_end)
+                {
+                    info.audio_channel_count = channel_count;
+                    info.audio_sample_size_bits = sample_size_bits;
+                    info.audio_sample_rate_fixed = sample_rate_fixed;
+                }
             }
-        } else if atom_type == b"stsd" {
-            if let Some(codec) = ppc_qt_stsd_first_codec(data, content_start, atom_end) {
-                info.codec = codec;
-            }
-            if let Some((channel_count, sample_size_bits, sample_rate_fixed)) =
-                ppc_qt_stsd_first_sound_description(data, content_start, atom_end)
-            {
-                info.audio_channel_count = channel_count;
-                info.audio_sample_size_bits = sample_size_bits;
-                info.audio_sample_rate_fixed = sample_rate_fixed;
-            }
-        } else if atom_type == b"stts" {
-            if let Some((sample_count, first_sample_duration)) =
-                ppc_qt_stts_sample_summary(data, content_start, atom_end)
-            {
-                info.sample_count = sample_count;
-                info.first_sample_duration = first_sample_duration;
-            }
-        } else if atom_type == b"stsc" {
-            if let Some((samples_per_chunk, sample_description_id)) =
-                ppc_qt_stsc_first_chunk(data, content_start, atom_end)
-            {
-                info.first_samples_per_chunk = samples_per_chunk;
-                info.sample_description_id = sample_description_id;
-            }
-        } else if atom_type == b"stsz" {
-            if let Some((sample_count, first_sample_size)) =
-                ppc_qt_stsz_sample_summary(data, content_start, atom_end)
-            {
-                if info.sample_count == 0 {
+            b"stts" => {
+                if let Some((sample_count, first_sample_duration)) =
+                    ppc_qt_stts_sample_summary(data, content_start, atom_end)
+                {
                     info.sample_count = sample_count;
+                    info.first_sample_duration = first_sample_duration;
                 }
-                info.first_sample_size = first_sample_size;
             }
-        } else if atom_type == b"stco" {
-            if let Some(first_chunk_offset) =
-                ppc_qt_stco_first_offset(data, content_start, atom_end)
-            {
-                info.first_chunk_offset = first_chunk_offset;
+            b"stsc" => {
+                if let Some((samples_per_chunk, sample_description_id)) =
+                    ppc_qt_stsc_first_chunk(data, content_start, atom_end)
+                {
+                    info.first_samples_per_chunk = samples_per_chunk;
+                    info.sample_description_id = sample_description_id;
+                }
             }
-        } else if atom_type == b"co64" {
-            if let Some(first_chunk_offset) =
-                ppc_qt_co64_first_offset(data, content_start, atom_end)
-            {
-                info.first_chunk_offset = first_chunk_offset;
+            b"stsz" => {
+                if let Some((sample_count, first_sample_size)) =
+                    ppc_qt_stsz_sample_summary(data, content_start, atom_end)
+                {
+                    if info.sample_count == 0 {
+                        info.sample_count = sample_count;
+                    }
+                    info.first_sample_size = first_sample_size;
+                }
             }
-        } else if ppc_qt_is_container_atom(atom_type) {
-            ppc_qt_collect_track_sample_info(data, content_start, atom_end, depth + 1, info)?;
+            b"stco" => {
+                if let Some(first_chunk_offset) =
+                    ppc_qt_stco_first_offset(data, content_start, atom_end)
+                {
+                    info.first_chunk_offset = first_chunk_offset;
+                }
+            }
+            b"co64" => {
+                if let Some(first_chunk_offset) =
+                    ppc_qt_co64_first_offset(data, content_start, atom_end)
+                {
+                    info.first_chunk_offset = first_chunk_offset;
+                }
+            }
+            _ => return false,
         }
-
-        if atom_end == end {
-            break;
-        }
-        offset = atom_end;
-    }
-    Some(())
+        true
+    })
 }
 
 fn ppc_qt_collect_video_sample_table_info(
@@ -3147,62 +3136,60 @@ fn ppc_qt_collect_video_sample_table_info(
     depth: u8,
     info: &mut PpcQuickTimeVideoSampleTableInfo,
 ) -> Option<()> {
-    if depth > 8 || start >= end || end > data.len() {
-        return Some(());
-    }
-
-    let mut offset = start;
-    while offset.checked_add(8)? <= end {
-        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
-        if atom_type == b"hdlr" {
-            if let Some(subtype) = ppc_qt_hdlr_subtype(data, content_start, atom_end) {
-                if subtype == u32::from_be_bytes(*b"vide") {
-                    info.handler_subtype = subtype;
+    ppc_qt_walk_atoms(data, start, end, depth, &mut |atom_type, content_start, atom_end| {
+        match atom_type {
+            b"hdlr" => {
+                if let Some(subtype) = ppc_qt_hdlr_subtype(data, content_start, atom_end) {
+                    if subtype == u32::from_be_bytes(*b"vide") {
+                        info.handler_subtype = subtype;
+                    }
                 }
             }
-        } else if atom_type == b"mdhd" {
-            if let Some((time_scale, duration)) =
-                ppc_qt_mvhd_duration(data, content_start, atom_end)
-            {
-                info.media_time_scale = time_scale;
-                info.media_duration = duration;
+            b"mdhd" => {
+                if let Some((time_scale, duration)) =
+                    ppc_qt_mvhd_duration(data, content_start, atom_end)
+                {
+                    info.media_time_scale = time_scale;
+                    info.media_duration = duration;
+                }
             }
-        } else if atom_type == b"stsd" {
-            if let Some(codec) = ppc_qt_stsd_first_codec(data, content_start, atom_end) {
-                info.codec = codec;
+            b"stsd" => {
+                if let Some(codec) = ppc_qt_stsd_first_codec(data, content_start, atom_end) {
+                    info.codec = codec;
+                }
             }
-        } else if atom_type == b"stts" {
-            if let Some(sample_durations) =
-                ppc_qt_stts_sample_durations(data, content_start, atom_end)
-            {
-                info.sample_durations = sample_durations;
+            b"stts" => {
+                if let Some(sample_durations) =
+                    ppc_qt_stts_sample_durations(data, content_start, atom_end)
+                {
+                    info.sample_durations = sample_durations;
+                }
             }
-        } else if atom_type == b"stsc" {
-            if let Some(entries) = ppc_qt_stsc_entries(data, content_start, atom_end) {
-                info.stsc_entries = entries;
+            b"stsc" => {
+                if let Some(entries) = ppc_qt_stsc_entries(data, content_start, atom_end) {
+                    info.stsc_entries = entries;
+                }
             }
-        } else if atom_type == b"stsz" {
-            if let Some(sample_sizes) = ppc_qt_stsz_sample_sizes(data, content_start, atom_end) {
-                info.sample_sizes = sample_sizes;
+            b"stsz" => {
+                if let Some(sample_sizes) = ppc_qt_stsz_sample_sizes(data, content_start, atom_end)
+                {
+                    info.sample_sizes = sample_sizes;
+                }
             }
-        } else if atom_type == b"stco" {
-            if let Some(offsets) = ppc_qt_stco_offsets(data, content_start, atom_end) {
-                info.chunk_offsets = offsets;
+            b"stco" => {
+                if let Some(offsets) = ppc_qt_stco_offsets(data, content_start, atom_end) {
+                    info.chunk_offsets = offsets;
+                }
             }
-        } else if atom_type == b"co64" {
-            if let Some(offsets) = ppc_qt_co64_offsets(data, content_start, atom_end) {
-                info.chunk_offsets = offsets;
+            b"co64" => {
+                if let Some(offsets) = ppc_qt_co64_offsets(data, content_start, atom_end) {
+                    info.chunk_offsets = offsets;
+                }
             }
-        } else if ppc_qt_is_container_atom(atom_type) {
-            ppc_qt_collect_video_sample_table_info(data, content_start, atom_end, depth + 1, info)?;
+            _ => return false,
         }
-
-        if atom_end == end {
-            break;
-        }
-        offset = atom_end;
-    }
-    Some(())
+        true
+    })
 }
 
 fn ppc_qt_collect_audio_decode_info(
@@ -3212,66 +3199,62 @@ fn ppc_qt_collect_audio_decode_info(
     depth: u8,
     info: &mut PpcQuickTimeAudioDecodeInfo,
 ) -> Option<()> {
-    if depth > 8 || start >= end || end > data.len() {
-        return Some(());
-    }
-
-    let mut offset = start;
-    while offset.checked_add(8)? <= end {
-        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
-        if atom_type == b"hdlr" {
-            if let Some(subtype) = ppc_qt_hdlr_subtype(data, content_start, atom_end) {
-                if subtype == u32::from_be_bytes(*b"soun") {
-                    info.handler_subtype = subtype;
+    ppc_qt_walk_atoms(data, start, end, depth, &mut |atom_type, content_start, atom_end| {
+        match atom_type {
+            b"hdlr" => {
+                if let Some(subtype) = ppc_qt_hdlr_subtype(data, content_start, atom_end) {
+                    if subtype == u32::from_be_bytes(*b"soun") {
+                        info.handler_subtype = subtype;
+                    }
                 }
             }
-        } else if atom_type == b"stsd" {
-            if let Some(codec) = ppc_qt_stsd_first_codec(data, content_start, atom_end) {
-                info.codec = codec;
+            b"stsd" => {
+                if let Some(codec) = ppc_qt_stsd_first_codec(data, content_start, atom_end) {
+                    info.codec = codec;
+                }
+                if let Some((channel_count, sample_size_bits, sample_rate_fixed)) =
+                    ppc_qt_stsd_first_sound_description(data, content_start, atom_end)
+                {
+                    info.channel_count = channel_count;
+                    info.sample_size_bits = sample_size_bits;
+                    info.sample_rate_fixed = sample_rate_fixed;
+                }
             }
-            if let Some((channel_count, sample_size_bits, sample_rate_fixed)) =
-                ppc_qt_stsd_first_sound_description(data, content_start, atom_end)
-            {
-                info.channel_count = channel_count;
-                info.sample_size_bits = sample_size_bits;
-                info.sample_rate_fixed = sample_rate_fixed;
-            }
-        } else if atom_type == b"stts" {
-            if let Some((sample_count, _first_sample_duration)) =
-                ppc_qt_stts_sample_summary(data, content_start, atom_end)
-            {
-                info.sample_count = sample_count;
-            }
-        } else if atom_type == b"stsz" {
-            if let Some((sample_count, _first_sample_size)) =
-                ppc_qt_stsz_sample_summary(data, content_start, atom_end)
-            {
-                if info.sample_count == 0 {
+            b"stts" => {
+                if let Some((sample_count, _first_sample_duration)) =
+                    ppc_qt_stts_sample_summary(data, content_start, atom_end)
+                {
                     info.sample_count = sample_count;
                 }
             }
-        } else if atom_type == b"stsc" {
-            if let Some(entries) = ppc_qt_stsc_entries(data, content_start, atom_end) {
-                info.stsc_entries = entries;
+            b"stsz" => {
+                if let Some((sample_count, _first_sample_size)) =
+                    ppc_qt_stsz_sample_summary(data, content_start, atom_end)
+                {
+                    if info.sample_count == 0 {
+                        info.sample_count = sample_count;
+                    }
+                }
             }
-        } else if atom_type == b"stco" {
-            if let Some(offsets) = ppc_qt_stco_offsets(data, content_start, atom_end) {
-                info.chunk_offsets = offsets;
+            b"stsc" => {
+                if let Some(entries) = ppc_qt_stsc_entries(data, content_start, atom_end) {
+                    info.stsc_entries = entries;
+                }
             }
-        } else if atom_type == b"co64" {
-            if let Some(offsets) = ppc_qt_co64_offsets(data, content_start, atom_end) {
-                info.chunk_offsets = offsets;
+            b"stco" => {
+                if let Some(offsets) = ppc_qt_stco_offsets(data, content_start, atom_end) {
+                    info.chunk_offsets = offsets;
+                }
             }
-        } else if ppc_qt_is_container_atom(atom_type) {
-            ppc_qt_collect_audio_decode_info(data, content_start, atom_end, depth + 1, info)?;
+            b"co64" => {
+                if let Some(offsets) = ppc_qt_co64_offsets(data, content_start, atom_end) {
+                    info.chunk_offsets = offsets;
+                }
+            }
+            _ => return false,
         }
-
-        if atom_end == end {
-            break;
-        }
-        offset = atom_end;
-    }
-    Some(())
+        true
+    })
 }
 
 fn ppc_qt_collect_music_decode_info(
@@ -3281,64 +3264,62 @@ fn ppc_qt_collect_music_decode_info(
     depth: u8,
     info: &mut PpcQuickTimeMusicDecodeInfo,
 ) -> Option<()> {
-    if depth > 8 || start >= end || end > data.len() {
-        return Some(());
-    }
-
-    let mut offset = start;
-    while offset.checked_add(8)? <= end {
-        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
-        if atom_type == b"hdlr" {
-            if let Some(subtype) = ppc_qt_hdlr_subtype(data, content_start, atom_end) {
-                if subtype == u32::from_be_bytes(*b"musi") {
-                    info.handler_subtype = subtype;
+    ppc_qt_walk_atoms(data, start, end, depth, &mut |atom_type, content_start, atom_end| {
+        match atom_type {
+            b"hdlr" => {
+                if let Some(subtype) = ppc_qt_hdlr_subtype(data, content_start, atom_end) {
+                    if subtype == u32::from_be_bytes(*b"musi") {
+                        info.handler_subtype = subtype;
+                    }
                 }
             }
-        } else if atom_type == b"mdhd" {
-            if let Some((time_scale, duration)) =
-                ppc_qt_mvhd_duration(data, content_start, atom_end)
-            {
-                info.media_time_scale = time_scale;
-                info.media_duration = duration;
+            b"mdhd" => {
+                if let Some((time_scale, duration)) =
+                    ppc_qt_mvhd_duration(data, content_start, atom_end)
+                {
+                    info.media_time_scale = time_scale;
+                    info.media_duration = duration;
+                }
             }
-        } else if atom_type == b"stsd" {
-            if let Some(sample_descriptions) =
-                ppc_qt_music_sample_descriptions(data, content_start, atom_end)
-            {
-                info.sample_descriptions = sample_descriptions;
+            b"stsd" => {
+                if let Some(sample_descriptions) =
+                    ppc_qt_music_sample_descriptions(data, content_start, atom_end)
+                {
+                    info.sample_descriptions = sample_descriptions;
+                }
             }
-        } else if atom_type == b"stts" {
-            if let Some(sample_durations) =
-                ppc_qt_stts_sample_durations(data, content_start, atom_end)
-            {
-                info.sample_durations = sample_durations;
+            b"stts" => {
+                if let Some(sample_durations) =
+                    ppc_qt_stts_sample_durations(data, content_start, atom_end)
+                {
+                    info.sample_durations = sample_durations;
+                }
             }
-        } else if atom_type == b"stsz" {
-            if let Some(sample_sizes) = ppc_qt_stsz_sample_sizes(data, content_start, atom_end) {
-                info.sample_sizes = sample_sizes;
+            b"stsz" => {
+                if let Some(sample_sizes) = ppc_qt_stsz_sample_sizes(data, content_start, atom_end)
+                {
+                    info.sample_sizes = sample_sizes;
+                }
             }
-        } else if atom_type == b"stsc" {
-            if let Some(entries) = ppc_qt_stsc_entries(data, content_start, atom_end) {
-                info.stsc_entries = entries;
+            b"stsc" => {
+                if let Some(entries) = ppc_qt_stsc_entries(data, content_start, atom_end) {
+                    info.stsc_entries = entries;
+                }
             }
-        } else if atom_type == b"stco" {
-            if let Some(offsets) = ppc_qt_stco_offsets(data, content_start, atom_end) {
-                info.chunk_offsets = offsets;
+            b"stco" => {
+                if let Some(offsets) = ppc_qt_stco_offsets(data, content_start, atom_end) {
+                    info.chunk_offsets = offsets;
+                }
             }
-        } else if atom_type == b"co64" {
-            if let Some(offsets) = ppc_qt_co64_offsets(data, content_start, atom_end) {
-                info.chunk_offsets = offsets;
+            b"co64" => {
+                if let Some(offsets) = ppc_qt_co64_offsets(data, content_start, atom_end) {
+                    info.chunk_offsets = offsets;
+                }
             }
-        } else if ppc_qt_is_container_atom(atom_type) {
-            ppc_qt_collect_music_decode_info(data, content_start, atom_end, depth + 1, info)?;
+            _ => return false,
         }
-
-        if atom_end == end {
-            break;
-        }
-        offset = atom_end;
-    }
-    Some(())
+        true
+    })
 }
 
 pub(crate) fn ppc_qt_music_sample_descriptions(
@@ -4027,7 +4008,6 @@ pub(crate) fn ppc_qt_new_movie_from_file(
     if res_id_ptr != 0 && memory.write_u16_be(res_id_ptr, 0).is_none() {
         return PPC_PARAM_ERR;
     }
-    ppc_qt_stop_movie_audio(sound);
     let ref_num = cpu.gpr[4] as i16;
     if ref_num != 0 && ref_num == quicktime.movie_file_ref_num {
         let mut selected_data = vfs_files
@@ -4054,6 +4034,7 @@ pub(crate) fn ppc_qt_new_movie_from_file(
         {
             return PPC_PARAM_ERR;
         }
+        ppc_qt_retain_movie_source(quicktime);
         if let Some(bounds) = quicktime.movie_file_bounds {
             quicktime.movie_box = bounds;
         }
@@ -4071,6 +4052,7 @@ pub(crate) fn ppc_qt_new_movie_from_file(
         quicktime.movie_preferred_volume = quicktime.movie_file_preferred_volume;
         quicktime.movie_volume = quicktime.movie_preferred_volume;
     } else {
+        ppc_qt_clear_movie_source(quicktime);
         quicktime.movie_tasks_until_done = PPC_QT_FALLBACK_MOVIE_TASKS_UNTIL_DONE;
         quicktime.movie_video_track = None;
         quicktime.movie_video_samples = None;
@@ -4087,6 +4069,7 @@ pub(crate) fn ppc_qt_new_movie_from_file(
     if data_ref_was_changed_ptr != 0 && memory.write_u8(data_ref_was_changed_ptr, 0).is_none() {
         return PPC_PARAM_ERR;
     }
+    ppc_qt_stop_movie_audio(sound);
     quicktime.movie_started = false;
     // newMovieActive is bit 0 of newMovieFlags (pp. 2-88–2-89).
     quicktime.movie_active = cpu.gpr[7] & 1 != 0;
@@ -4095,7 +4078,7 @@ pub(crate) fn ppc_qt_new_movie_from_file(
     quicktime.movie_task_fraction = 0;
     quicktime.movie_clock_remainder = 0;
     quicktime.movie_disposed = false;
-    quicktime.movie_controllers.clear();
+    ppc_qt_detach_movie_controllers(quicktime);
     quicktime.movie_at_beginning = true;
     ppc_qt_reset_movie_video_decode_cache(quicktime);
     ppc_qt_reset_movie_toolbox_state(quicktime);
@@ -4107,7 +4090,9 @@ pub(crate) fn ppc_qt_open_movie_file(
     memory: &mut PpcSectionMem,
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &[PpcVfsFileRecord],
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
     quicktime: &mut PpcQuickTimeState,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let spec_ptr = cpu.gpr[3];
     let ref_num_out_ptr = cpu.gpr[4];
@@ -4128,30 +4113,49 @@ pub(crate) fn ppc_qt_open_movie_file(
     let mut movie_file_audio_track = None;
     let mut movie_file_tracks = Vec::new();
     if spec_ptr != 0 {
-        if let Ok(path) =
-            ppc_existing_path_for_fsspec(memory, vfs_directories, vfs_files, &[], spec_ptr)
-        {
-            if let Some(file) = vfs_files
+        // Inside Macintosh: QuickTime (1993), pp. 2-98–2-99: OpenMovieFile
+        // opens the file the FSSpec names and returns File Manager errors.
+        // A spec that names no file fails with fnfErr, as the 68K trap
+        // does. Star Trek: Judgment Rites only skips the intro movies its
+        // demo does not ship when OpenMovieFile fails.
+        let path = match ppc_existing_path_for_fsspec(
+            memory,
+            vfs_directories,
+            vfs_files,
+            vfs_resource_files,
+            spec_ptr,
+            vfs_volumes,
+        ) {
+            Ok(path) => path,
+            Err(error) => return error,
+        };
+        let data_file = vfs_files
+            .iter()
+            .find(|record| record.path.eq_ignore_ascii_case(&path));
+        if data_file.is_none()
+            && !vfs_resource_files
                 .iter()
-                .find(|record| record.path.eq_ignore_ascii_case(&path))
-            {
-                movie_file_path = path;
-                movie_file_data = file.data.to_vec();
-                movie_file_bounds = ppc_qt_movie_bounds(&movie_file_data);
-                movie_file_video_track = ppc_qt_movie_first_video_track(&movie_file_data);
-                movie_file_video_samples = ppc_qt_movie_video_samples(&movie_file_data);
-                movie_file_audio_track = ppc_qt_movie_first_audio_track(&movie_file_data);
-                movie_file_tracks = ppc_qt_movie_tracks(&movie_file_data);
-                movie_file_preferred_rate =
-                    ppc_qt_movie_preferred_rate(&movie_file_data).unwrap_or(0x0001_0000);
-                movie_file_preferred_volume =
-                    ppc_qt_movie_preferred_volume(&movie_file_data).unwrap_or(0x0100);
-                if let Some((time_scale, duration)) = ppc_qt_movie_duration(&movie_file_data) {
-                    movie_file_time_scale = time_scale;
-                    movie_file_duration = duration;
-                    movie_file_tasks_until_done =
-                        ppc_qt_movie_tasks_until_done(time_scale, duration);
-                }
+                .any(|record| record.path.eq_ignore_ascii_case(&path))
+        {
+            return PPC_FNF_ERR;
+        }
+        if let Some(file) = data_file {
+            movie_file_path = path;
+            movie_file_data = file.data.to_vec();
+            movie_file_bounds = ppc_qt_movie_bounds(&movie_file_data);
+            movie_file_video_track = ppc_qt_movie_first_video_track(&movie_file_data);
+            movie_file_video_samples = ppc_qt_movie_video_samples(&movie_file_data);
+            movie_file_audio_track = ppc_qt_movie_first_audio_track(&movie_file_data);
+            movie_file_tracks = ppc_qt_movie_tracks(&movie_file_data);
+            movie_file_preferred_rate =
+                ppc_qt_movie_preferred_rate(&movie_file_data).unwrap_or(0x0001_0000);
+            movie_file_preferred_volume =
+                ppc_qt_movie_preferred_volume(&movie_file_data).unwrap_or(0x0100);
+            if let Some((time_scale, duration)) = ppc_qt_movie_duration(&movie_file_data) {
+                movie_file_time_scale = time_scale;
+                movie_file_duration = duration;
+                movie_file_tasks_until_done =
+                    ppc_qt_movie_tasks_until_done(time_scale, duration);
             }
         }
     }
@@ -4259,11 +4263,35 @@ pub(crate) fn ppc_qt_append_movie_resource(
             if let Some((start, end)) = data_movie_range {
                 movie_file_data.drain(start..end);
             }
+            ppc_qt_close_open_ended_atom(movie_file_data);
             movie_file_data.extend_from_slice(&resource_data);
             return Some(res_id);
         }
     }
     None
+}
+
+/// A top-level atom whose size is zero extends to the end of the file
+/// (QuickTime File Format, "Atoms"). A movie whose `moov` lives in the
+/// resource fork commonly ends its data fork with such an `mdat`. Give that
+/// atom its explicit length before anything is appended after it, so the
+/// appended movie atom stays a separate top-level atom.
+fn ppc_qt_close_open_ended_atom(data: &mut [u8]) {
+    let mut offset = 0usize;
+    while offset.saturating_add(8) <= data.len() {
+        let Some((_, _, atom_end)) = ppc_qt_atom_range(data, offset, data.len()) else {
+            return;
+        };
+        if atom_end == data.len() {
+            if data[offset..offset + 4] == [0; 4] {
+                if let Ok(size) = u32::try_from(data.len() - offset) {
+                    data[offset..offset + 4].copy_from_slice(&size.to_be_bytes());
+                }
+            }
+            return;
+        }
+        offset = atom_end;
+    }
 }
 
 fn ppc_qt_top_level_atom_offsets(data: &[u8], expected_type: &[u8; 4]) -> Option<(usize, usize)> {
@@ -4279,6 +4307,24 @@ fn ppc_qt_top_level_atom_offsets(data: &[u8], expected_type: &[u8; 4]) -> Option
         offset = atom_end;
     }
     None
+}
+
+fn ppc_qt_retain_movie_source(quicktime: &mut PpcQuickTimeState) {
+    quicktime.movie_data = quicktime.movie_file_data.clone();
+    quicktime.movie_sample_fork = quicktime.movie_file_sample_fork.clone();
+    quicktime.movie_duration = quicktime.movie_file_duration;
+    quicktime.movie_natural_bounds = quicktime.movie_file_bounds;
+    quicktime.movie_path = quicktime.movie_file_path.clone();
+    quicktime.movie_ref_num = quicktime.movie_file_ref_num;
+}
+
+fn ppc_qt_clear_movie_source(quicktime: &mut PpcQuickTimeState) {
+    quicktime.movie_data.clear();
+    quicktime.movie_sample_fork = None;
+    quicktime.movie_duration = 0;
+    quicktime.movie_natural_bounds = None;
+    quicktime.movie_path.clear();
+    quicktime.movie_ref_num = 0;
 }
 
 fn ppc_qt_refresh_open_movie_metadata(quicktime: &mut PpcQuickTimeState) {
@@ -4340,11 +4386,19 @@ pub(crate) fn ppc_qt_close_movie_file(cpu: &mut PpcCpu, quicktime: &mut PpcQuick
     PPC_NO_ERR
 }
 
-pub(crate) fn ppc_qt_set_movie_gworld(cpu: &mut PpcCpu, quicktime: &mut PpcQuickTimeState) -> i16 {
+pub(crate) fn ppc_qt_set_movie_gworld(
+    cpu: &mut PpcCpu,
+    quicktime: &mut PpcQuickTimeState,
+    current_gworld: u32,
+) -> i16 {
     if cpu.gpr[3] != PPC_QT_MOVIE || quicktime.movie_disposed {
         return PPC_PARAM_ERR;
     }
-    quicktime.movie_gworld = cpu.gpr[4];
+    quicktime.movie_gworld = if cpu.gpr[4] == 0 {
+        current_gworld
+    } else {
+        cpu.gpr[4]
+    };
     quicktime.movie_gdevice = cpu.gpr[5];
     PPC_NO_ERR
 }
@@ -4521,7 +4575,7 @@ pub(crate) fn ppc_qt_set_movie_rate(
             .map(|cache| cache.sample_index);
         eprintln!(
             "[QT-TRACE] StartMovie path='{}' task_count={} drawn={} decoded={} audio={} cache_before={:?} cache_after={:?}",
-            quicktime.movie_file_path,
+            quicktime.movie_path,
             quicktime.movie_task_count,
             drawn,
             cache_after.is_some() && cache_after != cache_before,
@@ -4631,13 +4685,14 @@ pub(crate) fn ppc_qt_movies_task(
     current_gworld: u32,
     quicktime: &mut PpcQuickTimeState,
     _sound: &mut PpcSoundState,
-) -> i16 {
+) -> (i16, bool) {
     if cpu.gpr[3] != PPC_QT_MOVIE || quicktime.movie_disposed {
-        return PPC_PARAM_ERR;
+        return (PPC_PARAM_ERR, false);
     }
     if !quicktime.movie_active {
-        return PPC_NO_ERR;
+        return (PPC_NO_ERR, false);
     }
+    let drawn;
     {
         quicktime.movie_at_beginning =
             quicktime.movie_task_count == 0 && quicktime.movie_task_fraction == 0;
@@ -4645,13 +4700,19 @@ pub(crate) fn ppc_qt_movies_task(
             .movie_video_decode_cache
             .as_ref()
             .map(|cache| cache.sample_index);
-        let drawn = ppc_qt_draw_movie_frame(
-            memory,
-            gworlds,
-            current_gworld,
-            quicktime,
-            0x30u32.saturating_add(quicktime.movie_task_count),
-        );
+        let key = ppc_qt_movie_draw_key(memory, gworlds, current_gworld, quicktime);
+        let changed = key.is_none() || key != quicktime.movie_last_idle_draw;
+        drawn = changed
+            && ppc_qt_draw_movie_frame(
+                memory,
+                gworlds,
+                current_gworld,
+                quicktime,
+                0x30u32.saturating_add(quicktime.movie_task_count),
+            );
+        if changed {
+            quicktime.movie_last_idle_draw = key;
+        }
         if qt_trace_enabled() {
             let cache_after = quicktime
                 .movie_video_decode_cache
@@ -4659,7 +4720,7 @@ pub(crate) fn ppc_qt_movies_task(
                 .map(|cache| cache.sample_index);
             eprintln!(
                 "[QT-TRACE] MoviesTask path='{}' task_count={} drawn={} decoded={} cache_before={:?} cache_after={:?}",
-                quicktime.movie_file_path,
+                quicktime.movie_path,
                 quicktime.movie_task_count,
                 drawn,
                 cache_after.is_some() && cache_after != cache_before,
@@ -4668,7 +4729,7 @@ pub(crate) fn ppc_qt_movies_task(
             );
         }
     }
-    PPC_NO_ERR
+    (PPC_NO_ERR, drawn)
 }
 
 pub(crate) fn ppc_qt_is_movie_done(cpu: &mut PpcCpu, quicktime: &PpcQuickTimeState) -> (i16, bool) {
@@ -4682,6 +4743,21 @@ pub(crate) fn ppc_qt_is_movie_done(cpu: &mut PpcCpu, quicktime: &PpcQuickTimeSta
     )
 }
 
+/// A movie controller belongs to the application until DisposeMovieController
+/// (Inside Macintosh: QuickTime Components (1993), p. 2-32), whatever happens
+/// to the movie it was attached to. When the single modelled movie is
+/// replaced or disposed, earlier controllers stay valid but no longer drive
+/// any movie: `mcActionIdle` on them has nothing to do. Star Trek: Judgment
+/// Rites keeps polling its "Logo" controller after a movie that played
+/// nested inside Logo's loop has finished. Discarding the controller made
+/// that poll fail with invalidComponentID, and the game showed its
+/// movie-error alert instead of reaching the menu.
+fn ppc_qt_detach_movie_controllers(quicktime: &mut PpcQuickTimeState) {
+    for controller in &mut quicktime.movie_controllers {
+        controller.movie = 0;
+    }
+}
+
 pub(crate) fn ppc_qt_dispose_movie(
     cpu: &mut PpcCpu,
     quicktime: &mut PpcQuickTimeState,
@@ -4692,7 +4768,8 @@ pub(crate) fn ppc_qt_dispose_movie(
     }
     quicktime.movie_started = false;
     quicktime.movie_disposed = true;
-    quicktime.movie_controllers.clear();
+    ppc_qt_clear_movie_source(quicktime);
+    ppc_qt_detach_movie_controllers(quicktime);
     quicktime.movie_active = false;
     quicktime.movie_video_track = None;
     quicktime.movie_video_samples = None;
@@ -4705,6 +4782,7 @@ pub(crate) fn ppc_qt_dispose_movie(
 
 pub(crate) fn ppc_qt_reset_movie_video_decode_cache(quicktime: &mut PpcQuickTimeState) {
     quicktime.movie_video_decode_cache = None;
+    quicktime.movie_last_idle_draw = None;
 }
 
 pub(crate) fn ppc_qt_start_movie_audio(
@@ -4772,7 +4850,7 @@ pub(crate) fn ppc_qt_start_movie_audio(
         });
     sound.file_playbacks.push(PpcSoundFilePlaybackRecord {
         channel: PPC_QT_MOVIE,
-        ref_num: quicktime.movie_file_ref_num,
+        ref_num: quicktime.movie_ref_num,
         resource_id: 0,
         buffer_size: 0,
         buffer: 0,
@@ -4803,10 +4881,10 @@ pub(crate) fn ppc_qt_decode_movie_audio_samples(
     quicktime: &PpcQuickTimeState,
 ) -> Option<PpcDecodedAiffData> {
     let sample_data = quicktime
-        .movie_file_sample_fork
+        .movie_sample_fork
         .as_ref()
         .map(|fork| fork.as_slice())
-        .unwrap_or(&quicktime.movie_file_data);
+        .unwrap_or(&quicktime.movie_data);
     if let Some(decoded) = ppc_qt_movie_audio_samples(sample_data) {
         return Some(decoded);
     }
@@ -5648,10 +5726,10 @@ pub(crate) fn ppc_qt_decode_current_movie_video_frame(
     }
     let sample_index = ppc_qt_movie_timed_sample_index(quicktime, &samples)?;
     let sample_data = quicktime
-        .movie_file_sample_fork
+        .movie_sample_fork
         .as_ref()
         .map(|fork| fork.as_slice())
-        .unwrap_or(&quicktime.movie_file_data);
+        .unwrap_or(&quicktime.movie_data);
     let first_sample = ppc_qt_movie_video_sample_bytes(sample_data, &samples, 0)?;
     if first_sample.len() < 10 {
         return None;
@@ -5937,28 +6015,19 @@ fn ppc_qt_write_cinepak_rgb(
     Some(())
 }
 
-pub(crate) fn ppc_qt_draw_movie_frame(
+fn ppc_qt_movie_draw_target(
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
     current_gworld: u32,
-    quicktime: &mut PpcQuickTimeState,
-    salt: u32,
-) -> bool {
-    if quicktime.movie_audio_track.is_some() && quicktime.movie_video_track.is_none() {
-        return false;
-    }
+    quicktime: &PpcQuickTimeState,
+) -> Option<(PpcQuickDrawSurface, (i16, i16, i16, i16))> {
     let gworld = if quicktime.movie_gworld != 0 {
         quicktime.movie_gworld
     } else {
         current_gworld
     };
-    let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, gworld) else {
-        return false;
-    };
-    let front_buffer = surface.front_buffer;
-    // Inside Macintosh: QuickTime Components (1993), p. 2-38: the bounds
-    // of an attached controller also position its movie.
-    let draw_rect = quicktime
+    let surface = ppc_live_quickdraw_surface(memory, gworlds, gworld)?;
+    let rect = quicktime
         .movie_controllers
         .iter()
         .rev()
@@ -5970,6 +6039,52 @@ pub(crate) fn ppc_qt_draw_movie_frame(
                     .contains(&controller.handle)
         })
         .map_or(quicktime.movie_box, |controller| controller.rect);
+    Some((surface, rect))
+}
+
+fn ppc_qt_movie_draw_key(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    current_gworld: u32,
+    quicktime: &PpcQuickTimeState,
+) -> Option<PpcQuickTimeMovieDrawKey> {
+    let (surface, rect) = ppc_qt_movie_draw_target(memory, gworlds, current_gworld, quicktime)?;
+    let palette = surface.ctable_handle.and_then(|handle| {
+        let table = memory.read_u32_be(handle)?;
+        Some((table, memory.read_u32_be(table)?))
+    });
+    let sample_index = quicktime
+        .movie_video_samples
+        .as_ref()
+        .and_then(|samples| ppc_qt_movie_timed_sample_index(quicktime, samples))
+        .unwrap_or(quicktime.movie_task_count as usize);
+    Some(PpcQuickTimeMovieDrawKey {
+        sample_index,
+        surface,
+        rect,
+        movie_box: quicktime.movie_box,
+        matrix: quicktime.movie_matrix,
+        clip: quicktime.movie_display_clip.clone(),
+        palette,
+    })
+}
+
+pub(crate) fn ppc_qt_draw_movie_frame(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    current_gworld: u32,
+    quicktime: &mut PpcQuickTimeState,
+    salt: u32,
+) -> bool {
+    if quicktime.movie_audio_track.is_some() && quicktime.movie_video_track.is_none() {
+        return false;
+    }
+    let Some((surface, draw_rect)) =
+        ppc_qt_movie_draw_target(memory, gworlds, current_gworld, quicktime)
+    else {
+        return false;
+    };
+    let front_buffer = surface.front_buffer;
     if let Some(drawn) = ppc_qt_draw_decoded_movie_frame(memory, surface, quicktime, draw_rect) {
         return drawn;
     }
@@ -6031,55 +6146,195 @@ fn ppc_qt_draw_decoded_movie_frame(
         return Some(false);
     }
 
+    // Snapshot the logical destination table once. Matching already quantizes
+    // RGB to 5:5:5, so the same 15-bit key is an exact per-draw lookup cache.
+    let indexed_clut = matches!(front_buffer.depth, 1 | 2 | 4 | 8)
+        .then(|| ppc_quickdraw_surface_clut(memory, surface, front_buffer.depth));
+    let mut index_cache = if indexed_clut.is_some() {
+        vec![u16::MAX; 1 << 15]
+    } else {
+        Vec::new()
+    };
     let mut wrote_any = false;
+    let byte_aligned_bpp = match front_buffer.depth {
+        8 => Some(1u32),
+        16 => Some(2u32),
+        32 => Some(4u32),
+        _ => None,
+    };
+    let mut run_bytes = byte_aligned_bpp
+        .map(|bpp| {
+            Vec::with_capacity(((dst_right - dst_left) as usize).saturating_mul(bpp as usize))
+        })
+        .unwrap_or_default();
     for dst_y in dst_top..dst_bottom {
+        let local_y = (dst_y - surface_top) as u32;
+        let mut run_start_x: Option<u32> = None;
         for dst_x in dst_left..dst_right {
-            let Some((x, y)) = toolbox::movie_sample_point(
+            let sampled_rgb = toolbox::movie_sample_point(
                 &inverse,
                 f64::from(dst_x) + 0.5,
                 f64::from(dst_y) + 0.5,
-            ) else {
+            )
+            .and_then(|(x, y)| {
+                let x = (x - f64::from(natural.1)) / natural_width;
+                let y = (y - f64::from(natural.0)) / natural_height;
+                if !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
+                    return None;
+                }
+                let src_x = (x * frame.width as f64).floor() as usize;
+                let src_y = (y * frame.height as f64).floor() as usize;
+                let rgb_offset = src_y
+                    .checked_mul(frame.width)?
+                    .checked_add(src_x)?
+                    .checked_mul(3)?;
+                let rgb = frame.rgb.get(rgb_offset..rgb_offset.saturating_add(3))?;
+                ppc_qt_display_clip_contains(quicktime, dst_x, dst_y).then_some(rgb)
+            });
+            let Some(rgb) = sampled_rgb else {
+                flush_pending_qt_pixel_run(
+                    memory,
+                    front_buffer,
+                    local_y,
+                    byte_aligned_bpp,
+                    &mut run_start_x,
+                    &mut run_bytes,
+                    &mut wrote_any,
+                );
                 continue;
             };
-            let x = (x - f64::from(natural.1)) / natural_width;
-            let y = (y - f64::from(natural.0)) / natural_height;
-            if !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
-                continue;
-            }
-            let src_x = (x * frame.width as f64).floor() as usize;
-            let src_y = (y * frame.height as f64).floor() as usize;
-            let Some(rgb_offset) = src_y
-                .checked_mul(frame.width)
-                .and_then(|base| base.checked_add(src_x))
-                .and_then(|pixel| pixel.checked_mul(3))
-            else {
-                continue;
-            };
-            let Some(rgb) = frame.rgb.get(rgb_offset..rgb_offset.saturating_add(3)) else {
-                continue;
-            };
-            if !ppc_qt_display_clip_contains(quicktime, dst_x, dst_y) {
-                continue;
-            }
-            let color = PpcRgbColor {
-                red: u16::from(rgb[0]) * 257,
-                green: u16::from(rgb[1]) * 257,
-                blue: u16::from(rgb[2]) * 257,
-            };
-            let Some(pixel) = ppc_qt_graphics_pixel_value(memory, surface, color) else {
-                continue;
-            };
-            if ppc_qt_write_graphics_pixel(
-                memory,
-                front_buffer,
-                surface.local_point((dst_x, dst_y)),
-                pixel,
-            ) {
-                wrote_any = true;
+            if byte_aligned_bpp.is_some() {
+                run_start_x.get_or_insert((dst_x - surface_left) as u32);
+                match front_buffer.depth {
+                    8 => {
+                        let idx = ppc_qt_lookup_indexed_pixel(
+                            rgb,
+                            &mut index_cache,
+                            indexed_clut.as_ref().expect("8-bit clut snapshotted"),
+                            256,
+                        );
+                        run_bytes.push(idx as u8);
+                    }
+                    16 => {
+                        let rgb555 = (u16::from(rgb[0] >> 3) << 10)
+                            | (u16::from(rgb[1] >> 3) << 5)
+                            | u16::from(rgb[2] >> 3);
+                        run_bytes.extend_from_slice(&rgb555.to_be_bytes());
+                    }
+                    32 => {
+                        run_bytes.extend_from_slice(&[0, rgb[0], rgb[1], rgb[2]]);
+                    }
+                    _ => unreachable!(),
+                }
+            } else {
+                let idx = ppc_qt_lookup_indexed_pixel(
+                    rgb,
+                    &mut index_cache,
+                    indexed_clut.as_ref().expect("indexed clut snapshotted"),
+                    1usize << front_buffer.depth,
+                );
+                if ppc_qt_write_graphics_pixel(
+                    memory,
+                    front_buffer,
+                    surface.local_point((dst_x, dst_y)),
+                    u32::from(idx),
+                ) {
+                    wrote_any = true;
+                }
             }
         }
+        flush_pending_qt_pixel_run(
+            memory,
+            front_buffer,
+            local_y,
+            byte_aligned_bpp,
+            &mut run_start_x,
+            &mut run_bytes,
+            &mut wrote_any,
+        );
     }
     Some(wrote_any)
+}
+
+fn ppc_qt_lookup_indexed_pixel(
+    rgb: &[u8],
+    index_cache: &mut [u16],
+    clut: &[[u16; 3]; 256],
+    max_entries: usize,
+) -> u16 {
+    let color = PpcRgbColor {
+        red: u16::from(rgb[0]) * 257,
+        green: u16::from(rgb[1]) * 257,
+        blue: u16::from(rgb[2]) * 257,
+    };
+    let key = usize::from(ppc_rgb_color_to_rgb555(color));
+    if index_cache[key] == u16::MAX {
+        index_cache[key] = u16::from(ppc_rgb_color_to_index_in_clut(color, clut, max_entries));
+    }
+    index_cache[key]
+}
+
+fn flush_pending_qt_pixel_run(
+    memory: &mut PpcSectionMem,
+    front_buffer: PpcFrontBuffer,
+    local_y: u32,
+    byte_aligned_bpp: Option<u32>,
+    run_start_x: &mut Option<u32>,
+    run_bytes: &mut Vec<u8>,
+    wrote_any: &mut bool,
+) {
+    if let (Some(bpp), Some(start_x)) = (byte_aligned_bpp, run_start_x.take()) {
+        if flush_qt_pixel_run(memory, front_buffer, local_y, start_x, bpp, run_bytes) {
+            *wrote_any = true;
+        }
+        run_bytes.clear();
+    }
+}
+
+fn flush_qt_pixel_run(
+    memory: &mut PpcSectionMem,
+    front_buffer: PpcFrontBuffer,
+    local_y: u32,
+    start_x: u32,
+    bytes_per_pixel: u32,
+    run_bytes: &[u8],
+) -> bool {
+    if run_bytes.is_empty() {
+        return false;
+    }
+    let Some(addr) = local_y
+        .checked_mul(front_buffer.row_bytes)
+        .and_then(|row| {
+            start_x
+                .checked_mul(bytes_per_pixel)
+                .and_then(|x| row.checked_add(x))
+        })
+        .and_then(|offset| front_buffer.base_addr.checked_add(offset))
+    else {
+        return false;
+    };
+    if memory.write_bytes(addr, run_bytes).is_some() {
+        return true;
+    }
+    let step = bytes_per_pixel as usize;
+    let mut wrote_any = false;
+    for (index, chunk) in run_bytes.chunks_exact(step).enumerate() {
+        let value = match step {
+            1 => u32::from(chunk[0]),
+            2 => u32::from(u16::from_be_bytes([chunk[0], chunk[1]])),
+            4 => u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+            _ => unreachable!(),
+        };
+        if ppc_qt_write_graphics_pixel(
+            memory,
+            front_buffer,
+            ((start_x + index as u32) as i32, local_y as i32),
+            value,
+        ) {
+            wrote_any = true;
+        }
+    }
+    wrote_any
 }
 
 pub(crate) fn ppc_qt_rgb555_from_u8(red: u8, green: u8, blue: u8) -> u16 {

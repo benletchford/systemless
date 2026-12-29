@@ -1,5 +1,10 @@
 //! Toolbox Utility trap handlers (events, Random, Sound, misc).
 
+pub(crate) mod graphics_importer;
+#[path = "toolbox/movie_controller_palette.rs"]
+mod movie_controller_palette;
+
+use crate::systems::macintosh::file_manager;
 use crate::cpu::{CpuOps, Register};
 use crate::guest_call::{
     ClassicRetirement, CooperativeThread, ExecutionTaskId, SharedGuestCallStack, ThreadStorage,
@@ -8,7 +13,8 @@ use crate::guest_procedure::{resolve_same_isa_thread_entry, GuestIsa};
 use crate::memory::globals::addr;
 use crate::memory::{MacMemoryBus, MemoryBus};
 use crate::quickdraw::fonts::get_font_face_scaled;
-use crate::quickdraw::text::{get_font_metrics, get_glyph};
+use super::framebuffer::get_glyph;
+use crate::quickdraw::text::get_font_metrics;
 use crate::thread_manager::{NewThreadCreationEdge, RetiredThreadStorageEdge, ThreadManager};
 use crate::{Error, Result};
 use std::collections::HashMap;
@@ -17,7 +23,7 @@ use std::sync::OnceLock;
 use super::dispatch::{
     raw_trap_route, selector_operation_route, AeCoercionHandler, AeDescriptor, AeObjectAccessor,
     AePrivateHashTable, AeResolveLevel, AeResolveState, DialogItem, EventProbeResult,
-    EventRecordSnapshot, MovieState, OsRoutineVariant, SelectorOperationRoute,
+    EventRecordSnapshot, MovieState, MovieTrack, OsRoutineVariant, SelectorOperationRoute,
     StandardFileGetEntry, StandardFileGetTrackingState, StandardFilePutTrackingState,
     SyntheticAppleEvent,
 };
@@ -544,6 +550,16 @@ fn standard_file_put_reply_old(bus: &mut MacMemoryBus, reply_ptr: u32, vref: i16
     bus.write_pstring(reply_ptr + 10, name);
 }
 
+/// System 7 Standard File centres its dialog when `where` is (-1,-1)
+/// (Inside Macintosh: Files, `CustomGetFile` `where`; Apple's StandardGetFolder
+/// sample passes `{-1,-1}` "to center the dialog"). The System 6-style
+/// SFGetFile/SFPutFile entry points share that dialog engine, so treat the
+/// sentinel as "no explicit origin" there too, as the PowerPC path does.
+fn standard_file_explicit_origin(requested_origin: Option<(i16, i16)>) -> Option<(i16, i16)> {
+    requested_origin.filter(|&origin| origin != (-1, -1))
+}
+
+
 fn standard_file_get_reply_old(
     bus: &mut MacMemoryBus,
     reply_ptr: u32,
@@ -645,7 +661,12 @@ const STANDARD_FILE_NAME_ITEM: i16 = 9;
 const STANDARD_FILE_DIALOG_WIDTH: i16 = 360;
 const STANDARD_FILE_DIALOG_HEIGHT: i16 = 260;
 const STANDARD_FILE_PUT_VOLUME_RECT: (i16, i16, i16, i16) = (12, 90, 31, 164);
-const STANDARD_FILE_PUT_VOLUME_LABEL_RECT: (i16, i16, i16, i16) = (12, 268, 31, 336);
+/// Horizontal chrome of the folder pop-up around its label: the label starts
+/// 15 pixels inside the box, the arrow takes the last 19 (see
+/// `draw_popup_control_with_state`), and 8 more keep the arrow clear of the
+/// name's last glyph.
+const STANDARD_FILE_VOLUME_POPUP_CHROME: i16 = 42;
+const STANDARD_FILE_PUT_VOLUME_LABEL_RECT: (i16, i16, i16, i16) = (12, 258, 31, 354);
 const STANDARD_FILE_PUT_LIST_RECT: (i16, i16, i16, i16) = (38, 18, 156, 236);
 const STANDARD_FILE_PUT_SCROLL_RECT: (i16, i16, i16, i16) = (38, 235, 156, 251);
 const STANDARD_FILE_PUT_EJECT_RECT: (i16, i16, i16, i16) = (38, 258, 59, 338);
@@ -658,7 +679,7 @@ const STANDARD_FILE_GET_DIALOG_WIDTH: i16 = 356;
 const STANDARD_FILE_GET_DIALOG_HEIGHT: i16 = 178;
 const STANDARD_FILE_GET_OPEN_ITEM: i16 = 1;
 const STANDARD_FILE_GET_VOLUME_RECT: (i16, i16, i16, i16) = (12, 90, 31, 164);
-const STANDARD_FILE_GET_VOLUME_LABEL_RECT: (i16, i16, i16, i16) = (12, 268, 31, 336);
+const STANDARD_FILE_GET_VOLUME_LABEL_RECT: (i16, i16, i16, i16) = (12, 258, 31, 352);
 const STANDARD_FILE_GET_LIST_RECT: (i16, i16, i16, i16) = (35, 18, 163, 236);
 const STANDARD_FILE_GET_SCROLL_RECT: (i16, i16, i16, i16) = (35, 235, 163, 251);
 const STANDARD_FILE_GET_ROW_HEIGHT: i16 = 14;
@@ -817,6 +838,17 @@ fn quicktime_movie_metadata(data: &[u8]) -> ((i16, i16, i16, i16), i32, i32) {
     )
 }
 
+// Movie controller flags from QuickTime's Movies.h.
+const MC_TOP_LEFT_MOVIE: u32 = 1;
+const MC_SCALE_MOVIE_TO_FIT: u32 = 2;
+const MC_NOT_VISIBLE: u32 = 8;
+/// Height of the standard controller's bar.
+const MC_BAR_HEIGHT: i16 = 16;
+
+fn valid_movie_box_ptr(bus: &MacMemoryBus, ptr: u32) -> bool {
+    ptr != 0 && ptr.checked_add(8).is_some_and(|end| end <= bus.ram_size())
+}
+
 fn write_movie_box(bus: &mut MacMemoryBus, rect_ptr: u32, rect: (i16, i16, i16, i16)) {
     if rect_ptr == 0 {
         return;
@@ -847,6 +879,54 @@ fn read_allocated_bytes(bus: &MacMemoryBus, ptr: u32) -> Vec<u8> {
     }
 }
 
+// Movie Toolbox result codes (MPW Universal Headers Movies.h / MacErrors.h).
+const QUICKTIME_INVALID_MEDIA: i16 = -2008;
+const QUICKTIME_INVALID_TRACK: i16 = -2009;
+const QUICKTIME_BAD_TRACK_INDEX: i16 = -2028;
+
+/// Give each `trak` of a movie atom guest Track and Media identifiers.
+/// Applications only compare and pass these back, so a small tagged block
+/// each is enough and keeps the identifiers unique while the movie lives.
+fn allocate_movie_tracks(bus: &mut MacMemoryBus, moov: &[u8]) -> Vec<MovieTrack> {
+    super::movie_media::parse_track_kinds(moov)
+        .into_iter()
+        .filter_map(|(media_type, enabled)| {
+            let handle = bus.alloc(8);
+            let media = bus.alloc(8);
+            if handle == 0 || media == 0 {
+                bus.free(handle);
+                bus.free(media);
+                return None;
+            }
+            bus.write_long(handle, u32::from_be_bytes(*b"TraK"));
+            bus.write_long(media, u32::from_be_bytes(*b"MedI"));
+            Some(MovieTrack {
+                handle,
+                media,
+                media_type,
+                enabled,
+            })
+        })
+        .collect()
+}
+
+impl super::TrapDispatcher {
+    fn movie_track(&self, matches: impl Fn(&MovieTrack) -> bool) -> Option<MovieTrack> {
+        self.movie_states
+            .values()
+            .flat_map(|state| state.tracks.iter())
+            .find(|t| matches(t))
+            .copied()
+    }
+}
+
+fn free_movie_tracks(bus: &mut MacMemoryBus, tracks: &[MovieTrack]) {
+    for track in tracks {
+        bus.free(track.handle);
+        bus.free(track.media);
+    }
+}
+
 fn record_movie_error(dispatcher: &mut super::TrapDispatcher, err: i16) {
     // QuickTime 1993, p. 2-85: every Movie Toolbox function updates the
     // current error; the first nonzero result also latches as the sticky error.
@@ -860,40 +940,6 @@ fn record_movie_error(dispatcher: &mut super::TrapDispatcher, err: i16) {
             dispatcher.movie_error, dispatcher.movie_sticky_error
         );
     }
-}
-
-/// Read a QuickDraw ColorTable (via its CTabHandle) into a 256-entry RGB
-/// palette for nearest-colour matching. Missing/short tables fall back to the
-/// standard Macintosh 8-bit CLUT. ColorTable layout: ctSeed(4) ctFlags(2)
-/// ctSize(2) then (ctSize+1) ColorSpec entries of value(2) r(2) g(2) b(2).
-fn read_color_table(bus: &MacMemoryBus, ctab_handle: u32) -> Vec<[u8; 3]> {
-    let mut palette: Vec<[u8; 3]> = super::TrapDispatcher::standard_mac_8bpp_clut()
-        .iter()
-        .map(|c| [(c[0] >> 8) as u8, (c[1] >> 8) as u8, (c[2] >> 8) as u8])
-        .collect();
-    if ctab_handle == 0 {
-        return palette;
-    }
-    let ctab = bus.read_long(ctab_handle);
-    if ctab == 0 {
-        return palette;
-    }
-    let ct_size = bus.read_word(ctab + 6) as i16;
-    if ct_size < 0 {
-        return palette;
-    }
-    let count = (ct_size as usize + 1).min(256);
-    for i in 0..count {
-        let entry = ctab + 8 + (i as u32) * 8;
-        let value = bus.read_word(entry) as usize;
-        let r = (bus.read_word(entry + 2) >> 8) as u8;
-        let g = (bus.read_word(entry + 4) >> 8) as u8;
-        let b = (bus.read_word(entry + 6) >> 8) as u8;
-        // ColorSpec.value is the palette index for indexed device tables.
-        let idx = if value < 256 { value } else { i };
-        palette[idx] = [r, g, b];
-    }
-    palette
 }
 
 /// Nearest palette index by squared Euclidean distance in RGB.
@@ -987,6 +1033,39 @@ fn dispatch_cfm_symbols<C: CpuOps>(
         return Ok(());
     }
     let selector = bus.read_word(sp);
+    // GetSharedLibrary (1), GetDiskFragment (2), GetMemFragment (3) and
+    // CloseConnection (4). Fragments cannot be prepared for 68K code here, as
+    // on a Mac OS 8.1 68K system without CFM-68K: the loaders fail with
+    // -2817 and copy the fragment name into errMessage, and CloseConnection
+    // rejects the connection. Each still pops its full Pascal frame
+    // (Universal Interfaces 3.4, CodeFragments.h).
+    let load = match selector {
+        // (argument bytes, name offset, errMessage offset) from SP; the last
+        // argument pushed, errMessage, is at SP+2 after the selector word.
+        1 => Some((24, 22, 2)), // libName, archType, loadFlags, connID, mainAddr, errMessage
+        2 => Some((32, 18, 2)), // fileSpec, offset, length, fragName, loadFlags, connID, mainAddr, errMessage
+        3 => Some((28, 18, 2)), // memAddr, length, fragName, loadFlags, connID, mainAddr, errMessage
+        4 => Some((4, 0, 0)),   // VAR connID
+        _ => None,
+    };
+    if let Some((argument_bytes, name_offset, message_offset)) = load {
+        let result_slot = sp + 2 + argument_bytes;
+        let result: i16 = if selector == 4 {
+            -2801 // fragConnectionIDErr
+        } else {
+            let name_ptr = bus.read_long(sp + name_offset);
+            let message_ptr = bus.read_long(sp + message_offset);
+            if message_ptr != 0 && name_ptr != 0 {
+                let name = bus.read_pstring(name_ptr);
+                bus.write_pstring(message_ptr, &name[..name.len().min(255)]);
+            }
+            -2817
+        };
+        bus.write_word(result_slot, result as u16);
+        cpu.write_reg(Register::D0, result as i32 as u32);
+        cpu.write_reg(Register::A7, result_slot);
+        return Ok(());
+    }
     let argument_bytes = match selector {
         5 => 16,
         6 => 8,
@@ -1210,6 +1289,8 @@ impl super::TrapDispatcher {
     const ALIAS_KIND_FOLDER: u16 = 1;
     const ALIAS_EXTRA_PARENT_DIR_NAME: i16 = 0;
     const ALIAS_EXTRA_FULL_PATH: i16 = 2;
+    const ALIAS_EXTRA_ZONE_NAME: i16 = 3;
+    const ALIAS_EXTRA_SERVER_NAME: i16 = 4;
     const ALIAS_EXTRA_END: i16 = -1;
 
     /// `kApplicationThreadID` from Threads.h — the thread the process
@@ -1666,7 +1747,7 @@ impl super::TrapDispatcher {
             return -50;
         }
 
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         if handle == 0 {
             return -108;
         }
@@ -2142,6 +2223,8 @@ impl super::TrapDispatcher {
         &self,
         requested_origin: Option<(i16, i16)>,
     ) -> (i16, i16, i16, i16) {
+        // System 7.5.5 centres legacy Get dialogs at the zero origin too.
+        let requested_origin = standard_file_explicit_origin(requested_origin).filter(|&point| point != (0, 0));
         let (_, _, screen_width, screen_height, _) = self.screen_mode;
         let centered_left = (screen_width as i16 - STANDARD_FILE_GET_DIALOG_WIDTH) / 2;
         let centered_top = (screen_height as i16 - STANDARD_FILE_GET_DIALOG_HEIGHT) / 2;
@@ -2194,13 +2277,17 @@ impl super::TrapDispatcher {
             DialogItem {
                 item_type: 8,
                 rect: STANDARD_FILE_GET_VOLUME_LABEL_RECT,
-                text: location_label.to_string(),
+                text: Self::standard_file_volume_part(location_label).to_string(),
                 ..DialogItem::default()
             },
             DialogItem {
                 item_type: 0,
-                rect: STANDARD_FILE_GET_VOLUME_RECT,
-                text: location_label.to_string(),
+                rect: Self::standard_file_volume_popup_rect(
+                    STANDARD_FILE_GET_VOLUME_RECT,
+                    STANDARD_FILE_GET_LIST_RECT,
+                    Self::standard_file_folder_part(location_label),
+                ),
+                text: Self::standard_file_folder_part(location_label).to_string(),
                 ..DialogItem::default()
             },
             DialogItem {
@@ -2256,14 +2343,18 @@ impl super::TrapDispatcher {
             true,
             selected_is_openable,
         );
-        let (vtop, vleft, vbottom, vright) = STANDARD_FILE_GET_VOLUME_RECT;
+        let (vtop, vleft, vbottom, vright) = Self::standard_file_volume_popup_rect(
+            STANDARD_FILE_GET_VOLUME_RECT,
+            STANDARD_FILE_GET_LIST_RECT,
+            Self::standard_file_folder_part(&location_label),
+        );
         self.draw_popup_control(
             bus,
             top + vtop,
             left + vleft,
             top + vbottom,
             left + vright,
-            &location_label,
+            Self::standard_file_folder_part(&location_label),
         );
         let (stop, sleft, sbottom, sright) = STANDARD_FILE_GET_SEPARATOR_RECT;
         self.draw_rect_border(
@@ -2289,33 +2380,47 @@ impl super::TrapDispatcher {
         top: i16,
         directory: bool,
         selected: bool,
+        gray_index: Option<u8>,
     ) {
         // The classic list uses small monochrome document and folder icons.
-        let rows: [u16; 11] = if directory {
-            [0x000, 0x3c0, 0x420, 0xffe, 0x801, 0x801, 0x801, 0x801, 0x801, 0xfff, 0x000]
+        let rows = if directory {
+            crate::systems::macintosh::ui_art::STANDARD_FILE_FOLDER_ICON_ROWS
         } else {
-            [0x7e0, 0x420, 0x430, 0x428, 0x427, 0x401, 0x401, 0x401, 0x401, 0x7ff, 0x000]
+            crate::systems::macintosh::ui_art::STANDARD_FILE_DOCUMENT_ICON_ROWS
         };
         let (base, row_bytes, width, height, depth) = self.get_screen_params();
         for (y, row) in rows.into_iter().enumerate() {
-            for x in 0..12 {
+            for x in 0..crate::systems::macintosh::ui_art::STANDARD_FILE_ICON_WIDTH {
                 if row & (1 << (11 - x)) != 0 {
-                    Self::fb_set_pixel(bus, base, row_bytes, depth, width, height,
-                        left + x, top + y as i16, !selected);
+                    if let Some(index) = gray_index {
+                        Self::fb_set_pixel_index(bus, base, row_bytes, depth, width, height,
+                            left + x, top + y as i16, index);
+                    } else {
+                        Self::fb_set_pixel(bus, base, row_bytes, depth, width, height,
+                            left + x, top + y as i16, !selected);
+                    }
                 }
             }
         }
     }
 
-    fn draw_standard_file_get_list(
+    #[allow(clippy::too_many_arguments)]
+    fn draw_standard_file_list(
         &self,
         bus: &mut MacMemoryBus,
-        tracking: &StandardFileGetTrackingState,
+        bounds: (i16, i16, i16, i16),
+        list_rect: (i16, i16, i16, i16),
+        scroll_rect: (i16, i16, i16, i16),
+        entries: &[super::dispatch::StandardFileGetEntry],
+        first_visible: usize,
+        visible_rows: usize,
+        selected_index: Option<usize>,
+        dim_non_directories: bool,
     ) {
         let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
             self.get_screen_params();
-        let (dialog_top, dialog_left, _, _) = tracking.bounds;
-        let (list_top, list_left, list_bottom, list_right) = STANDARD_FILE_GET_LIST_RECT;
+        let (dialog_top, dialog_left, _, _) = bounds;
+        let (list_top, list_left, list_bottom, list_right) = list_rect;
         let top = dialog_top + list_top;
         let left = dialog_left + list_left;
         let bottom = dialog_top + list_bottom;
@@ -2387,16 +2492,18 @@ impl super::TrapDispatcher {
             true,
         );
 
-        let first_visible = Self::standard_file_get_first_visible_index(tracking);
-        let visible_rows = Self::standard_file_get_visible_rows();
         for row in 0..visible_rows {
             let index = first_visible + row;
-            let Some(entry) = tracking.entries.get(index) else {
+            let Some(entry) = entries.get(index) else {
                 break;
             };
             let row_top = top + 2 + (row as i16 * STANDARD_FILE_GET_ROW_HEIGHT);
             let row_bottom = (row_top + STANDARD_FILE_GET_ROW_HEIGHT).min(bottom - 1);
-            let selected = index == tracking.selected;
+            // Mac OS 8.1 lists documents in the save dialog dimmed and never
+            // selects them; only folders can be chosen (Basilisk II capture
+            // tests/toolbox-showcase/reference/basiliskii-68k/overview-12-save.png).
+            let dimmed = dim_non_directories && !entry.is_directory;
+            let selected = !dimmed && selected_index == Some(index);
             if selected {
                 Self::fb_fill_rect(
                     bus,
@@ -2412,9 +2519,33 @@ impl super::TrapDispatcher {
                     true,
                 );
             }
-            self.draw_standard_file_entry_icon(bus, left + 4, row_top + 1, entry.is_directory, selected);
+            let gray_index = (dimmed && pixel_size == 8).then(|| self.disabled_gray_index());
+            self.draw_standard_file_entry_icon(
+                bus,
+                left + 4,
+                row_top + 1,
+                entry.is_directory,
+                selected,
+                gray_index,
+            );
             let text = Self::standard_file_get_display_name(&entry.display_name);
-            if selected {
+            if let Some(gray_index) = gray_index {
+                Self::fb_draw_string_styled_index(
+                    bus,
+                    screen_base,
+                    row_bytes,
+                    pixel_size,
+                    screen_width,
+                    screen_height,
+                    left + 20,
+                    row_top + 11,
+                    &text,
+                    0,
+                    12,
+                    0,
+                    gray_index,
+                );
+            } else if selected {
                 Self::fb_draw_string_styled_ink(
                     bus,
                     screen_base,
@@ -2444,23 +2575,74 @@ impl super::TrapDispatcher {
                     0,
                     12,
                 );
+                // Below 8 bits there is no grey ink: dim with the grey
+                // pattern, as disabled button titles are.
+                if dimmed {
+                    let text_w = Self::fb_measure_string(&text, 0, 12);
+                    self.dim_rect(bus, row_top + 1, left + 4, row_bottom, left + 20 + text_w);
+                }
             }
         }
-        let max = tracking
-            .entries
-            .len()
-            .saturating_sub(Self::standard_file_get_visible_rows());
+        let max = entries.len().saturating_sub(visible_rows);
         self.draw_scroll_bar(
             bus,
-            dialog_top + STANDARD_FILE_GET_SCROLL_RECT.0,
-            dialog_left + STANDARD_FILE_GET_SCROLL_RECT.1,
-            dialog_top + STANDARD_FILE_GET_SCROLL_RECT.2,
-            dialog_left + STANDARD_FILE_GET_SCROLL_RECT.3,
-            Self::standard_file_get_first_visible_index(tracking) as i16,
+            dialog_top + scroll_rect.0,
+            dialog_left + scroll_rect.1,
+            dialog_top + scroll_rect.2,
+            dialog_left + scroll_rect.3,
+            first_visible.min(i16::MAX as usize) as i16,
             0,
             max.min(i16::MAX as usize) as i16,
             if max == 0 { 255 } else { 0 },
         );
+    }
+
+    fn draw_standard_file_get_list(
+        &self,
+        bus: &mut MacMemoryBus,
+        tracking: &StandardFileGetTrackingState,
+    ) {
+        self.draw_standard_file_list(
+            bus,
+            tracking.bounds,
+            STANDARD_FILE_GET_LIST_RECT,
+            STANDARD_FILE_GET_SCROLL_RECT,
+            &tracking.entries,
+            Self::standard_file_get_first_visible_index(tracking),
+            Self::standard_file_get_visible_rows(),
+            Some(tracking.selected),
+            false,
+        );
+    }
+
+    /// The volume name of a `volume: folder` location label.
+    fn standard_file_volume_part(label: &str) -> &str {
+        label.split_once(": ").map_or(label, |(volume, _)| volume)
+    }
+
+    /// The current folder's own name, which the pop-up shows (the volume
+    /// name at its root); HFS names cannot contain the `:` separator.
+    fn standard_file_folder_part(label: &str) -> &str {
+        label.split_once(": ").map_or(label, |(_, folder)| folder)
+    }
+
+    /// The folder pop-up above the file list. Its width follows the current
+    /// folder name (never narrower than `base` nor wider than the list) and
+    /// it stays centred over the list, as the Mac OS 8.1 Standard File
+    /// dialogs draw it; a fixed narrow box truncated ordinary names such as
+    /// "Macintosh" to "Maci...".
+    fn standard_file_volume_popup_rect(
+        base: (i16, i16, i16, i16),
+        list: (i16, i16, i16, i16),
+        label: &str,
+    ) -> (i16, i16, i16, i16) {
+        let (top, base_left, bottom, base_right) = base;
+        let list_width = list.3 - list.1;
+        let width = Self::fb_measure_string(label, 0, 12)
+            .saturating_add(STANDARD_FILE_VOLUME_POPUP_CHROME)
+            .clamp(base_right - base_left, list_width);
+        let left = list.1 + (list_width - width) / 2;
+        (top, left, bottom, left + width)
     }
 
     fn standard_file_get_display_name(name: &str) -> String {
@@ -2516,6 +2698,7 @@ impl super::TrapDispatcher {
             bounds,
             saved_pixels,
             active_button: None,
+            type_select: (Vec::new(), 0),
         };
         self.draw_standard_file_get_dialog(bus, &tracking);
         self.standard_file_get_tracking = Some(tracking);
@@ -2618,10 +2801,16 @@ impl super::TrapDispatcher {
                     break;
                 }
                 3 | 5 => {
+                    let key_thresh = match bus.read_word(crate::memory::globals::addr::KEY_THRESH) {
+                        0 => crate::memory::globals::DEFAULT_AUTO_KEY_THRESHOLD_TICKS,
+                        ticks => ticks,
+                    };
                     action = Self::standard_file_get_key_action(
                         &mut tracking,
                         event.message,
                         event.modifiers,
+                        event.when,
+                        u32::from(key_thresh) * 2,
                     );
                     break;
                 }
@@ -2771,6 +2960,8 @@ impl super::TrapDispatcher {
         tracking: &mut StandardFileGetTrackingState,
         message: u32,
         modifiers: u16,
+        when: u32,
+        type_select_reset_ticks: u32,
     ) -> Option<StandardFileGetAction> {
         let key_code = ((message >> 8) & 0xFF) as u8;
         let char_code = (message & 0xFF) as u8;
@@ -2795,6 +2986,21 @@ impl super::TrapDispatcher {
             tracking.selected = tracking.selected.saturating_sub(1);
         } else if key_code == 0x7D || char_code == 0x1F {
             tracking.selected = (tracking.selected + 1).min(tracking.entries.len() - 1);
+        } else if char_code >= 0x20 && char_code != 0x7F && !command_down {
+            // Type-select: typed characters build a prefix that selects the
+            // first entry sorting at or after it; a pause longer than twice
+            // KeyThresh starts a new prefix (Inside Macintosh: Files, 3-8).
+            let (typed, last_when) = &mut tracking.type_select;
+            if when.wrapping_sub(*last_when) > type_select_reset_ticks {
+                typed.clear();
+            }
+            *last_when = when;
+            typed.push(char_code.to_ascii_lowercase());
+            tracking.selected = tracking
+                .entries
+                .iter()
+                .position(|entry| entry.name.to_ascii_lowercase().as_slice() >= typed.as_slice())
+                .unwrap_or(tracking.entries.len() - 1);
         }
         None
     }
@@ -2812,6 +3018,7 @@ impl super::TrapDispatcher {
     }
 
     fn standard_file_put_dialog_bounds(&self, requested_origin: Option<(i16, i16)>) -> (i16, i16, i16, i16) {
+        let requested_origin = standard_file_explicit_origin(requested_origin);
         let (_, _, screen_width, screen_height, _) = self.screen_mode;
         let (requested_top, requested_left) = requested_origin.unwrap_or(((screen_height as i16 - STANDARD_FILE_DIALOG_HEIGHT) / 2, (screen_width as i16 - STANDARD_FILE_DIALOG_WIDTH) / 2));
         let left = requested_left.max(4).min((screen_width as i16 - STANDARD_FILE_DIALOG_WIDTH - 4).max(4));
@@ -2858,13 +3065,17 @@ impl super::TrapDispatcher {
             DialogItem {
                 item_type: 8,
                 rect: STANDARD_FILE_PUT_VOLUME_LABEL_RECT,
-                text: location_label.to_string(),
+                text: Self::standard_file_volume_part(location_label).to_string(),
                 ..DialogItem::default()
             },
             DialogItem {
                 item_type: 0,
-                rect: STANDARD_FILE_PUT_VOLUME_RECT,
-                text: location_label.to_string(),
+                rect: Self::standard_file_volume_popup_rect(
+                    STANDARD_FILE_PUT_VOLUME_RECT,
+                    STANDARD_FILE_PUT_LIST_RECT,
+                    Self::standard_file_folder_part(location_label),
+                ),
+                text: Self::standard_file_folder_part(location_label).to_string(),
                 ..DialogItem::default()
             },
             DialogItem {
@@ -2934,14 +3145,18 @@ impl super::TrapDispatcher {
             true,
             writable,
         );
-        let (vtop, vleft, vbottom, vright) = STANDARD_FILE_PUT_VOLUME_RECT;
+        let (vtop, vleft, vbottom, vright) = Self::standard_file_volume_popup_rect(
+            STANDARD_FILE_PUT_VOLUME_RECT,
+            STANDARD_FILE_PUT_LIST_RECT,
+            Self::standard_file_folder_part(&location_label),
+        );
         self.draw_popup_control(
             bus,
             top + vtop,
             left + vleft,
             top + vbottom,
             left + vright,
-            &location_label,
+            Self::standard_file_folder_part(&location_label),
         );
         self.draw_standard_file_put_list(bus, tracking);
         // A button held down with the pointer inside stays highlighted
@@ -3050,153 +3265,16 @@ impl super::TrapDispatcher {
         bus: &mut MacMemoryBus,
         tracking: &StandardFilePutTrackingState,
     ) {
-        let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
-            self.get_screen_params();
-        let (dialog_top, dialog_left, _, _) = tracking.bounds;
-        let (list_top, list_left, list_bottom, list_right) = STANDARD_FILE_PUT_LIST_RECT;
-        let top = dialog_top + list_top;
-        let left = dialog_left + list_left;
-        let bottom = dialog_top + list_bottom;
-        let right = dialog_left + list_right;
-
-        Self::fb_fill_rect(
+        self.draw_standard_file_list(
             bus,
-            screen_base,
-            row_bytes,
-            pixel_size,
-            screen_width,
-            screen_height,
-            top,
-            left,
-            bottom,
-            right,
-            false,
-        );
-        Self::fb_fill_rect(
-            bus,
-            screen_base,
-            row_bytes,
-            pixel_size,
-            screen_width,
-            screen_height,
-            top,
-            left,
-            top + 1,
-            right,
+            tracking.bounds,
+            STANDARD_FILE_PUT_LIST_RECT,
+            STANDARD_FILE_PUT_SCROLL_RECT,
+            &tracking.entries,
+            Self::standard_file_put_first_visible_index(tracking),
+            Self::standard_file_put_visible_rows(),
+            tracking.selected,
             true,
-        );
-        Self::fb_fill_rect(
-            bus,
-            screen_base,
-            row_bytes,
-            pixel_size,
-            screen_width,
-            screen_height,
-            bottom - 1,
-            left,
-            bottom,
-            right,
-            true,
-        );
-        Self::fb_fill_rect(
-            bus,
-            screen_base,
-            row_bytes,
-            pixel_size,
-            screen_width,
-            screen_height,
-            top,
-            left,
-            bottom,
-            left + 1,
-            true,
-        );
-        Self::fb_fill_rect(
-            bus,
-            screen_base,
-            row_bytes,
-            pixel_size,
-            screen_width,
-            screen_height,
-            top,
-            right - 1,
-            bottom,
-            right,
-            true,
-        );
-
-        let first_visible = Self::standard_file_put_first_visible_index(tracking);
-        for row in 0..Self::standard_file_put_visible_rows() {
-            let index = first_visible + row;
-            let Some(entry) = tracking.entries.get(index) else {
-                break;
-            };
-            let row_top = top + 2 + (row as i16 * STANDARD_FILE_GET_ROW_HEIGHT);
-            let row_bottom = (row_top + STANDARD_FILE_GET_ROW_HEIGHT).min(bottom - 1);
-            let selected = tracking.selected == Some(index);
-            if selected {
-                Self::fb_fill_rect(
-                    bus,
-                    screen_base,
-                    row_bytes,
-                    pixel_size,
-                    screen_width,
-                    screen_height,
-                    row_top,
-                    left + 2,
-                    row_bottom,
-                    right - 2,
-                    true,
-                );
-            }
-            self.draw_standard_file_entry_icon(bus, left + 4, row_top + 1, entry.is_directory, selected);
-            let text = Self::standard_file_get_display_name(&entry.display_name);
-            if selected {
-                Self::fb_draw_string_styled_ink(
-                    bus,
-                    screen_base,
-                    row_bytes,
-                    pixel_size,
-                    screen_width,
-                    screen_height,
-                    left + 20,
-                    row_top + 11,
-                    &text,
-                    0,
-                    12,
-                    0,
-                    false,
-                );
-            } else {
-                Self::fb_draw_string(
-                    bus,
-                    screen_base,
-                    row_bytes,
-                    pixel_size,
-                    screen_width,
-                    screen_height,
-                    left + 20,
-                    row_top + 11,
-                    &text,
-                    0,
-                    12,
-                );
-            }
-        }
-        let max = tracking
-            .entries
-            .len()
-            .saturating_sub(Self::standard_file_put_visible_rows());
-        self.draw_scroll_bar(
-            bus,
-            dialog_top + STANDARD_FILE_PUT_SCROLL_RECT.0,
-            dialog_left + STANDARD_FILE_PUT_SCROLL_RECT.1,
-            dialog_top + STANDARD_FILE_PUT_SCROLL_RECT.2,
-            dialog_left + STANDARD_FILE_PUT_SCROLL_RECT.3,
-            first_visible.min(i16::MAX as usize) as i16,
-            0,
-            max.min(i16::MAX as usize) as i16,
-            if max == 0 { 255 } else { 0 },
         );
     }
 
@@ -3468,7 +3546,7 @@ impl super::TrapDispatcher {
                     bus,
                     tracking.reply_ptr,
                     vref,
-                    dir_id,
+                    self.hfs_dir_id(vref, dir_id),
                     &name,
                     replacing,
                 );
@@ -3507,15 +3585,29 @@ impl super::TrapDispatcher {
             let relative_v = local_v - STANDARD_FILE_PUT_SCROLL_RECT.0;
             let height = STANDARD_FILE_PUT_SCROLL_RECT.2 - STANDARD_FILE_PUT_SCROLL_RECT.0;
             let selected = tracking.selected.unwrap_or(0);
-            tracking.selected = Some(if relative_v < 16 {
-                selected.saturating_sub(1)
+            let (target, forward) = if relative_v < 16 {
+                (selected.saturating_sub(1), false)
             } else if relative_v >= height - 16 {
-                (selected + 1).min(tracking.entries.len() - 1)
+                ((selected + 1).min(tracking.entries.len() - 1), true)
             } else if relative_v < height / 2 {
-                selected.saturating_sub(Self::standard_file_put_visible_rows())
+                (selected.saturating_sub(Self::standard_file_put_visible_rows()), false)
             } else {
-                (selected + Self::standard_file_put_visible_rows()).min(tracking.entries.len() - 1)
-            });
+                (
+                    (selected + Self::standard_file_put_visible_rows())
+                        .min(tracking.entries.len() - 1),
+                    true,
+                )
+            };
+            // Documents are dimmed and cannot be selected; step to the
+            // nearest folder in the scroll direction, if any.
+            let folder = if forward {
+                (target..tracking.entries.len()).find(|&i| tracking.entries[i].is_directory)
+            } else {
+                (0..=target).rev().find(|&i| tracking.entries[i].is_directory)
+            };
+            if folder.is_some() {
+                tracking.selected = folder;
+            }
             None
         } else if Self::standard_file_point_in_rect(local_v, local_h, STANDARD_FILE_PUT_LIST_RECT)
             && !tracking.entries.is_empty()
@@ -3526,7 +3618,11 @@ impl super::TrapDispatcher {
             if index >= tracking.entries.len() {
                 return None;
             }
-            if tracking.selected == Some(index) && tracking.entries[index].is_directory {
+            // A click on a dimmed document changes nothing (Mac OS 8.1).
+            if !tracking.entries[index].is_directory {
+                return None;
+            }
+            if tracking.selected == Some(index) {
                 return Some(StandardFilePutAction::Navigate);
             }
             tracking.selected = Some(index);
@@ -3648,6 +3744,90 @@ impl super::TrapDispatcher {
         v >= top && v < bottom && h >= left && h < right
     }
 
+    /// The VFS file an alias record leads to: its full path, or the target
+    /// name inside its parent directory. Inside Macintosh: Files (1992),
+    /// 4-27..4-31.
+    fn resolve_alias_record(&mut self, bus: &MacMemoryBus, alias_data_ptr: u32) -> Option<String> {
+        if alias_data_ptr == 0 {
+            return None;
+        }
+        self.ensure_vfs_catalog();
+        if let Some(path_bytes) =
+            Self::alias_extra_data(bus, alias_data_ptr, Self::ALIAS_EXTRA_FULL_PATH)
+        {
+            let full_path = decode_mac_roman(&path_bytes);
+            let relative_path = full_path
+                .split_once(':')
+                .map(|(_, relative)| relative)
+                .unwrap_or(full_path.as_str());
+            let normalized = Self::normalize_hfs_path(relative_path);
+            return Self::find_case_insensitive_relative_key(self.vfs.keys(), &normalized).or_else(
+                || Self::find_case_insensitive_relative_key(self.vfs_rsrc.keys(), &normalized),
+            );
+        }
+        // Records from NewAlias name the target and its parent directory.
+        let length = usize::from(bus.read_byte(alias_data_ptr + 50)).min(63);
+        let name = decode_mac_roman(&bus.read_bytes(alias_data_ptr + 51, length));
+        let parent_dir_id = bus.read_long(alias_data_ptr + 46);
+        if name.is_empty() {
+            return None;
+        }
+        self.find_vfs_file_in_directory(parent_dir_id, &name)
+            .filter(|key| Self::vfs_basename(key).eq_ignore_ascii_case(&name))
+            .or_else(|| {
+                self.find_vfs_rsrc_file_in_directory(parent_dir_id, &name)
+                    .filter(|key| Self::vfs_basename(key).eq_ignore_ascii_case(&name))
+            })
+    }
+
+    /// Fill an FSSpec naming the VFS file `key`.
+    fn write_fsspec_for_vfs_key(&mut self, bus: &mut MacMemoryBus, spec_ptr: u32, key: &str) {
+        let metadata = self.vfs_file_metadata(key);
+        let parent_dir_id = metadata.map(|entry| entry.parent_dir_id).unwrap_or(2);
+        let name = encode_mac_roman_lossy(Self::vfs_basename(key));
+        let name_len = name.len().min(63);
+        let vref = self.volume_ref_num_for_vfs_path(key);
+        bus.write_word(spec_ptr, vref as u16);
+        bus.write_long(spec_ptr + 2, self.hfs_dir_id(vref, parent_dir_id));
+        bus.write_byte(spec_ptr + 6, name_len as u8);
+        bus.write_bytes(spec_ptr + 7, &name[..name_len]);
+    }
+
+    /// Whether the file or folder an FSSpec names exists.
+    fn fsspec_target_exists(&mut self, bus: &MacMemoryBus, spec_ptr: u32) -> bool {
+        if spec_ptr == 0 {
+            return false;
+        }
+        let vref = bus.read_word(spec_ptr) as i16;
+        let dir_id = bus.read_long(spec_ptr + 2);
+        let name = crate::trap::types::read_fsspec_name(bus, spec_ptr);
+        self.hfs_lookup_directory_ids(vref, dir_id).into_iter().any(|directory| {
+            self.find_vfs_directory_in_directory(directory, &name).is_some()
+                || self
+                    .find_vfs_file_in_directory(directory, &name)
+                    .is_some_and(|key| Self::vfs_basename(&key).eq_ignore_ascii_case(&name))
+                || self.find_vfs_rsrc_file_in_directory(directory, &name).is_some()
+        })
+    }
+
+    /// Store `bytes` in a new handle; NIL when memory is exhausted.
+    fn new_alias_handle(&mut self, bus: &mut MacMemoryBus, bytes: &[u8]) -> u32 {
+        let alias_data = bus.alloc(bytes.len() as u32);
+        let alias_handle = if alias_data != 0 {
+            bus.alloc_master_pointer()
+        } else {
+            0
+        };
+        if alias_handle == 0 {
+            bus.free(alias_data);
+            return 0;
+        }
+        bus.write_bytes(alias_data, bytes);
+        bus.write_long(alias_handle, alias_data);
+        self.track_handle_ptr(alias_data, alias_handle);
+        alias_handle
+    }
+
     fn build_alias_record(&mut self, bus: &MacMemoryBus, target_ptr: u32) -> Vec<u8> {
         let vref = bus.read_word(target_ptr) as i16;
         let dir_id = bus.read_long(target_ptr + 2);
@@ -3724,7 +3904,12 @@ impl super::TrapDispatcher {
         record
     }
 
-    fn build_minimal_alias_record_from_full_path(&self, full_path: &[u8]) -> Vec<u8> {
+    fn build_minimal_alias_record_from_full_path(
+        &self,
+        full_path: &[u8],
+        zone_name: &[u8],
+        server_name: &[u8],
+    ) -> Vec<u8> {
         let path = decode_mac_roman(full_path);
         let components: Vec<&str> = path
             .split(':')
@@ -3759,6 +3944,12 @@ impl super::TrapDispatcher {
             &encode_mac_roman_lossy(parent_name),
         );
         Self::append_alias_extra(&mut record, Self::ALIAS_EXTRA_FULL_PATH, full_path);
+        if !zone_name.is_empty() {
+            Self::append_alias_extra(&mut record, Self::ALIAS_EXTRA_ZONE_NAME, zone_name);
+        }
+        if !server_name.is_empty() {
+            Self::append_alias_extra(&mut record, Self::ALIAS_EXTRA_SERVER_NAME, server_name);
+        }
         Self::append_alias_extra(&mut record, Self::ALIAS_EXTRA_END, &[]);
 
         let size = record.len().min(u16::MAX as usize) as u16;
@@ -3826,7 +4017,7 @@ impl super::TrapDispatcher {
 
     fn scriptutil_text_byte_width(&self, byte: u8, font_scale: i16) -> i32 {
         let ch = byte as char;
-        if let Some((glyph, _)) = get_glyph(self.tx_font, self.tx_size, ch) {
+        if let Some((glyph, _)) = get_glyph(self.text_glyph_font(), self.tx_size, ch) {
             i32::from(self.glyph_advance(glyph) * font_scale)
         } else {
             i32::from(self.missing_glyph_advance() * font_scale)
@@ -3888,7 +4079,7 @@ impl super::TrapDispatcher {
             text_end_arg,
             available,
             first_style_run_on_line,
-            |byte| self.scriptutil_text_byte_width(byte, font_scale),
+            |offset| self.scriptutil_text_byte_width(text_bytes[offset], font_scale),
         );
 
         if text_offset_ptr != 0 {
@@ -4102,7 +4293,7 @@ impl super::TrapDispatcher {
 
     fn sync_scrap_handle(&mut self, bus: &mut MacMemoryBus) -> u32 {
         let handle = self.scrap.ensure_handle(|| {
-            let handle = bus.alloc(4);
+            let handle = bus.alloc_master_pointer();
             if handle != 0 {
                 bus.write_long(handle, 0);
             }
@@ -4446,17 +4637,8 @@ impl super::TrapDispatcher {
     }
 
     fn proc_entry_looks_callable(bus: &MacMemoryBus, proc_addr: u32) -> bool {
-        if proc_addr == 0 {
-            return false;
-        }
-        matches!(
-            bus.read_word(proc_addr),
-            0x4E56 // LINK.W A6,#imm
-                | 0x48E7 // MOVEM.L regs,-(SP)
-                | 0x4EF9 // JMP abs.L
-                | 0x4EFA // JMP pc-relative
-                | 0x6000..=0x60FF // BRA/BRA.S to the real entry
-        )
+        proc_addr != 0
+            && crate::guest_procedure::m68k_definition_entry_is_callable(bus.read_word(proc_addr))
     }
 
     fn get_or_create_list_def_trampoline(&mut self, bus: &mut MacMemoryBus) -> u32 {
@@ -4857,7 +5039,7 @@ impl super::TrapDispatcher {
         // leak into controls below rView.
         let saved_clip_handle = bus.read_long(state.port.wrapping_add(28));
         let cell_clip_ptr = bus.alloc(10);
-        let cell_clip_handle = bus.alloc(4);
+        let cell_clip_handle = bus.alloc_master_pointer();
         if cell_clip_ptr == 0 || cell_clip_handle == 0 {
             if cell_clip_ptr != 0 {
                 bus.free(cell_clip_ptr);
@@ -4871,7 +5053,7 @@ impl super::TrapDispatcher {
         Self::write_rect_words(bus, cell_clip_ptr + 2, rect);
         bus.write_long(cell_clip_handle, cell_clip_ptr);
         if saved_clip_handle != 0 {
-            Self::write_region_boolean_op(
+            self.write_region_boolean_op(
                 bus,
                 cell_clip_handle,
                 saved_clip_handle,
@@ -5045,7 +5227,7 @@ impl super::TrapDispatcher {
             0x28 => (4, 0),  // LDispose
             0x2C => (6, 0),  // LDoDraw
             0x30 => (8, 0),  // LDraw
-            0x34 => (8, 4),  // LFind
+            0x34 => (16, 0), // LFind: VAR offset, VAR len, theCell, lHandle
             0x38 => (16, 0), // LGetCell
             0x3C => (10, 2), // LGetSelect
             0x40 => (4, 4),  // LLastClick
@@ -5053,7 +5235,7 @@ impl super::TrapDispatcher {
             0x48 => (12, 2), // LNextCell: two Boolean words, Cell pointer, ListHandle
             0x4C => (12, 0), // LRect
             0x50 => (8, 0),  // LScroll
-            0x54 => (16, 2), // LSearch
+            0x54 => (18, 2), // LSearch: dataPtr, dataLen, searchProc, VAR theCell, lHandle
             0x58 => (14, 0), // LSetCell
             0x5C => (10, 0), // LSetSelect
             0x60 => (8, 0),  // LSize
@@ -5277,6 +5459,16 @@ impl super::TrapDispatcher {
             let Some(notes) = state.music.as_ref() else {
                 continue;
             };
+            // A disabled music track does not play (SetTrackEnabled).
+            let music = u32::from_be_bytes(*b"musi");
+            if state.tracks.iter().any(|t| t.media_type == music)
+                && !state
+                    .tracks
+                    .iter()
+                    .any(|t| t.media_type == music && t.enabled)
+            {
+                continue;
+            }
             output.resize(frames * 2, 128);
             let rate = state.rate as f64 / 65536.0;
             let duration = state.duration as f64 / state.time_scale as f64;
@@ -5308,6 +5500,815 @@ impl super::TrapDispatcher {
         }
     }
 
+    fn fit_controller_movie(
+        movie_box: (i16, i16, i16, i16),
+        bounds: (i16, i16, i16, i16),
+        flags: u32,
+    ) -> Option<(i16, i16, i16, i16)> {
+        let (width, height) = (
+            i32::from(movie_box.3) - i32::from(movie_box.1),
+            i32::from(movie_box.2) - i32::from(movie_box.0),
+        );
+        let (available_width, available_height) = (
+            i32::from(bounds.3) - i32::from(bounds.1),
+            i32::from(bounds.2) - i32::from(bounds.0),
+        );
+        if width <= 0 || height <= 0 || available_width <= 0 || available_height <= 0 {
+            return None;
+        }
+        // Always shrink to fit, but only enlarge when mcScaleMovieToFit is set.
+        let (mut numerator, mut denominator) = if i64::from(available_width) * i64::from(height)
+            <= i64::from(available_height) * i64::from(width)
+        {
+            (i64::from(available_width), i64::from(width))
+        } else {
+            (i64::from(available_height), i64::from(height))
+        };
+        if flags & MC_SCALE_MOVIE_TO_FIT == 0 && numerator > denominator {
+            numerator = 1;
+            denominator = 1;
+        }
+        let (w, h) = (
+            (i64::from(width) * numerator / denominator).max(1) as i32,
+            (i64::from(height) * numerator / denominator).max(1) as i32,
+        );
+        let mut left = i32::from(bounds.1);
+        let mut top = i32::from(bounds.0);
+        if flags & MC_TOP_LEFT_MOVIE == 0 {
+            left += (available_width - w) / 2;
+            top += (available_height - h) / 2;
+        }
+        Some((top as i16, left as i16, (top + h) as i16, (left + w) as i16))
+    }
+
+    fn new_classic_movie_controller(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        movie: u32,
+        rect: u32,
+        flags: u32,
+    ) -> (u32, i16) {
+        if !valid_movie_box_ptr(bus, rect) {
+            return (0, -50);
+        }
+        let Some(state) = self.movie_states.get(&movie) else {
+            return (0, -2010);
+        };
+        let bounds = Self::read_rect_ptr(bus, rect);
+        let Some(movie_box) = Self::fit_controller_movie(state.box_rect, bounds, flags) else {
+            return (0, -50);
+        };
+        let instance = self.next_synthetic_component_instance;
+        let Some(next) = instance.checked_add(1) else {
+            return (0, -108);
+        };
+        self.next_synthetic_component_instance = next;
+        self.synthetic_component_instances.insert(instance);
+        let current_port = *self.current_port;
+        let state = self.movie_states.get_mut(&movie).unwrap();
+        if state.gworld_port == 0 {
+            state.gworld_port = current_port;
+        }
+        state.box_rect = movie_box;
+        state.rendered_sample = None;
+        if super::dispatch::trace_quicktime_enabled() {
+            eprintln!(
+                "[QUICKTIME] NewMovieController movie=${movie:08X} controller=${instance:08X} bounds={bounds:?} flags=${flags:08X}"
+            );
+        }
+        self.movie_controllers.insert(
+            instance,
+            super::dispatch::ClassicMovieController {
+                movie,
+                attached: true,
+                bounds,
+                port: state.gworld_port,
+                creation_flags: flags,
+                control_flags: 0,
+                keys_enabled: false,
+                palette: None,
+                action_filter: 0,
+                action_filter_ref_con: None,
+            },
+        );
+        // The attached controller reports where the movie was fitted.
+        self.sync_attached_classic_controllers(bus, movie);
+        (instance, 0)
+    }
+
+    /// Gives every controller attached to `movie` the movie's current box and
+    /// window. A detached controller's bar is left in place. Movie palettes
+    /// follow the movie, attached or not, so every controller of the movie
+    /// reconciles its palette with the movie's current window.
+    fn sync_attached_classic_controllers(&mut self, bus: &mut MacMemoryBus, movie: u32) {
+        let Some((box_rect, port)) = self
+            .movie_states
+            .get(&movie)
+            .map(|state| (state.box_rect, state.gworld_port))
+        else {
+            return;
+        };
+        let mut controllers = Vec::new();
+        for (&instance, controller) in self.movie_controllers.iter_mut() {
+            if controller.movie != movie {
+                continue;
+            }
+            if controller.attached {
+                controller.bounds = box_rect;
+                controller.port = port;
+            }
+            controllers.push(instance);
+        }
+        for instance in controllers {
+            self.prepare_classic_controller_palette(bus, instance);
+        }
+    }
+
+    fn dispose_classic_movie_controller(&mut self, bus: &mut MacMemoryBus, instance: u32) {
+        self.release_classic_controller_palette(bus, instance);
+        self.movie_controllers.remove(&instance);
+        self.synthetic_component_instances.remove(&instance);
+    }
+
+    fn draw_classic_movie_controller(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        instance: u32,
+        window: u32,
+    ) -> i32 {
+        self.prepare_classic_controller_palette(bus, instance);
+        let Some(controller) = self.movie_controllers.get(&instance).copied() else {
+            return -3000;
+        };
+        let Some(movie) = self.movie_states.get_mut(&controller.movie) else {
+            return -2010;
+        };
+        if window == 0
+            || window
+                .checked_add(18)
+                .is_none_or(|end| end > bus.ram_size())
+        {
+            return -50;
+        }
+        if window != movie.gworld_port || !movie.active {
+            return 0;
+        }
+        let time = movie.current_time;
+        if movie.media.is_none() {
+            return 0;
+        } // Audio-only movies have no video to repaint.
+        movie.rendered_sample = None; // Explicit damage repair must bypass the sample cache.
+        self.render_movie_frame(bus, controller.movie, time);
+        if self.movie_states[&controller.movie]
+            .rendered_sample
+            .is_some()
+        {
+            0
+        } else {
+            -8961
+        }
+    }
+
+    fn classic_controller_filter_trampoline(&mut self, bus: &mut MacMemoryBus) -> Option<u32> {
+        if self.movie_controller_filter_trampoline == 0 {
+            let address = bus.alloc(8);
+            if address == 0 {
+                return None;
+            }
+            bus.write_word(address, 0x203C); // MOVE.L #CLASSIC_CONTROLLER_FILTER_RETURN,D0
+            bus.write_long(address + 2, CLASSIC_CONTROLLER_FILTER_RETURN);
+            bus.write_word(address + 6, 0xA82A); // _ComponentDispatch
+            self.movie_controller_filter_trampoline = address;
+        }
+        Some(self.movie_controller_filter_trampoline)
+    }
+
+    /// Hands MCDoAction and MCIdle to the controller's guest action filter
+    /// before the controller acts, as the standard controller does. Returns
+    /// true when the filter is now running; the call then completes in
+    /// `finish_classic_controller_filter`.
+    fn begin_classic_controller_filter<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        instance: u32,
+        call_num: u16,
+        param_size: u32,
+        sp: u32,
+    ) -> bool {
+        let (action, param) = match (call_num, param_size) {
+            (9, 6) => (bus.read_word(sp + 8), bus.read_long(sp + 4)),
+            (0x1A, 0) => (1, 0),                     // mcActionIdle
+            (0x18, 4) => (2, bus.read_long(sp + 4)), // mcActionDraw
+            _ => return false,
+        };
+        self.enter_classic_controller_filter(
+            cpu,
+            bus,
+            super::dispatch::ClassicControllerFilterFrame {
+                instance,
+                call_num,
+                param_size,
+                sp,
+                // A call through the trap's saved address ($AC2A) has had
+                // its return address popped already; resume there instead.
+                return_pc: self
+                    .current_trap_caller
+                    .unwrap_or_else(|| cpu.read_reg(Register::PC)),
+                action,
+                stop_notice_result: None,
+                original_form: true,
+            },
+            param,
+        )
+    }
+
+    /// Tells the controller's action filter that the controller changed size,
+    /// as the standard controller does when it is shown or hidden, before the
+    /// call returns `result`. Applications resize their windows in response.
+    /// QuickTime Components (1993), pp. 2-13 and 2-24. Returns true when the
+    /// filter is now running.
+    fn notify_classic_controller_size_changed<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        instance: u32,
+        (call_num, param_size): (u16, u32),
+        sp: u32,
+        result: i32,
+    ) -> bool {
+        self.enter_classic_controller_filter(
+            cpu,
+            bus,
+            super::dispatch::ClassicControllerFilterFrame {
+                instance,
+                call_num,
+                param_size,
+                sp,
+                return_pc: self
+                    .current_trap_caller
+                    .unwrap_or_else(|| cpu.read_reg(Register::PC)),
+                action: 26, // mcActionControllerSizeChanged
+                stop_notice_result: Some(result),
+                original_form: true,
+            },
+            0,
+        )
+    }
+
+    /// Calls the controller's action filter for `frame.action`, returning to
+    /// the Component Manager through the filter return glue.
+    fn enter_classic_controller_filter<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        frame: super::dispatch::ClassicControllerFilterFrame,
+        param: u32,
+    ) -> bool {
+        let Some(controller) = self.movie_controllers.get(&frame.instance).copied() else {
+            return false;
+        };
+        let filter = controller.action_filter;
+        let sp = frame.sp;
+        if filter == 0 || filter & 1 != 0 || filter >= bus.ram_size() || sp < 20 {
+            return false;
+        }
+        // Without room for the return glue the controller acts unfiltered.
+        let Some(trampoline) = self.classic_controller_filter_trampoline(bus) else {
+            return false;
+        };
+        match controller.action_filter_ref_con {
+            // pascal Boolean (*MCActionFilter)(MovieController mc,
+            //     short *action, void *params)
+            None => {
+                let action_ptr = sp - 2;
+                bus.write_word(action_ptr, frame.action);
+                bus.write_word(sp - 4, 0);
+                bus.write_long(sp - 8, frame.instance);
+                bus.write_long(sp - 12, action_ptr);
+                bus.write_long(sp - 16, param);
+            }
+            // pascal Boolean (*MCActionFilterWithRefCon)(MovieController mc,
+            //     short action, void *params, long refCon)
+            Some(ref_con) => {
+                bus.write_word(sp - 2, 0);
+                bus.write_long(sp - 6, frame.instance);
+                bus.write_word(sp - 8, frame.action);
+                bus.write_long(sp - 12, param);
+                bus.write_long(sp - 16, ref_con);
+            }
+        }
+        bus.write_long(sp - 20, trampoline);
+        self.movie_controller_filter_frames
+            .push(super::dispatch::ClassicControllerFilterFrame {
+                original_form: controller.action_filter_ref_con.is_none(),
+                ..frame
+            });
+        cpu.write_reg(Register::A7, sp - 20);
+        cpu.write_reg(Register::PC, filter);
+        // Keep the dispatcher's auto-pop return from replacing the filter entry.
+        self.preserve_auto_pop_pc_once = self.current_trap_caller.is_some();
+        true
+    }
+
+    /// Completes a movie-controller call after its action filter returns: a
+    /// true result consumes the action, otherwise the controller performs it.
+    /// When idle time ends playback, the filter then sees mcActionPlay with a
+    /// zero rate before the call returns.
+    fn finish_classic_controller_filter<C: CpuOps>(&mut self, cpu: &mut C, bus: &mut MacMemoryBus) {
+        let frame = self
+            .movie_controller_filter_frames
+            .pop()
+            .expect("checked pending controller filter");
+        let original_form = frame.original_form;
+        let result_slot = frame.sp - if original_form { 4 } else { 2 };
+        let handled = bus.read_byte(result_slot) != 0;
+        let result = if let Some(result) = frame.stop_notice_result {
+            result
+        } else if handled {
+            // A consumed MCDraw reports that the controller drew, as the
+            // PowerPC controller does.
+            i32::from(frame.call_num == 0x18)
+        } else {
+            // The original filter form may rewrite the action in place.
+            let rewritten = original_form
+                .then(|| bus.read_word(frame.sp - 2))
+                .filter(|&action| action != frame.action);
+            if let (Some(action), 9) = (rewritten, frame.call_num) {
+                bus.write_word(frame.sp + 8, action);
+            }
+            let movie = self.movie_controllers.get(&frame.instance).map(|c| c.movie);
+            let playing = |disp: &Self| {
+                movie
+                    .and_then(|m| disp.movie_states.get(&m))
+                    .is_some_and(|m| m.rate != 0)
+            };
+            let was_playing = playing(self);
+            let result = match (rewritten, frame.call_num) {
+                // MCIdle and MCDraw hand a rewritten action to the controller
+                // with their own parameter; MCIdle keeps its result convention.
+                (Some(action), 0x1A) => {
+                    match self.classic_movie_controller_action(bus, frame.instance, action, 0) {
+                        0 => 1,
+                        result => result,
+                    }
+                }
+                (Some(action), 0x18) => {
+                    let window = bus.read_long(frame.sp + 4);
+                    self.classic_movie_controller_action(bus, frame.instance, action, window)
+                }
+                _ => self.classic_movie_controller_call(
+                    bus,
+                    frame.instance,
+                    frame.call_num,
+                    frame.param_size,
+                    frame.sp,
+                ),
+            };
+            let idle = rewritten.unwrap_or(frame.action) == 1;
+            if idle
+                && was_playing
+                && !playing(self)
+                && self.enter_classic_controller_filter(
+                    cpu,
+                    bus,
+                    super::dispatch::ClassicControllerFilterFrame {
+                        action: 8, // mcActionPlay
+                        stop_notice_result: Some(result),
+                        ..frame
+                    },
+                    0,
+                )
+            {
+                return;
+            }
+            result
+        };
+        let result_sp = frame.sp + 8 + frame.param_size;
+        bus.write_long(result_sp, result as u32);
+        cpu.write_reg(Register::A7, result_sp);
+        cpu.write_reg(Register::D0, result as u32);
+        cpu.write_reg(Register::PC, frame.return_pc);
+        // A guest patch that chains to the saved ComponentDispatch address
+        // reaches here through the auto-pop gateway; the stack is already
+        // restored above, so only the resume address needs keeping.
+        self.preserve_auto_pop_pc_once = self.current_trap_caller.is_some();
+    }
+
+    fn classic_movie_controller_action(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        instance: u32,
+        action: u16,
+        param: u32,
+    ) -> i32 {
+        let Some(controller) = self.movie_controllers.get(&instance).copied() else {
+            return -3000;
+        };
+        if !self.movie_states.contains_key(&controller.movie) {
+            return -2010;
+        }
+        let movie_id = controller.movie;
+        let writable = |size: u32| {
+            param != 0
+                && param
+                    .checked_add(size)
+                    .is_some_and(|end| end <= bus.ram_size())
+        };
+        match action {
+            1 => {
+                self.prepare_classic_controller_palette(bus, instance);
+                self.advance_and_render_movie(bus, movie_id, self.current_tick());
+                0
+            }
+            2 => self.draw_classic_movie_controller(bus, instance, param),
+            8 => {
+                let now = self.current_tick();
+                let movie = self.movie_states.get_mut(&movie_id).unwrap();
+                movie.rate = param as i32; // A zero rate stops playback.
+                movie.last_service_tick = Some(now);
+                0
+            }
+            12 => {
+                if !writable(16) {
+                    return -50;
+                }
+                let value = ((u64::from(bus.read_long(param)) << 32)
+                    | u64::from(bus.read_long(param + 4))) as i64;
+                let scale = bus.read_long(param + 8) as i32;
+                let base = bus.read_long(param + 12);
+                if scale <= 0 || (base != 0 && base != movie_id) {
+                    return -50;
+                }
+                let movie = self.movie_states.get_mut(&movie_id).unwrap();
+                movie.current_time = (i128::from(value.max(0)) * i128::from(movie.time_scale)
+                    / i128::from(scale))
+                .min(i128::from(movie.duration)) as i32;
+                movie.subunit_time = 0;
+                movie.audio_time = f64::from(movie.current_time) / f64::from(movie.time_scale);
+                movie.rendered_sample = None;
+                0
+            }
+            14 => {
+                self.movie_states.get_mut(&movie_id).unwrap().volume = param as i16;
+                0
+            }
+            15 => {
+                if !writable(2) {
+                    return -50;
+                }
+                bus.write_word(param, self.movie_states[&movie_id].volume as u16);
+                0
+            }
+            32 => {
+                self.movie_controllers
+                    .get_mut(&instance)
+                    .unwrap()
+                    .keys_enabled = param as u8 != 0;
+                0
+            }
+            33 => {
+                if !writable(1) {
+                    return -50;
+                }
+                bus.write_byte(param, u8::from(controller.keys_enabled));
+                0
+            }
+            38 => {
+                self.movie_controllers
+                    .get_mut(&instance)
+                    .unwrap()
+                    .control_flags = param;
+                0
+            }
+            39 => {
+                if !writable(4) {
+                    return -50;
+                }
+                bus.write_long(param, controller.control_flags);
+                0
+            }
+            42 => {
+                if !writable(4) {
+                    return -50;
+                }
+                bus.write_long(param, self.movie_states[&movie_id].rate as u32);
+                0
+            }
+            _ => -3000,
+        }
+    }
+
+    fn classic_movie_controller_call(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        instance: u32,
+        selector: u16,
+        size: u32,
+        sp: u32,
+    ) -> i32 {
+        match (selector, size) {
+            (9, 6) => {
+                let action = bus.read_word(sp + 8);
+                let param = bus.read_long(sp + 4);
+                let result = self.classic_movie_controller_action(bus, instance, action, param);
+                if super::dispatch::trace_quicktime_enabled() && action != 1 {
+                    eprintln!(
+                        "[QUICKTIME] ControllerAction instance=${instance:08X} action={action} param=${param:08X} result={result}"
+                    );
+                }
+                result
+            }
+            (0x1A, 0) => {
+                let result = self.classic_movie_controller_action(bus, instance, 1, 0);
+                if result == 0 { 1 } else { result }
+            }
+            // MCGetIndMovie(mc, index): a standard controller holds one movie.
+            (5, 2) => match self.movie_controllers.get(&instance) {
+                Some(controller) if bus.read_word(sp + 4) == 0 => controller.movie as i32,
+                Some(_) => 0,
+                None => -3000,
+            },
+            // MCSetActionFilter(mc, filter) and
+            // MCSetActionFilterWithRefCon(mc, filter, refCon).
+            (8, 4) | (0x2D, 8) => {
+                let (filter, ref_con) = if selector == 8 {
+                    (bus.read_long(sp + 4), None)
+                } else {
+                    (bus.read_long(sp + 8), Some(bus.read_long(sp + 4)))
+                };
+                let Some(controller) = self.movie_controllers.get_mut(&instance) else {
+                    return -3000;
+                };
+                controller.action_filter = filter;
+                controller.action_filter_ref_con = ref_con;
+                0
+            }
+            (0x18, 4) => {
+                let window = bus.read_long(sp + 4);
+                let result = self.draw_classic_movie_controller(bus, instance, window);
+                if result != 0 {
+                    return result;
+                }
+                i32::from(
+                    self.movie_controllers
+                        .get(&instance)
+                        .and_then(|c| self.movie_states.get(&c.movie))
+                        .is_some_and(|m| m.active && m.gworld_port == window),
+                )
+            }
+            // MCSetControllerAttached
+            (0x0A, 2) => {
+                let Some(controller) = self.movie_controllers.get_mut(&instance) else {
+                    return -3000;
+                };
+                let attached = Self::stack_bool_slot(bus, sp + 4);
+                if controller.attached == attached {
+                    return 0;
+                }
+                let Some(movie) = self.movie_states.get(&controller.movie) else {
+                    return -2010;
+                };
+                controller.bounds = if attached {
+                    controller.port = movie.gworld_port;
+                    movie.box_rect
+                } else {
+                    // A detached controller occupies only the bar below the movie.
+                    let (_, left, bottom, right) = movie.box_rect;
+                    let Some(bar_bottom) = bottom.checked_add(MC_BAR_HEIGHT) else {
+                        return -50;
+                    };
+                    (bottom, left, bar_bottom, right)
+                };
+                controller.attached = attached;
+                if attached {
+                    // The movie may have moved while the controller was
+                    // detached; its palette follows it to the current window.
+                    self.prepare_classic_controller_palette(bus, instance);
+                }
+                0
+            }
+            (0x0B, 0) => self
+                .movie_controllers
+                .get(&instance)
+                .map_or(-3000, |c| i32::from(c.attached)),
+            (0x0D, 0) => self
+                .movie_controllers
+                .get(&instance)
+                .map_or(-3000, |c| c.port as i32),
+            (0x0E, 2) => {
+                let Some(controller) = self.movie_controllers.get_mut(&instance) else {
+                    return -3000;
+                };
+                if Self::stack_bool_slot(bus, sp + 4) {
+                    controller.creation_flags &= !MC_NOT_VISIBLE;
+                } else {
+                    controller.creation_flags |= MC_NOT_VISIBLE;
+                }
+                0
+            }
+            (0x0F, 0) => self
+                .movie_controllers
+                .get(&instance)
+                .map_or(-3000, |c| i32::from(c.creation_flags & MC_NOT_VISIBLE == 0)),
+            (0x10, 4) => {
+                let out = bus.read_long(sp + 4);
+                let Some(controller) = self.movie_controllers.get(&instance) else {
+                    return -3000;
+                };
+                if !valid_movie_box_ptr(bus, out) {
+                    return -50;
+                }
+                write_movie_box(bus, out, controller.bounds);
+                0
+            }
+            (0x14, 4) => {
+                let Some(controller) = self.movie_controllers.get(&instance) else {
+                    return -3000;
+                };
+                if bus.read_long(sp + 4) != controller.movie {
+                    return -2010;
+                }
+                let movie_id = controller.movie;
+                let Some(movie) = self.movie_states.get_mut(&movie_id) else {
+                    return -2010;
+                };
+                movie.rendered_sample = None;
+                // The movie's box may have changed (SetMovieBox).
+                self.sync_attached_classic_controllers(bus, movie_id);
+                0
+            }
+            (0x17, 12) => {
+                // QuickTime Components (1993), pp. 2-30--2-31.
+                if !self.synthetic_component_instances.contains(&instance) {
+                    return -3000;
+                }
+                let movie_id = bus.read_long(sp + 12);
+                let window = bus.read_long(sp + 8);
+                let port = if window == 0 {
+                    *self.current_port
+                } else {
+                    window
+                };
+                let top = bus.read_word(sp + 4) as i16;
+                let left = bus.read_word(sp + 6) as i16;
+                let Some(movie) = self.movie_states.get_mut(&movie_id) else {
+                    return -2010;
+                };
+                let width = i32::from(movie.box_rect.3) - i32::from(movie.box_rect.1);
+                let height = i32::from(movie.box_rect.2) - i32::from(movie.box_rect.0);
+                let (Ok(right), Ok(bottom)) = (
+                    i16::try_from(i32::from(left) + width),
+                    i16::try_from(i32::from(top) + height),
+                ) else {
+                    return -50;
+                };
+                if width <= 0 || height <= 0 {
+                    return -50;
+                }
+                movie.box_rect = (top, left, bottom, right);
+                movie.gworld_port = port;
+                movie.rendered_sample = None;
+                let previous = self.movie_controllers.get(&instance).copied();
+                self.movie_controllers.insert(
+                    instance,
+                    super::dispatch::ClassicMovieController {
+                        movie: movie_id,
+                        attached: true,
+                        bounds: movie.box_rect,
+                        port,
+                        creation_flags: previous.map_or(0, |c| c.creation_flags & !MC_NOT_VISIBLE),
+                        control_flags: previous.map_or(0, |c| c.control_flags),
+                        keys_enabled: previous.is_some_and(|c| c.keys_enabled),
+                        palette: previous.and_then(|c| c.palette),
+                        action_filter: previous.map_or(0, |c| c.action_filter),
+                        action_filter_ref_con: previous.and_then(|c| c.action_filter_ref_con),
+                    },
+                );
+                self.sync_attached_classic_controllers(bus, movie_id);
+                0
+            }
+            // MCPositionController (Inside Macintosh: QuickTime Components).
+            (0x24, 12) => {
+                let Some(controller) = self.movie_controllers.get_mut(&instance) else {
+                    return -3000;
+                };
+                let movie_rect = bus.read_long(sp + 12);
+                let controller_rect = bus.read_long(sp + 8);
+                let flags = bus.read_long(sp + 4);
+                if !valid_movie_box_ptr(bus, movie_rect)
+                    || (!controller.attached && !valid_movie_box_ptr(bus, controller_rect))
+                {
+                    return -50;
+                }
+                // A detached controller's bar must be a usable rectangle; it
+                // is checked before anything is changed.
+                let bar = if controller.attached {
+                    None
+                } else {
+                    let bar = Self::read_rect_ptr(bus, controller_rect);
+                    if bar.2 <= bar.0 || bar.3 <= bar.1 {
+                        return -50;
+                    }
+                    Some(bar)
+                };
+                let movie_id = controller.movie;
+                let Some(movie) = self.movie_states.get_mut(&movie_id) else {
+                    return -2010;
+                };
+                let bounds = Self::read_rect_ptr(bus, movie_rect);
+                // Fit from the movie's natural bounds so that repeated
+                // positioning neither accumulates rounding nor follows the
+                // encoded frame size where the track sets a display size.
+                let Some(movie_box) = Self::fit_controller_movie(movie.natural_box, bounds, flags)
+                else {
+                    return -50;
+                };
+                if let Some(bar) = bar {
+                    controller.bounds = bar;
+                }
+                movie.box_rect = movie_box;
+                movie.rendered_sample = None;
+                self.sync_attached_classic_controllers(bus, movie_id);
+                0
+            }
+            (9 | 0x0A | 0x0B | 0x0E | 0x0F | 0x10 | 0x14 | 0x17 | 0x18 | 0x1A | 0x24, _) => -50,
+            _ => 0, // Other Component Manager protocols retain their existing dispatch.
+        }
+    }
+
+    /// Whether `MoviesTask(movie, _)` at the current guest tick is a pure
+    /// host/RAM no-op (every movie is already serviced for this tick with no
+    /// pending frame render or finish transition, and `record_movie_error`
+    /// already holds the resulting error).
+    pub(crate) fn movies_task_is_noop(&self, bus: &MacMemoryBus, movie: u32) -> bool {
+        let now = bus.read_long(0x016A);
+        if now != self.current_tick() {
+            return false;
+        }
+        let err = if movie == 0 || self.movie_states.contains_key(&movie) {
+            0
+        } else {
+            QUICKTIME_INVALID_MOVIE
+        };
+        if self.movie_error != err || (err != 0 && self.movie_sticky_error == 0) {
+            return false;
+        }
+        const TIME_DENOMINATOR: i128 = 60 * 65536;
+        self.movie_states.values().all(|state| {
+            if state.last_service_tick != Some(now) {
+                return false;
+            }
+            if !state.active || state.rate == 0 {
+                return true;
+            }
+            if state.subunit_time < 0
+                || state.subunit_time >= TIME_DENOMINATOR
+                || state.current_time < 0
+                || state.current_time >= state.duration
+            {
+                return false;
+            }
+            let Some(media) = state.media.as_ref() else {
+                return true;
+            };
+            if media.samples.is_empty() || !matches!(&media.codec, b"cvid" | b"rle " | b"smc ") {
+                return true;
+            }
+            let media_time = if state.time_scale > 0 {
+                ((state.current_time as i64 * media.time_scale as i64) / state.time_scale as i64)
+                    as u32
+            } else {
+                state.current_time.max(0) as u32
+            };
+            match media.sample_for_time(media_time) {
+                Some(target) => state.rendered_sample == Some(target),
+                None => true,
+            }
+        })
+    }
+
+    pub(crate) fn movie_idle_snapshot(
+        &self,
+    ) -> (i16, i16, Vec<(u32, bool, i32, i32, Option<u32>, Option<usize>)>) {
+        let mut states: Vec<_> = self
+            .movie_states
+            .iter()
+            .map(|(&handle, state)| {
+                (
+                    handle,
+                    state.active,
+                    state.rate,
+                    state.current_time,
+                    state.last_service_tick,
+                    state.rendered_sample,
+                )
+            })
+            .collect();
+        states.sort_unstable_by_key(|entry| entry.0);
+        (self.movie_error, self.movie_sticky_error, states)
+    }
+
     /// Advance the clock of every active, playing movie by the real guest
     /// time elapsed since it was last serviced, then decode and blit the frame
     /// due at the new movie time. Called from MoviesTask and the movie
@@ -5315,51 +6316,61 @@ impl super::TrapDispatcher {
     /// straight to the movie's end.
     fn advance_and_render_active_movies(&mut self, bus: &mut MacMemoryBus) {
         let now = self.current_tick();
-        let movie_ptrs: Vec<u32> = self.movie_states.keys().copied().collect();
-        for movie in movie_ptrs {
-            let (finished, target_time, has_video) = {
-                let Some(state) = self.movie_states.get_mut(&movie) else {
-                    continue;
-                };
-                if !state.active || state.rate == 0 {
-                    // Not playing: reset the service clock so the next Start
-                    // measures elapsed time from resume, not from load.
-                    state.last_service_tick = Some(now);
-                    continue;
-                }
-                let last = state.last_service_tick.unwrap_or(now);
-                let elapsed_ticks = now.saturating_sub(last);
-                state.last_service_tick = Some(now);
-                // Guest ticks run at 60 Hz; the movie time scale is units per
-                // second. rate is a Fixed (16.16) multiplier on real time.
-                let units_per_tick = (state.time_scale as i64 * state.rate as i64) / (60 * 65536);
-                let advance = units_per_tick.saturating_mul(elapsed_ticks as i64);
-                let mut new_time = state.current_time as i64 + advance;
-                let mut finished = false;
-                if new_time >= state.duration as i64 {
-                    if state.time_base_flags & 1 != 0 {
-                        new_time %= state.duration.max(1) as i64;
-                    } else {
-                        new_time = state.duration as i64;
-                        finished = true;
-                    }
-                }
-                state.current_time = new_time.clamp(0, state.duration as i64) as i32;
-                let has_video = state.media.as_ref().is_some_and(|m| {
-                    matches!(&m.codec, b"cvid" | b"rle " | b"smc ") && !m.samples.is_empty()
-                });
-                (finished, state.current_time, has_video)
+        let movies: Vec<_> = self.movie_states.keys().copied().collect();
+        for movie in movies {
+            self.advance_and_render_movie(bus, movie, now);
+        }
+    }
+
+    fn advance_and_render_movie(&mut self, bus: &mut MacMemoryBus, movie: u32, now: u32) {
+        let (finished, target_time, has_video) = {
+            let Some(state) = self.movie_states.get_mut(&movie) else {
+                return;
             };
-
-            if has_video {
-                self.render_movie_frame(bus, movie, target_time);
+            if !state.active || state.rate == 0 {
+                // Not playing: reset the service clock so the next Start
+                // measures elapsed time from resume, not from load.
+                state.last_service_tick = Some(now);
+                return;
             }
-
-            if finished {
-                if let Some(state) = self.movie_states.get_mut(&movie) {
-                    state.rate = 0;
-                    state.active = false;
+            let last = state.last_service_tick.unwrap_or(now);
+            let elapsed_ticks = now.saturating_sub(last);
+            state.last_service_tick = Some(now);
+            // Carry fractions of a movie time unit across service calls. At
+            // normal speed a movie with scale 30 advances one unit every two ticks.
+            const TIME_DENOMINATOR: i128 = 60 * 65536;
+            let elapsed = i128::from(state.time_scale)
+                * i128::from(state.rate)
+                * i128::from(elapsed_ticks)
+                + state.subunit_time;
+            state.subunit_time = elapsed % TIME_DENOMINATOR;
+            let mut new_time = i128::from(state.current_time) + elapsed / TIME_DENOMINATOR;
+            let mut finished = false;
+            if new_time >= i128::from(state.duration) {
+                if state.time_base_flags & 1 != 0 {
+                    new_time %= i128::from(state.duration.max(1));
+                } else {
+                    new_time = i128::from(state.duration);
+                    finished = true;
                 }
+            }
+            if finished || new_time < 0 || (new_time == 0 && state.subunit_time < 0) {
+                state.subunit_time = 0;
+            }
+            state.current_time = new_time.clamp(0, i128::from(state.duration)) as i32;
+            let has_video = state.media.as_ref().is_some_and(|m| {
+                matches!(&m.codec, b"cvid" | b"rle " | b"smc ") && !m.samples.is_empty()
+            });
+            (finished, state.current_time, has_video)
+        };
+
+        if has_video {
+            self.render_movie_frame(bus, movie, target_time);
+        }
+
+        if finished {
+            if let Some(state) = self.movie_states.get_mut(&movie) {
+                state.rate = 0;
             }
         }
     }
@@ -5530,13 +6541,14 @@ impl super::TrapDispatcher {
             );
         }
 
-        Self::blit_rgb_into_port(bus, port, box_rect, width, height, &rgb);
+        self.blit_rgb_into_port(bus, port, box_rect, width, height, &rgb);
     }
 
     /// Blit a `width`×`height` RGB frame into a QuickDraw port's pixmap,
     /// positioned at the movie box origin. Handles 8-bit (nearest CLUT match),
     /// 16-bit (RGB555), and 32-bit destinations.
     fn blit_rgb_into_port(
+        &self,
         bus: &mut MacMemoryBus,
         port: u32,
         box_rect: (i16, i16, i16, i16),
@@ -5549,7 +6561,16 @@ impl super::TrapDispatcher {
         }
         let port_version = bus.read_word(port + 6);
         let is_cgraf = (port_version & 0xC000) == 0xC000;
-        let (base, rowbytes, pixel_size, bounds_top, bounds_left, ctab) = if is_cgraf {
+        let (
+            base,
+            rowbytes,
+            pixel_size,
+            bounds_top,
+            bounds_left,
+            bounds_bottom,
+            bounds_right,
+            ctab,
+        ) = if is_cgraf {
             let pm_handle = bus.read_long(port + 2);
             if pm_handle == 0 {
                 return;
@@ -5564,13 +6585,31 @@ impl super::TrapDispatcher {
             let bleft = bus.read_word(pm + 8) as i16;
             let ps = bus.read_word(pm + 32) as u32;
             let ctab = bus.read_long(pm + 42);
-            (base, rb, ps, btop, bleft, ctab)
+            (
+                base,
+                rb,
+                ps,
+                btop,
+                bleft,
+                bus.read_word(pm + 10) as i16,
+                bus.read_word(pm + 12) as i16,
+                ctab,
+            )
         } else {
             let base = bus.read_long(port + 2);
             let rb = (bus.read_word(port + 6) & 0x3FFF) as u32;
             let btop = bus.read_word(port + 8) as i16;
             let bleft = bus.read_word(port + 10) as i16;
-            (base, rb, 1u32, btop, bleft, 0)
+            (
+                base,
+                rb,
+                1u32,
+                btop,
+                bleft,
+                bus.read_word(port + 12) as i16,
+                bus.read_word(port + 14) as i16,
+                0,
+            )
         };
         if base == 0 || rowbytes == 0 {
             return;
@@ -5583,26 +6622,60 @@ impl super::TrapDispatcher {
             );
         }
 
-        // Destination origin within the pixmap: box top-left minus the pixmap
-        // bounds origin (QuickDraw local → pixmap-relative).
-        let dst_x0 = (box_rect.1 - bounds_left).max(0) as u32;
-        let dst_y0 = (box_rect.0 - bounds_top).max(0) as u32;
-
+        let (target_width, target_height) = (
+            i32::from(box_rect.3) - i32::from(box_rect.1),
+            i32::from(box_rect.2) - i32::from(box_rect.0),
+        );
+        let bytes_per_pixel = match pixel_size {
+            8 => 1,
+            16 => 2,
+            32 => 4,
+            _ => return,
+        };
+        if width == 0 || height == 0 || target_width <= 0 || target_height <= 0 {
+            return;
+        }
+        // Scale into the movie box, clipping in local coordinates before
+        // translating to pixmap offsets. A negative origin skips source pixels
+        // rather than moving the entire frame to (0, 0).
+        let top = i32::from(box_rect.0.max(bounds_top));
+        let left = i32::from(box_rect.1.max(bounds_left));
+        let bottom = i32::from(box_rect.2.min(bounds_bottom));
+        let right = i32::from(box_rect.3.min(bounds_right));
         // For 8-bit destinations, load the pixmap's colour table for matching.
         // Cache RGB→index results across the frame: movie palettes are small,
         // so this collapses the per-pixel 256-way nearest search to a hash hit.
         let palette: Option<Vec<[u8; 3]>> = if pixel_size == 8 {
-            Some(read_color_table(bus, ctab))
+            Some(
+                self.read_port_clut(bus, ctab)
+                    .into_iter()
+                    .map(|color| color.map(|component| (component >> 8) as u8))
+                    .collect(),
+            )
         } else {
             None
         };
         let mut color_cache: std::collections::HashMap<u32, u8> = std::collections::HashMap::new();
 
-        for y in 0..height {
-            let dy = dst_y0 + y as u32;
-            for x in 0..width {
-                let dx = dst_x0 + x as u32;
-                let si = (y * width + x) * 3;
+        for local_y in top..bottom {
+            let dy = (local_y - i32::from(bounds_top)) as u32;
+            let source_y = ((local_y - i32::from(box_rect.0)) as u64 * height as u64
+                / target_height as u64) as usize;
+            for local_x in left..right {
+                let dx = (local_x - i32::from(bounds_left)) as u32;
+                if u64::from(dx + 1) * bytes_per_pixel > u64::from(rowbytes) {
+                    continue;
+                }
+                let address = u64::from(base)
+                    + u64::from(dy) * u64::from(rowbytes)
+                    + u64::from(dx) * bytes_per_pixel;
+                if address + bytes_per_pixel > u64::from(bus.ram_size()) {
+                    continue;
+                }
+                let address = address as u32;
+                let source_x = ((local_x - i32::from(box_rect.1)) as u64 * width as u64
+                    / target_width as u64) as usize;
+                let si = (source_y * width + source_x) * 3;
                 let (r, g, b) = (rgb[si], rgb[si + 1], rgb[si + 2]);
                 match pixel_size {
                     8 => {
@@ -5615,18 +6688,18 @@ impl super::TrapDispatcher {
                             }
                             None => 0,
                         };
-                        let addr = base + dy * rowbytes + dx;
+                        let addr = address;
                         bus.write_byte(addr, idx);
                     }
                     16 => {
                         let v: u16 = (((r as u16) >> 3) << 10)
                             | (((g as u16) >> 3) << 5)
                             | ((b as u16) >> 3);
-                        let addr = base + dy * rowbytes + dx * 2;
+                        let addr = address;
                         bus.write_word(addr, v);
                     }
                     32 => {
-                        let addr = base + dy * rowbytes + dx * 4;
+                        let addr = address;
                         bus.write_byte(addr, 0);
                         bus.write_byte(addr + 1, r);
                         bus.write_byte(addr + 2, g);
@@ -6278,12 +7351,14 @@ impl super::TrapDispatcher {
             // Logically shifts value by count bits (positive=left, negative=right).
             // FUNCTION BitShift(value: LONGINT; count: INTEGER): LONGINT;
             // Inside Macintosh Volume I, I-472. IM says the count is taken
-            // MOD 32, but BasiliskII/System 7.5.3 returns 0 for |count| >= 32.
+            // MOD 32, but the ROM negates a negative count as a word and
+            // shifts with a 68K register count, which the CPU takes MOD 64:
+            // |count| MOD 64 in 32..63 yields 0, and e.g. 81 shifts left 17.
             (true, 0x05C) => {
                 let sp = cpu.read_reg(Register::A7);
                 let count = bus.read_word(sp) as i16;
                 let value = bus.read_long(sp + 2);
-                let shift = count.unsigned_abs() as u32;
+                let shift = u32::from(count.unsigned_abs()) & 63;
                 let result = if shift >= 32 {
                     0
                 } else if count >= 0 {
@@ -6770,15 +7845,10 @@ impl super::TrapDispatcher {
                             if !filename.is_empty() {
                                 let vref = bus.read_word(app_spec_ptr) as i16;
                                 let dir_id = bus.read_long(app_spec_ptr + 2);
-                                let app_path = self
-                                    .vfs_key_for_fsspec(vref, dir_id, &filename)
-                                    .unwrap_or(filename);
-                                let target_exists = self.find_vfs_file(&app_path).is_some()
-                                    || self.find_vfs_rsrc_file(&app_path).is_some();
-                                if target_exists {
-                                    launch_target = Some(app_path);
-                                } else {
-                                    launch_result = (-43i32) as u32; // fnfErr
+                                // The file the FSSpec names, and no other.
+                                match self.resolve_file_by_name(vref, dir_id, &filename) {
+                                    Ok(app_path) => launch_target = Some(app_path),
+                                    Err(_) => launch_result = (-43i32) as u32, // fnfErr
                                 }
                             }
                         } else {
@@ -6798,18 +7868,10 @@ impl super::TrapDispatcher {
                         if app_name.is_empty() {
                             launch_result = (-43i32) as u32; // fnfErr
                         } else {
-                            let app_path = match self.directory_path_for_id(*self.default_dir_id) {
-                                Some(dir_path) if !dir_path.is_empty() => {
-                                    format!("{dir_path}/{app_name}")
-                                }
-                                _ => app_name,
-                            };
-                            let target_exists = self.find_vfs_file(&app_path).is_some()
-                                || self.find_vfs_rsrc_file(&app_path).is_some();
-                            if target_exists {
-                                launch_target = Some(app_path);
-                            } else {
-                                launch_result = (-43i32) as u32; // fnfErr
+                            // The name is relative to the default directory.
+                            match self.resolve_file_by_name(0, 0, &app_name) {
+                                Ok(app_path) => launch_target = Some(app_path),
+                                Err(_) => launch_result = (-43i32) as u32, // fnfErr
                             }
                         }
                     }
@@ -6948,6 +8010,14 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let selector = bus.read_word(sp) as i16;
                 let pop_bytes = match selector {
+                    1 | 2 => {
+                        self.shutdown_request = Some(if selector == 1 {
+                            super::ShutdownRequest::PowerOff
+                        } else {
+                            super::ShutdownRequest::Restart
+                        });
+                        return Some(Err(Error::Halted));
+                    }
                     3 => {
                         // ShutDwnInstall(proc: ProcPtr; flags: INTEGER)
                         // SP+0 selector(2), SP+2 flags(2), SP+4 proc(4)
@@ -7116,14 +8186,12 @@ impl super::TrapDispatcher {
             // ========== Resource Manager (extended) ==========
 
             // OpenRFPerm ($A9C4): name, vRefNum, permission → refnum
-            // Opens a resource fork and returns its refnum. A newly opened
-            // file becomes current; if already open, returns existing refnum
-            // without switching current file (IM:IV IV-17; MTb 1993 1-64..1-66).
+            // Apple TN1120 corrects the older Inside Macintosh reopen rules:
+            // a fresh read map or reused write map becomes current.
             // Mirror the FUNCTION return value in D0 as well as the result slot.
             (true, 0x1C4) => {
                 let sp = cpu.read_reg(Register::A7);
                 let perm = bus.read_byte(sp) as i8 as i16;
-                let wants_write = perm == 2 || perm == 3;
                 let vref = bus.read_word(sp + 2) as i16;
                 let name_ptr = bus.read_long(sp + 4);
                 let name_len = bus.read_byte(name_ptr) as usize;
@@ -7136,109 +8204,21 @@ impl super::TrapDispatcher {
                     eprintln!("[TRAP] OpenRFPerm(\"{}\")", name);
                 }
 
-                if vref != 0 && self.working_directory_info(vref).is_none() {
-                    bus.write_word(sp + 8, (-1i16) as u16);
-                    cpu.write_reg(Register::D0, (-1i32) as u32);
-                    bus.write_word(0x0A60, (-35i16) as u16); // nsvErr
-                    cpu.write_reg(Register::A7, sp + 8);
-                    return Some(Ok(()));
-                }
-                let mounted_dir_id = self.working_directory_info(vref).and_then(|working| {
-                    self.vfs_volume_for_ref_num(working.volume_ref_num)
-                        .map(|_| working.dir_id)
-                });
-                let vfs_key = if let Some(dir_id) = mounted_dir_id {
-                    self.find_vfs_rsrc_file_in_directory(dir_id, &name)
-                } else {
-                    self.find_vfs_rsrc_file(&name)
-                };
-
-                // Try to find and load the resource fork from the selected volume.
-                if let Some(vfs_key) = vfs_key {
-                    if wants_write && self.vfs_path_is_read_only(&vfs_key) {
-                        bus.write_word(sp + 8, (-1i16) as u16);
-                        cpu.write_reg(Register::D0, (-1i32) as u32);
-                        bus.write_word(0x0A60, (-44i16) as u16); // wPrErr
-                        cpu.write_reg(Register::A7, sp + 8);
-                        return Some(Ok(()));
-                    }
-                    // Dedupe: if this file is already open, return the
-                    // existing refnum and skip the merge. Without this,
-                    // games that re-open their own fork (Bonkheads opens
-                    // it 16+ times during boot) re-allocate every
-                    // resource on every open and exhaust the heap before
-                    // the title even renders.
-                    if let Some(existing) = self.refnum_for_resource_file_name(&vfs_key) {
-                        if wants_write {
-                            self.write_refnums.insert(existing);
-                        }
-                        if !wants_write && self.write_refnums.contains(&existing) {
-                            let existing_read_only =
-                                self.resources.as_ref().and_then(|resources| {
-                                    let mut refnums: Vec<u16> = resources
-                                        .names
-                                        .iter()
-                                        .filter_map(|(&refnum, resource_name)| {
-                                            (resource_name == &vfs_key
-                                                && !self.write_refnums.contains(&refnum))
-                                            .then_some(refnum)
-                                        })
-                                        .collect();
-                                    refnums.sort_unstable();
-                                    refnums.into_iter().next()
-                                });
-                            if let Some(read_refnum) = existing_read_only {
-                                if super::dispatch::trace_resfile_enabled() {
-                                    eprintln!(
-                                        "[TRAP] OpenRFPerm: \"{}\" already read-open as refnum {}, dedup",
-                                        name, read_refnum
-                                    );
-                                }
-                                bus.write_word(sp + 8, read_refnum);
-                                cpu.write_reg(Register::D0, read_refnum as u32);
-                                bus.write_word(0x0A60, 0); // ResErr = noErr
-                                cpu.write_reg(Register::A7, sp + 8);
-                                return Some(Ok(()));
-                            }
-                            if super::dispatch::trace_resfile_enabled() {
-                                eprintln!(
-                                    "[TRAP] OpenRFPerm: \"{}\" write-opened refnum {}, forcing new read-only access path",
-                                    name, existing
-                                );
-                            }
-                            let refnum =
-                                self.open_resource_file_from_vfs_key(bus, &vfs_key, wants_write);
-                            bus.write_word(sp + 8, refnum);
-                            cpu.write_reg(Register::D0, refnum as u32);
-                            cpu.write_reg(Register::A7, sp + 8);
-                            return Some(Ok(()));
-                        }
-                        if super::dispatch::trace_resfile_enabled() {
-                            eprintln!(
-                                "[TRAP] OpenRFPerm: \"{}\" already open as refnum {}, dedup",
-                                name, existing
-                            );
-                        }
-                        bus.write_word(sp + 8, existing);
-                        cpu.write_reg(Register::D0, existing as u32);
-                        bus.write_word(0x0A60, 0); // ResErr = noErr
-                        cpu.write_reg(Register::A7, sp + 8);
-                        return Some(Ok(()));
-                    }
-                    let rsrc_data = self.vfs_rsrc.get(&vfs_key).unwrap().clone();
-                    eprintln!(
-                        "[TRAP] OpenRFPerm: found rsrc fork for \"{}\" ({} bytes)",
-                        vfs_key,
-                        rsrc_data.len()
-                    );
-                    let refnum = self.open_resource_file_from_vfs_key(bus, &vfs_key, wants_write);
+                // The volume or working directory vRefNum names, through the
+                // resolver both CPU sides share: nsvErr for an unknown
+                // vRefNum, fnfErr when the file isn't there.
+                let vfs_key = self.resolve_resource_fork_by_name(vref, 0, &name);
+                if let Ok(vfs_key) = &vfs_key {
+                    let vfs_key = vfs_key.clone();
+                    let refnum = self.open_resource_file_with_permission(bus, &vfs_key, perm);
                     bus.write_word(sp + 8, refnum);
-                    cpu.write_reg(Register::D0, refnum as u32);
+                    cpu.write_reg(Register::D0, refnum as i16 as i32 as u32);
                 } else {
                     eprintln!("[TRAP] OpenRFPerm: \"{}\" not found in vfs_rsrc", name);
                     bus.write_word(sp + 8, (-1i16) as u16);
                     cpu.write_reg(Register::D0, (-1i32) as u32);
-                    bus.write_word(0x0A60, (-43i16) as u16); // ResErr = fnfErr
+                    let error = vfs_key.err().unwrap_or(-43);
+                    bus.write_word(0x0A60, error as u16); // ResErr
                 }
                 cpu.write_reg(Register::A7, sp + 8);
                 Ok(())
@@ -7263,12 +8243,13 @@ impl super::TrapDispatcher {
                     );
                 }
 
-                if refnum != 0 && self.close_resource_file_refnum(bus, refnum) {
+                let system = refnum == 0 || refnum == bus.read_word(crate::memory::globals::addr::SYS_MAP);
+                if !system && self.close_resource_file_refnum(bus, refnum) {
                     self.open_files.remove(&refnum);
                     self.file_positions.remove(&refnum);
                     self.write_refnums.remove(&refnum);
                     bus.write_word(0x0A60, 0); // noErr
-                } else if refnum == 0 {
+                } else if system {
                     // Closing system resource file: close all others first
                     // For now, just reset current to 0
                     self.set_current_resource_refnum(bus, 0);
@@ -7292,7 +8273,7 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let refnum = bus.read_word(sp);
                 let cur_apref_num = bus.read_word(crate::memory::globals::addr::CUR_APREF_NUM);
-                let target_refnum = if refnum == cur_apref_num { 0 } else { refnum };
+                let target_refnum = Self::internal_resource_refnum(bus, refnum);
                 if trace_sound_enabled() || super::dispatch::trace_resfile_enabled() {
                     eprintln!(
                         "[RSRC] UseResFile refnum={} (target={}) name={:?}",
@@ -7307,6 +8288,14 @@ impl super::TrapDispatcher {
                     .is_some_and(|r| r.files.contains_key(&target_refnum));
                 if file_exists {
                     self.set_current_resource_refnum(bus, target_refnum);
+                    // IM:I I-116: refNum 0 is the System file. Its HLE map
+                    // shares key 0 with the application, so remember which
+                    // one the guest asked for.
+                    if (refnum == 0 || refnum == bus.read_word(crate::memory::globals::addr::SYS_MAP)) && cur_apref_num != 0 {
+                        self.with_resource_manager_mut(|resource_manager| {
+                            resource_manager.system_map_selected = true;
+                        });
+                    }
                     bus.write_word(0x0A60, 0); // noErr
                 } else {
                     // IM:I I-116: invalid refnum leaves the current file
@@ -7416,7 +8405,6 @@ impl super::TrapDispatcher {
                 let dir_id = bus.read_long(pb + 48);
                 let filename = Self::read_pb_filename(bus, name_ptr);
                 let permission = bus.read_byte(pb + 27) as i8 as i16;
-                let wants_write = matches!(permission, 2 | 3 | 4);
                 eprintln!("[TRAP] PBOpenRF(\"{}\")", filename);
 
                 let is_hfs_variant = matches!(
@@ -7432,36 +8420,19 @@ impl super::TrapDispatcher {
                     cpu.write_reg(Register::D0, (-35i32) as u32);
                     return Some(Ok(()));
                 }
-                let scoped_vfs_key = if is_hfs_variant && dir_id > 1 {
-                    let directory = self.resolve_directory_id(vref, dir_id);
-                    self.find_vfs_rsrc_file_in_directory(directory, &filename)
-                } else if is_hfs_variant {
-                    self.hfs_lookup_directory_ids(vref, dir_id)
-                        .into_iter()
-                        .find_map(|dir_id| self.find_vfs_rsrc_file_in_directory(dir_id, &filename))
-                } else {
-                    None
-                };
-
-                // Try to find resource fork in vfs_rsrc. PBHOpenRF first uses
-                // the HFS parent directory fields, then preserves the legacy
-                // broad lookup as a compatibility fallback for flattened archives.
-                let mounted_volume_selected = is_hfs_variant
-                    && self
-                        .vfs_volume_for_ref_num(self.resolve_volume_ref_num(vref))
-                        .is_some();
-                let vfs_key = if mounted_volume_selected || (is_hfs_variant && dir_id != 0) {
-                    scoped_vfs_key
-                } else {
-                    scoped_vfs_key.or_else(|| self.find_vfs_rsrc_file(&filename))
-                };
+                // The resolver both CPU sides share: the file the name
+                // reaches in ioVRefNum and, for PBHOpenRF, ioDirID. A file
+                // without resource data still has an empty resource fork.
+                let vfs_key = self
+                    .resolve_file_by_name(vref, if is_hfs_variant { dir_id } else { 0 }, &filename)
+                    .ok();
                 if let Some(vfs_key) = vfs_key {
-                    if wants_write && self.vfs_path_is_read_only(&vfs_key) {
-                        bus.write_word(pb + 16, (-44i16) as u16); // wPrErr
-                        cpu.write_reg(Register::D0, (-44i32) as u32);
-                        return Some(Ok(()));
-                    }
-                    let rsrc_data = self.vfs_rsrc.get(&vfs_key).unwrap().clone();
+                    let rsrc_data = file_manager::resource_fork_to_open(
+                        self.vfs_rsrc.get(&vfs_key),
+                        self.vfs.contains_key(&vfs_key),
+                    )
+                    .map(<[u8]>::to_vec)
+                    .unwrap_or_default();
                     eprintln!(
                         "[TRAP] PBOpenRF: found rsrc fork for \"{}\" ({} bytes)",
                         vfs_key,
@@ -7475,14 +8446,26 @@ impl super::TrapDispatcher {
                     let refnum = self.allocate_process_file_refnum();
                     let rsrc_key = format!("__rsrc__{}", vfs_key);
                     self.vfs.insert_if_absent(rsrc_key.clone(), rsrc_data);
-                    self.open_files.insert(refnum, rsrc_key);
+                    self.open_files.insert(refnum, rsrc_key.clone());
                     // Files 1992, 2-8 and 2-117: fsCurPerm grants read/write
                     // when the volume permits it, just as it does for the
                     // data-fork PBOpen path. Classic installers commonly
                     // create a file, open its empty resource fork with
-                    // fsCurPerm, then populate it through FSWrite.
-                    if matches!(permission, 0 | 2 | 3 | 4) && !self.vfs_path_is_read_only(&vfs_key)
-                    {
+                    // fsCurPerm, then populate it through FSWrite. A path
+                    // can be opened for writing on a locked volume; the
+                    // error waits for the write (Volume II, p. II-108).
+                    // The path just opened is in open_files already.
+                    let other_path_open = self
+                        .open_files
+                        .iter()
+                        .filter(|open| open.path.eq_ignore_ascii_case(&rsrc_key))
+                        .count()
+                        > 1;
+                    if file_manager::open_grants_write(
+                        permission,
+                        self.vfs_path_is_read_only(&vfs_key),
+                        other_path_open,
+                    ) {
                         self.write_refnums.insert(refnum);
                     }
                     self.file_positions.insert(refnum, 0);
@@ -10150,7 +11133,7 @@ impl super::TrapDispatcher {
                 for (i, byte) in name_bytes.iter_mut().enumerate() {
                     *byte = bus.read_byte(name_ptr + 1 + i as u32);
                 }
-                let name = String::from_utf8_lossy(&name_bytes).to_string();
+                let name = super::types::decode_mac_roman(&name_bytes);
                 eprintln!("[TRAP] GetNamedResource('{}', \"{}\")", type_str, name);
 
                 let handle = self
@@ -10204,6 +11187,10 @@ impl super::TrapDispatcher {
                         if let Some(resources) = resource_manager.resources.as_mut() {
                             if let Some(file) = resources.files.get_mut(&refnum) {
                                 file.attrs.insert((res_type, res_id), new_attrs);
+                                // The new attributes belong in the file's map,
+                                // which UpdateResFile/CloseResFile then write
+                                // (Mac OS 8.1 keeps them after closing).
+                                file.map_attrs |= super::TrapDispatcher::RES_MAP_CHANGED_ATTR;
                             }
                         }
                     });
@@ -10267,7 +11254,7 @@ impl super::TrapDispatcher {
             (true, 0x1C5) => {
                 let sp = cpu.read_reg(Register::A7);
                 let handle = bus.read_long(sp);
-                let result = self.rsrc_map_entry_for_handle(handle);
+                let result = self.rsrc_map_entry_for_handle(bus, handle);
                 if let Some(offset) = result {
                     bus.write_long(sp + 4, offset);
                     bus.write_word(0x0A60, 0);
@@ -10288,7 +11275,8 @@ impl super::TrapDispatcher {
             // UpdateResFile ($A999): Validates refnum; clears resChanged on all resources in file per IM:I I-124
             (true, 0x199) => {
                 let sp = cpu.read_reg(Register::A7);
-                let refnum = bus.read_word(sp);
+                let guest_refnum = bus.read_word(sp);
+                let refnum = Self::internal_resource_refnum(bus, guest_refnum);
 
                 const RES_F_NOT_FOUND: i16 = -193;
 
@@ -10298,7 +11286,15 @@ impl super::TrapDispatcher {
                     .is_some_and(|r| r.files.contains_key(&refnum));
 
                 if file_exists {
-                    let _ = self.flush_resource_file_refnum(bus, refnum);
+                    if refnum == 0 && guest_refnum != 0 {
+                        if let Err(error) = self.flush_application_resource_file(bus) {
+                            bus.write_word(0x0A60, error as u16);
+                            cpu.write_reg(Register::A7, sp + 2);
+                            return Some(Ok(()));
+                        }
+                    } else {
+                        let _ = self.flush_resource_file_refnum(bus, refnum);
+                    }
                     // Clear resChanged on all resources in this file
                     self.with_resource_manager_mut(|resource_manager| {
                         if let Some(resources) = resource_manager.resources.as_mut() {
@@ -10352,18 +11348,14 @@ impl super::TrapDispatcher {
             // Pop 12 bytes; result lands at the new SP.
             //
             // Explicit directory IDs select the requested directory, also
-            // for archive-backed volumes. Behaviour otherwise mirrors
-            // OpenRFPerm: dedup re-opens against `loaded_files`,
-            // return the existing refnum, and leave current file unchanged
-            // on already-open paths per MTb 1993 1-63. ResErr is noErr on
-            // hit and fnfErr (-43) on miss (MTb 1993 1-64 result table).
+            // for archive-backed volumes. Reopen behavior mirrors OpenRFPerm
+            // under Apple TN1120's correction to the older manual.
             // HOpenResFile ($A81A): HFS variant of OpenRFPerm. New open sets
-            // current file; already-open path returns the existing refnum
-            // without switching current.
+            // current file; reopens follow Apple TN1120, not the superseded
+            // Inside Macintosh claim that current remains unchanged.
             (true, 0x01A) => {
                 let sp = cpu.read_reg(Register::A7);
                 let perm = signed_byte_from_stack_word(bus.read_word(sp));
-                let wants_write = perm == 2 || perm == 3;
                 let name_ptr = bus.read_long(sp + 2);
                 let dir_id = bus.read_long(sp + 6);
                 let v_ref = bus.read_word(sp + 10) as i16;
@@ -10375,52 +11367,18 @@ impl super::TrapDispatcher {
                 if super::dispatch::trace_resfile_enabled() {
                     eprintln!("[TRAP] HOpenResFile(\"{}\")", name);
                 }
-                if v_ref != 0 && self.working_directory_info(v_ref).is_none() {
-                    bus.write_word(sp + 12, (-1i16) as u16);
-                    bus.write_word(0x0A60, (-35i16) as u16); // nsvErr
-                    cpu.write_reg(Register::A7, sp + 12);
-                    return Some(Ok(()));
-                }
-                let scoped_lookup = dir_id > 1
-                    || self.working_directory_info(v_ref).is_some_and(|working| {
-                        self.vfs_volume_for_ref_num(working.volume_ref_num)
-                            .is_some()
-                    });
-                let vfs_key = if dir_id > 1 {
-                    let directory = self.resolve_directory_id(v_ref, dir_id);
-                    self.find_vfs_rsrc_file_in_directory(directory, &name)
-                } else if scoped_lookup {
-                    self.find_vfs_rsrc_file_for_hfs_lookup(v_ref, dir_id, &name)
-                } else {
-                    self.find_vfs_rsrc_file(&name)
-                };
-                if let Some(vfs_key) = vfs_key {
-                    if wants_write && self.vfs_path_is_read_only(&vfs_key) {
+                // The resolver both CPU sides share: nsvErr for an unknown
+                // vRefNum, dirNFErr for a missing directory, fnfErr when the
+                // file isn't there.
+                match self.resolve_resource_fork_by_name(v_ref, dir_id, &name) {
+                    Ok(vfs_key) => {
+                        let refnum = self.open_resource_file_with_permission(bus, &vfs_key, perm);
+                        bus.write_word(sp + 12, refnum);
+                    }
+                    Err(error) => {
                         bus.write_word(sp + 12, (-1i16) as u16);
-                        bus.write_word(0x0A60, (-44i16) as u16); // wPrErr
-                        cpu.write_reg(Register::A7, sp + 12);
-                        return Some(Ok(()));
+                        bus.write_word(0x0A60, error as u16);
                     }
-                    if let Some(existing) = self.refnum_for_resource_file_name(&vfs_key) {
-                        if wants_write {
-                            self.write_refnums.insert(existing);
-                        }
-                        if super::dispatch::trace_resfile_enabled() {
-                            eprintln!(
-                                "[TRAP] HOpenResFile: \"{}\" already open as refnum {}, dedup",
-                                name, existing
-                            );
-                        }
-                        bus.write_word(sp + 12, existing);
-                        bus.write_word(0x0A60, 0); // ResErr = noErr
-                        cpu.write_reg(Register::A7, sp + 12);
-                        return Some(Ok(()));
-                    }
-                    let refnum = self.open_resource_file_from_vfs_key(bus, &vfs_key, wants_write);
-                    bus.write_word(sp + 12, refnum);
-                } else {
-                    bus.write_word(sp + 12, (-1i16) as u16);
-                    bus.write_word(0x0A60, (-43i16) as u16); // fnfErr
                 }
                 cpu.write_reg(Register::A7, sp + 12);
                 Ok(())
@@ -10464,47 +11422,28 @@ impl super::TrapDispatcher {
                 } else if name.is_empty() {
                     bus.write_word(0x0A60, (-37i16) as u16); // bdNamErr
                 } else {
-                    let scoped_lookup = dir_id > 1
-                        || self.working_directory_info(v_ref).is_some_and(|working| {
-                            self.vfs_volume_for_ref_num(working.volume_ref_num)
-                                .is_some()
-                        });
-                    let existing_resource = if dir_id > 1 {
-                        let directory = self.resolve_directory_id(v_ref, dir_id);
-                        self.find_vfs_rsrc_file_in_directory(directory, &name)
-                    } else if scoped_lookup {
-                        self.find_vfs_rsrc_file_for_hfs_lookup(v_ref, dir_id, &name)
-                    } else {
-                        self.find_vfs_rsrc_file(&name)
-                    };
-                    if existing_resource.is_some() {
+                    // The rule both CPU sides share: the file the vRefNum,
+                    // dirID and name point to, existing or new.
+                    let target = self.create_res_file_target_by_name(v_ref, dir_id, &name, false);
+                    let has_resource_map = target
+                        .as_ref()
+                        .ok()
+                        .and_then(|key| self.vfs_rsrc.get(key))
+                        .is_some_and(|fork| !fork.is_empty());
+                    if let Err(error) = target {
+                        bus.write_word(0x0A60, error as u16);
+                    } else if has_resource_map {
                         bus.write_word(0x0A60, (-48i16) as u16); // dupFNErr
                     } else {
-                        let vfs_key = if scoped_lookup {
-                            let Some(vfs_key) = self.vfs_key_for_fsspec(v_ref, dir_id, &name)
-                            else {
-                                bus.write_word(0x0A60, (-120i16) as u16); // dirNFErr
-                                cpu.write_reg(Register::A7, sp + 10);
-                                return Some(Ok(()));
-                            };
-                            vfs_key
-                        } else {
-                            self.find_vfs_file(&name)
-                                .unwrap_or_else(|| Self::normalize_vfs_path(&name))
-                        };
+                        let vfs_key = target.unwrap_or_default();
                         if self.vfs_path_is_read_only(&vfs_key) {
                             bus.write_word(0x0A60, (-44i16) as u16); // wPrErr
                         } else {
                             self.vfs.ensure_empty(vfs_key.clone());
-                            self.vfs_rsrc.ensure_empty(vfs_key.clone());
+                            self.vfs_rsrc
+                                .insert(vfs_key.clone(), Self::empty_resource_fork_bytes());
                             self.touch_vfs_entry(&vfs_key);
-                            if let Some(ref dir) = self.output_dir {
-                                let host_path = dir.join(&vfs_key);
-                                if let Some(parent) = host_path.parent() {
-                                    let _ = std::fs::create_dir_all(parent);
-                                }
-                                let _ = std::fs::write(host_path, []);
-                            }
+                            self.create_output_data_fork(&vfs_key);
                             bus.write_word(0x0A60, 0); // ResErr = noErr
                         }
                     }
@@ -10516,7 +11455,7 @@ impl super::TrapDispatcher {
             // OpenResFile ($A997)
             // FUNCTION OpenResFile(fileName: Str255): INTEGER;
             // Params: 4, returns 2
-            // OpenResFile ($A997): Opens VFS resource fork by name; dedup'd refnum on re-open (logged via SYSTEMLESS_TRACE_RESFILE) per IM:I I-115
+            // OpenResFile ($A997): implicit fsCurPerm; Apple TN1120 reopen semantics.
             (true, 0x197) => {
                 let sp = cpu.read_reg(Register::A7);
                 let name_ptr = bus.read_long(sp);
@@ -10527,28 +11466,12 @@ impl super::TrapDispatcher {
                         eprintln!("[TRAP] OpenResFile(\"{}\")", name);
                     }
 
-                    // Try to load resource fork
-                    if let Some(vfs_key) = self.find_vfs_rsrc_file(&name) {
-                        // Dedupe (see OpenRFPerm above for rationale).
-                        if let Some(existing) = self.refnum_for_resource_file_name(&vfs_key) {
-                            if super::dispatch::trace_resfile_enabled() {
-                                eprintln!(
-                                    "[TRAP] OpenResFile: \"{}\" already open as refnum {}, dedup",
-                                    name, existing
-                                );
-                            }
-                            bus.write_word(sp + 4, existing);
-                            cpu.write_reg(Register::D0, existing as u32);
-                            bus.write_word(0x0A60, 0); // ResErr = noErr
-                                                       // IM:I p. I-115: already-open OpenResFile returns
-                                                       // the existing refnum but does not make that file
-                                                       // the current resource file.
-                            cpu.write_reg(Register::A7, sp + 4);
-                            return Some(Ok(()));
-                        }
-                        let refnum = self.open_resource_file_from_vfs_key(bus, &vfs_key, false);
+                    // The default volume and directory, through the resolver
+                    // both CPU sides share.
+                    if let Ok(vfs_key) = self.resolve_resource_fork_by_name(0, 0, &name) {
+                        let refnum = self.open_resource_file_with_permission(bus, &vfs_key, 0);
                         bus.write_word(sp + 4, refnum);
-                        cpu.write_reg(Register::D0, refnum as u32);
+                        cpu.write_reg(Register::D0, refnum as i16 as i32 as u32);
                         cpu.write_reg(Register::A7, sp + 4);
                         return Some(Ok(()));
                     }
@@ -10735,7 +11658,9 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let window_ptr = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
-                self.draw_grow_icon(bus, window_ptr);
+                if !self.arm_window_def_grow_icon(cpu, bus, window_ptr) {
+                    self.draw_grow_icon(bus, window_ptr);
+                }
                 Ok(())
             }
 
@@ -10806,7 +11731,7 @@ impl super::TrapDispatcher {
                     };
                     bus.write_byte(new_str + i, b);
                 }
-                let handle = bus.alloc(4);
+                let handle = bus.alloc_master_pointer();
                 bus.write_long(handle, new_str);
                 bus.write_long(sp + 4, handle);
                 cpu.write_reg(Register::A7, sp + 4);
@@ -11908,8 +12833,8 @@ impl super::TrapDispatcher {
                         );
 
                         let list_ptr = bus.alloc(Self::LIST_RECORD_SIZE);
-                        let list_handle = bus.alloc(4);
-                        let cells_handle = bus.alloc(4);
+                        let list_handle = bus.alloc_master_pointer();
+                        let cells_handle = bus.alloc_master_pointer();
 
                         let list_def_proc_handle = self
                             .find_or_load_resource_any(bus, *b"LDEF", proc_id)
@@ -11939,6 +12864,8 @@ impl super::TrapDispatcher {
                             selected: std::collections::BTreeSet::new(),
                             last_click: Self::list_no_click_cell(),
                             last_click_tick: 0,
+                            definition: 0,
+                            definition_messages: Default::default(),
                         };
                         let (v_scroll, v_scroll_ptr) = if scroll_v {
                             self.create_list_scrollbar(bus, &state, true)
@@ -12106,6 +13033,60 @@ impl super::TrapDispatcher {
                             Self::sync_list_state_to_guest(bus, list_handle, state);
                         });
                         cpu.write_reg(Register::A7, sp + 10);
+                        Ok(())
+                    }
+
+                    // LAddColumn (selector 4 / $04)
+                    // Inserts columns into the list and returns the first added
+                    // column. Columns at and after colNum shift right; a colNum
+                    // outside dataBounds adds the columns after the last one.
+                    // FUNCTION LAddColumn(count, colNum: INTEGER; lHandle: ListHandle): INTEGER;
+                    // Inside Macintosh Volume IV, IV-271
+                    // Stack at entry: sel(2) + lHandle(4) + colNum(2) +
+                    // count(2) + result(2) = 12.
+                    0x04 => {
+                        let list_handle = bus.read_long(sp + 2);
+                        let col = bus.read_word(sp + 6) as i16;
+                        let count = bus.read_word(sp + 8) as i16;
+                        let result_addr = sp + 10;
+
+                        let mut result_col = col;
+                        self.list_states.with_record_mut(list_handle, |state| {
+                            let col = col.clamp(state.data_bounds.1, state.data_bounds.3);
+                            result_col = col;
+
+                            if count > 0 {
+                                let shift = |cell_col: i16| {
+                                    if cell_col >= col {
+                                        cell_col + count
+                                    } else {
+                                        cell_col
+                                    }
+                                };
+                                state.cells = state
+                                    .cells
+                                    .drain()
+                                    .map(|((cell_row, cell_col), data)| {
+                                        ((cell_row, shift(cell_col)), data)
+                                    })
+                                    .collect();
+                                state.selected = state
+                                    .selected
+                                    .iter()
+                                    .map(|&(cell_row, cell_col)| (cell_row, shift(cell_col)))
+                                    .collect();
+                                state.data_bounds.3 += count;
+                                state.visible = Self::compute_list_visible_rect(
+                                    state.view_rect,
+                                    state.data_bounds,
+                                    state.cell_size,
+                                );
+                                Self::sync_list_state_to_guest(bus, list_handle, state);
+                            }
+                        });
+
+                        bus.write_word(result_addr, result_col as u16);
+                        cpu.write_reg(Register::A7, result_addr);
                         Ok(())
                     }
 
@@ -12714,6 +13695,98 @@ impl super::TrapDispatcher {
                         Ok(())
                     }
 
+                    // LFind (selector 52 / $34)
+                    // PROCEDURE LFind(VAR offset, len: INTEGER; theCell: Cell;
+                    //   lHandle: ListHandle)
+                    // Reports where a cell's data lies in the list's cells
+                    // handle, which holds the cells' data in row-major order;
+                    // -1 for both when the cell is outside dataBounds.
+                    // Inside Macintosh Volume IV, IV-276. Pop 18 bytes.
+                    0x34 => {
+                        let list_handle = bus.read_long(sp + 2);
+                        let cell = Self::read_stack_point(bus, sp + 6);
+                        let len_ptr = bus.read_long(sp + 10);
+                        let offset_ptr = bus.read_long(sp + 14);
+                        let location = self.list_states.get_record(list_handle).map(|state| {
+                            if !Self::list_cell_is_valid(&state, cell.0, cell.1) {
+                                return (-1i16, -1i16);
+                            }
+                            self.sync_list_cell_data_handle(bus, list_handle, &state);
+                            let offset: usize = state
+                                .cells
+                                .iter()
+                                .filter(|(&key, _)| key < (cell.0, cell.1))
+                                .map(|(_, data)| data.len())
+                                .sum();
+                            let len = state.cells.get(&(cell.0, cell.1)).map_or(0, Vec::len);
+                            (
+                                offset.min(i16::MAX as usize) as i16,
+                                len.min(i16::MAX as usize) as i16,
+                            )
+                        });
+                        let (offset, len) = location.unwrap_or((-1, -1));
+                        if offset_ptr != 0 {
+                            bus.write_word(offset_ptr, offset as u16);
+                        }
+                        if len_ptr != 0 {
+                            bus.write_word(len_ptr, len as u16);
+                        }
+                        cpu.write_reg(Register::A7, sp + 18);
+                        Ok(())
+                    }
+
+                    // LSearch (selector 84 / $54)
+                    // FUNCTION LSearch(dataPtr: Ptr; dataLen: INTEGER;
+                    //   searchProc: ProcPtr; VAR theCell: Cell;
+                    //   lHandle: ListHandle): BOOLEAN
+                    // Without a searchProc, finds the first cell at or after
+                    // theCell (row-major) whose data matches, ignoring case,
+                    // and stores it in theCell. Inside Macintosh Volume IV,
+                    // IV-274. Pop 20 bytes; result at SP+20. A caller-supplied
+                    // searchProc is not invoked yet, so such searches fail.
+                    0x54 => {
+                        let list_handle = bus.read_long(sp + 2);
+                        let cell_ptr = bus.read_long(sp + 6);
+                        let search_proc = bus.read_long(sp + 10);
+                        let data_len = (bus.read_word(sp + 14) as i16).max(0) as usize;
+                        let data_ptr = bus.read_long(sp + 16);
+                        let wanted = if data_ptr != 0 {
+                            bus.read_bytes(data_ptr, data_len)
+                        } else {
+                            Vec::new()
+                        };
+                        let start = if cell_ptr != 0 {
+                            Self::read_stack_point(bus, cell_ptr)
+                        } else {
+                            (0, 0)
+                        };
+                        let found = if search_proc == 0 {
+                            self.list_states.get_record(list_handle).and_then(|state| {
+                                let mut keys: Vec<_> = state
+                                    .cells
+                                    .iter()
+                                    .filter(|(&key, data)| {
+                                        key >= start
+                                            && Self::list_cell_is_valid(&state, key.0, key.1)
+                                            && data.eq_ignore_ascii_case(&wanted)
+                                    })
+                                    .map(|(&key, _)| key)
+                                    .collect();
+                                keys.sort_unstable();
+                                keys.first().copied()
+                            })
+                        } else {
+                            None
+                        };
+                        if let (Some((v, h)), true) = (found, cell_ptr != 0) {
+                            bus.write_word(cell_ptr, v as u16);
+                            bus.write_word(cell_ptr + 2, h as u16);
+                        }
+                        bus.write_word(sp + 20, if found.is_some() { 0x0100 } else { 0 });
+                        cpu.write_reg(Register::A7, sp + 20);
+                        Ok(())
+                    }
+
                     // LAutoScroll remains accepted for stack discipline.
                     // Inside Macintosh Volume IV, IV-274.
                     0x10 => self.pack0_fallback(cpu, bus, sp, selector),
@@ -12844,13 +13917,6 @@ impl super::TrapDispatcher {
                     );
                 }
                 match selector {
-                    // PROCEDURE LActivate(act: BOOLEAN;
-                    //                     lHandle: ListHandle);
-                    // IM:IV-269. Stack: sel(2) + lHandle(4) + act(2)
-                    // = 8 bytes.
-                    0x0000 => {
-                        cpu.write_reg(Register::A7, sp + 8);
-                    }
                     // FUNCTION LAddColumn(count, colNum: INTEGER;
                     //                     lHandle: ListHandle): INTEGER;
                     // IM:IV-269. Stack: sel(2) + lHandle(4) + colNum(2)
@@ -12860,130 +13926,11 @@ impl super::TrapDispatcher {
                         bus.write_word(sp + 10, 0);
                         cpu.write_reg(Register::A7, sp + 10);
                     }
-                    // FUNCTION LAddRow(count, rowNum: INTEGER;
-                    //                  lHandle: ListHandle): INTEGER;
-                    // IM:IV-269. Same shape as LAddColumn.
-                    0x0008 => {
-                        bus.write_word(sp + 10, 0);
-                        cpu.write_reg(Register::A7, sp + 10);
-                    }
-                    // PROCEDURE LAddToCell(dataPtr: Ptr;
-                    //                      dataLen: INTEGER;
-                    //                      theCell: Cell;
-                    //                      lHandle: ListHandle);
-                    // IM:IV-269 + MTb 4-82. Stack: sel(2) + lHandle(4)
-                    // + theCell(4) + dataLen(2) + dataPtr(4) = 16.
-                    0x000C => {
-                        cpu.write_reg(Register::A7, sp + 16);
-                    }
-                    // PROCEDURE LAutoScroll(lHandle: ListHandle);
-                    // IM:IV-269. Stack: sel(2) + lHandle(4) = 6.
-                    0x0010 => {
-                        cpu.write_reg(Register::A7, sp + 6);
-                    }
-                    // PROCEDURE LCellSize(cSize: Point;
-                    //                     lHandle: ListHandle);
-                    // IM:IV-269. Stack: sel(2) + lHandle(4) + cSize(4)
-                    // = 10.
-                    0x0014 => {
-                        cpu.write_reg(Register::A7, sp + 10);
-                    }
-                    // FUNCTION LClick(pt: Point; modifiers: INTEGER;
-                    //                 lHandle: ListHandle): BOOLEAN;
-                    // IM:IV-269 + MTb 4-78. Stack: sel(2) + lHandle(4)
-                    // + modifiers(2) + pt(4) + result(2) = 14; pop 12,
-                    // result@SP+12. No list, no double-click → FALSE.
-                    0x0018 => {
-                        bus.write_word(sp + 12, 0);
-                        cpu.write_reg(Register::A7, sp + 12);
-                    }
-                    // PROCEDURE LClrCell(theCell: Cell;
-                    //                    lHandle: ListHandle);
-                    // IM:IV-269. Stack: sel(2) + lHandle(4) + theCell(4)
-                    // = 10.
-                    0x001C => {
-                        cpu.write_reg(Register::A7, sp + 10);
-                    }
                     // PROCEDURE LDelColumn(count, colNum: INTEGER;
                     //                      lHandle: ListHandle);
                     // IM:IV-269. Stack: sel(2) + lHandle(4) + colNum(2)
                     // + count(2) = 10.
                     0x0020 => {
-                        cpu.write_reg(Register::A7, sp + 10);
-                    }
-                    // PROCEDURE LDelRow(count, rowNum: INTEGER;
-                    //                   lHandle: ListHandle);
-                    // IM:IV-269. Same shape as LDelColumn.
-                    0x0024 => {
-                        cpu.write_reg(Register::A7, sp + 10);
-                    }
-                    // PROCEDURE LDispose(lHandle: ListHandle);
-                    // IM:IV-269. Stack: sel(2) + lHandle(4) = 6.
-                    0x0028 => {
-                        let list_handle = bus.read_long(sp + 2);
-                        let list_ptr = Self::list_record_ptr(bus, list_handle);
-                        let cells_handle = if list_ptr != 0 {
-                            bus.read_long(list_ptr + Self::LIST_CELLS_OFFSET)
-                        } else {
-                            0
-                        };
-                        let (v_scroll, h_scroll) = if list_ptr != 0 {
-                            (
-                                bus.read_long(list_ptr + Self::LIST_VSCROLL_OFFSET),
-                                bus.read_long(list_ptr + Self::LIST_HSCROLL_OFFSET),
-                            )
-                        } else {
-                            (0, 0)
-                        };
-                        self.list_states.remove_record(list_handle);
-                        self.dispose_control_handle(bus, v_scroll);
-                        self.dispose_control_handle(bus, h_scroll);
-                        if list_ptr != 0 {
-                            bus.free(list_ptr);
-                        }
-                        if cells_handle != 0 {
-                            bus.free(cells_handle);
-                        }
-                        if list_handle != 0 {
-                            bus.free(list_handle);
-                        }
-                        cpu.write_reg(Register::A7, sp + 6);
-                    }
-                    // PROCEDURE LDoDraw(drawIt: BOOLEAN;
-                    //                   lHandle: ListHandle);
-                    // IM:IV-269 + MTb 4-83 (alias LSetDrawingMode).
-                    // Stack: sel(2) + lHandle(4) + drawIt(2) = 8.
-                    0x002C => {
-                        let list_handle = bus.read_long(sp + 2);
-                        let draw_it = Self::stack_bool_slot(bus, sp + 6);
-                        self.list_states.with_record_mut(list_handle, |state| {
-                            state.draw_enabled = draw_it;
-                        });
-                        let list_ptr = Self::list_record_ptr(bus, list_handle);
-                        if list_ptr != 0 {
-                            for offset in [Self::LIST_VSCROLL_OFFSET, Self::LIST_HSCROLL_OFFSET] {
-                                let handle = bus.read_long(list_ptr + offset);
-                                let control = if handle != 0 {
-                                    bus.read_long(handle)
-                                } else {
-                                    0
-                                };
-                                if control != 0 && draw_it {
-                                    // LDoDraw(FALSE) disables cell drawing, not
-                                    // control visibility (IM IV-275). Mac OS 8.1
-                                    // leaves contrlVis set until HideControl.
-                                    bus.write_byte(control + 16, 255);
-                                    self.draw_control(cpu, bus, control);
-                                }
-                            }
-                        }
-                        cpu.write_reg(Register::A7, sp + 8);
-                    }
-                    // PROCEDURE LDraw(theCell: Cell;
-                    //                 lHandle: ListHandle);
-                    // IM:IV-269. Stack: sel(2) + lHandle(4) + theCell(4)
-                    // = 10.
-                    0x0030 => {
                         cpu.write_reg(Register::A7, sp + 10);
                     }
                     // PROCEDURE LFind(VAR offset, len: INTEGER;
@@ -13007,224 +13954,6 @@ impl super::TrapDispatcher {
                             bus.write_word(len_ptr, 0);
                         }
                         cpu.write_reg(Register::A7, sp + 18);
-                    }
-                    // PROCEDURE LGetCell(dataPtr: Ptr;
-                    //                    VAR dataLen: INTEGER;
-                    //                    theCell: Cell;
-                    //                    lHandle: ListHandle);
-                    // IM:IV-263, 269. Stack: sel(2) + lHandle(4)
-                    // + theCell(4) + dataLen ptr(4) + dataPtr(4) = 18.
-                    // No cell data → write 0 to *dataLen.
-                    0x0038 => {
-                        let datalen_ptr = bus.read_long(sp + 10);
-                        if datalen_ptr != 0 {
-                            bus.write_word(datalen_ptr, 0);
-                        }
-                        cpu.write_reg(Register::A7, sp + 18);
-                    }
-                    // FUNCTION LGetSelect(next: BOOLEAN;
-                    //                     VAR theCell: Cell;
-                    //                     lHandle: ListHandle): BOOLEAN;
-                    // IM:IV-263, 269. Stack: sel(2) + lHandle(4)
-                    // + theCell ptr(4) + next(2) + result(2) = 14;
-                    // pop 12, result@SP+12. No selection → FALSE.
-                    0x003C => {
-                        bus.write_word(sp + 12, 0);
-                        cpu.write_reg(Register::A7, sp + 12);
-                    }
-                    // FUNCTION LLastClick(lHandle: ListHandle): Cell;
-                    // IM:IV-263, 269. Stack: sel(2) + lHandle(4)
-                    // + result(4) = 10; pop 6, result@SP+6 (Cell long).
-                    // No prior click → write Cell(-1,-1) = 0xFFFF_FFFF.
-                    0x0040 => {
-                        bus.write_long(sp + 6, 0xFFFF_FFFF);
-                        cpu.write_reg(Register::A7, sp + 6);
-                    }
-                    // FUNCTION LNew(rView, dataBounds: Rect;
-                    //               cSize: Point; theProc: INTEGER;
-                    //               theWindow: WindowPtr;
-                    //               drawIt, hasGrow, scrollHoriz,
-                    //               scrollVert: BOOLEAN): ListHandle;
-                    // IM:IV-269 + MTb 4-70. Rects pass by REFERENCE
-                    // (4-byte ptr) per the QuickDraw Toolbox-wide
-                    // convention reaffirmed by PtInRect at
-                    // quickdraw.rs:1654. Stack: sel(2) + scrollVert(2)
-                    // + scrollHoriz(2) + hasGrow(2) + drawIt(2)
-                    // + theWindow(4) + theProc(2) + cSize(4)
-                    // + dataBounds ptr(4) + rView ptr(4) + result(4)
-                    // = 32; pop 28, result@SP+28 (long, ListHandle).
-                    // Pack1 now mirrors the Pack0 list-record setup so
-                    // callers can obtain a live list handle.
-                    0x0044 => {
-                        let scroll_v = Self::stack_bool_slot(bus, sp + 2);
-                        let scroll_h = Self::stack_bool_slot(bus, sp + 4);
-                        let has_grow = Self::stack_bool_slot(bus, sp + 6);
-                        let draw_it = Self::stack_bool_slot(bus, sp + 8);
-                        let window = bus.read_long(sp + 10);
-                        let proc_id = bus.read_word(sp + 14) as i16;
-                        let cell_size = Self::read_stack_point(bus, sp + 16);
-                        let data_bounds_ptr = bus.read_long(sp + 20);
-                        let view_rect_ptr = bus.read_long(sp + 24);
-                        let result_addr = sp + 28;
-
-                        let view_rect = Self::read_rect_ptr(bus, view_rect_ptr);
-                        let data_bounds = Self::read_rect_ptr(bus, data_bounds_ptr);
-                        let resolved_cell_size =
-                            self.compute_list_cell_size(view_rect, data_bounds, cell_size);
-                        let visible = Self::compute_list_visible_rect(
-                            view_rect,
-                            data_bounds,
-                            resolved_cell_size,
-                        );
-
-                        let list_ptr = bus.alloc(Self::LIST_RECORD_SIZE);
-                        let list_handle = bus.alloc(4);
-                        let cells_handle = bus.alloc(4);
-
-                        let list_def_proc_handle = self
-                            .find_or_load_resource_any(bus, *b"LDEF", proc_id)
-                            .map(|(_, ptr)| {
-                                self.get_or_create_resource_handle(bus, *b"LDEF", proc_id, ptr)
-                            })
-                            .unwrap_or(0);
-
-                        if list_handle != 0 {
-                            bus.write_long(list_handle, list_ptr);
-                        }
-                        if cells_handle != 0 {
-                            bus.write_long(cells_handle, 0);
-                        }
-
-                        let state = super::dispatch::ListState {
-                            handle: list_handle,
-                            cells_handle,
-                            view_rect,
-                            data_bounds,
-                            cell_size: resolved_cell_size,
-                            visible,
-                            port: window,
-                            draw_enabled: draw_it,
-                            active: true,
-                            cells: std::collections::HashMap::new(),
-                            selected: std::collections::BTreeSet::new(),
-                            last_click: Self::list_no_click_cell(),
-                            last_click_tick: 0,
-                        };
-
-                        let (v_scroll, v_scroll_ptr) = if scroll_v {
-                            self.create_list_scrollbar(bus, &state, true)
-                        } else {
-                            (0, 0)
-                        };
-                        let (h_scroll, h_scroll_ptr) = if scroll_h {
-                            self.create_list_scrollbar(bus, &state, false)
-                        } else {
-                            (0, 0)
-                        };
-
-                        if list_ptr != 0 {
-                            Self::write_rect_words(
-                                bus,
-                                list_ptr + Self::LIST_RVIEW_OFFSET,
-                                view_rect,
-                            );
-                            bus.write_long(list_ptr + Self::LIST_PORT_OFFSET, window);
-                            Self::write_point_words(
-                                bus,
-                                list_ptr + Self::LIST_INDENT_OFFSET,
-                                (0, 0),
-                            );
-                            Self::write_point_words(
-                                bus,
-                                list_ptr + Self::LIST_CELL_SIZE_OFFSET,
-                                resolved_cell_size,
-                            );
-                            Self::write_rect_words(
-                                bus,
-                                list_ptr + Self::LIST_VISIBLE_OFFSET,
-                                visible,
-                            );
-                            bus.write_long(list_ptr + Self::LIST_VSCROLL_OFFSET, v_scroll);
-                            bus.write_long(list_ptr + Self::LIST_HSCROLL_OFFSET, h_scroll);
-                            bus.write_byte(list_ptr + Self::LIST_SEL_FLAGS_OFFSET, 0);
-                            bus.write_byte(list_ptr + Self::LIST_ACTIVE_OFFSET, 1);
-                            bus.write_byte(list_ptr + Self::LIST_RESERVED_OFFSET, 0);
-                            bus.write_byte(list_ptr + Self::LIST_FLAGS_OFFSET, 0);
-                            bus.write_long(list_ptr + Self::LIST_CLICK_TIME_OFFSET, 0);
-                            Self::write_point_words(
-                                bus,
-                                list_ptr + Self::LIST_CLICK_LOC_OFFSET,
-                                (-32768, -32768),
-                            );
-                            Self::write_point_words(
-                                bus,
-                                list_ptr + Self::LIST_MOUSE_LOC_OFFSET,
-                                (-1, -1),
-                            );
-                            bus.write_long(list_ptr + Self::LIST_CLICK_LOOP_OFFSET, 0);
-                            Self::write_point_words(
-                                bus,
-                                list_ptr + Self::LIST_LAST_CLICK_OFFSET,
-                                (-1, -1),
-                            );
-                            bus.write_long(list_ptr + Self::LIST_REFCON_OFFSET, 0);
-                            bus.write_long(
-                                list_ptr + Self::LIST_DEF_PROC_OFFSET,
-                                list_def_proc_handle,
-                            );
-                            bus.write_long(list_ptr + Self::LIST_USER_HANDLE_OFFSET, 0);
-                            Self::write_rect_words(
-                                bus,
-                                list_ptr + Self::LIST_DATA_BOUNDS_OFFSET,
-                                data_bounds,
-                            );
-                            bus.write_long(list_ptr + Self::LIST_CELLS_OFFSET, cells_handle);
-                            let rows = (data_bounds.2 - data_bounds.0).max(0) as i32;
-                            let cols = (data_bounds.3 - data_bounds.1).max(0) as i32;
-                            bus.write_word(
-                                list_ptr + Self::LIST_MAX_INDEX_OFFSET,
-                                rows.saturating_mul(cols).saturating_mul(2) as u16,
-                            );
-                            bus.write_word(list_ptr + Self::LIST_CELL_ARRAY_OFFSET, 0);
-                        }
-
-                        if list_handle != 0 {
-                            self.list_states.insert_record(list_handle, state);
-                        }
-                        if draw_it {
-                            if v_scroll_ptr != 0 {
-                                self.draw_control(cpu, bus, v_scroll_ptr);
-                            }
-                            if h_scroll_ptr != 0 {
-                                self.draw_control(cpu, bus, h_scroll_ptr);
-                            }
-                        }
-
-                        if trace_list_manager_enabled() {
-                            eprintln!(
-                                "[LIST] LNew handle=${:08X} ptr=${:08X} proc={} draw={} grow={} scroll_h={} scroll_v={} view=({},{},{},{}) bounds=({},{},{},{}) cell=({}, {})",
-                                list_handle,
-                                list_ptr,
-                                proc_id,
-                                draw_it,
-                                has_grow,
-                                scroll_h,
-                                scroll_v,
-                                view_rect.0,
-                                view_rect.1,
-                                view_rect.2,
-                                view_rect.3,
-                                data_bounds.0,
-                                data_bounds.1,
-                                data_bounds.2,
-                                data_bounds.3,
-                                resolved_cell_size.0,
-                                resolved_cell_size.1,
-                            );
-                        }
-
-                        bus.write_long(result_addr, list_handle);
-                        cpu.write_reg(Register::A7, result_addr);
                     }
                     // FUNCTION LNextCell(hNext, vNext: BOOLEAN;
                     //                    VAR theCell: Cell;
@@ -13258,24 +13987,6 @@ impl super::TrapDispatcher {
                         }
                         cpu.write_reg(Register::A7, sp + 14);
                     }
-                    // PROCEDURE LScroll(dCols, dRows: INTEGER;
-                    //                   lHandle: ListHandle);
-                    // IM:IV-263, 269. Stack: sel(2) + lHandle(4)
-                    // + dRows(2) + dCols(2) = 10.
-                    0x0050 => {
-                        let list_handle = bus.read_long(sp + 2);
-                        let d_rows = bus.read_word(sp + 6) as i16;
-                        let d_cols = bus.read_word(sp + 8) as i16;
-                        self.list_states.with_record_mut(list_handle, |state| {
-                            Self::set_list_visible_origin(
-                                state,
-                                state.visible.0.saturating_add(d_rows),
-                                state.visible.1.saturating_add(d_cols),
-                            );
-                            Self::sync_list_state_to_guest(bus, list_handle, state);
-                        });
-                        cpu.write_reg(Register::A7, sp + 10);
-                    }
                     // FUNCTION LSearch(dataPtr: Ptr; dataLen: INTEGER;
                     //                  searchProc: Ptr;
                     //                  VAR theCell: Cell;
@@ -13288,63 +13999,6 @@ impl super::TrapDispatcher {
                     0x0054 => {
                         bus.write_word(sp + 20, 0);
                         cpu.write_reg(Register::A7, sp + 20);
-                    }
-                    // PROCEDURE LSetCell(dataPtr: Ptr;
-                    //                    dataLen: INTEGER;
-                    //                    theCell: Cell;
-                    //                    lHandle: ListHandle);
-                    // IM:IV-263, 269. Stack: sel(2) + lHandle(4)
-                    // + theCell(4) + dataLen(2) + dataPtr(4) = 16.
-                    0x0058 => {
-                        cpu.write_reg(Register::A7, sp + 16);
-                    }
-                    // PROCEDURE LSetSelect(setIt: BOOLEAN;
-                    //                      theCell: Cell;
-                    //                      lHandle: ListHandle);
-                    // IM:IV-263, 269. Stack: sel(2) + lHandle(4)
-                    // + theCell(4) + setIt(2) = 12.
-                    0x005C => {
-                        cpu.write_reg(Register::A7, sp + 12);
-                    }
-                    // PROCEDURE LSize(listWidth, listHeight: INTEGER;
-                    //                 lHandle: ListHandle);
-                    // IM:IV-263, 269. Stack: sel(2) + lHandle(4)
-                    // + listHeight(2) + listWidth(2) = 10.
-                    0x0060 => {
-                        let list_handle = bus.read_long(sp + 2);
-                        let height = bus.read_word(sp + 6) as i16;
-                        let width = bus.read_word(sp + 8) as i16;
-                        self.list_states.with_record_mut(list_handle, |state| {
-                            let old_origin = (state.visible.0, state.visible.1);
-                            state.view_rect.2 = state.view_rect.0.saturating_add(height.max(0));
-                            state.view_rect.3 = state.view_rect.1.saturating_add(width.max(0));
-                            state.visible = Self::compute_list_visible_rect(
-                                state.view_rect,
-                                state.data_bounds,
-                                state.cell_size,
-                            );
-                            Self::set_list_visible_origin(state, old_origin.0, old_origin.1);
-                            Self::sync_list_state_to_guest(bus, list_handle, state);
-                        });
-                        cpu.write_reg(Register::A7, sp + 10);
-                    }
-                    // PROCEDURE LUpdate(theRgn: RgnHandle;
-                    //                   lHandle: ListHandle);
-                    // IM:IV-263, 269. Stack: sel(2) + lHandle(4)
-                    // + theRgn(4) = 10.
-                    0x0064 => {
-                        let list_handle = bus.read_long(sp + 2);
-                        if let Some(state) = self.list_states.get_record(list_handle) {
-                            if state.draw_enabled {
-                                self.draw_list_scrollbars(cpu, bus, list_handle);
-                                if self.draw_list_with_ldef(cpu, bus, list_handle, &state, None, 10)
-                                {
-                                    return Some(Ok(()));
-                                }
-                                self.draw_list_fallback(cpu, bus, &state, None);
-                            }
-                        }
-                        cpu.write_reg(Register::A7, sp + 10);
                     }
                     _ => {
                         // Unknown / undocumented selector — pop just
@@ -13523,7 +14177,12 @@ impl super::TrapDispatcher {
                                 .find_vfs_rsrc_file_in_directory(dir_id, &target_name)
                                 .is_some();
                         standard_file_put_reply_modern(
-                            bus, reply_ptr, vref, dir_id, &name, replacing,
+                            bus,
+                            reply_ptr,
+                            vref,
+                            self.hfs_dir_id(vref, dir_id),
+                            &name,
+                            replacing,
                         );
                     } else {
                         standard_file_put_reply_old(bus, reply_ptr, wd_ref, &name);
@@ -13647,6 +14306,8 @@ impl super::TrapDispatcher {
                     }
                 }
 
+                // DateForm and Boolean occupy the high byte of their two-byte
+                // Pascal stack slots. The low byte is padding.
                 match selector {
                     // PROCEDURE IUDateString(dateTime: LongInt;
                     //                        form: DateForm;
@@ -13655,7 +14316,7 @@ impl super::TrapDispatcher {
                     // + form(2) + dateTime(4) = 12.
                     crate::text_utils::PACK6_IU_DATE_STRING_SELECTOR => {
                         let result_ptr = bus.read_long(sp + 2);
-                        let form = bus.read_word(sp + 6) as i16;
+                        let form = i16::from(bus.read_byte(sp + 6));
                         let date_time = bus.read_long(sp + 8);
                         let resource =
                             super::TrapDispatcher::system_intl_default_body(if form == 0 {
@@ -13681,7 +14342,7 @@ impl super::TrapDispatcher {
                     // + wantSec(2) + dateTime(4) = 12.
                     crate::text_utils::PACK6_IU_TIME_STRING_SELECTOR => {
                         let result_ptr = bus.read_long(sp + 2);
-                        let want_seconds = bus.read_word(sp + 6) != 0;
+                        let want_seconds = bus.read_byte(sp + 6) != 0;
                         let date_time = bus.read_long(sp + 8);
                         let resource = super::TrapDispatcher::system_intl_default_body(0);
                         if let Some(bytes) = resource.and_then(|r| {
@@ -13804,7 +14465,7 @@ impl super::TrapDispatcher {
                     crate::text_utils::PACK6_IU_DATE_P_STRING_SELECTOR => {
                         let intl_handle = bus.read_long(sp + 2);
                         let result_ptr = bus.read_long(sp + 6);
-                        let form = bus.read_word(sp + 10) as i16;
+                        let form = i16::from(bus.read_byte(sp + 10));
                         let date_time = bus.read_long(sp + 12);
                         let resource = resolve_68k_intl_resource(
                             bus,
@@ -13833,7 +14494,7 @@ impl super::TrapDispatcher {
                     crate::text_utils::PACK6_IU_TIME_P_STRING_SELECTOR => {
                         let intl_handle = bus.read_long(sp + 2);
                         let result_ptr = bus.read_long(sp + 6);
-                        let want_seconds = bus.read_word(sp + 10) != 0;
+                        let want_seconds = bus.read_byte(sp + 10) != 0;
                         let date_time = bus.read_long(sp + 12);
                         let resource = resolve_68k_intl_resource(bus, intl_handle, 0, 32);
                         if let Some(bytes) = resource.and_then(|r| {
@@ -13857,7 +14518,7 @@ impl super::TrapDispatcher {
                     crate::text_utils::PACK6_IU_L_DATE_STRING_SELECTOR => {
                         let intl_handle = bus.read_long(sp + 2);
                         let result_ptr = bus.read_long(sp + 6);
-                        let form = bus.read_word(sp + 10) as i16;
+                        let form = i16::from(bus.read_byte(sp + 10));
                         let date_time_ptr = bus.read_long(sp + 12);
                         let seconds = if date_time_ptr != 0 {
                             bus.read_long(date_time_ptr + 4)
@@ -13891,7 +14552,7 @@ impl super::TrapDispatcher {
                     crate::text_utils::PACK6_IU_L_TIME_STRING_SELECTOR => {
                         let intl_handle = bus.read_long(sp + 2);
                         let result_ptr = bus.read_long(sp + 6);
-                        let want_seconds = bus.read_word(sp + 10) != 0;
+                        let want_seconds = bus.read_byte(sp + 10) != 0;
                         let date_time_ptr = bus.read_long(sp + 12);
                         let seconds = if date_time_ptr != 0 {
                             bus.read_long(date_time_ptr + 4)
@@ -14066,6 +14727,107 @@ impl super::TrapDispatcher {
                         cpu.write_reg(Register::D0, 0);
                         Ok(())
                     }
+                    // Type selection (Mac OS 8 Toolbox, "Type Select
+                    // Utilities"). TypeSelectRecord: tsrLastKeyTime(4),
+                    // tsrScript(2), tsrKeyStrokes Str63(64) = 70 bytes.
+                    // PROCEDURE TypeSelectClear(VAR tsr: TypeSelectRecord)
+                    // Stack: sel(2) + tsr(4). Pop 6.
+                    0x0028 => {
+                        // Mac OS 8.1 forgets the time and the typed keys but
+                        // keeps tsrScript and the old string bytes.
+                        let tsr = bus.read_long(sp + 2);
+                        if tsr != 0 {
+                            bus.write_long(tsr, 0);
+                            bus.write_byte(tsr + 6, 0);
+                        }
+                        cpu.write_reg(Register::A7, sp + 6);
+                        Ok(())
+                    }
+                    // FUNCTION TypeSelectNewKey(VAR theEvent: EventRecord;
+                    //   VAR tsr: TypeSelectRecord): Boolean
+                    // A keyDown or autoKey adds its character, starting a
+                    // new string when more than twice KeyThresh ticks have
+                    // passed since the last key. Stack: sel(2) + tsr(4) +
+                    // event(4) + result(2). Pop 10.
+                    0x002A => {
+                        let tsr = bus.read_long(sp + 2);
+                        let event = bus.read_long(sp + 6);
+                        let what = if event != 0 { bus.read_word(event) } else { 0 };
+                        // Only keyDown counts. A control character or a
+                        // Command-key press ends the typed string instead
+                        // (Mac OS 8.1).
+                        let key_down = tsr != 0 && what == 3;
+                        let ch = if key_down { bus.read_byte(event + 5) } else { 0 };
+                        let command = key_down && bus.read_word(event + 14) & 0x0100 != 0;
+                        if key_down && (ch < 0x20 || command) {
+                            bus.write_long(tsr, 0);
+                            bus.write_byte(tsr + 6, 0);
+                        }
+                        let accepted = key_down && ch >= 0x20 && !command;
+                        if accepted {
+                            let when = bus.read_long(event + 6);
+                            let last = bus.read_long(tsr);
+                            let threshold = u32::from(
+                                bus.read_word(crate::memory::globals::addr::KEY_THRESH),
+                            )
+                            .saturating_mul(2);
+                            let mut len = bus.read_byte(tsr + 6);
+                            // Keys typed in another keyboard script also start
+                            // a new string, which takes the current (Roman)
+                            // keyboard script.
+                            if when.wrapping_sub(last) > threshold || bus.read_word(tsr + 4) != 0 {
+                                len = 0;
+                                bus.write_word(tsr + 4, 0);
+                            }
+                            if len < 63 {
+                                len += 1;
+                                bus.write_byte(tsr + 6 + u32::from(len), ch);
+                                bus.write_byte(tsr + 6, len);
+                            }
+                            bus.write_long(tsr, when);
+                        }
+                        bus.write_word(sp + 10, if accepted { 0x0100 } else { 0 });
+                        cpu.write_reg(Register::A7, sp + 10);
+                        Ok(())
+                    }
+                    // FUNCTION TypeSelectFindItem(tsr: TypeSelectRecord;
+                    //   listSize: INTEGER; selectMode: TSCode;
+                    //   getList: IndexToStringUPP; yourDataPtr: Ptr): INTEGER
+                    // Stack: sel(2) + yourDataPtr(4) + getList(4) +
+                    // selectMode(2) + listSize(2) + tsr(4) + result(2).
+                    // Pop 18. The getList callback is not invoked yet, so
+                    // no item is found.
+                    0x002C => {
+                        bus.write_word(sp + 18, 0);
+                        cpu.write_reg(Register::A7, sp + 18);
+                        Ok(())
+                    }
+                    // FUNCTION TypeSelectCompare(tsr: TypeSelectRecord;
+                    //   testStringScript: ScriptCode; testStringPtr:
+                    //   StringPtr): INTEGER
+                    // Compares the typed keys with as many leading
+                    // characters of the test string, ignoring case: -1, 0
+                    // or 1. Stack: sel(2) + testStringPtr(4) + script(2) +
+                    // tsr(4) + result(2). Pop 12.
+                    0x002E => {
+                        let test = bus.read_long(sp + 2);
+                        let tsr = bus.read_long(sp + 8);
+                        let typed = if tsr != 0 { bus.read_pstring(tsr + 6) } else { Vec::new() };
+                        let candidate = if test != 0 { bus.read_pstring(test) } else { Vec::new() };
+                        let prefix = &candidate[..candidate.len().min(typed.len())];
+                        let order = typed
+                            .iter()
+                            .map(u8::to_ascii_lowercase)
+                            .cmp(prefix.iter().map(u8::to_ascii_lowercase));
+                        let result: i16 = match order {
+                            std::cmp::Ordering::Less => -1,
+                            std::cmp::Ordering::Equal => 0,
+                            std::cmp::Ordering::Greater => 1,
+                        };
+                        bus.write_word(sp + 12, result as u16);
+                        cpu.write_reg(Register::A7, sp + 12);
+                        Ok(())
+                    }
                     _ => {
                         // Defensive fallback: pop only the selector
                         // word so a future System addition or buggy
@@ -14230,51 +14992,16 @@ impl super::TrapDispatcher {
                     // Inside Macintosh Volume V, V-175;
                     // Volume VI, 19-10..19-13.
                     5 => {
-                        fn hue_to_rgb(p: f64, q: f64, mut t: f64) -> f64 {
-                            if t < 0.0 {
-                                t += 1.0;
-                            } else if t > 1.0 {
-                                t -= 1.0;
-                            }
-
-                            if t < 1.0 / 6.0 {
-                                return p + (q - p) * 6.0 * t;
-                            }
-                            if t < 1.0 / 2.0 {
-                                return q;
-                            }
-                            if t < 2.0 / 3.0 {
-                                return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
-                            }
-                            p
-                        }
-
                         let src_ptr = bus.read_long(sp + 6);
                         let dst_ptr = bus.read_long(sp + 2);
-                        let hue = bus.read_word(src_ptr) as f64 / 65535.0;
-                        let saturation = bus.read_word(src_ptr + 2) as f64 / 65535.0;
-                        let lightness = bus.read_word(src_ptr + 4) as f64 / 65535.0;
-                        let (red, green, blue) = if saturation == 0.0 {
-                            (lightness, lightness, lightness)
-                        } else {
-                            let q = if lightness < 0.5 {
-                                lightness * (1.0 + saturation)
-                            } else {
-                                lightness + saturation - lightness * saturation
-                            };
-                            let p = 2.0 * lightness - q;
-                            (
-                                hue_to_rgb(p, q, hue + 1.0 / 3.0),
-                                hue_to_rgb(p, q, hue),
-                                hue_to_rgb(p, q, hue - 1.0 / 3.0),
-                            )
-                        };
-                        let to_word = |component: f64| -> u16 {
-                            (component.clamp(0.0, 1.0) * 65535.0).round() as u16
-                        };
-                        bus.write_word(dst_ptr, to_word(red));
-                        bus.write_word(dst_ptr + 2, to_word(green));
-                        bus.write_word(dst_ptr + 4, to_word(blue));
+                        let rgb = crate::systems::macintosh::quickdraw::color::hsl_to_rgb(
+                            bus.read_word(src_ptr),
+                            bus.read_word(src_ptr + 2),
+                            bus.read_word(src_ptr + 4),
+                        );
+                        for (index, component) in rgb.into_iter().enumerate() {
+                            bus.write_word(dst_ptr + index as u32 * 2, component);
+                        }
                         cpu.write_reg(Register::A7, sp + 10);
                     }
                     // RGB2HSL(6), HSV2RGB(7), RGB2HSV(8)
@@ -14398,6 +15125,32 @@ impl super::TrapDispatcher {
                         cpu.write_reg(Register::D0, 0);
                         cpu.write_reg(Register::A7, sp + 18);
                     }
+                    // PickColor ($0213) / NPickColor ($0227)
+                    // FUNCTION PickColor(VAR theColorInfo: ColorPickerInfo): OSErr;
+                    // FUNCTION NPickColor(VAR theColorInfo: NColorPickerInfo): OSErr;
+                    // Stack: [result(2)] [info(4)] [sel(2)] — pop 6, leave 2.
+                    // Color Picker Manager 2.0 (Mac OS 8). The picker dialog
+                    // is not modelled: the caller's colour is kept, which
+                    // leaves newColorChosen false, as when the user
+                    // dismisses the picker without choosing.
+                    0x0213 | 0x0227 => {
+                        // The modal picker consumes events up to the key
+                        // that dismisses it: Return, Enter, Escape or
+                        // Command-period.
+                        self.event_queue.with_mut(|queue| {
+                            if let Some(index) = queue.iter().position(|event| {
+                                let ch = event.message & 0xFF;
+                                event.what == 3
+                                    && (matches!(ch, 0x03 | 0x0D | 0x1B)
+                                        || (ch == u32::from(b'.') && event.modifiers & 0x0100 != 0))
+                            }) {
+                                queue.drain(..=index);
+                            }
+                        });
+                        bus.write_word(sp + 6, 0); // noErr
+                        cpu.write_reg(Register::D0, 0);
+                        cpu.write_reg(Register::A7, sp + 6);
+                    }
                     _ => {
                         eprintln!("[PACK12] Unknown selector {} — popping 2 bytes", selector);
                         cpu.write_reg(Register::A7, sp + 2);
@@ -14518,7 +15271,10 @@ impl super::TrapDispatcher {
 
                         if let Some(found_dir_id) = found_dir_id {
                             bus.write_word(vref_ptr, found_volume_ref as u16);
-                            bus.write_long(dirid_ptr, found_dir_id);
+                            bus.write_long(
+                                dirid_ptr,
+                                self.hfs_dir_id(found_volume_ref, found_dir_id),
+                            );
                         }
                         // Pop 16 bytes params, leave 2-byte result
                         bus.write_word(
@@ -14551,7 +15307,7 @@ impl super::TrapDispatcher {
                         if alias_ptr != 0 {
                             let alias_data = bus.alloc(alias_data_bytes.len() as u32);
                             bus.write_bytes(alias_data, &alias_data_bytes);
-                            let alias_handle = bus.alloc(4);
+                            let alias_handle = bus.alloc_master_pointer();
                             bus.write_long(alias_handle, alias_data);
                             bus.write_long(alias_ptr, alias_handle);
                             self.track_handle_ptr(alias_data, alias_handle);
@@ -14579,45 +15335,13 @@ impl super::TrapDispatcher {
                             0
                         };
 
-                        let full_path = (alias_data_ptr != 0)
-                            .then(|| {
-                                Self::alias_extra_data(
-                                    bus,
-                                    alias_data_ptr,
-                                    Self::ALIAS_EXTRA_FULL_PATH,
-                                )
-                            })
-                            .flatten();
-                        let found = full_path.and_then(|path_bytes| {
-                            let full_path = decode_mac_roman(&path_bytes);
-                            let relative_path = full_path
-                                .split_once(':')
-                                .map(|(_, relative)| relative)
-                                .unwrap_or(full_path.as_str());
-                            let normalized = Self::normalize_hfs_path(relative_path);
-                            self.ensure_vfs_catalog();
-                            Self::find_case_insensitive_relative_key(self.vfs.keys(), &normalized)
-                                .or_else(|| {
-                                    Self::find_case_insensitive_relative_key(
-                                        self.vfs_rsrc.keys(),
-                                        &normalized,
-                                    )
-                                })
-                        });
+                        let found = self.resolve_alias_record(bus, alias_data_ptr);
 
                         if was_changed_ptr != 0 {
                             bus.write_byte(was_changed_ptr, 0);
                         }
                         let resolved = if let (Some(found), true) = (found, target_ptr != 0) {
-                            let metadata = self.vfs_file_metadata(&found);
-                            let parent_dir_id =
-                                metadata.map(|entry| entry.parent_dir_id).unwrap_or(2);
-                            let name = encode_mac_roman_lossy(Self::vfs_basename(&found));
-                            let name_len = name.len().min(63);
-                            bus.write_word(target_ptr, Self::boot_volume_ref_num_u16());
-                            bus.write_long(target_ptr + 2, parent_dir_id);
-                            bus.write_byte(target_ptr + 6, name_len as u8);
-                            bus.write_bytes(target_ptr + 7, &name[..name_len]);
+                            self.write_fsspec_for_vfs_key(bus, target_ptr, &found);
                             eprintln!("[ALIAS] ResolveAlias target='{}'", found);
                             true
                         } else {
@@ -14626,6 +15350,142 @@ impl super::TrapDispatcher {
 
                         bus.write_word(sp + 16, if resolved { 0 } else { (-43i16) as u16 });
                         cpu.write_reg(Register::A7, sp + 16);
+                    }
+                    // MatchAlias (selector $0005)
+                    // FUNCTION MatchAlias(fromFile: FSSpecPtr; rulesMask: LongInt;
+                    //   alias: AliasHandle; VAR aliasCount: INTEGER;
+                    //   aliasList: FSSpecArrayPtr; VAR needsUpdate: Boolean;
+                    //   aliasFilter: AliasFilterProcPtr; yourDataPtr: Ptr): OSErr;
+                    // Stack: SP+0 yourDataPtr, +4 aliasFilter, +8 needsUpdate,
+                    // +12 aliasList, +16 aliasCount, +20 alias, +24 rulesMask,
+                    // +28 fromFile; result at SP+32. Files (1992), 4-29.
+                    0x0005 => {
+                        let needs_update_ptr = bus.read_long(sp + 8);
+                        let list_ptr = bus.read_long(sp + 12);
+                        let count_ptr = bus.read_long(sp + 16);
+                        let alias_handle = bus.read_long(sp + 20);
+                        let capacity = if count_ptr != 0 { bus.read_word(count_ptr) as i16 } else { 0 };
+                        let record = if alias_handle != 0 { bus.read_long(alias_handle) } else { 0 };
+                        let result: i16 = if record == 0 || list_ptr == 0 || capacity < 1 {
+                            -50 // paramErr
+                        } else if let Some(found) = self.resolve_alias_record(bus, record) {
+                            self.write_fsspec_for_vfs_key(bus, list_ptr, &found);
+                            bus.write_word(count_ptr, 1);
+                            0
+                        } else {
+                            bus.write_word(count_ptr, 0);
+                            -43 // fnfErr
+                        };
+                        if needs_update_ptr != 0 {
+                            bus.write_byte(needs_update_ptr, 0);
+                        }
+                        bus.write_word(sp + 32, result as u16);
+                        cpu.write_reg(Register::A7, sp + 32);
+                    }
+                    // UpdateAlias (selector $0006)
+                    // FUNCTION UpdateAlias(fromFile, target: FSSpecPtr;
+                    //   alias: AliasHandle; VAR wasChanged: Boolean): OSErr;
+                    // Stack: SP+0 wasChanged, +4 alias, +8 target, +12 fromFile;
+                    // result at SP+16. The record is rebuilt for an existing
+                    // target; a missing one is fnfErr. Files (1992), 4-33.
+                    0x0006 => {
+                        let was_changed_ptr = bus.read_long(sp);
+                        let alias_handle = bus.read_long(sp + 4);
+                        let target_ptr = bus.read_long(sp + 8);
+                        let result: i16 = if alias_handle == 0 || target_ptr == 0 {
+                            -50
+                        } else if !self.fsspec_target_exists(bus, target_ptr) {
+                            -43
+                        } else {
+                            let bytes = self.build_alias_record(bus, target_ptr);
+                            let old = bus.read_long(alias_handle);
+                            let old_bytes = if old != 0 {
+                                bus.read_bytes(old, bytes.len())
+                            } else {
+                                Vec::new()
+                            };
+                            let changed = old_bytes != bytes;
+                            if changed {
+                                let replacement = self.new_alias_handle(bus, &bytes);
+                                if replacement != 0 {
+                                    // Move the new record behind the caller's handle.
+                                    let data = bus.read_long(replacement);
+                                    bus.write_long(alias_handle, data);
+                                    self.track_handle_ptr(data, alias_handle);
+                                }
+                            }
+                            if was_changed_ptr != 0 {
+                                bus.write_byte(was_changed_ptr, u8::from(changed));
+                            }
+                            0
+                        };
+                        bus.write_word(sp + 16, result as u16);
+                        cpu.write_reg(Register::A7, sp + 16);
+                    }
+                    // GetAliasInfo (selector $0007)
+                    // FUNCTION GetAliasInfo(alias: AliasHandle; index: AliasInfoType;
+                    //   VAR theString: Str63): OSErr;
+                    // Stack: SP+0 theString(4), SP+4 index(2), SP+6 alias(4),
+                    // SP+10 result(2). index -3/-2 name the AppleShare zone and
+                    // server, -1 the volume, 0 the target, and 1.. its parent
+                    // folders; an absent piece is an empty string. Inside
+                    // Macintosh: Files (1992), 4-35.
+                    0x0007 => {
+                        let string_ptr = bus.read_long(sp);
+                        let index = bus.read_word(sp + 4) as i16;
+                        let alias_handle = bus.read_long(sp + 6);
+                        let record = if alias_handle != 0 { bus.read_long(alias_handle) } else { 0 };
+                        let result: i16 = if record == 0 || string_ptr == 0 || index < -3 {
+                            -50 // paramErr
+                        } else {
+                            let fixed_name = |offset: u32, capacity: usize| {
+                                let length = usize::from(bus.read_byte(record + offset)).min(capacity);
+                                bus.read_bytes(record + offset + 1, length)
+                            };
+                            // Minimal aliases (made from a full path) carry no
+                            // parent folder names.
+                            let minimal =
+                                Self::alias_extra_data(bus, record, Self::ALIAS_EXTRA_FULL_PATH).is_some();
+                            let name = match index {
+                                -3 => Self::alias_extra_data(bus, record, Self::ALIAS_EXTRA_ZONE_NAME),
+                                -2 => Self::alias_extra_data(bus, record, Self::ALIAS_EXTRA_SERVER_NAME),
+                                -1 => Some(fixed_name(10, 27)),
+                                0 => Some(fixed_name(50, 63)),
+                                1 if !minimal => Self::alias_extra_data(
+                                    bus,
+                                    record,
+                                    Self::ALIAS_EXTRA_PARENT_DIR_NAME,
+                                ),
+                                _ => None,
+                            }
+                            .unwrap_or_default();
+                            bus.write_pstring(string_ptr, &name[..name.len().min(63)]);
+                            0
+                        };
+                        bus.write_word(sp + 10, result as u16);
+                        cpu.write_reg(Register::A7, sp + 10);
+                    }
+                    // NewAliasMinimal (selector $0008)
+                    // FUNCTION NewAliasMinimal(target: FSSpecPtr;
+                    //   VAR alias: AliasHandle): OSErr;
+                    // Stack: SP+0 alias, +4 target; result at SP+8. A missing
+                    // target is fnfErr with a NIL alias. Files (1992), 4-25.
+                    0x0008 => {
+                        let alias_ptr = bus.read_long(sp);
+                        let target_ptr = bus.read_long(sp + 4);
+                        let result: i16 = if alias_ptr == 0 || target_ptr == 0 {
+                            -50
+                        } else if !self.fsspec_target_exists(bus, target_ptr) {
+                            bus.write_long(alias_ptr, 0);
+                            -43
+                        } else {
+                            let bytes = self.build_alias_record(bus, target_ptr);
+                            let handle = self.new_alias_handle(bus, &bytes);
+                            bus.write_long(alias_ptr, handle);
+                            if handle == 0 { -108 } else { 0 }
+                        };
+                        bus.write_word(sp + 8, result as u16);
+                        cpu.write_reg(Register::A7, sp + 8);
                     }
                     // NewAliasMinimalFromFullPath (selector $0009)
                     // FUNCTION NewAliasMinimalFromFullPath(fullPathLength: INTEGER;
@@ -14638,8 +15498,8 @@ impl super::TrapDispatcher {
                     //   SP+16: fullPathLength(2)  SP+18: result(2)
                     0x0009 => {
                         let alias_ptr = bus.read_long(sp);
-                        let _server_name_ptr = bus.read_long(sp + 4);
-                        let _zone_name_ptr = bus.read_long(sp + 8);
+                        let server_name_ptr = bus.read_long(sp + 4);
+                        let zone_name_ptr = bus.read_long(sp + 8);
                         let full_path_ptr = bus.read_long(sp + 12);
                         let full_path_len = bus.read_word(sp + 16) as usize;
 
@@ -14650,11 +15510,17 @@ impl super::TrapDispatcher {
                                 "[ALIAS] NewAliasMinimalFromFullPath path='{}'",
                                 decode_mac_roman(&full_path)
                             );
-                            let alias_data_bytes =
-                                self.build_minimal_alias_record_from_full_path(&full_path);
+                            let read_name = |pointer: u32| {
+                                if pointer == 0 { Vec::new() } else { bus.read_pstring(pointer) }
+                            };
+                            let alias_data_bytes = self.build_minimal_alias_record_from_full_path(
+                                &full_path,
+                                &read_name(zone_name_ptr),
+                                &read_name(server_name_ptr),
+                            );
                             let alias_data = bus.alloc(alias_data_bytes.len() as u32);
                             bus.write_bytes(alias_data, &alias_data_bytes);
-                            let alias_handle = bus.alloc(4);
+                            let alias_handle = bus.alloc_master_pointer();
                             bus.write_long(alias_handle, alias_data);
                             bus.write_long(alias_ptr, alias_handle);
                             self.track_handle_ptr(alias_data, alias_handle);
@@ -14721,6 +15587,39 @@ impl super::TrapDispatcher {
                         bus.write_word(sp + 14, if found { 0 } else { (-43i16) as u16 });
                         cpu.write_reg(Register::A7, sp + 14);
                     }
+                    // FollowFinderAlias (selector $000F)
+                    // FUNCTION FollowFinderAlias(fromFile: FSSpecPtr;
+                    //   alias: AliasHandle; logon: Boolean; VAR target: FSSpec;
+                    //   VAR wasChanged: Boolean): OSErr;
+                    // Stack: SP+0 wasChanged, +4 target, +8 logon(2), +10 alias,
+                    // +14 fromFile; result at SP+18. Files (1992), 4-31.
+                    0x000F => {
+                        let was_changed_ptr = bus.read_long(sp);
+                        let target_ptr = bus.read_long(sp + 4);
+                        let alias_handle = bus.read_long(sp + 10);
+                        let record = if alias_handle != 0 { bus.read_long(alias_handle) } else { 0 };
+                        if was_changed_ptr != 0 {
+                            bus.write_byte(was_changed_ptr, 0);
+                        }
+                        let result: i16 = match self.resolve_alias_record(bus, record) {
+                            Some(found) if target_ptr != 0 => {
+                                self.write_fsspec_for_vfs_key(bus, target_ptr, &found);
+                                0
+                            }
+                            _ if record == 0 || target_ptr == 0 => -50,
+                            _ => -43,
+                        };
+                        bus.write_word(sp + 18, result as u16);
+                        cpu.write_reg(Register::A7, sp + 18);
+                    }
+                    // ResolveAliasFileWithMountFlags ($29), IsAliasFile ($2A)
+                    // and ResolveAliasWithMountFlags ($2B) arrived with Mac OS
+                    // 8.5. The 8.1 Alias Manager rejects them: paramErr in D0
+                    // and at the top of the stack, with nothing popped.
+                    0x0029..=0x002B => {
+                        bus.write_word(sp, (-50i16) as u16);
+                        cpu.write_reg(Register::D0, (-50i32) as u32);
+                    }
                     _ => {
                         eprintln!(
                             "[ALIAS] Unimplemented selector {} (${:04X})",
@@ -14786,7 +15685,8 @@ impl super::TrapDispatcher {
             // functions selected by MOVEQ #selector,D0; _CursorDeviceDispatch.
             // Stack cleanup still depends on the selected routine's argument
             // byte count.
-            // CursorDeviceDispatch ($AADB): Returns noErr and consumes selector-specific args
+            // The aggregate mouse is shared with native Cursor Device calls.
+            // Movement and enumeration keep the selector-specific Pascal ABI.
             (true, 0x2DB) => {
                 let sp = cpu.read_reg(Register::A7);
                 let selector = (cpu.read_reg(Register::D0) & 0xFFFF) as u16;
@@ -14799,16 +15699,112 @@ impl super::TrapDispatcher {
                     _ => 0,
                 };
 
-                if matches!(selector, 11 | 12) {
-                    let device_ptr_ptr = bus.read_long(sp);
-                    if device_ptr_ptr != 0 {
-                        bus.write_long(device_ptr_ptr, 0);
+                let result: i16 = match selector {
+                    11 => {
+                        let out = bus.read_long(sp);
+                        if out == 0 || !bus.is_guest_address_writable(out, 4) {
+                            -50
+                        } else {
+                            let current = bus.read_long(out);
+                            if current == 0 {
+                                let records = if let Some(records) =
+                                    self.input_state.cursor_device_records()
+                                {
+                                    Some(records)
+                                } else {
+                                    let allocation = bus
+                                        .alloc(crate::cursor_manager::CURSOR_DEVICE_STORAGE_SIZE);
+                                    crate::cursor_manager::CursorDeviceRecords::from_storage(
+                                        allocation,
+                                    )
+                                    .map(|records| {
+                                        bus.write_bytes(
+                                            records.device,
+                                            &records.initial_storage(
+                                                self.input_state.mouse_position(),
+                                                self.input_state.mouse_button_pressed(),
+                                            ),
+                                        );
+                                        self.input_state.set_cursor_device_records(records);
+                                        records
+                                    })
+                                };
+                                if let Some(records) = records {
+                                    crate::cursor_manager::sync_classic_cursor_device(
+                                        bus,
+                                        &self.input_state,
+                                    );
+                                    bus.write_long(out, records.device);
+                                    0
+                                } else {
+                                    -108
+                                }
+                            } else if self
+                                .input_state
+                                .cursor_device_records()
+                                .is_some_and(|records| records.device == current)
+                            {
+                                bus.write_long(out, 0);
+                                0
+                            } else {
+                                -50
+                            }
+                        }
                     }
-                }
+                    0 | 1 => {
+                        // Pascal pushes device, x, y in that order.
+                        let device = bus.read_long(sp + 8);
+                        if let Some(records) = self
+                            .input_state
+                            .cursor_device_records()
+                            .filter(|records| records.device == device)
+                        {
+                            if bus.is_guest_address_writable(records.data + 8, 14)
+                                && bus.is_guest_address_writable(records.device + 27, 1)
+                            {
+                                let (old_v, old_h) = self.input_state.mouse_position();
+                                let x = bus.read_long(sp + 4) as i32 as i64;
+                                let y = bus.read_long(sp) as i32 as i64;
+                                let h = (x + if selector == 0 { i64::from(old_h) } else { 0 })
+                                    .clamp(i16::MIN as i64, i16::MAX as i64)
+                                    as i16;
+                                let v = (y + if selector == 0 { i64::from(old_v) } else { 0 })
+                                    .clamp(i16::MIN as i64, i16::MAX as i64)
+                                    as i16;
+                                self.input_state.set_mouse_position((v, h));
+                                for global in [addr::M_TEMP, addr::MOUSE_LOC, addr::MOUSE_LOC2] {
+                                    bus.write_long(
+                                        global,
+                                        (u32::from(v as u16) << 16) | u32::from(h as u16),
+                                    );
+                                }
+                                crate::cursor_manager::sync_classic_cursor_device(
+                                    bus,
+                                    &self.input_state,
+                                );
+                                bus.write_byte(records.data + 20, u8::from(selector == 1));
+                                0
+                            } else {
+                                -50
+                            }
+                        } else {
+                            -50
+                        }
+                    }
+                    _ => {
+                        if selector == 12 {
+                            let out = bus.read_long(sp);
+                            if out != 0 {
+                                bus.write_long(out, 0);
+                            }
+                        }
+                        0
+                    }
+                };
 
-                bus.write_word(sp + arg_bytes, 0);
+                bus.write_word(sp + arg_bytes, result as u16);
                 cpu.write_reg(Register::A7, sp + arg_bytes);
-                cpu.write_reg(Register::D0, 0);
+                cpu.write_reg(Register::D0, result as i32 as u32);
                 Ok(())
             }
 
@@ -14860,6 +15856,17 @@ impl super::TrapDispatcher {
                         cpu.write_reg(Register::A7, sp + 54);
                         cpu.write_reg(Register::D0, result as u16 as u32);
                     }
+                    // Universal Interfaces ImageCompression.h: two pointer arguments.
+                    0x006E if arg_bytes == 8 => {
+                        let result = self.classic_open_graphics_importer(
+                            bus,
+                            bus.read_long(sp + 4),
+                            bus.read_long(sp),
+                        );
+                        bus.write_word(sp + 8, result as u16);
+                        cpu.write_reg(Register::A7, sp + 8);
+                        cpu.write_reg(Register::D0, result as i32 as u32);
+                    }
                     // AlignScreenRect ($AAA3, selector $004C)
                     // Aligns a global rectangle to the strictest intersecting screen.
                     // pascal void AlignScreenRect(Rect *rp, AlignmentProcRecordPtr alignmentProc);
@@ -14908,6 +15915,49 @@ impl super::TrapDispatcher {
                         self.align_window_to_eight_bit_grid(bus, cpu, window, front, alignment_rect);
                         cpu.write_reg(Register::A7, sp + 14);
                         cpu.write_reg(Register::D0, 0);
+                    }
+                    // DragAlignedWindow ($AAA3, selector $004E)
+                    // Drags a window like DragWindow, then moves it so its
+                    // selected local rectangle lies on the optimal screen grid.
+                    // pascal void DragAlignedWindow(WindowPtr wp, Point startPt,
+                    //     Rect *boundsRect, Rect *alignmentRect,
+                    //     AlignmentProcRecordPtr alignmentProc);
+                    // Inside Macintosh: QuickTime (1993), pp. 3-143--3-144.
+                    // Stack: alignmentProc(4), alignmentRect(4), boundsRect(4),
+                    // startPt(4), wp(4). The upper twelve bytes are exactly
+                    // DragWindow's Pascal frame, so the retained DragWindow
+                    // tracking loop runs on them; the trap refires with the
+                    // selector still in D0 until the button is released.
+                    0x004E if arg_bytes == 20 => {
+                        let alignment_proc = bus.read_long(sp);
+                        let alignment_rect = bus.read_long(sp + 4);
+                        let window = bus.read_long(sp + 16);
+                        let before =
+                            (window != 0).then(|| self.window_global_port_rect(bus, window));
+                        cpu.write_reg(Register::A7, sp + 8);
+                        let result = self.dispatch_window(true, 0x125, cpu, bus);
+                        if self.is_window_tracking() {
+                            cpu.write_reg(Register::A7, sp);
+                            return result;
+                        }
+                        cpu.write_reg(Register::A7, sp + 20);
+                        if let Some(before) = before {
+                            if self.window_global_port_rect(bus, window) != before {
+                                if alignment_proc != 0 {
+                                    eprintln!(
+                                        "[IMAGE-COMPRESSION] DragAlignedWindow custom alignment procedures are not implemented; using the default grid"
+                                    );
+                                }
+                                self.align_window_to_eight_bit_grid(
+                                    bus,
+                                    cpu,
+                                    window,
+                                    false,
+                                    alignment_rect,
+                                );
+                            }
+                        }
+                        return result;
                     }
                     _ => {
                         eprintln!(
@@ -14973,6 +16023,10 @@ impl super::TrapDispatcher {
                         // pascal void ExitMovies(void);
                         // Inside Macintosh: QuickTime 1993, pp. 2-83 to 2-84.
                         self.movie_states.clear();
+                        for controller in self.movie_controllers.keys() {
+                            self.synthetic_component_instances.remove(controller);
+                        }
+                        self.movie_controllers.clear();
                         self.movie_error = 0;
                         self.movie_sticky_error = 0;
                         return_noerr(cpu)
@@ -14990,7 +16044,7 @@ impl super::TrapDispatcher {
                         let filename = crate::trap::types::read_fsspec_name(bus, spec_ptr);
                         let vref = bus.read_word(spec_ptr) as i16;
                         let dir_id = bus.read_long(spec_ptr + 2);
-                        let wants_write = permission == 2 || permission == 3;
+                        let wants_write = file_manager::permission_requests_write(permission);
                         let Some(vfs_key) = self.vfs_key_for_fsspec(vref, dir_id, &filename) else {
                             record_movie_error(self, -43);
                             bus.write_word(sp + 10, (-43i16) as u16);
@@ -15182,6 +16236,7 @@ impl super::TrapDispatcher {
                         );
                         movie_state.music =
                             super::movie_media::parse_music_track(&movie_data, &data_fork);
+                        movie_state.tracks = allocate_movie_tracks(bus, &movie_data);
                         movie_state.media = media;
                         movie_state.data_fork = data_fork;
                         self.movie_states.insert(movie, movie_state);
@@ -15192,7 +16247,10 @@ impl super::TrapDispatcher {
                             bus.write_word(res_id_ptr, selected_id as u16);
                         }
                         if res_name_ptr != 0 {
-                            bus.write_pstring(res_name_ptr, selected_name.as_bytes());
+                            bus.write_pstring(
+                                res_name_ptr,
+                                &super::types::encode_mac_roman_lossy(&selected_name),
+                            );
                         }
                         if data_ref_changed_ptr != 0 {
                             bus.write_byte(data_ref_changed_ptr, 0);
@@ -15285,6 +16343,7 @@ impl super::TrapDispatcher {
                                     eprintln!("[QUICKTIME] NewMovieFromDataFork offset={} duration={} scale={} notes={}",
                                                     offset, duration, scale, state.music.as_ref().map_or(0, Vec::len));
                                 }
+                                let track_kinds = atom.to_vec();
                                 state.data_fork = data;
                                 let movie = bus.alloc(16);
                                 if movie == 0 {
@@ -15294,6 +16353,7 @@ impl super::TrapDispatcher {
                                     error = -50;
                                 } else {
                                     bus.write_long(movie, u32::from_be_bytes(*b"MooV"));
+                                    state.tracks = allocate_movie_tracks(bus, &track_kinds);
                                     self.movie_states.insert(movie, state);
                                     bus.write_long(out, movie);
                                     if changed != 0 {
@@ -15393,6 +16453,7 @@ impl super::TrapDispatcher {
                         let movie = bus.read_long(sp + 8);
                         let err = if let Some(state) = self.movie_states.get_mut(&movie) {
                             state.preferred_rate = rate;
+                            state.subunit_time = 0;
                             state.current_time = time.clamp(0, state.duration);
                             state.audio_time = state.current_time as f64 / state.time_scale as f64;
                             0
@@ -15498,6 +16559,7 @@ impl super::TrapDispatcher {
                         let sp = cpu.read_reg(Register::A7);
                         let movie = bus.read_long(sp);
                         let err = if let Some(state) = self.movie_states.get_mut(&movie) {
+                            state.subunit_time = 0;
                             state.current_time = 0;
                             state.audio_time = 0.0;
                             0
@@ -15517,6 +16579,7 @@ impl super::TrapDispatcher {
                         let sp = cpu.read_reg(Register::A7);
                         let movie = bus.read_long(sp);
                         let err = if let Some(state) = self.movie_states.get_mut(&movie) {
+                            state.subunit_time = 0;
                             state.current_time = state.duration;
                             state.audio_time = state.duration as f64;
                             0
@@ -15593,7 +16656,11 @@ impl super::TrapDispatcher {
                         // Inside Macintosh: QuickTime 1993, p. 2-96.
                         let sp = cpu.read_reg(Register::A7);
                         let movie = bus.read_long(sp);
-                        let err = if self.movie_states.remove(&movie).is_some() {
+                        let err = if let Some(state) = self.movie_states.remove(&movie) {
+                            free_movie_tracks(bus, &state.tracks);
+                            for controller in self.movie_controllers.values_mut() {
+                                if controller.movie == movie { controller.movie = 0; }
+                            }
                             bus.free(movie);
                             0
                         } else {
@@ -15604,17 +16671,25 @@ impl super::TrapDispatcher {
                         record_movie_error(self, err);
                         Ok(())
                     }
-                    0x018B => {
-                        // DisposeMovieController ($AAAA selector $018B)
-                        // Disposes a movie controller component instance.
-                        // pascal void DisposeMovieController(MovieController mc);
-                        // Inside Macintosh: QuickTime Components 1993, p. 2-32.
-                        //
-                        // Systemless does not allocate controller component
-                        // state, but the Pascal procedure still consumes its
-                        // four-byte ComponentInstance argument. MPW Movies.h
-                        // publishes selector $018B for this glue.
+                    0x018A => {
+                        // NewMovieController(Movie, const Rect*, long): MovieController.
+                        // QuickTime Components (1993), p. 2-29; MPW Movies.h.
                         let sp = cpu.read_reg(Register::A7);
+                        let flags = bus.read_long(sp);
+                        let rect = bus.read_long(sp + 4);
+                        let movie = bus.read_long(sp + 8);
+                        let (instance, error) =
+                            self.new_classic_movie_controller(bus, movie, rect, flags);
+                        bus.write_long(sp + 12, instance);
+                        cpu.write_reg(Register::A7, sp + 12);
+                        cpu.write_reg(Register::D0, instance);
+                        record_movie_error(self, error);
+                        Ok(())
+                    }
+                    0x018B => {
+                        // Disposal releases the controller, not its movie.
+                        let sp = cpu.read_reg(Register::A7);
+                        self.dispose_classic_movie_controller(bus, bus.read_long(sp));
                         cpu.write_reg(Register::A7, sp + 4);
                         cpu.write_reg(Register::D0, 0);
                         record_movie_error(self, 0);
@@ -15853,6 +16928,131 @@ impl super::TrapDispatcher {
                         record_movie_error(self, err);
                         Ok(())
                     }
+                    0x003F => {
+                        // GetMovieTrackCount ($AAAA selector $003F)
+                        // pascal long GetMovieTrackCount(Movie theMovie);
+                        // MPW Universal Headers Movies.h (Movie Toolbox, QuickTime 1.x).
+                        let sp = cpu.read_reg(Register::A7);
+                        let movie = bus.read_long(sp);
+                        let (count, err) = match self.movie_states.get(&movie) {
+                            Some(state) => (state.tracks.len() as u32, 0),
+                            None => (0, QUICKTIME_INVALID_MOVIE),
+                        };
+                        bus.write_long(sp + 4, count);
+                        cpu.write_reg(Register::A7, sp + 4);
+                        record_movie_error(self, err);
+                        Ok(())
+                    }
+                    0x0117 => {
+                        // GetMovieIndTrack ($AAAA selector $0117)
+                        // pascal Track GetMovieIndTrack(Movie theMovie, long index);
+                        // Index 1 is the first track; out-of-range indexes
+                        // return NIL with badTrackIndex.
+                        // MPW Universal Headers Movies.h (Movie Toolbox, QuickTime 1.x).
+                        let sp = cpu.read_reg(Register::A7);
+                        let index = bus.read_long(sp) as i32;
+                        let movie = bus.read_long(sp + 4);
+                        let (track, err) = match self.movie_states.get(&movie) {
+                            Some(state) => index
+                                .checked_sub(1)
+                                .and_then(|i| usize::try_from(i).ok())
+                                .and_then(|i| state.tracks.get(i))
+                                .map_or((0, QUICKTIME_BAD_TRACK_INDEX), |t| (t.handle, 0)),
+                            None => (0, QUICKTIME_INVALID_MOVIE),
+                        };
+                        bus.write_long(sp + 8, track);
+                        cpu.write_reg(Register::A7, sp + 8);
+                        record_movie_error(self, err);
+                        Ok(())
+                    }
+                    0x0062 => {
+                        // GetTrackMedia ($AAAA selector $0062)
+                        // pascal Media GetTrackMedia(Track theTrack);
+                        // MPW Universal Headers Movies.h (Movie Toolbox, QuickTime 1.x).
+                        let sp = cpu.read_reg(Register::A7);
+                        let handle = bus.read_long(sp);
+                        let (media, err) = self
+                            .movie_track(|t| t.handle == handle)
+                            .map_or((0, QUICKTIME_INVALID_TRACK), |t| (t.media, 0));
+                        bus.write_long(sp + 4, media);
+                        cpu.write_reg(Register::A7, sp + 4);
+                        record_movie_error(self, err);
+                        Ok(())
+                    }
+                    0x006F => {
+                        // GetMediaHandlerDescription ($AAAA selector $006F)
+                        // pascal void GetMediaHandlerDescription(Media theMedia,
+                        //   OSType *mediaType, Str255 creatorName,
+                        //   OSType *creatorManufacturer);
+                        // Each output pointer may be NIL.
+                        // MPW Universal Headers Movies.h (Movie Toolbox, QuickTime 1.x).
+                        let sp = cpu.read_reg(Register::A7);
+                        let manufacturer_ptr = bus.read_long(sp);
+                        let name_ptr = bus.read_long(sp + 4);
+                        let type_ptr = bus.read_long(sp + 8);
+                        let media = bus.read_long(sp + 12);
+                        let err = match self.movie_track(|t| t.media == media) {
+                            Some(track) => {
+                                if type_ptr != 0 {
+                                    bus.write_long(type_ptr, track.media_type);
+                                }
+                                if name_ptr != 0 {
+                                    bus.write_byte(name_ptr, 0);
+                                }
+                                if manufacturer_ptr != 0 {
+                                    bus.write_long(manufacturer_ptr, u32::from_be_bytes(*b"appl"));
+                                }
+                                0
+                            }
+                            None => QUICKTIME_INVALID_MEDIA,
+                        };
+                        cpu.write_reg(Register::A7, sp + 16);
+                        record_movie_error(self, err);
+                        Ok(())
+                    }
+                    0x01A1 => {
+                        // SetMoviePlayHints ($AAAA selector $01A1)
+                        // pascal void SetMoviePlayHints(Movie theMovie,
+                        //   long flags, long flagsMask);
+                        // Hints (hintsLoop, hintsScrubMode, ...) only tune how
+                        // media handlers schedule work; playback looping is
+                        // still governed by the time base flags. Pop the
+                        // arguments and validate the movie.
+                        // MPW Universal Headers Movies.h (Movie Toolbox).
+                        let sp = cpu.read_reg(Register::A7);
+                        let movie = bus.read_long(sp + 8);
+                        let err = if self.movie_states.contains_key(&movie) {
+                            0
+                        } else {
+                            QUICKTIME_INVALID_MOVIE
+                        };
+                        cpu.write_reg(Register::A7, sp + 12);
+                        record_movie_error(self, err);
+                        Ok(())
+                    }
+                    0x0046 => {
+                        // SetTrackEnabled ($AAAA selector $0046)
+                        // pascal void SetTrackEnabled(Track theTrack, Boolean isEnabled);
+                        // MPW Universal Headers Movies.h (Movie Toolbox, QuickTime 1.x).
+                        let sp = cpu.read_reg(Register::A7);
+                        let enabled = bus.read_byte(sp) != 0;
+                        let handle = bus.read_long(sp + 2);
+                        let err = match self
+                            .movie_states
+                            .values_mut()
+                            .flat_map(|state| state.tracks.iter_mut())
+                            .find(|t| t.handle == handle)
+                        {
+                            Some(track) => {
+                                track.enabled = enabled;
+                                0
+                            }
+                            None => QUICKTIME_INVALID_TRACK,
+                        };
+                        cpu.write_reg(Register::A7, sp + 6);
+                        record_movie_error(self, err);
+                        Ok(())
+                    }
                     0x0039 => {
                         // GetMovieTime ($AAAA selector $0039)
                         // Returns the current movie time and optionally fills
@@ -15979,6 +17179,7 @@ impl super::TrapDispatcher {
                             self.movie_states.get_mut(&movie),
                         ) {
                             state.box_rect = rect;
+                            state.rendered_sample = None;
                             0
                         } else {
                             QUICKTIME_INVALID_MOVIE
@@ -16118,6 +17319,11 @@ impl super::TrapDispatcher {
                 // metadata. Older Script Manager calls use the low byte as the
                 // routine number; System 7 text utilities use full selectors.
                 let raw_selector = bus.read_long(sp);
+                // Script Manager 2 routines that take an explicit script
+                // (CharacterByteType, CharacterType, TransliterateText) share
+                // the older routines' selectors and set this bit; their extra
+                // ScriptCode argument is the last one pushed.
+                let extra: u32 = if raw_selector & 0x4000_0000 != 0 { 2 } else { 0 };
                 let operation = script_util_operation_route(self.current_trap_word, raw_selector);
                 self.current_selector_operation = operation.map(|route| route.operation_id);
                 let selector = (raw_selector & 0xFF) as i32;
@@ -16397,10 +17603,13 @@ impl super::TrapDispatcher {
                         bus.write_word(sp + 4, 0); // smRoman
                         cpu.write_reg(Register::A7, sp + 4);
                     }
-                    // KeyScript (4): FUNCTION KeyScript: INTEGER
+                    // KeyScript (4): PROCEDURE KeyScript(code: INTEGER)
+                    // Stack: selector(4), code(2); no result. Pop 6 bytes.
+                    // Inside Macintosh: Text (1993), pp. 6-62--6-63. Only the
+                    // Roman keyboard script exists here, so the request is
+                    // accepted without changing it.
                     crate::text_utils::KEY_SCRIPT_SELECTOR => {
-                        bus.write_word(sp + 4, 0); // smRoman
-                        cpu.write_reg(Register::A7, sp + 4);
+                        cpu.write_reg(Register::A7, sp + 6);
                     }
                     // Font2Script (6): FUNCTION Font2Script(fontNum: INTEGER): INTEGER
                     // Stack: selector(4), fontNum(2), result(2)
@@ -16447,10 +17656,17 @@ impl super::TrapDispatcher {
                     }
                     // CharByte (16): FUNCTION CharByte(textBuf: Ptr; textOffset: INTEGER): INTEGER
                     // Stack: selector(4), textBuf(4), textOffset(2), result(2)
+                    // CharacterByteType ($C2060010) adds a leading
+                    // script: ScriptCode argument (Text 1993, 6-28).
                     crate::text_utils::CHAR_BYTE_SELECTOR => {
-                        let text_offset = bus.read_word(sp + 4) as i16;
-                        let text_buf = bus.read_long(sp + 6);
-                        let script = self.scriptutil_font_script();
+                        let args = sp + extra;
+                        let text_offset = bus.read_word(args + 4) as i16;
+                        let text_buf = bus.read_long(args + 6);
+                        let script = if extra != 0 {
+                            bus.read_word(sp + 4) as u8
+                        } else {
+                            self.scriptutil_font_script()
+                        };
                         let result = if text_buf != 0 && text_offset >= 0 {
                             let len = (text_offset as usize + 2).min(256);
                             let bytes = bus.read_bytes(text_buf, len);
@@ -16462,14 +17678,17 @@ impl super::TrapDispatcher {
                         } else {
                             crate::text_utils::SM_SINGLE_BYTE
                         };
-                        bus.write_word(sp + 10, result as u16);
-                        cpu.write_reg(Register::A7, sp + 10);
+                        bus.write_word(args + 10, result as u16);
+                        cpu.write_reg(Register::A7, args + 10);
                     }
                     // CharType (18): FUNCTION CharType(textBuf: Ptr; textOffset: INTEGER): INTEGER
                     // Stack: selector(4), textBuf(4), textOffset(2), result(2)
+                    // CharacterType ($C2060012) adds a leading script
+                    // argument (Text 1993, 6-30).
                     crate::text_utils::CHAR_TYPE_SELECTOR => {
-                        let text_offset = bus.read_word(sp + 4) as i16;
-                        let text_buf = bus.read_long(sp + 6);
+                        let args = sp + extra;
+                        let text_offset = bus.read_word(args + 4) as i16;
+                        let text_buf = bus.read_long(args + 6);
                         let result = if text_buf != 0 && text_offset >= 0 {
                             let len = (text_offset as usize + 1).min(256);
                             let bytes = bus.read_bytes(text_buf, len);
@@ -16477,8 +17696,8 @@ impl super::TrapDispatcher {
                         } else {
                             0
                         };
-                        bus.write_word(sp + 10, result as u16);
-                        cpu.write_reg(Register::A7, sp + 10);
+                        bus.write_word(args + 10, result as u16);
+                        cpu.write_reg(Register::A7, args + 10);
                     }
                     // Char2Pixel (22): FUNCTION Char2Pixel(textBuf: Ptr; textLen: INTEGER;
                     //   slop: INTEGER; offset: INTEGER; direction: INTEGER): INTEGER
@@ -16531,17 +17750,20 @@ impl super::TrapDispatcher {
                     // Stack: selector(4), srcMask(4), target(2), dstHandle(4),
                     //   srcHandle(4), result(2). Pop 18 bytes.
                     // Inside Macintosh Volume V, V-312
+                    // TransliterateText ($C20E0018) adds a leading
+                    // script argument (Text 1993, 6-50); pop 20 bytes.
                     crate::text_utils::TRANSLITERATE_SELECTOR => {
-                        let src_mask = bus.read_long(sp + 4);
-                        let target = bus.read_word(sp + 8) as i16;
-                        let dst_handle = bus.read_long(sp + 10);
-                        let src_handle = bus.read_long(sp + 14);
+                        let args = sp + extra;
+                        let src_mask = bus.read_long(args + 4);
+                        let target = bus.read_word(args + 8) as i16;
+                        let dst_handle = bus.read_long(args + 10);
+                        let src_handle = bus.read_long(args + 14);
                         let result = self.scriptutil_transliterate(
                             bus, src_handle, dst_handle, target, src_mask,
                         );
-                        bus.write_word(sp + 18, result as u16);
+                        bus.write_word(args + 18, result as u16);
                         cpu.write_reg(Register::D0, result as i32 as u32);
-                        cpu.write_reg(Register::A7, sp + 18);
+                        cpu.write_reg(Register::A7, args + 18);
                     }
                     // FindWord (26): PROCEDURE FindWord(textPtr: Ptr; textLength, offset: INTEGER;
                     //   leadingEdge: BOOLEAN; breaksPtr: Ptr; VAR offsets: OffsetTable)
@@ -17340,63 +18562,43 @@ impl super::TrapDispatcher {
                         );
                     }
                     let instance = bus.read_long(sp + 4 + param_size);
-                    match call_num {
-                        // MCNewAttachedController(mc, theMovie, window, where):
-                        // associate the controller instance with its movie so
-                        // MCDoAction can drive the right one. The parameter
-                        // block holds theMovie among its longs; find it by
-                        // matching a known movie handle.
-                        0x0017 => {
-                            let tick = self.current_tick();
-                            for off in (4..4 + param_size).step_by(4) {
-                                let candidate = bus.read_long(sp + off);
-                                if self.movie_states.contains_key(&candidate) {
-                                    self.movie_by_controller.insert(instance, candidate);
-                                    if let Some(state) = self.movie_states.get_mut(&candidate) {
-                                        state.active = true;
-                                        state.last_service_tick = Some(tick);
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-                        // MCDoAction(mc, action, params). Pascal push order puts
-                        // params(long) at sp+4 and action(word) at sp+8.
-                        0x0009 => {
-                            let tick = self.current_tick();
-                            let action = bus.read_word(sp + 8);
-                            let param = bus.read_long(sp + 4);
-                            if let Some(&movie) = self.movie_by_controller.get(&instance) {
-                                if let Some(state) = self.movie_states.get_mut(&movie) {
-                                    match action {
-                                        // mcActionPlay(8): param is a Fixed rate.
-                                        8 => {
-                                            let rate = param as i32;
-                                            state.rate = if rate != 0 { rate } else { 0x0001_0000 };
-                                            state.active = true;
-                                            state.last_service_tick = Some(tick);
-                                        }
-                                        // mcActionStop(2)/mcActionSetPlayRate not
-                                        // separately tracked; stop clears the rate.
-                                        2 => {
-                                            state.rate = 0;
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
+                    if !self.classic_graphics_importers.contains_key(&instance)
+                        && self.begin_classic_controller_filter(
+                            cpu, bus, instance, call_num, param_size, sp,
+                        )
+                    {
+                        return Some(Ok(()));
                     }
-                    // MCIdle ($1A): service the movie controller — advance
-                    // playback clocks and render the frames now due.
-                    if call_num == 0x001A {
-                        self.advance_and_render_active_movies(bus);
+                    let visibility = |disp: &Self| {
+                        disp.movie_controllers
+                            .get(&instance)
+                            .map(|c| c.creation_flags & MC_NOT_VISIBLE)
+                    };
+                    let visibility_before = visibility(self);
+                    let result = if self.classic_graphics_importers.contains_key(&instance) {
+                        self.classic_graphics_importer_call(bus, instance, call_num, param_size, sp)
+                    } else {
+                        self.classic_movie_controller_call(bus, instance, call_num, param_size, sp)
+                    };
+                    // MCSetVisible: a shown or hidden controller changes size.
+                    if (call_num, param_size) == (0x0E, 2)
+                        && result == 0
+                        && visibility(self) != visibility_before
+                        && self.notify_classic_controller_size_changed(
+                            cpu,
+                            bus,
+                            instance,
+                            (call_num, param_size),
+                            sp,
+                            result,
+                        )
+                    {
+                        return Some(Ok(()));
                     }
                     let result_sp = sp + 8 + param_size;
-                    bus.write_long(result_sp, 0);
+                    bus.write_long(result_sp, result as u32);
                     cpu.write_reg(Register::A7, result_sp);
-                    cpu.write_reg(Register::D0, 0);
+                    cpu.write_reg(Register::D0, result as u32);
                     return Some(Ok(()));
                 }
 
@@ -17406,6 +18608,12 @@ impl super::TrapDispatcher {
                         "[QUICKTIME] ComponentDispatch internal D0=${:08X} sp=${:08X}",
                         d0, sp
                     );
+                }
+                if d0 == CLASSIC_CONTROLLER_FILTER_RETURN
+                    && !self.movie_controller_filter_frames.is_empty()
+                {
+                    self.finish_classic_controller_filter(cpu, bus);
+                    return Some(Ok(()));
                 }
                 match d0 as u16 {
                     0x0003 => {
@@ -17481,7 +18689,8 @@ impl super::TrapDispatcher {
                     0x0008 => {
                         // CloseComponent(ComponentInstance): OSErr
                         let instance = bus.read_long(sp);
-                        self.synthetic_component_instances.remove(&instance);
+                        self.classic_graphics_importers.remove(&instance);
+                        self.dispose_classic_movie_controller(bus, instance);
                         bus.write_word(sp + 4, 0);
                         cpu.write_reg(Register::A7, sp + 4);
                         cpu.write_reg(Register::D0, 0);
@@ -17719,53 +18928,58 @@ impl super::TrapDispatcher {
                             bus.write_word(sp + pop_bytes, (-50i16) as u16);
                             return_error_and_pop(cpu, pop_bytes, -50)
                         } else {
-                            let family = [
-                                (0x0000_0001, *b"ICN#"),
-                                (0x0000_0002, *b"icl4"),
-                                (0x0000_0004, *b"icl8"),
-                                (0x0000_0100, *b"ics#"),
-                                (0x0000_0200, *b"ics4"),
-                                (0x0000_0400, *b"ics8"),
-                                (0x0001_0000, *b"icm#"),
-                                (0x0002_0000, *b"icm4"),
-                                (0x0004_0000, *b"icm8"),
-                            ];
-                            let mut entries = Vec::new();
-                            for (bit, res_type) in family {
-                                if icon_selector & bit == 0 {
-                                    continue;
-                                }
-                                if let Some((refnum, ptr)) =
-                                    self.find_or_load_resource_any(bus, res_type, res_id)
-                                {
-                                    let handle = self.get_or_create_resource_handle_in_file(
-                                        bus, res_type, res_id, ptr, refnum,
-                                    );
-                                    entries.push((res_type, handle));
-                                }
-                            }
-                            let mut bytes = Vec::with_capacity(10 + entries.len() * 8);
-                            bytes.extend_from_slice(b"ISUT");
-                            bytes.extend_from_slice(&0u32.to_be_bytes());
-                            bytes.extend_from_slice(&(entries.len() as u16).to_be_bytes());
-                            for (res_type, handle) in entries {
-                                bytes.extend_from_slice(&res_type);
-                                bytes.extend_from_slice(&handle.to_be_bytes());
-                            }
-                            match self.new_process_classic_handle(bus, bytes.len() as u32) {
-                                Ok((suite, ptr)) => {
-                                    bus.write_bytes(ptr, &bytes);
+                            match self.load_icon_suite(bus, res_id, icon_selector) {
+                                Ok(suite) => {
                                     bus.write_long(output, suite);
                                     bus.write_word(0x0A60, 0);
                                     bus.write_word(sp + pop_bytes, 0);
                                     return_noerr_and_pop(cpu, pop_bytes)
                                 }
-                                Err(_) => {
-                                    bus.write_word(sp + pop_bytes, (-108i16) as u16);
-                                    return_error_and_pop(cpu, pop_bytes, -108)
+                                Err(error) => {
+                                    bus.write_word(sp + pop_bytes, error as u16);
+                                    return_error_and_pop(cpu, pop_bytes, error)
                                 }
                             }
                         }
+                    }
+                    // PlotIconID ($ABC9, selector $0500): reverse Pascal
+                    // order resID, transform, alignment, Rect pointer; OSErr.
+                    // Plots the family with this ID as PlotIconSuite would a
+                    // suite holding all of its members.
+                    // More Macintosh Toolbox (1993), pp. 5-23 to 5-24, A-34.
+                    0x0005 => {
+                        let sp = cpu.read_reg(Register::A7);
+                        let res_id = bus.read_word(sp) as i16;
+                        let transform = bus.read_word(sp + 2);
+                        let alignment = bus.read_word(sp + 4);
+                        let rect_ptr = bus.read_long(sp + 6);
+                        let a5 = cpu.read_reg(Register::A5);
+                        let error = self.with_icon_family(bus, res_id, rect_ptr, |this, bus, rect, suite| {
+                            let port = this.effective_the_port(bus, a5);
+                            this.plot_loaded_icon_suite(bus, port, rect, alignment, transform, suite)
+                        });
+                        bus.write_word(sp + pop_bytes, error as u16);
+                        cpu.write_reg(Register::A7, sp + pop_bytes);
+                        cpu.write_reg(Register::D0, error as i32 as u32);
+                        Ok(())
+                    }
+                    // IconIDToRgn ($ABC9, selector $0613): reverse Pascal
+                    // order iconID, alignment, Rect pointer, RgnHandle; OSErr.
+                    // The region is the mask of the member PlotIconID would
+                    // draw. More Macintosh Toolbox (1993), pp. 5-37, A-34.
+                    0x1306 => {
+                        let sp = cpu.read_reg(Register::A7);
+                        let res_id = bus.read_word(sp) as i16;
+                        let alignment = bus.read_word(sp + 2);
+                        let rect_ptr = bus.read_long(sp + 4);
+                        let rgn = bus.read_long(sp + 8);
+                        let error = self.with_icon_family(bus, res_id, rect_ptr, |this, bus, rect, suite| {
+                            this.icon_suite_to_region(bus, rgn, rect, alignment, suite)
+                        });
+                        bus.write_word(sp + pop_bytes, error as u16);
+                        cpu.write_reg(Register::A7, sp + pop_bytes);
+                        cpu.write_reg(Register::D0, error as i32 as u32);
+                        Ok(())
                     }
                     // PlotIconSuite: RectPtr, alignment, transform, suite;
                     // reverse Pascal order, twelve argument bytes and OSErr.
@@ -18522,3 +19736,12 @@ impl super::TrapDispatcher {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod movie_palette_tests;
+
+#[cfg(test)]
+mod movie_controller_tests;
+
+/// Private Component Manager request the action-filter return glue issues.
+const CLASSIC_CONTROLLER_FILTER_RETURN: u32 = 0x0000_7F2A;

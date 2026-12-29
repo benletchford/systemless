@@ -1114,7 +1114,6 @@ impl<R: Copy + TaskOwned, C: Copy> ContinuationStore<R, C> {
         Ok(())
     }
 
-    #[cfg(test)]
     fn detach_context(
         &self,
         task: ExecutionTaskId,
@@ -1388,7 +1387,6 @@ impl<T> ExecutionContextBank<T> {
         Ok(semantic)
     }
 
-    #[cfg(test)]
     pub(crate) fn take<R: Copy + TaskOwned, C: Copy>(
         &mut self,
         kernel: &ContinuationStore<R, C>,

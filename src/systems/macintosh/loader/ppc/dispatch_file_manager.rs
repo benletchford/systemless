@@ -10,8 +10,6 @@ const PPC_BAD_MOV_ERR: i16 = -122;
 const PPC_VOL_ON_LIN_ERR: i16 = -55;
 /// nsDrvErr: no such drive.
 const PPC_NS_DRV_ERR: i16 = -56;
-/// notAFileErr: the catalog entry is a directory.
-const PPC_NOT_A_FILE_ERR: i16 = -1302;
 /// diffVolErr: the two specifications name different volumes.
 const PPC_DIFF_VOL_ERR: i16 = -1303;
 
@@ -60,11 +58,11 @@ pub(super) struct PpcFileManagerContext<'a> {
     pub(super) files: &'a mut Vec<PpcFileRecord>,
     pub(super) writable_refnums: &'a mut HashSet<u16>,
     pub(super) vfs_files: &'a mut ProcessVfsFileRecords,
-    pub(super) vfs_directories: &'a mut Vec<PpcVfsDirectory>,
+    pub(super) vfs_directories: &'a mut ProcessVfsDirectoryRecords,
     pub(super) deleted_vfs_file_paths: &'a mut Vec<String>,
     pub(super) vfs_resource_files: &'a mut ProcessVfsResourceFileRecords,
     pub(super) resource_files: &'a mut Vec<PpcResourceFileRecord>,
-    pub(super) vfs_resources: &'a mut Vec<PpcVfsResourceRecord>,
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) next_file_ref_num: &'a mut i16,
     pub(super) last_resource_error: &'a mut i16,
     pub(super) default_dir_id: u32,
@@ -121,7 +119,10 @@ pub(super) fn ppc_dispatch_file_manager(
                 vfs_files,
                 vfs_resource_files,
                 default_dir_id,
+                working_directories,
                 last_resource_error,
+                vfs_volumes,
+                true,
             );
             return PpcImportAction::ReturnPreserve;
         }
@@ -264,7 +265,10 @@ pub(super) fn ppc_dispatch_file_manager(
                     memory,
                     &path,
                     cpu.gpr[6] as u8,
+                    ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
                     cpu.gpr[7],
+                    vfs_directories,
+                    vfs_volumes,
                     vfs_files,
                     vfs_resource_files,
                     vfs_resources,
@@ -414,6 +418,8 @@ pub(super) fn ppc_dispatch_file_manager(
                 resource_files,
                 vfs_resources,
                 default_dir_id,
+                working_directories,
+                vfs_volumes,
             );
             ppc_p2cstr(cpu, memory);
             result
@@ -445,6 +451,66 @@ pub(super) fn ppc_close_working_directory(
     } else {
         PPC_RF_NUM_ERR
     }
+}
+
+/// PBDirCreateSync returns the new directory's ID in ioDirID (+48).
+/// Inside Macintosh: Files (1992), PBDirCreate; the catalog pathname and
+/// working-directory rules are shared with the other hierarchical PB calls.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ppc_pb_dir_create(
+    pb: u32,
+    memory: &mut PpcSectionMem,
+    vfs_directories: &mut Vec<PpcVfsDirectory>,
+    next_vfs_dir_id: &mut u32,
+    vfs_files: &[PpcVfsFileRecord],
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    default_dir_id: u32,
+    application_working_directory_ref_num: i16,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
+) -> i16 {
+    if pb == 0 || !ppc_memory_can_write_bytes(memory, pb, 52) {
+        return PPC_PARAM_ERR;
+    }
+    let result = (|| {
+        let (_, parent_dir_id, parent, leaf) = ppc_pb_catalog_path(
+            memory,
+            pb,
+            true,
+            vfs_directories,
+            vfs_volumes,
+            default_dir_id,
+            application_working_directory_ref_num,
+            working_directories,
+        )?;
+        let path = ppc_join_vfs_path(&parent, &leaf);
+        if ppc_directory_id_for_path(vfs_directories, &path).is_some()
+            || vfs_files
+                .iter()
+                .any(|file| file.path.eq_ignore_ascii_case(&path))
+            || vfs_resource_files
+                .iter()
+                .any(|file| file.path.eq_ignore_ascii_case(&path))
+        {
+            return Err(PPC_DUP_FN_ERR);
+        }
+        let dir_id = *next_vfs_dir_id;
+        let next_id = dir_id.checked_add(1).ok_or(PPC_PARAM_ERR)?;
+        memory.write_u32_be(pb + 48, dir_id).ok_or(PPC_PARAM_ERR)?;
+        vfs_directories.push(PpcVfsDirectory {
+            dir_id,
+            parent_dir_id,
+            path,
+            creator: PPC_DIRECTORY_CREATOR,
+            file_type: PPC_DIRECTORY_FILE_TYPE,
+            finder_flags: 0,
+            dirty: true,
+        });
+        *next_vfs_dir_id = next_id;
+        Ok(())
+    })()
+    .map_or_else(|error| error, |()| PPC_NO_ERR);
+    ppc_complete_pb(memory, pb, result)
 }
 
 fn ppc_same_volume(left: i16, right: i16) -> bool {
@@ -530,6 +596,7 @@ fn ppc_catalog_path_by_name(
     dir_id: u32,
     name_ptr: u32,
 ) -> Result<(i16, u32, String, String), i16> {
+    let requested_dir_id = dir_id;
     let (volume, dir_id) = ppc_volume_and_directory(
         vref,
         dir_id,
@@ -539,12 +606,25 @@ fn ppc_catalog_path_by_name(
         working_directories,
     )?;
     let name_bytes = ppc_read_pstring_bytes(memory, name_ptr).ok_or(PPC_PARAM_ERR)?;
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
-    if name.is_empty() {
-        return Err(PPC_BD_NAM_ERR);
-    }
-    let parent = ppc_directory_path_for_id(vfs_directories, dir_id).ok_or(PPC_DIR_NF_ERR)?;
-    let full = ppc_join_vfs_path(parent, &name);
+    let name = decode_mac_roman(&name_bytes);
+    // The resolver both CPU sides share: full pathnames and working
+    // directories resolve as they do on 68K (Files (1992), p. 2-29).
+    let catalog = crate::systems::macintosh::file_manager::Catalog {
+        files: Vec::new(),
+        resource_files: Vec::new(),
+        directories: vfs_directories,
+        volumes: vfs_volumes,
+        working_directories,
+        default_dir_id,
+    };
+    let full = crate::systems::macintosh::file_manager::resolve_location(
+        &catalog,
+        &crate::systems::macintosh::file_manager::NameRequest {
+            vref,
+            dir_id: requested_dir_id,
+            name: &name,
+        },
+    )?;
     let (parent, leaf) = full
         .rsplit_once('/')
         .map_or((String::new(), full.clone()), |(parent, leaf)| {
@@ -628,18 +708,24 @@ fn ppc_pb_open_rf(
         application_working_directory_ref_num,
         working_directories,
     ) {
-        Ok((_, _, parent, name)) => ppc_open_resource_fork_path(
-            memory,
-            &ppc_join_vfs_path(&parent, &name),
-            permission,
-            pb + 24,
-            vfs_files,
-            vfs_resource_files,
-            vfs_resources,
-            files,
-            writable_refnums,
-            next_file_ref_num,
-        ),
+        Ok((_, _, parent, name)) => {
+            let path = ppc_join_vfs_path(&parent, &name);
+            ppc_open_resource_fork_path(
+                memory,
+                &path,
+                permission,
+                ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
+                pb + 24,
+                vfs_directories,
+                vfs_volumes,
+                vfs_files,
+                vfs_resource_files,
+                vfs_resources,
+                files,
+                writable_refnums,
+                next_file_ref_num,
+            )
+        }
         Err(error) => error,
     };
     ppc_complete_pb(memory, pb, result)
@@ -959,7 +1045,9 @@ fn ppc_pbh_copy_file(
             .to_string();
         if new_name_ptr != 0 {
             let bytes = ppc_read_pstring_bytes(memory, new_name_ptr).ok_or(PPC_PARAM_ERR)?;
-            let partial = ppc_normalize_vfs_path(&decode_mac_roman(&bytes));
+            let partial = crate::systems::macintosh::file_manager::normalize_hfs_path(
+                &decode_mac_roman(&bytes),
+            );
             if !partial.is_empty() {
                 dest_dir = ppc_join_vfs_path(&dest_dir, &partial);
             }
@@ -1001,7 +1089,7 @@ fn ppc_pbh_copy_file(
                 let file = &vfs_resource_files[index];
                 let bytes = vfs_resource_files
                     .fork(&file.path)
-                    .cloned()
+                    .map(<[u8]>::to_vec)
                     .filter(|bytes| !bytes.is_empty())
                     .or_else(|| ppc_serialized_resource_fork(file, vfs_resources))
                     .unwrap_or_default();

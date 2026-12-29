@@ -1,6 +1,149 @@
 use super::*;
 
 #[test]
+fn scrollbar_tracking_uses_the_release_event_for_steps_and_thumb_drags() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TrackControl")).unwrap();
+    let bounds = PPC_DATA_BASE + 0x1400;
+    loaded.memory.add_region(bounds, vec![0; 8]);
+    let window = super::window_manager::create_test_cwindow(
+        &mut loaded, bounds, (40, 50, 240, 250), 0, true, u32::MAX,
+    );
+    let (x, y) = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, window)
+        .unwrap()
+        .local_point((0, 0));
+    let mut error = loaded.last_mem_error();
+    let handle = with_test_controls!(loaded, |controls| ppc_new_control_record_values(
+        None, &mut loaded.memory, test_heap_cursor!(loaded), test_heap_limit!(loaded),
+        &mut error, test_handles!(loaded), controls, window, (0, 0, 148, 16), b"",
+        true, 50, 0, 100, 16, 0,
+    ));
+    let control = ppc_control_ptr(&mut loaded.memory, handle).unwrap();
+    let value = control + PPC_CONTROL_VALUE_OFFSET;
+    assert!(ppc_draw_control(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+    ));
+    let front = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, window)
+        .unwrap()
+        .front_buffer;
+    // Sample the arrow shaft, its background and the left frame.
+    let arrow = |memory: &mut PpcSectionMem| {
+        [8, 2, 0].map(|dx| ppc_quickdraw_read_pixel(memory, front, (x + dx, y + 8)).unwrap())
+    };
+    let [ink, face, border] = arrow(&mut loaded.memory);
+    assert_ne!(ink, face);
+    loaded.imports[0].dispatcher_target =
+        PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::TrackControl);
+    // 100 pixels of travel. The rendered thumb covers [66, 82) at value 50.
+    for (start, end, part, expected) in [
+        // A release must hit the original arrow or page, even if the
+        // pointer has already moved again before TrackControl resumes.
+        (8, 140, 0, 50),
+        (8, 15, 20, 50),
+        (140, 150, 0, 50),
+        (140, 135, 21, 50),
+        (30, 66, 0, 50),
+        (30, 65, 22, 50),
+        (90, 30, 0, 50),
+        (90, 100, 23, 50),
+        (66, 66, 129, 50),
+        (81, 56, 129, 25),
+        (41, 190, 0, 25), // Release beyond the drag tolerance cancels.
+        (41, 16, 129, 0),
+        (31, 131, 129, 100),
+    ] {
+        let initial = loaded.memory.read_u16_be(value);
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.gpr[3] = handle;
+        loaded.cpu.gpr[4] = (start << 16) | 8;
+        loaded.cpu.gpr[5] = 0;
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: true,
+            mouse_v: end + y as i16,
+            mouse_h: 8 + x as i16,
+            ..Default::default()
+        });
+        // Dragging from the bottom edge to 56 previews the box at 41..57.
+        let sample = |memory: &mut PpcSectionMem| {
+            [(7, 41), (8, 42), (8, 56)].map(|(dx, dy)| {
+                ppc_quickdraw_read_pixel(memory, front, (x + dx, y + dy)).unwrap()
+            })
+        };
+        let before = sample(&mut loaded.memory);
+        let held = loaded.run_with_hle_imports(64);
+        if start == 81 {
+            let preview = sample(&mut loaded.memory);
+            assert_ne!(preview[0], before[0]);
+            assert_eq!(preview[1], before[1]);
+            assert_ne!(preview[2], before[2]);
+            // A stationary hold must not toggle the frame off. Leaving
+            // the drag tolerance erases it, and returning restores it.
+            for (mouse_h, pixels) in [(8, preview), (60, before), (8, preview)] {
+                loaded.set_input_snapshot(PpcInputSnapshot {
+                    mouse_button: true,
+                    mouse_v: end + y as i16,
+                    mouse_h: mouse_h + x as i16,
+                    ..Default::default()
+                });
+                let _ = loaded.run_with_hle_imports(64);
+                assert_eq!(sample(&mut loaded.memory), pixels);
+            }
+        }
+        assert_eq!(
+            loaded.memory.read_u8(control + PPC_CONTROL_HILITE_OFFSET),
+            Some(if (20..=23).contains(&part) { part as u8 } else { 0 }),
+        );
+        if part == 20 {
+            assert_eq!(arrow(&mut loaded.memory), [face, ink, border]);
+        }
+        assert!(!matches!(held.result, PpcRunResult::Halted { .. }));
+        assert_eq!(loaded.memory.read_u16_be(value), initial);
+        loaded.set_event_queue([PpcQueuedEvent {
+            what: 2, message: 0, when: 77, where_v: end + y as i16,
+            where_h: 8 + x as i16, modifiers: 0,
+        }]);
+        loaded.set_input_snapshot(PpcInputSnapshot::default());
+        let released = loaded.run_with_hle_imports(64);
+        assert_eq!(
+            loaded.memory.read_u8(control + PPC_CONTROL_HILITE_OFFSET),
+            Some(0),
+        );
+        assert_eq!(arrow(&mut loaded.memory), [ink, face, border]);
+        assert!(matches!(released.result, PpcRunResult::Halted { .. }));
+        assert_eq!(loaded.cpu.gpr[3], part);
+        assert_eq!(loaded.memory.read_u16_be(value), Some(expected));
+        assert!(!loaded.event_queue().iter().any(|event| event.what == 2));
+    }
+
+    // Showcase's 180-pixel volume bar has 132 pixels of travel. Grab
+    // the last pixel at 70%, drag left 48 pixels and back again.
+    let rect = control + PPC_CONTROL_RECT_OFFSET;
+    loaded.memory.write_u16_be(rect + 4, 16).unwrap();
+    loaded.memory.write_u16_be(rect + 6, 180).unwrap();
+    loaded.memory.write_u16_be(value, 70).unwrap();
+    for (start, end, expected) in [(123, 75, 34), (75, 123, 70)] {
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.gpr[3] = handle;
+        loaded.cpu.gpr[4] = (8 << 16) | start;
+        loaded.cpu.gpr[5] = 0;
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_v: 8 + y as i16,
+            mouse_h: end + x as i16,
+            ..Default::default()
+        });
+        let released = loaded.run_with_hle_imports(64);
+        assert!(matches!(released.result, PpcRunResult::Halted { .. }));
+        assert_eq!(loaded.cpu.gpr[3], 129);
+        assert_eq!(loaded.memory.read_u16_be(value), Some(expected));
+    }
+}
+
+#[test]
 fn scrollbar_tracking_without_action_leaves_arrow_and_page_values_to_the_caller() {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TrackControl")).unwrap();
     let mut last_mem_error = loaded.last_mem_error();
@@ -179,6 +322,7 @@ fn hle_import_runner_creates_and_links_a_classic_control_record() {
             drag_tracking_enabled: false,
             native_definition_pending_init: false,
             native_definition_draws: Default::default(),
+            tab_titles: Vec::new(),
         }]
     );
 }
@@ -297,6 +441,82 @@ fn popup_control_exposes_its_menu_resource_through_private_data() {
     let menu = loaded.memory.read_u32_be(menu_handle).unwrap();
     assert_eq!(loaded.memory.read_u16_be(menu), Some(143));
     assert_eq!(loaded.memory.read_u16_be(data + 4), Some(143));
+    let menu_list_handle = ppc_current_menu_list(&mut loaded.memory);
+    let definition = ppc_menu_list_definition(&mut loaded.memory, menu_list_handle).unwrap();
+    assert!(definition
+        .hierarchical
+        .iter()
+        .any(|entry| entry.handle == menu_handle));
+}
+
+#[test]
+fn appearance_popup_button_selects_its_first_menu_item() {
+    // StarCraft's Startup Options "Serial Baud Rate:" CNTL 3216 / MENU 3216:
+    // kControlPopupButtonProc (400) with value 0 (title style), min = MENU ID
+    // and max = title width, exactly like the classic pop-up CDEF.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"GetNewControl")).unwrap();
+    let mut cntl = vec![0; 22];
+    cntl[0..8].copy_from_slice(&[0x01, 0x1c, 0x00, 0x3a, 0x01, 0x30, 0x01, 0x28]);
+    cntl[10] = 1;
+    cntl[12..14].copy_from_slice(&115i16.to_be_bytes());
+    cntl[14..16].copy_from_slice(&3216i16.to_be_bytes());
+    cntl[16..18].copy_from_slice(&400i16.to_be_bytes());
+    cntl.push(17);
+    cntl.extend_from_slice(b"Serial Baud Rate:");
+    let mut menu = vec![0; 14];
+    menu[0..2].copy_from_slice(&3216i16.to_be_bytes());
+    menu[10..14].copy_from_slice(&u32::MAX.to_be_bytes());
+    menu.push(17);
+    menu.extend_from_slice(b"Serial Baud Rate:");
+    for item in [b"19200", b"38400", b"57600"] {
+        menu.push(item.len() as u8);
+        menu.extend_from_slice(item);
+        menu.extend_from_slice(&[0; 4]);
+    }
+    menu.push(0);
+    let ref_num = *loaded.process_file_system.current_resource_file;
+    for (res_type, res_id, data) in [
+        (u32::from_be_bytes(*b"CNTL"), 3216, cntl),
+        (u32::from_be_bytes(*b"MENU"), 3216, menu),
+    ] {
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num,
+                path: String::new(),
+                res_type,
+                res_id,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    loaded.cpu.gpr[3] = 3216;
+    loaded.cpu.gpr[4] = PPC_MAIN_GWORLD;
+    let probe = loaded.run_with_hle_imports(128);
+    assert_eq!(probe.unsupported_import_index, None);
+    let handle = loaded.cpu.gpr[3];
+    let control = loaded.memory.read_u32_be(handle).unwrap();
+    assert_eq!(
+        (
+            loaded.memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET),
+            loaded.memory.read_u16_be(control + PPC_CONTROL_MIN_OFFSET),
+            loaded.memory.read_u16_be(control + PPC_CONTROL_MAX_OFFSET),
+        ),
+        (Some(1), Some(1), Some(3))
+    );
+    assert_eq!(
+        loaded
+            .controls
+            .records()
+            .into_iter()
+            .find(|record| record.handle == handle)
+            .map(|record| (record.popup_menu_id, record.popup_title_width)),
+        Some((3216, Some(115)))
+    );
 }
 
 #[test]
@@ -359,6 +579,186 @@ fn selected_checkbox_draws_indicator_and_checkmark_without_framing_title() {
     assert_eq!(
         ppc_quickdraw_read_pixel(&mut loaded.memory, front, (179, 10)),
         Some(white)
+    );
+}
+
+#[test]
+fn use_window_font_variants_draw_and_hit_as_standard_controls() {
+    // Bubbles' PowerPlant LStdCheckBox/LStdButton add useWFont (8) to
+    // checkBoxProc and pushButProc when they have text traits. procIDs 8-10
+    // fell through to the generic framed-rectangle fallback, so its
+    // checkboxes drew as square buttons with centred titles.
+    fn render(proc_id: i16, port_font: Option<(u16, u8, u16)>) -> (Vec<Option<u16>>, Option<i16>) {
+        let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+        if let Some((font, face, size)) = port_font {
+            let port = PPC_MAIN_GWORLD;
+            loaded
+                .memory
+                .write_u16_be(port + PPC_CGRAF_PORT_TX_FONT_OFFSET, font)
+                .unwrap();
+            loaded
+                .memory
+                .write_u8(port + PPC_CGRAF_PORT_TX_FACE_OFFSET, face)
+                .unwrap();
+            loaded
+                .memory
+                .write_u16_be(port + PPC_CGRAF_PORT_TX_SIZE_OFFSET, size)
+                .unwrap();
+        }
+        let mut last_mem_error = loaded.last_mem_error();
+        let handle = with_test_controls!(
+            loaded,
+            |controls| ppc_new_control_record_values(
+                None,
+                &mut loaded.memory,
+                test_heap_cursor!(loaded),
+                test_heap_limit!(loaded),
+                &mut last_mem_error,
+                test_handles!(loaded),
+                controls,
+                PPC_MAIN_GWORLD,
+                (10, 20, 30, 180),
+                b"Never ask me again.",
+                true,
+                1,
+                0,
+                1,
+                proc_id,
+                0,
+            )
+        );
+        assert_ne!(handle, 0);
+        let surface =
+            ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+                .unwrap();
+        assert!(ppc_paint_rect_bounds(
+            &mut loaded.memory,
+            &loaded.gworlds,
+            PPC_MAIN_GWORLD,
+            (0, 0, 40, 200),
+            PPC_RGB_WHITE,
+            None,
+        ));
+        assert!(ppc_draw_control(
+            &mut loaded.memory,
+            &test_handle_records!(loaded),
+            &loaded.controls.records(),
+            &loaded.gworlds,
+            &loaded.process_file_system.vfs_resources,
+            *loaded.process_file_system.current_resource_file,
+            handle,
+        ));
+        let front = surface.front_buffer;
+        let pixels = (0..40)
+            .flat_map(|y| (0..200).map(move |x| (x, y)))
+            .map(|point| ppc_quickdraw_read_pixel(&mut loaded.memory, front, point))
+            .collect();
+        let part = ppc_control_part_at_point(
+            &mut loaded.memory,
+            &loaded.controls.records(),
+            handle,
+            20,
+            25,
+        );
+        (pixels, part)
+    }
+
+    for (standard, use_w_font, part) in [(0, 8, 10), (1, 9, 11), (2, 10, 11)] {
+        // With the port's font left at the system font the variant is
+        // pixel-identical to the plain standard control and reports its part.
+        let (expected, expected_part) = render(standard, None);
+        let (actual, actual_part) = render(use_w_font, None);
+        assert_eq!(expected_part, Some(part), "procID {standard} part");
+        assert_eq!(actual_part, Some(part), "procID {use_w_font} part");
+        assert!(
+            expected == actual,
+            "procID {use_w_font} did not draw as procID {standard}"
+        );
+        // A window font (Geneva 9 here) changes only the title, which the
+        // plain control keeps in the system font.
+        let (plain_geneva, _) = render(standard, Some((3, 0, 9)));
+        let (window_geneva, _) = render(use_w_font, Some((3, 0, 9)));
+        assert_eq!(plain_geneva, expected, "procID {standard} follows the port font");
+        assert!(
+            window_geneva != expected,
+            "procID {use_w_font} title ignored the window font"
+        );
+    }
+}
+
+#[test]
+fn checkbox_title_follows_low_memory_system_font() {
+    // The Quake demo's Options dialog sets SysFontFam/SysFontSize to Geneva
+    // 10 so its checkbox titles ("Invert Mouse") fit 90-pixel controls.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            (10, 20, 30, 220),
+            b"Invert Mouse",
+            true,
+            0,
+            0,
+            1,
+            1,
+            0,
+        )
+    );
+    let surface =
+        ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+            .unwrap();
+    let title_ink_right = |loaded: &mut PpcLoadedApp| -> i32 {
+        assert!(ppc_paint_rect_bounds(
+            &mut loaded.memory,
+            &loaded.gworlds,
+            PPC_MAIN_GWORLD,
+            (0, 0, 40, 240),
+            PPC_RGB_WHITE,
+            None,
+        ));
+        assert!(ppc_draw_control(
+            &mut loaded.memory,
+            &test_handle_records!(loaded),
+            &loaded.controls.records(),
+            &loaded.gworlds,
+            &loaded.process_file_system.vfs_resources,
+            *loaded.process_file_system.current_resource_file,
+            handle,
+        ));
+        let white =
+            ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE)
+                .unwrap();
+        let mut right = 0;
+        for y in 10..30 {
+            for x in 40..220 {
+                if ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, (x, y))
+                    != Some(white)
+                {
+                    right = right.max(x);
+                }
+            }
+        }
+        right
+    };
+    let system_right = title_ink_right(&mut loaded);
+    loaded.memory.write_u16_be(crate::memory::globals::addr::SYS_FONT_FAM, 3).unwrap();
+    loaded.memory.write_u16_be(crate::memory::globals::addr::SYS_FONT_SIZE, 10).unwrap();
+    let geneva_right = title_ink_right(&mut loaded);
+    let chicago = ppc_text_width_bytes(0, 0, 0, b"Invert Mouse") as i32;
+    let geneva = ppc_text_width_bytes(3, 10, 0, b"Invert Mouse") as i32;
+    assert!(geneva < chicago);
+    assert!(
+        (system_right - geneva_right - (chicago - geneva)).abs() <= 2,
+        "title ink ended at {geneva_right} with Geneva 10 vs {system_right} with Chicago 12"
     );
 }
 
@@ -610,6 +1010,376 @@ fn draw_controls_redraws_visible_controls_in_a_document_window() {
         ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, (60, 10)),
         Some(black)
     );
+}
+
+#[test]
+fn draw1control_records_a_scroll_bar_into_the_open_picture() {
+    // Imaging With QuickDraw (1994), pp. 7-5--7-6: drawing in a port with an
+    // open picture is recorded, not shown. Civilization II captures each
+    // scroll bar this way and replays it into its offscreen window buffer.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"Draw1Control")).unwrap();
+    let port = *loaded.current_gworld;
+    assert_eq!(port, PPC_MAIN_GWORLD);
+    let mut last_mem_error = loaded.last_mem_error();
+    let bounds = (10, 20, 26, 120);
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            port,
+            bounds,
+            b"",
+            true,
+            3,
+            0,
+            10,
+            16,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    let read_area = |loaded: &mut PpcLoadedApp| {
+        (bounds.0..bounds.2)
+            .flat_map(|v| (bounds.1..bounds.3).map(move |h| (i32::from(h), i32::from(v))))
+            .map(|point| {
+                ppc_quickdraw_read_pixel(
+                    &mut loaded.memory,
+                    surface.front_buffer,
+                    surface.local_point(point),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let paint_white = |loaded: &mut PpcLoadedApp| {
+        assert!(ppc_paint_rect_bounds(
+            &mut loaded.memory,
+            &loaded.gworlds,
+            port,
+            (0, 0, 40, 140),
+            PPC_RGB_WHITE,
+            None,
+        ));
+    };
+
+    // The scroll bar as the Control Manager draws it without a picture.
+    paint_white(&mut loaded);
+    loaded.cpu.gpr[3] = handle;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::DrawOneControl),
+    );
+    let expected = read_area(&mut loaded);
+    assert!(expected.iter().any(|pixel| *pixel != Some(white)));
+
+    paint_white(&mut loaded);
+    let scratch = PPC_DATA_BASE + 0x1800;
+    loaded.memory.add_region(scratch, vec![0; 16]);
+    ppc_write_rect(&mut loaded.memory, scratch, 0, 0, 40, 140).unwrap();
+    loaded.cpu.gpr[3] = scratch;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::OpenPicture,
+        ),
+    );
+    let picture = loaded.cpu.gpr[3];
+    assert_ne!(picture, 0);
+    loaded.cpu.gpr[3] = handle;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::DrawOneControl),
+    );
+    assert!(
+        read_area(&mut loaded).iter().all(|pixel| *pixel == Some(white)),
+        "recording must not paint into the live port"
+    );
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::ClosePicture,
+        ),
+    );
+
+    loaded.cpu.gpr[3] = picture;
+    loaded.cpu.gpr[4] = scratch;
+    assert!(with_test_color_manager_clut!(
+        loaded,
+        |color_manager_clut| ppc_draw_picture(
+            &mut loaded.cpu,
+            &mut loaded.memory,
+            &test_handle_records!(loaded),
+            &loaded.process_file_system.vfs_resources,
+            &loaded.gworlds,
+            port,
+            &loaded.screen_clut,
+            color_manager_clut,
+        )
+    ));
+    assert_eq!(read_area(&mut loaded), expected);
+}
+
+#[test]
+fn draw1control_records_only_the_scroll_bar_pixels_its_clip_region_admits() {
+    // Imaging With QuickDraw (1994), pp. 2-20--2-21: drawing is limited to
+    // the intersection of visRgn and clipRgn, and pp. 7-5--7-6: what the
+    // control draws with a picture open is recorded instead. A hole in
+    // clipRgn is therefore a hole in the recording, which DrawPicture must
+    // leave untouched in any destination.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"Draw1Control")).unwrap();
+    let port = *loaded.current_gworld;
+    assert_eq!(port, PPC_MAIN_GWORLD);
+    let mut last_mem_error = loaded.last_mem_error();
+    let bounds = (10, 20, 26, 120);
+    let frame = (0, 0, 40, 140);
+    let hole = (12, 40, 24, 70);
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            port,
+            bounds,
+            b"",
+            true,
+            3,
+            0,
+            10,
+            16,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let points = (frame.0..frame.2)
+        .flat_map(|v| (frame.1..frame.3).map(move |h| (h, v)))
+        .collect::<Vec<_>>();
+    let read_frame = |loaded: &mut PpcLoadedApp| {
+        points
+            .iter()
+            .map(|(h, v)| {
+                ppc_quickdraw_read_pixel(
+                    &mut loaded.memory,
+                    surface.front_buffer,
+                    surface.local_point((i32::from(*h), i32::from(*v))),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let paint = |loaded: &mut PpcLoadedApp, color: PpcRgbColor| {
+        assert!(ppc_paint_rect_bounds(
+            &mut loaded.memory,
+            &loaded.gworlds,
+            port,
+            frame,
+            color,
+            None,
+        ));
+    };
+    let draw_control = |loaded: &mut PpcLoadedApp| {
+        loaded.cpu.gpr[3] = handle;
+        run_test_import(
+            loaded,
+            PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::DrawOneControl),
+        );
+    };
+    let inside = |(h, v): (i16, i16), (top, left, bottom, right): (i16, i16, i16, i16)| {
+        v >= top && v < bottom && h >= left && h < right
+    };
+
+    // The scroll bar as the Control Manager draws it without a clip hole.
+    paint(&mut loaded, PPC_RGB_WHITE);
+    draw_control(&mut loaded);
+    let unclipped = read_frame(&mut loaded);
+
+    // Record it through a clipRgn covering the frame except for a hole that
+    // lies inside the scroll bar.
+    paint(&mut loaded, PPC_RGB_WHITE);
+    let source = read_frame(&mut loaded);
+    let scratch = PPC_DATA_BASE + 0x1800;
+    loaded.memory.add_region(scratch, vec![0; 0x100]);
+    ppc_write_rect(&mut loaded.memory, scratch, frame.0, frame.1, frame.2, frame.3).unwrap();
+    let rows = (frame.0..frame.2)
+        .map(|v| {
+            if v >= hole.0 && v < hole.2 {
+                vec![frame.1, hole.1, hole.3, frame.3]
+            } else {
+                vec![frame.1, frame.3]
+            }
+        })
+        .collect::<Vec<_>>();
+    let holed_clip = scratch + 0x10;
+    let holed_clip_storage = scratch + 0x20;
+    loaded.memory.write_u32_be(holed_clip, holed_clip_storage).unwrap();
+    loaded
+        .memory
+        .write_bytes(holed_clip_storage, &ppc_region_storage_from_rows(frame.0, &rows).unwrap())
+        .unwrap();
+    let port_clip = loaded.memory.read_u32_be(port + PPC_CGRAF_PORT_CLIP_RGN_OFFSET).unwrap();
+    loaded.memory.write_u32_be(port + PPC_CGRAF_PORT_CLIP_RGN_OFFSET, holed_clip).unwrap();
+    loaded.cpu.gpr[3] = scratch;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::OpenPicture,
+        ),
+    );
+    let picture = loaded.cpu.gpr[3];
+    assert_ne!(picture, 0);
+    draw_control(&mut loaded);
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::ClosePicture,
+        ),
+    );
+    assert_eq!(read_frame(&mut loaded), source, "recording must leave the source port unchanged");
+
+    // Replay over a different background, with the hole no longer clipped.
+    loaded.memory.write_u32_be(port + PPC_CGRAF_PORT_CLIP_RGN_OFFSET, port_clip).unwrap();
+    let red = PpcRgbColor { red: 0xffff, green: 0, blue: 0 };
+    paint(&mut loaded, red);
+    let background = read_frame(&mut loaded);
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    assert!(background.iter().all(|pixel| *pixel != Some(white)));
+    loaded.cpu.gpr[3] = picture;
+    loaded.cpu.gpr[4] = scratch;
+    assert!(with_test_color_manager_clut!(
+        loaded,
+        |color_manager_clut| ppc_draw_picture(
+            &mut loaded.cpu,
+            &mut loaded.memory,
+            &test_handle_records!(loaded),
+            &loaded.process_file_system.vfs_resources,
+            &loaded.gworlds,
+            port,
+            &loaded.screen_clut,
+            color_manager_clut,
+        )
+    ));
+    let replayed = read_frame(&mut loaded);
+    for (index, point) in points.iter().enumerate() {
+        let expected = if inside(*point, bounds) && !inside(*point, hole) {
+            unclipped[index]
+        } else {
+            background[index]
+        };
+        assert_eq!(replayed[index], expected, "pixel at (h, v) = {point:?}");
+    }
+}
+
+#[test]
+fn draw1control_still_draws_a_scroll_bar_it_cannot_record_from_a_true_color_port() {
+    // The picture recording of an HLE control captures 8-bit indexed pixels
+    // only. On a direct-color port, DrawOneControl must keep drawing the
+    // control as it did before it recorded into pictures, not lose it.
+    let depth = 16u32;
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"Draw1Control")).unwrap();
+    loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+    loaded.cpu.gpr[4] = depth;
+    loaded.cpu.gpr[5] = 1;
+    loaded.cpu.gpr[6] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetDepth);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    let port = *loaded.current_gworld;
+    assert_eq!(port, PPC_MAIN_GWORLD);
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let pixels = surface.front_buffer;
+    assert_eq!(pixels.depth, depth);
+    let mut last_mem_error = loaded.last_mem_error();
+    let bounds = (10, 20, 26, 120);
+    let frame = (0i16, 0i16, 40i16, 140i16);
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            port,
+            bounds,
+            b"",
+            true,
+            3,
+            0,
+            10,
+            16,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    // Compare the raw rows of direct pixels.
+    let read_frame = |loaded: &mut PpcLoadedApp| {
+        (frame.0..frame.2)
+            .flat_map(|v| {
+                let (x, y) = surface.local_point((i32::from(frame.1), i32::from(v)));
+                let row = pixels.base_addr + y as u32 * pixels.row_bytes + x as u32 * depth / 8;
+                let width = u32::from((frame.3 - frame.1) as u16) * depth / 8;
+                ppc_memory_read_bytes(&mut loaded.memory, row, width).unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let paint_white = |loaded: &mut PpcLoadedApp| {
+        assert!(ppc_paint_rect_bounds(
+            &mut loaded.memory,
+            &loaded.gworlds,
+            port,
+            frame,
+            PPC_RGB_WHITE,
+            None,
+        ));
+    };
+    let draw_control = |loaded: &mut PpcLoadedApp| {
+        loaded.cpu.gpr[3] = handle;
+        run_test_import(
+            loaded,
+            PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::DrawOneControl),
+        );
+    };
+
+    paint_white(&mut loaded);
+    let background = read_frame(&mut loaded);
+    draw_control(&mut loaded);
+    let expected = read_frame(&mut loaded);
+    assert_ne!(expected, background, "scroll bar did not draw at depth {depth}");
+
+    paint_white(&mut loaded);
+    let scratch = PPC_DATA_BASE + 0x1800;
+    loaded.memory.add_region(scratch, vec![0; 16]);
+    ppc_write_rect(&mut loaded.memory, scratch, frame.0, frame.1, frame.2, frame.3).unwrap();
+    loaded.cpu.gpr[3] = scratch;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::OpenPicture,
+        ),
+    );
+    assert_ne!(loaded.cpu.gpr[3], 0);
+    draw_control(&mut loaded);
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::ClosePicture,
+        ),
+    );
+    assert_eq!(read_frame(&mut loaded), expected, "scroll bar lost at depth {depth}");
 }
 
 #[test]
@@ -893,6 +1663,130 @@ fn hle_import_runner_test_control_returns_the_hit_part() {
 }
 
 #[test]
+fn track_control_with_nil_action_returns_only_after_the_button_is_released() {
+    check_button_release(0, false, None, 10);
+    check_button_release(0, true, None, 0);
+}
+
+#[test]
+fn tracked_button_uses_mouse_up_before_later_motion() {
+    check_button_release(0, false, Some(true), 0);
+    check_button_release(0, true, Some(false), 10);
+}
+
+#[test]
+fn tracked_options_cancel_outside_and_accept_inside_at_mouse_up() {
+    for proc_id in [1, 2] {
+        check_button_release(proc_id, false, Some(true), 0);
+        check_button_release(proc_id, true, Some(false), 11);
+    }
+}
+
+fn check_button_release(proc_id: i16, outside: bool, release_outside: Option<bool>, expected: u32) {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TrackControl")).unwrap();
+    let bounds = PPC_DATA_BASE + 0x1400;
+    loaded.memory.add_region(bounds, vec![0; 8]);
+    let window = super::window_manager::create_test_cwindow(
+        &mut loaded,
+        bounds,
+        (40, 50, 140, 250),
+        0,
+        true,
+        u32::MAX,
+    );
+    let mut last_mem_error = loaded.last_mem_error();
+    let scratch = ppc_heap_alloc(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        32,
+        true,
+    );
+    ppc_write_rect(&mut loaded.memory, scratch, 5, 6, 25, 86).unwrap();
+    write_ppc_pstring(&mut loaded.memory, scratch + 8, b"OK");
+    let control_handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            window,
+            scratch,
+            scratch + 8,
+            true,
+            0,
+            0,
+            1,
+            proc_id,
+            0,
+        )
+    );
+    assert_ne!(control_handle, 0);
+    // A global start point misses the local rect; only the held mouse resolves the hit.
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, window).unwrap();
+    let (origin_h, origin_v) = surface.local_point((0, 0));
+    let pixel = |memory: &mut PpcSectionMem| {
+        ppc_quickdraw_read_pixel(memory, surface.front_buffer, surface.local_point((16, 15))).unwrap()
+    };
+    let idle = pixel(&mut loaded.memory);
+    let (global_v, global_h) = (origin_v as i16 + 10, origin_h as i16 + 10);
+    loaded.imports[0].dispatcher_target =
+        PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::TrackControl);
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.gpr[3] = control_handle;
+    loaded.cpu.gpr[4] = (u32::from(global_v as u16) << 16) | u32::from(global_h as u16);
+    loaded.cpu.gpr[5] = 0;
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_button: true,
+        mouse_v: global_v,
+        mouse_h: global_h,
+        ..PpcInputSnapshot::default()
+    });
+    let held = loaded.run_with_hle_imports(64);
+    assert!(!matches!(held.result, PpcRunResult::Halted { .. }));
+    assert_eq!(loaded.cpu.gpr[3], control_handle);
+
+    let pressed = pixel(&mut loaded.memory);
+    assert_ne!(pressed, idle);
+    for (offset, face) in [(80, idle), (0, pressed)] {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: true,
+            mouse_v: global_v,
+            mouse_h: global_h + offset,
+            ..PpcInputSnapshot::default()
+        });
+        let drag = loaded.run_with_hle_imports(64);
+        assert!(matches!(drag.result, PpcRunResult::CycleLimit { .. }));
+        assert_eq!(pixel(&mut loaded.memory), face);
+    }
+
+    if let Some(outside) = release_outside {
+        loaded.set_event_queue([PpcQueuedEvent {
+            what: 2,
+            message: 0,
+            when: 77,
+            where_v: global_v,
+            where_h: if outside { global_h + 80 } else { global_h },
+            modifiers: 0,
+        }]);
+    }
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_v: global_v,
+        mouse_h: if outside { global_h + 80 } else { global_h },
+        ..PpcInputSnapshot::default()
+    });
+    let released = loaded.run_with_hle_imports(64);
+    assert!(matches!(released.result, PpcRunResult::Halted { .. }));
+    assert_eq!(loaded.cpu.gpr[3], expected);
+    assert!(!loaded.event_queue().iter().any(|event| event.what == 2));
+    assert_eq!(pixel(&mut loaded.memory), idle);
+}
+
+#[test]
 fn popup_track_control_requires_a_visible_enabled_hit_and_cdef_action() {
     for (label, visible, hilite, point, requested, stored, opens) in [
         ("outside", true, 0, (0i16, 0i16), u32::MAX, u32::MAX, false),
@@ -1003,6 +1897,67 @@ fn popup_track_control_requires_a_visible_enabled_hit_and_cdef_action() {
         );
         assert_ne!(menu_handle, 0);
     }
+}
+
+#[test]
+fn popup_track_control_widens_menu_to_the_popup_box() {
+    // The standard pop-up CDEF opens its menu at least as wide as the
+    // pop-up box's text segment (after the reserved title width, before the
+    // 18-pixel arrow segment), so a short-item menu still covers the box text
+    // (StarCraft Modem Baud Rate).
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TrackControl")).unwrap();
+    install_test_popup_menu(&mut loaded, PPC_DATA_BASE + 0x1000, 304, b"Popup", b"One;Two");
+    let mut last_mem_error = loaded.last_mem_error();
+    let scratch = ppc_heap_alloc(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        32,
+        true,
+    );
+    ppc_write_rect(&mut loaded.memory, scratch, 5, 6, 25, 246).unwrap();
+    write_ppc_pstring(&mut loaded.memory, scratch + 8, b"Popup:");
+    let control_handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            scratch,
+            scratch + 8,
+            true,
+            1,
+            304,
+            52,
+            1008,
+            0,
+        )
+    );
+    assert_ne!(control_handle, 0);
+    loaded.cpu.gpr[3] = control_handle;
+    loaded.cpu.gpr[4] = (10u32 << 16) | 100;
+    loaded.cpu.gpr[5] = u32::MAX;
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_button: true,
+        mouse_v: 10,
+        mouse_h: 100,
+        ..PpcInputSnapshot::default()
+    });
+
+    loaded.run_with_hle_imports(64);
+
+    let tracking = loaded.toolbox_startup.execution.menu().snapshot().unwrap();
+    // Text segment spans 6 + 52 = 58 to 246 - 18 = 228.
+    assert!(
+        tracking.popup_width >= 228 - 58,
+        "popup menu width {} narrower than its 170-pixel text segment",
+        tracking.popup_width
+    );
 }
 
 #[test]
@@ -1497,6 +2452,45 @@ fn every_control_creation_path_registers_a_hittable_record() {
         (left + right) / 2,
     )
     .is_some_and(|part| part != 0));
+}
+
+#[test]
+fn get_new_control_keeps_an_initial_value_outside_its_range() {
+    // boot3 ControlMgr.a NewControl copies value, minimum and maximum
+    // verbatim. WarCraft II's icon-button CDEF reads the icon ID 0x406A from
+    // the contrlValue of CNTL 214, whose minimum and maximum are both zero;
+    // pinning it to 0 left the button without a shape region, and the CDEF
+    // then erased a stale rectangle of the Startup Options dialog to white.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"GetNewControl")).unwrap();
+    let mut cntl = vec![0; 23];
+    for (index, value) in [0i16, 280, 16, 296].into_iter().enumerate() {
+        cntl[index * 2..index * 2 + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    cntl[8..10].copy_from_slice(&0x406ai16.to_be_bytes());
+    cntl[10] = 1;
+    let current_resource_refnum = *loaded.process_file_system.current_resource_file;
+    loaded.process_file_system.push_vfs_resource(PpcVfsResourceRecord {
+        ref_num: current_resource_refnum,
+        path: String::new(),
+        res_type: u32::from_be_bytes(*b"CNTL"),
+        res_id: 214,
+        name: Vec::new(),
+        data: cntl.into(),
+        raw_data: None,
+        raw_attrs: None,
+        attrs: 0,
+        handle: 0,
+    });
+    loaded.cpu.gpr[3] = 214;
+    loaded.cpu.gpr[4] = PPC_MAIN_GWORLD;
+    let probe = loaded.run_with_hle_imports(128);
+    assert_eq!(probe.unsupported_import_index, None);
+    let handle = loaded.cpu.gpr[3];
+    assert_ne!(handle, 0);
+    let control = loaded.memory.read_u32_be(handle).unwrap();
+    assert_eq!(loaded.memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET), Some(0x406a));
+    assert_eq!(loaded.memory.read_u16_be(control + PPC_CONTROL_MIN_OFFSET), Some(0));
+    assert_eq!(loaded.memory.read_u16_be(control + PPC_CONTROL_MAX_OFFSET), Some(0));
 }
 
 #[test]
@@ -2524,13 +3518,14 @@ fn control_hit_testing_and_tracking_commands_dispatch_with_canonical_evaluation(
                 0,
                 0,
                 100,
-                0x0033,
+                0x0403,
                 0x9999_8888,
             )
         );
         assert_ne!(handle, 0);
 
-        // 1. GetControlVariant(handle) -> 3 (since proc_id 0x0033 & 0x0F == 3)
+        // 1. GetControlVariant(handle) -> 3 (since proc_id 0x0403 & 0x0F == 3;
+        // 0x0033 would be an Appearance slider with its own hit parts)
         loaded.imports[0].dispatcher_target = dispatcher_target_for_import(lib_str, "GetControlVariant");
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
@@ -4642,7 +5637,42 @@ fn native_custom_control_loads_and_enters_its_classic_definition() {
 }
 
 #[test]
+fn custom_definition_lookup_reads_a_loaded_definition_from_its_handle() {
+    // PageMaker 7 ships CDEF stubs that are a bare RTS and patches the
+    // loaded copy into a JMP to its own code. The handle's bytes are what
+    // the Control Manager calls.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"NewControl")).unwrap();
+    let handle = ppc_heap_alloc(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        16,
+        false,
+    );
+    let code = handle + 8;
+    loaded.memory.write_u32_be(handle, code).unwrap();
+    loaded.memory.write_bytes(code, &[0x4e, 0xf9, 0, 0, 0, 0]).unwrap();
+    let resources = vec![PpcVfsResourceRecord {
+        ref_num: 128,
+        path: String::new(),
+        res_type: u32::from_be_bytes(*b"CDEF"),
+        res_id: 265,
+        name: Vec::new(),
+        data: vec![0x4e, 0x75, 0, 0, 0, 0].into(),
+        raw_data: None,
+        raw_attrs: None,
+        attrs: 0,
+        handle,
+    }];
+    assert_eq!(
+        ppc_application_control_definition(&mut loaded.memory, &resources, 128, 265 * 16),
+        Some(0)
+    );
+}
+
+#[test]
 fn custom_definition_lookup_preserves_full_resource_ids_and_builtin_fallbacks() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"NewControl")).unwrap();
     let resource = |id, words: &[u16]| PpcVfsResourceRecord {
         ref_num: 128,
         path: String::new(),
@@ -4669,28 +5699,31 @@ fn custom_definition_lookup_preserves_full_resource_ids_and_builtin_fallbacks() 
         resource(63, &[0x4e56, 0]),
     ];
     assert_eq!(
-        ppc_application_control_definition(&resources, 128, 1002 * 16 + 7),
+        ppc_application_control_definition(&mut loaded.memory, &resources, 128, 1002 * 16 + 7),
         Some(0)
     );
     // Masking off the top four procID bits misidentifies this as popup 1009.
     assert_eq!(
-        ppc_application_control_definition(&resources, 128, 319 * 16 + 1),
+        ppc_application_control_definition(&mut loaded.memory, &resources, 128, 319 * 16 + 1),
         Some(1)
     );
     assert_eq!(
-        ppc_application_control_definition(&resources, 128, -1),
+        ppc_application_control_definition(&mut loaded.memory, &resources, 128, -1),
         Some(2)
     );
     for proc_id in [1000 * 16, 1001 * 16, 0, 1, 2, 16, 1008, 1023] {
         assert_eq!(
-            ppc_application_control_definition(&resources, 128, proc_id),
+            ppc_application_control_definition(&mut loaded.memory, &resources, 128, proc_id),
             None
         );
     }
 }
 
-#[test]
-fn native_custom_control_executes_a_powerpc_definition_descriptor() {
+/// Loads a NewControl caller whose CDEF is a native PowerPC routine
+/// descriptor that records its four arguments at `VECTOR + 0x80` and counts
+/// its calls at `VECTOR + 0x90`. Returns the loaded application and the
+/// scratch block holding the control's bounds and title.
+fn load_native_powerpc_cdef_caller() -> (PpcLoadedApp, u32) {
     const VECTOR: u32 = 0x0180_0000;
     const MARKER: u32 = VECTOR + 0x80;
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"NewControl")).unwrap();
@@ -4763,6 +5796,14 @@ fn native_custom_control_executes_a_powerpc_definition_descriptor() {
     loaded.cpu.gpr[8] = 0;
     loaded.cpu.gpr[9] = 1;
     loaded.cpu.gpr[10] = 1002 * 16 + 7;
+    (loaded, scratch)
+}
+
+#[test]
+fn native_custom_control_executes_a_powerpc_definition_descriptor() {
+    const VECTOR: u32 = 0x0180_0000;
+    const MARKER: u32 = VECTOR + 0x80;
+    let (mut loaded, _scratch) = load_native_powerpc_cdef_caller();
     let probe = loaded.run_with_hle_imports(512);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.pc, loaded.halt_pc);
@@ -4774,4 +5815,1032 @@ fn native_custom_control_executes_a_powerpc_definition_descriptor() {
     assert_eq!(loaded.memory.read_u32_be(MARKER + 12), Some(0));
     assert_eq!(loaded.memory.read_u32_be(MARKER + 16), Some(2));
     assert!(loaded.guest_calls().is_empty());
+}
+
+#[test]
+fn track_control_lets_an_application_definition_track_itself() {
+    // An action procedure of -1 in both TrackControl and contrlAction asks
+    // the definition to track the mouse: testCntl reports the part and
+    // autoTrack receives it. Macintosh Toolbox Essentials (1992),
+    // pp. 5-79--5-80 and 5-109.
+    const VECTOR: u32 = 0x0180_0000;
+    const MARKER: u32 = VECTOR + 0x80;
+    // (contrlAction, answer to testCntl, definition calls, last message, part)
+    for (action, answer, calls, message, part) in [
+        (u32::MAX, 10u32, 2u32, 8u32, 10u32),
+        (u32::MAX, 0, 1, 1, 0),
+        (0, 10, 0, 0, 10),
+    ] {
+        let (mut loaded, _scratch) = load_native_powerpc_cdef_caller();
+        loaded.run_with_hle_imports(512);
+        let handle = loaded.controls.records()[0].handle;
+        let control = loaded.memory.read_u32_be(handle).unwrap();
+        loaded
+            .memory
+            .write_u32_be(control + PPC_CONTROL_ACTION_OFFSET, action)
+            .unwrap();
+        // A definition purged since the control was drawn is read back in.
+        let definition = loaded.memory.read_u32_be(control + 24).unwrap();
+        loaded.cpu.gpr[3] = definition;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::EmptyHandle);
+        assert_eq!(loaded.memory.read_u32_be(definition), Some(0));
+        // li r3, answer
+        loaded
+            .memory
+            .write_u32_be(VECTOR + 8 + 9 * 4, 0x3860_0000 | answer)
+            .unwrap();
+        let before = loaded.memory.read_u32_be(MARKER + 16).unwrap();
+        loaded.imports[0].dispatcher_target =
+            PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::TrackControl);
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = handle;
+        loaded.cpu.gpr[4] = (20 << 16) | 30;
+        loaded.cpu.gpr[5] = u32::MAX;
+
+        let probe = loaded.run_with_hle_imports(512);
+
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(loaded.cpu.pc, loaded.halt_pc);
+        assert_eq!(loaded.cpu.gpr[3], part);
+        assert_eq!(loaded.memory.read_u32_be(MARKER + 16), Some(before + calls));
+        assert_eq!(loaded.memory.read_u32_be(MARKER + 8), Some(message));
+        if calls == 2 {
+            assert_eq!(loaded.memory.read_u32_be(MARKER + 12), Some(part));
+        }
+        assert!(loaded
+            .toolbox_startup
+            .control_definition_tracking
+            .is_empty());
+    }
+}
+
+/// Makes the test definition that draws `control` answer its next message with
+/// part 10 and leave its own routine descriptor unusable. The new code replaces
+/// the definition's result and return.
+pub(super) fn make_definition_uncallable_after_next_message(
+    loaded: &mut PpcLoadedApp,
+    control: u32,
+) {
+    const VECTOR: u32 = 0x0180_0000;
+    let definition = loaded.memory.read_u32_be(control + 24).unwrap();
+    let descriptor = loaded.memory.read_u32_be(definition).unwrap();
+    for (index, word) in [
+        0x3d40_0000 | (descriptor >> 16),    // lis r10, descriptor@h
+        0x614a_0000 | (descriptor & 0xffff), // ori r10, r10, descriptor@l
+        0x3960_ffff,                         // li r11, -1
+        0x916a_0008,                         // stw r11, 8(r10): routineCount
+        0x3860_000a,                         // li r3, 10
+        0x4e80_0020,                         // blr
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        loaded
+            .memory
+            .write_u32_be(VECTOR + 8 + (9 + index as u32) * 4, word)
+            .unwrap();
+    }
+}
+
+#[test]
+fn track_control_reports_no_part_when_auto_track_cannot_be_sent() {
+    // The definition answers testCntl and leaves its own routine descriptor
+    // unusable, so autoTrack never reaches it.
+    const VECTOR: u32 = 0x0180_0000;
+    const MARKER: u32 = VECTOR + 0x80;
+    let (mut loaded, _scratch) = load_native_powerpc_cdef_caller();
+    loaded.run_with_hle_imports(512);
+    let handle = loaded.controls.records()[0].handle;
+    let control = loaded.memory.read_u32_be(handle).unwrap();
+    loaded
+        .memory
+        .write_u32_be(control + PPC_CONTROL_ACTION_OFFSET, u32::MAX)
+        .unwrap();
+    make_definition_uncallable_after_next_message(&mut loaded, control);
+    let before = loaded.memory.read_u32_be(MARKER + 16).unwrap();
+    loaded.imports[0].dispatcher_target =
+        PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::TrackControl);
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = handle;
+    loaded.cpu.gpr[4] = (20 << 16) | 30;
+    loaded.cpu.gpr[5] = u32::MAX;
+
+    let probe = loaded.run_with_hle_imports(512);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.pc, loaded.halt_pc);
+    assert_eq!(loaded.memory.read_u32_be(MARKER + 16), Some(before + 1));
+    assert_eq!(loaded.memory.read_u32_be(MARKER + 8), Some(1));
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    assert!(loaded
+        .toolbox_startup
+        .control_definition_tracking
+        .is_empty());
+}
+
+#[test]
+fn native_definition_without_room_for_its_arguments_restores_the_caller() {
+    // When the parameter area for a native definition can't be written, the
+    // definition is skipped, and the caller still gets its own port,
+    // QDGlobals.thePort, registers and the import's result back.
+    const VECTOR: u32 = 0x0180_0000;
+    const MARKER: u32 = VECTOR + 0x80;
+    const UNUSABLE_STACK: u32 = 0xFFFF_FFF0;
+    let (mut loaded, scratch) = load_native_powerpc_cdef_caller();
+    let caller_port = scratch + 48;
+    let global = scratch + 56;
+    loaded.current_gworld.with_mut(|port| *port = caller_port);
+    loaded.toolbox_startup.init_graf_global_ptr = global;
+    loaded.memory.write_u32_be(global, caller_port).unwrap();
+    loaded.cpu.gpr[1] = UNUSABLE_STACK;
+    let caller_r2 = loaded.cpu.gpr[2];
+
+    let probe = loaded.run_with_hle_imports(512);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    // LR was restored, so the import returned to its caller.
+    assert_eq!(loaded.cpu.pc, loaded.halt_pc);
+    // NewControl's result was delivered.
+    assert_eq!(loaded.cpu.gpr[3], loaded.controls.records()[0].handle);
+    assert_eq!(loaded.cpu.gpr[1], UNUSABLE_STACK);
+    assert_eq!(loaded.cpu.gpr[2], caller_r2);
+    assert_eq!(*loaded.current_gworld, caller_port);
+    assert_eq!(loaded.memory.read_u32_be(global), Some(caller_port));
+    // The definition never ran.
+    assert_eq!(loaded.memory.read_u32_be(MARKER + 16), Some(0));
+}
+
+#[test]
+fn weak_appearance_window_collapse_query_is_callable() {
+    let pef = synthetic_pef_with_loader(synthetic_loader_with_symbol_class(
+        b"AppearanceLib",
+        b"IsWindowCollapsable",
+        0x82,
+        &[sm_index_reloc(0x30, 0)],
+    ));
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let vector = loaded.memory.read_u32_be(PPC_DATA_BASE).unwrap();
+    assert_ne!(vector, 0);
+    assert_eq!(vector, loaded.imports[0].address);
+
+    loaded.cpu.pc = loaded.memory.read_u32_be(vector).unwrap();
+    loaded.cpu.gpr[2] = loaded.memory.read_u32_be(vector + 4).unwrap();
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = PPC_DATA_BASE;
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+}
+
+#[test]
+fn checkbox_draws_with_pen_normal_and_restores_port_pen() {
+    // EV Override frames its default dialog button with PenSize(3,3) and
+    // leaves that pen in the dialog port; the "Strict Play" checkbox then
+    // drew a 3-pixel frame. The Control Manager saves the pen around CDEF
+    // draws and the standard CDEF uses PenNormal. Inside Macintosh Volume I
+    // (1985), I-328.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let rect = (10, 20, 30, 180);
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            rect,
+            b"Strict Play",
+            true,
+            0,
+            0,
+            1,
+            1,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let port = PPC_MAIN_GWORLD;
+    loaded
+        .memory
+        .write_u32_be(port + PPC_CGRAF_PORT_PN_SIZE_OFFSET, 0x0003_0003)
+        .unwrap();
+    loaded
+        .memory
+        .write_u16_be(port + PPC_CGRAF_PORT_PN_MODE_OFFSET, 10)
+        .unwrap();
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    assert!(ppc_paint_rect_bounds(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        port,
+        (0, 0, 40, 200),
+        PPC_RGB_WHITE,
+        None,
+    ));
+
+    assert!(ppc_draw_control(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+    ));
+
+    let (top, left, _, _) = crate::control_manager::standard_checkbox_layout(rect).indicator;
+    let front = surface.front_buffer;
+    let black =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_BLACK).unwrap();
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (left as i32, top as i32)),
+        Some(black)
+    );
+    for inset in 1..3 {
+        assert_eq!(
+            ppc_quickdraw_read_pixel(
+                &mut loaded.memory,
+                front,
+                ((left + inset) as i32, (top + inset) as i32)
+            ),
+            Some(white),
+            "unchecked indicator interior at inset {inset}"
+        );
+    }
+    assert_eq!(
+        loaded.memory.read_u32_be(port + PPC_CGRAF_PORT_PN_SIZE_OFFSET),
+        Some(0x0003_0003)
+    );
+    assert_eq!(
+        loaded.memory.read_u16_be(port + PPC_CGRAF_PORT_PN_MODE_OFFSET),
+        Some(10)
+    );
+}
+
+#[test]
+fn hilite_255_push_button_draws_dimmed_frame() {
+    // RoboWar calls HiliteControl(255) on its "Battle" push button until a
+    // robot is selected. The Classic System 7 path ignored contrlHilite and
+    // drew the inactive button in full black, so it looked clickable.
+    // Macintosh Toolbox Essentials (1992), p. 5-13: inactive controls are dimmed.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let rect = (10, 20, 30, 100);
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            rect,
+            b"Battle",
+            true,
+            0,
+            0,
+            1,
+            0,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let port = PPC_MAIN_GWORLD;
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let black =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_BLACK).unwrap();
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    let control = loaded.memory.read_u32_be(handle).unwrap();
+    let top_edge = (60, i32::from(rect.0));
+    let mut drawn = Vec::new();
+    for hilite in [0u8, 255] {
+        loaded
+            .memory
+            .write_u8(control + PPC_CONTROL_HILITE_OFFSET, hilite)
+            .unwrap();
+        assert!(ppc_paint_rect_bounds(
+            &mut loaded.memory,
+            &loaded.gworlds,
+            port,
+            (0, 0, 40, 200),
+            PPC_RGB_WHITE,
+            None,
+        ));
+        assert!(ppc_draw_control(
+            &mut loaded.memory,
+            &test_handle_records!(loaded),
+            &loaded.controls.records(),
+            &loaded.gworlds,
+            &loaded.process_file_system.vfs_resources,
+            *loaded.process_file_system.current_resource_file,
+            handle,
+        ));
+        drawn.push(ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, top_edge));
+    }
+
+    assert_eq!(drawn[0], Some(black));
+    assert_ne!(drawn[1], Some(black), "inactive button frame must be dimmed");
+    assert_ne!(drawn[1], Some(white), "inactive button frame must still be drawn");
+}
+
+#[test]
+fn user_pane_without_draw_proc_draws_nothing() {
+    // Diablo II's Options dialog (control-hierarchy DLOG 3200) embeds its
+    // controls in User Pane controls (procID 256). A User Pane has no
+    // appearance of its own, but the fallback framed its rectangle, drawing
+    // a box over the banner and through the "Video" group box title.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let rect = (10, 20, 30, 100);
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            rect,
+            b"",
+            true,
+            0,
+            0,
+            0,
+            256,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let port = PPC_MAIN_GWORLD;
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    assert!(ppc_paint_rect_bounds(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        port,
+        (0, 0, 40, 200),
+        PPC_RGB_WHITE,
+        None,
+    ));
+    assert!(ppc_draw_control(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+    ));
+    for point in [(60, 10), (20, 20), (99, 29), (60, 29)] {
+        assert_eq!(
+            ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, point),
+            Some(white),
+            "user pane must not frame its rectangle at {point:?}"
+        );
+    }
+}
+
+#[test]
+fn group_box_title_sits_inside_bounds_and_breaks_the_top_edge() {
+    // Diablo II's Options dialog has a kControlGroupBoxTextTitleProc group
+    // box titled "Video". The frame was drawn along the control's top edge
+    // with the title straddling it, so the dialog clip cut off the title's
+    // upper half and the frame line ran through the text.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let rect = (20, 20, 80, 180);
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            rect,
+            b"Video",
+            true,
+            0,
+            0,
+            0,
+            160,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let port = PPC_MAIN_GWORLD;
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    assert!(ppc_paint_rect_bounds(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        port,
+        (0, 0, 100, 200),
+        PPC_RGB_WHITE,
+        None,
+    ));
+    assert!(ppc_draw_control(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+    ));
+    let layout = ppc_group_box_layout(None, 160, b"Video", rect);
+    let frame_top = i32::from(layout.frame_top);
+    let (gap_left, gap_right) = layout.title_gap.expect("titled group box leaves a gap");
+    assert!(layout.frame_top > rect.0, "frame top edge drops below the title top");
+    let pixel = |loaded: &mut PpcLoadedApp, point: (i32, i32)| {
+        ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, point)
+    };
+    // The top edge is drawn on either side of the title...
+    assert_ne!(pixel(&mut loaded, (21, frame_top)), Some(white));
+    assert_ne!(pixel(&mut loaded, (170, frame_top)), Some(white));
+    // ...but nothing is drawn along the control's own top row any more.
+    assert_eq!(pixel(&mut loaded, (170, 20)), Some(white));
+    // Title ink lands within the control rectangle, above the frame line
+    // and below the control top.
+    let mut title_ink = false;
+    for y in 20..frame_top {
+        for x in i32::from(gap_left)..i32::from(gap_right) {
+            if pixel(&mut loaded, (x, y)) != Some(white) {
+                title_ink = true;
+            }
+        }
+    }
+    assert!(title_ink, "upper half of the title is drawn inside the box");
+    for y in 0..20 {
+        for x in 20..180 {
+            assert_eq!(pixel(&mut loaded, (x, y)), Some(white), "ink above control at {x},{y}");
+        }
+    }
+}
+
+#[test]
+fn slider_layout_places_thumb_by_value_and_ticks_below() {
+    let rect = (10, 20, 36, 148);
+    let low = ppc_slider_layout(50, rect, 0, 0, 10);
+    let high = ppc_slider_layout(50, rect, 10, 0, 10);
+    assert!(!low.vertical);
+    assert_eq!(low.thumb, (10, 20, 26, 31));
+    assert_eq!(high.thumb, (10, 137, 26, 148));
+    assert_eq!(low.points_forward, Some(true));
+    assert_eq!(low.ticks.len(), 11);
+    assert_eq!(low.ticks.first(), Some(&25));
+    assert_eq!(low.ticks.last(), Some(&142));
+    // The track runs under the thumb body, inset by half a thumb.
+    assert_eq!(low.track, (13, 25, 18, 143));
+    // Plain slider: no ticks, thumb centred, non-directional variant.
+    let plain = ppc_slider_layout(56, rect, 5, 0, 10);
+    assert!(plain.ticks.is_empty());
+    assert_eq!(plain.points_forward, None);
+    assert_eq!(plain.thumb.0, 15);
+    // Clicking maps back to the value whose thumb centre is nearest.
+    assert_eq!(ppc_slider_value_at_point(50, rect, 0, 10, 20, 20), 0);
+    assert_eq!(ppc_slider_value_at_point(50, rect, 0, 10, 20, 147), 10);
+    assert_eq!(ppc_slider_value_at_point(50, rect, 0, 10, 20, 84), 5);
+}
+
+#[test]
+fn slider_draws_track_and_thumb_instead_of_framed_box() {
+    // Diablo II's Options dialog has a System Volume slider (CNTL procID
+    // 50, kControlSliderProc with tick marks). The PPC fallback framed its
+    // rectangle, leaving an empty box, and a click did not move it.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let rect = (10, 20, 36, 148);
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            rect,
+            b"",
+            true,
+            10,
+            0,
+            10,
+            50,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let port = PPC_MAIN_GWORLD;
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    let black =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_BLACK).unwrap();
+    assert!(ppc_paint_rect_bounds(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        port,
+        (0, 0, 60, 200),
+        PPC_RGB_WHITE,
+        None,
+    ));
+    let draw = |loaded: &mut PpcLoadedApp| {
+        assert!(ppc_draw_control(
+            &mut loaded.memory,
+            &test_handle_records!(loaded),
+            &loaded.controls.records(),
+            &loaded.gworlds,
+            &loaded.process_file_system.vfs_resources,
+            *loaded.process_file_system.current_resource_file,
+            handle,
+        ));
+    };
+    draw(&mut loaded);
+    let pixel =
+        |loaded: &mut PpcLoadedApp, p| ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, p);
+    // No frame along the control rectangle's edges.
+    assert_eq!(pixel(&mut loaded, (20, 22)), Some(white));
+    assert_eq!(pixel(&mut loaded, (84, 10)), Some(white));
+    assert_eq!(pixel(&mut loaded, (84, 35)), Some(white));
+    // Track outline and groove; thumb at the maximum with a white body.
+    assert_eq!(pixel(&mut loaded, (60, 13)), Some(black));
+    assert_ne!(pixel(&mut loaded, (60, 15)), Some(white));
+    assert_eq!(pixel(&mut loaded, (137, 15)), Some(black));
+    assert_eq!(pixel(&mut loaded, (142, 15)), Some(white));
+    // A tick mark under the minimum.
+    assert_eq!(pixel(&mut loaded, (25, 28)), Some(black));
+    // A click in the middle moves the thumb there.
+    let part = ppc_track_scroll_control_value(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+        20,
+        84,
+    );
+    assert_eq!(part, Some(129));
+    let control = ppc_control_ptr(&mut loaded.memory, handle).unwrap();
+    assert_eq!(
+        loaded.memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET),
+        Some(5)
+    );
+    assert_eq!(pixel(&mut loaded, (145, 15)), Some(white), "old thumb erased");
+    assert_ne!(pixel(&mut loaded, (137, 15)), Some(black), "old thumb erased");
+    assert_eq!(pixel(&mut loaded, (78, 15)), Some(black));
+}
+
+#[test]
+fn track_control_slider_thumb_follows_the_held_mouse_to_the_release_point() {
+    // Diablo II's System Volume slider (CNTL procID 50): dragging the thumb
+    // used only the mouse-down point, so the value never followed the drag.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TrackControl")).unwrap();
+    let bounds = PPC_DATA_BASE + 0x1400;
+    loaded.memory.add_region(bounds, vec![0; 8]);
+    let window = super::window_manager::create_test_cwindow(
+        &mut loaded,
+        bounds,
+        (40, 50, 140, 250),
+        0,
+        true,
+        u32::MAX,
+    );
+    let mut last_mem_error = loaded.last_mem_error();
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            window,
+            (10, 20, 36, 148),
+            b"",
+            true,
+            10,
+            0,
+            10,
+            50,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let control = ppc_control_ptr(&mut loaded.memory, handle).unwrap();
+    let (origin_h, origin_v) = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, window)
+        .unwrap()
+        .local_point((0, 0));
+    let global = |v: i16, h: i16| (v - origin_v as i16, h - origin_h as i16);
+    let value = |loaded: &mut PpcLoadedApp| loaded.memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET);
+    loaded.imports[0].dispatcher_target =
+        PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::TrackControl);
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.gpr[3] = handle;
+    // Mouse-down on the thumb at the maximum (local point).
+    loaded.cpu.gpr[4] = (20u32 << 16) | 140;
+    loaded.cpu.gpr[5] = 0;
+
+    // Still held, dragged to the middle: the thumb follows.
+    let (v, h) = global(20, 84);
+    loaded.set_input_snapshot(PpcInputSnapshot { mouse_button: true, mouse_v: v, mouse_h: h, ..PpcInputSnapshot::default() });
+    let held = loaded.run_with_hle_imports(64);
+    assert!(!matches!(held.result, PpcRunResult::Halted { .. }));
+    assert_eq!(value(&mut loaded), Some(5));
+
+    // Released left of the control: the thumb pins to the minimum.
+    let (v, h) = global(60, 0);
+    loaded.set_input_snapshot(PpcInputSnapshot { mouse_button: false, mouse_v: v, mouse_h: h, ..PpcInputSnapshot::default() });
+    let released = loaded.run_with_hle_imports(64);
+    assert!(matches!(released.result, PpcRunResult::Halted { .. }));
+    assert_eq!(loaded.cpu.gpr[3], 129);
+    assert_eq!(value(&mut loaded), Some(0));
+
+    // A second drag ends in the middle. Motion back to the right
+    // before the import resumes must not change the committed value.
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.gpr[3] = handle;
+    loaded.cpu.gpr[4] = (20 << 16) | 25;
+    loaded.cpu.gpr[5] = 0;
+    let (v, h) = global(20, 140);
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_button: true, mouse_v: v, mouse_h: h, ..Default::default()
+    });
+    let held = loaded.run_with_hle_imports(64);
+    assert!(!matches!(held.result, PpcRunResult::Halted { .. }));
+    assert_eq!(value(&mut loaded), Some(10));
+    let (where_v, where_h) = global(20, 84);
+    loaded.set_event_queue([PpcQueuedEvent {
+        what: 2, message: 0, when: 77, where_v, where_h, modifiers: 0,
+    }]);
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_v: v, mouse_h: h, ..Default::default()
+    });
+    let released = loaded.run_with_hle_imports(64);
+    assert!(matches!(released.result, PpcRunResult::Halted { .. }));
+    assert_eq!(loaded.cpu.gpr[3], 129);
+    assert_eq!(value(&mut loaded), Some(5));
+    assert!(loaded.event_queue().is_empty());
+}
+
+#[test]
+fn tab_control_reads_its_tab_resource_draws_tabs_and_selects_the_clicked_tab() {
+    // StarCraft's Startup Options dialog is a kControlTabLargeProc (128)
+    // CNTL whose initial value names 'tab#' 3206 (General, Advanced,
+    // Modem). The PPC fallback framed the rectangle with no tabs, so the
+    // Advanced and Modem panes were unreachable.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"GetNewControl")).unwrap();
+    let mut cntl = vec![0; 23];
+    for (index, value) in [10i16, 20, 120, 300].into_iter().enumerate() {
+        cntl[index * 2..index * 2 + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    cntl[8..10].copy_from_slice(&3206i16.to_be_bytes());
+    cntl[10] = 1;
+    cntl[12..14].copy_from_slice(&3i16.to_be_bytes());
+    cntl[14..16].copy_from_slice(&1i16.to_be_bytes());
+    cntl[16..18].copy_from_slice(&128i16.to_be_bytes());
+    let tabs = vec![
+        0u8, 0, 0, 3, 0, 0, 7, b'G', b'e', b'n', b'e', b'r', b'a', b'l', 0, 0, 0, 0, 0, 0, 0, 0, 8,
+        b'A', b'd', b'v', b'a', b'n', b'c', b'e', b'd', 0, 0, 0, 0, 0, 0, 0, 0, 5, b'M', b'o', b'd',
+        b'e', b'm', 0, 0, 0, 0, 0, 0,
+    ];
+    let ref_num = *loaded.process_file_system.current_resource_file;
+    for (res_type, res_id, data) in [(*b"CNTL", 128, cntl), (*b"tab#", 3206, tabs)] {
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num,
+                path: String::new(),
+                res_type: u32::from_be_bytes(res_type),
+                res_id,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    let port = PPC_MAIN_GWORLD;
+    assert!(ppc_paint_rect_bounds(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        port,
+        (0, 0, 140, 320),
+        PPC_RGB_WHITE,
+        None,
+    ));
+    loaded.cpu.gpr[3] = 128;
+    loaded.cpu.gpr[4] = port;
+    let probe = loaded.run_with_hle_imports(128);
+    assert_eq!(probe.unsupported_import_index, None);
+    let handle = loaded.cpu.gpr[3];
+    let control = ppc_control_ptr(&mut loaded.memory, handle).unwrap();
+    let read = |loaded: &mut PpcLoadedApp, offset| loaded.memory.read_u16_be(control + offset);
+    assert_eq!(read(&mut loaded, PPC_CONTROL_VALUE_OFFSET), Some(1));
+    assert_eq!(read(&mut loaded, PPC_CONTROL_MIN_OFFSET), Some(1));
+    assert_eq!(read(&mut loaded, PPC_CONTROL_MAX_OFFSET), Some(3));
+
+    // Tabs report their 1-based index as the part; the pane reports none.
+    let part = |loaded: &mut PpcLoadedApp, v, h| {
+        ppc_control_part_at_point(&mut loaded.memory, &loaded.controls.records(), handle, v, h)
+    };
+    assert_eq!(part(&mut loaded, 20, 30), Some(1));
+    assert_eq!(part(&mut loaded, 80, 100), Some(0));
+    let second = (30..300).find(|&h| part(&mut loaded, 20, h) == Some(2)).unwrap();
+    assert!((30..300).any(|h| part(&mut loaded, 20, h) == Some(3)));
+    let second_h = i32::from(second) + 3;
+
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let black =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_BLACK).unwrap();
+    let pixel = |loaded: &mut PpcLoadedApp, p| {
+        ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, p)
+    };
+    // Pane frame below the tab strip; the selected tab opens into it.
+    assert_eq!(pixel(&mut loaded, (20, 119)), Some(black));
+    assert_eq!(pixel(&mut loaded, (20, 80)), Some(black));
+    assert_ne!(pixel(&mut loaded, (31, 31)), Some(black), "selected tab joins pane");
+    assert_eq!(pixel(&mut loaded, (second_h, 31)), Some(black), "other tab sits on baseline");
+    let selected_fill = pixel(&mut loaded, (31, 14));
+    let unselected_fill = pixel(&mut loaded, (second_h, 14));
+    assert_ne!(selected_fill, unselected_fill);
+
+    // Clicking the second tab selects it and redraws the strip.
+    let tracked = ppc_track_scroll_control_value(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+        20,
+        second + 3,
+    );
+    assert_eq!(tracked, Some(2));
+    assert_eq!(read(&mut loaded, PPC_CONTROL_VALUE_OFFSET), Some(2));
+    assert_eq!(pixel(&mut loaded, (second_h, 14)), selected_fill);
+    assert_eq!(pixel(&mut loaded, (31, 14)), unselected_fill);
+    assert_eq!(pixel(&mut loaded, (31, 31)), Some(black));
+}
+
+#[test]
+fn popup_use_window_font_variant_uses_owning_port_font() {
+    // The showcase's programmatic popup (popupMenuProc + popupFixedWidth +
+    // popupUseWFont) draws "Theme:" and its selected item in the window's
+    // Geneva 9 on Mac OS 8.1 (reference/sheepshaver-ppc/36-popup-lists-*).
+    // The PPC CDEF used Chicago 12 and a 19-pixel box for every popup.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let port = PPC_MAIN_GWORLD;
+    loaded.memory.write_u16_be(port + PPC_CGRAF_PORT_TX_FONT_OFFSET, 1).unwrap();
+    loaded.memory.write_u8(port + PPC_CGRAF_PORT_TX_FACE_OFFSET, 0).unwrap();
+    loaded.memory.write_u16_be(port + PPC_CGRAF_PORT_TX_SIZE_OFFSET, 9).unwrap();
+
+    assert_eq!(ppc_popup_control_font(&mut loaded.memory, port, 1017), (1, 9, 0));
+    assert_eq!(
+        ppc_popup_control_font(&mut loaded.memory, port, 1009),
+        (PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM, 0),
+        "popups without useWFont keep the system font"
+    );
+
+    let (system_top, system_bottom) = ppc_popup_box_vertical_bounds(
+        0,
+        20,
+        (PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM),
+    );
+    let (window_top, window_bottom) = ppc_popup_box_vertical_bounds(0, 20, (1, 9));
+    assert!(window_bottom - window_top < system_bottom - system_top);
+}
+
+#[test]
+fn popup_title_follows_creation_justification_and_clips_to_title_area() {
+    // Mac OS 8.1 draws the showcase's "Loadout:" popup (popupTitleLeftJust,
+    // 60-pixel title width) left-justified and clipped as "Loadout"
+    // (reference/sheepshaver-ppc/34-popup-lists.png). The PPC CDEF always
+    // right-aligned the title and shortened it with an ellipsis.
+    let ink_span = |justification: i16, title: &[u8]| {
+        let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+        install_test_popup_menu(&mut loaded, PPC_DATA_BASE + 0x1000, 304, b"Popup", b"One;Two");
+        let mut last_mem_error = loaded.last_mem_error();
+        let scratch = ppc_heap_alloc(
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            64,
+            true,
+        );
+        ppc_write_rect(&mut loaded.memory, scratch, 10, 20, 30, 220).unwrap();
+        write_ppc_pstring(&mut loaded.memory, scratch + 8, title);
+        let handle = with_test_controls!(
+            loaded,
+            |controls| ppc_new_control_values(
+                None,
+                &mut loaded.memory,
+                test_heap_cursor!(loaded),
+                test_heap_limit!(loaded),
+                &mut last_mem_error,
+                test_handles!(loaded),
+                controls,
+                PPC_MAIN_GWORLD,
+                scratch,
+                scratch + 8,
+                true,
+                justification,
+                304,
+                60,
+                1008,
+                0,
+            )
+        );
+        assert_ne!(handle, 0);
+        let surface =
+            ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+                .unwrap();
+        let white =
+            ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+        assert!(ppc_paint_rect_bounds(
+            &mut loaded.memory,
+            &loaded.gworlds,
+            PPC_MAIN_GWORLD,
+            (0, 0, 40, 240),
+            PPC_RGB_WHITE,
+            None,
+        ));
+        assert!(ppc_draw_control(
+            &mut loaded.memory,
+            &test_handle_records!(loaded),
+            &loaded.controls.records(),
+            &loaded.gworlds,
+            &loaded.process_file_system.vfs_resources,
+            *loaded.process_file_system.current_resource_file,
+            handle,
+        ));
+        let mut span: Option<(i32, i32)> = None;
+        for y in 10..30 {
+            // Title area: control left .. left + title width.
+            for x in 20..80 {
+                if ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, (x, y))
+                    != Some(white)
+                {
+                    span = Some(span.map_or((x, x), |(a, b)| (a.min(x), b.max(x))));
+                }
+            }
+        }
+        span.expect("popup title ink")
+    };
+
+    let (left_min, left_max) = ink_span(0, b"Lo");
+    let (right_min, right_max) = ink_span(-1, b"Lo");
+    assert!((24..=26).contains(&left_min), "left-justified title starts at the inset: {left_min}");
+    assert!(right_min > left_min + 20, "right-justified title sits at the far end");
+    assert!(right_max <= 76 && left_max < right_max);
+
+    let (_, long_max) = ink_span(0, b"Loadout: Expedition");
+    assert!(long_max < 76, "long titles are clipped inside the title area: {long_max}");
+}
+
+#[test]
+fn popup_title_area_is_erased_to_port_background() {
+    // Mac OS 8.1 erases the popup's title area (title width, one text line
+    // high) to the port background before drawing the label: the showcase
+    // shows white strips behind "Loadout" and "Theme:" on its grey group box
+    // (reference/sheepshaver-ppc/34-popup-lists.png). The PPC CDEF drew the
+    // label straight over whatever was behind it.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    install_test_popup_menu(&mut loaded, PPC_DATA_BASE + 0x1000, 304, b"Popup", b"One;Two");
+    let mut last_mem_error = loaded.last_mem_error();
+    let scratch = ppc_heap_alloc(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        64,
+        true,
+    );
+    ppc_write_rect(&mut loaded.memory, scratch, 10, 20, 30, 220).unwrap();
+    write_ppc_pstring(&mut loaded.memory, scratch + 8, b"Lo");
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            scratch,
+            scratch + 8,
+            true,
+            0,
+            304,
+            60,
+            1008,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let surface =
+        ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    let black =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_BLACK).unwrap();
+    assert!(ppc_paint_rect_bounds(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        PPC_MAIN_GWORLD,
+        (0, 0, 40, 240),
+        PPC_RGB_BLACK,
+        None,
+    ));
+    assert!(ppc_draw_control(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+    ));
+    let pixel = |loaded: &mut PpcLoadedApp, p| {
+        ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, p)
+    };
+    // Title area left edge and past the short label are erased...
+    assert_eq!(pixel(&mut loaded, (20, 20)), Some(white));
+    assert_eq!(pixel(&mut loaded, (70, 20)), Some(white));
+    // ...but nothing outside the control or above the text line.
+    assert_eq!(pixel(&mut loaded, (19, 20)), Some(black));
+    assert_eq!(pixel(&mut loaded, (40, 10)), Some(black));
+}
+
+#[test]
+fn pressed_push_button_inverts_only_the_inside_of_the_rounded_frame() {
+    let (top, rows) = ppc_button_feedback_rows(UiThemeId::ClassicSystem7, (10, 20, 30, 80), 0);
+    assert_eq!(top, 11);
+    assert_eq!(rows.len(), 18);
+    assert_eq!(rows[0], [23, 77]);
+    assert_eq!(rows[1], [22, 78]);
+    assert_eq!(rows[9], [21, 79]);
+    assert!(rows.iter().eq(rows.iter().rev()));
+
+    for rect in [(10, 20, 12, 80), (10, 20, 30, 22)] {
+        assert!(ppc_button_feedback_rows(UiThemeId::ClassicSystem7, rect, 0).1.is_empty());
+    }
+}
+
+#[test]
+fn pressed_classic_checkbox_keeps_the_indicator_frame_and_label() {
+    let feedback = |rect| ppc_button_feedback_rows(UiThemeId::ClassicSystem7, rect, 1);
+    // The 12-pixel indicator is centred vertically and inset two from the left.
+    let (top, rows) = feedback((10, 20, 30, 120));
+    assert_eq!(top, 15);
+    assert_eq!(rows, vec![vec![23, 33]; 10]);
+    assert_eq!(feedback((10, 20, 15, 120)), (11, vec![vec![23, 26]; 3]));
+    assert!(feedback((10, 20, 12, 120)).1.is_empty());
+}
+
+#[test]
+fn pressed_classic_radio_button_inverts_only_the_inner_oval() {
+    let feedback = |rect| ppc_button_feedback_rows(UiThemeId::ClassicSystem7, rect, 2);
+    // Match the cutout of the one-pixel QuickDraw frame, including curved edges.
+    assert_eq!(
+        feedback((10, 20, 30, 120)),
+        (15, ppc_oval_rows((15, 23, 25, 33)))
+    );
+    assert_eq!(
+        feedback((10, 20, 15, 120)),
+        (11, ppc_oval_rows((11, 23, 14, 26)))
+    );
+    assert!(feedback((10, 20, 12, 120)).1.is_empty());
 }

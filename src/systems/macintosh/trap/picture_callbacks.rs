@@ -37,22 +37,30 @@ pub(crate) struct PictureCallbackFrame {
     owned_patterns: Vec<u32>,
 }
 
+impl PictureCallbackFrame {
+    /// The blocks this frame frees when its callback returns.
+    pub(crate) fn owned_blocks(&self) -> impl Iterator<Item = u32> + '_ {
+        self.temporary.iter().chain(&self.owned_patterns).copied()
+    }
+}
+
 fn rect(data: &[u8]) -> [i16; 4] {
     std::array::from_fn(|index| i16::from_be_bytes([data[index * 2], data[index * 2 + 1]]))
 }
 
-struct IndexedPictureBits {
-    pixmap_header: [u8; 46],
-    color_table: Vec<u8>,
-    pixels: Vec<u8>,
-    source: [i16; 4],
-    destination: [i16; 4],
-    mode: u16,
+pub(crate) struct IndexedPictureBits {
+    pub(crate) pixmap_header: [u8; 46],
+    pub(crate) color_table: Vec<u8>,
+    pub(crate) pixels: Vec<u8>,
+    pub(crate) source: [i16; 4],
+    pub(crate) destination: [i16; 4],
+    pub(crate) mode: u16,
 }
 
 /// Decode an indexed 8-bit PackBitsRect without color matching: the bitmap
 /// bottleneck must receive the source pixels and their original ColorTable.
-fn indexed_picture_bits(command: &PictureCommand) -> Option<IndexedPictureBits> {
+/// PowerPC DrawPicture shares this decoder for its native bitsProc calls.
+pub(crate) fn indexed_picture_bits(command: &PictureCommand) -> Option<IndexedPictureBits> {
     if command.opcode != 0x98 {
         return None;
     }
@@ -315,7 +323,7 @@ impl TrapDispatcher {
             let mut handles = Vec::new();
             for fill in [0u8, 0xff, 0xff] {
                 let data = bus.alloc(28);
-                let handle = bus.alloc(4);
+                let handle = bus.alloc_master_pointer();
                 if data == 0 || handle == 0 {
                     if data != 0 {
                         bus.free(data);
@@ -395,13 +403,13 @@ impl TrapDispatcher {
         true
     }
 
-    fn remap_picture_clip(bus: &mut MacMemoryBus, frame: &mut PictureCallbackFrame) -> bool {
+    fn remap_picture_clip(&self, bus: &mut MacMemoryBus, frame: &mut PictureCallbackFrame) -> bool {
         use crate::quickdraw::raster::region_rows;
         let Some(bytes) = frame.picture_clip.as_ref() else {
             return true;
         };
         let allocate_region = |bus: &mut MacMemoryBus, bytes: &[u8]| -> Option<u32> {
-            let handle = bus.alloc(4);
+            let handle = bus.alloc_master_pointer();
             let data = bus.alloc(bytes.len() as u32);
             if handle == 0 || data == 0 {
                 if handle != 0 {
@@ -437,7 +445,7 @@ impl TrapDispatcher {
         };
         let success = (|| {
             if frame.mapped_clip == 0 {
-                frame.mapped_clip = bus.alloc(4);
+                frame.mapped_clip = bus.alloc_master_pointer();
                 if frame.mapped_clip == 0 {
                     return false;
                 }
@@ -495,7 +503,7 @@ impl TrapDispatcher {
             if 10 + words * 2 > u16::MAX as usize {
                 return false;
             }
-            if !Self::write_region_from_rows(bus, frame.mapped_clip, top, &rows) {
+            if !self.write_region_from_rows(bus, frame.mapped_clip, top, &rows) {
                 return false;
             }
             bus.write_long(frame.port_state.port + 28, frame.mapped_clip);
@@ -538,7 +546,7 @@ impl TrapDispatcher {
             };
             if command.opcode == 0x01 {
                 frame.picture_clip = Some(command.data.clone());
-                if !Self::remap_picture_clip(bus, &mut frame) {
+                if !self.remap_picture_clip(bus, &mut frame) {
                     frame.commands.clear();
                 }
                 continue;
@@ -550,7 +558,7 @@ impl TrapDispatcher {
                     frame.source[index] =
                         frame.source[index].wrapping_add(if index % 2 == 0 { dv } else { dh });
                 }
-                if frame.picture_clip.is_some() && !Self::remap_picture_clip(bus, &mut frame) {
+                if frame.picture_clip.is_some() && !self.remap_picture_clip(bus, &mut frame) {
                     frame.commands.clear();
                 }
                 continue;
@@ -596,8 +604,7 @@ impl TrapDispatcher {
                 0x0c00 => {
                     if command.data[..2] == [0xff, 0xfe] {
                         frame.source = rect(&command.data[12..20]);
-                        if frame.picture_clip.is_some()
-                            && !Self::remap_picture_clip(bus, &mut frame)
+                        if frame.picture_clip.is_some() && !self.remap_picture_clip(bus, &mut frame)
                         {
                             frame.commands.clear();
                         }
@@ -887,7 +894,7 @@ impl TrapDispatcher {
                     let mut handle = 0;
                     if size != 0 {
                         let data = bus.alloc(u32::from(size));
-                        handle = bus.alloc(4);
+                        handle = bus.alloc_master_pointer();
                         if data == 0 || handle == 0 {
                             if data != 0 {
                                 bus.free(data);

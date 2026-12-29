@@ -115,6 +115,11 @@ pub(crate) fn ppc_dispatch_stdio_compatibility(
     stdio_streams: &mut HashMap<u32, PpcStdioStreamRecord>,
 ) -> PpcImportAction {
     let mut writable_refnums = HashSet::new();
+    // Without a process's directories, a name is a key from the root.
+    let open_path = (operation == PpcStdIoOperation::FileOpen)
+        .then(|| ppc_normalize_vfs_path(&decode_mac_roman(&ppc_std_c_string(memory, cpu.gpr[3], 1024))))
+        .filter(|path| !path.is_empty())
+        .map(|path| (path, false));
     ppc_dispatch_stdio_compatibility_with_manager(
         operation,
         cpu,
@@ -124,9 +129,12 @@ pub(crate) fn ppc_dispatch_stdio_compatibility(
         heap_limit,
         files,
         &mut writable_refnums,
+        &[],
+        &[],
         vfs_files,
         next_file_ref_num,
         stdio_streams,
+        open_path,
     )
 }
 
@@ -140,9 +148,12 @@ pub(super) fn ppc_dispatch_process_stdio_compatibility(
     heap_limit: u32,
     files: &mut Vec<PpcFileRecord>,
     writable_refnums: &mut HashSet<u16>,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &mut ProcessVfsFileRecords,
     next_file_ref_num: &mut i16,
     stdio_streams: &mut HashMap<u32, PpcStdioStreamRecord>,
+    open_path: Option<(String, bool)>,
 ) -> PpcImportAction {
     ppc_dispatch_stdio_compatibility_with_manager(
         operation,
@@ -153,9 +164,12 @@ pub(super) fn ppc_dispatch_process_stdio_compatibility(
         heap_limit,
         files,
         writable_refnums,
+        vfs_directories,
+        vfs_volumes,
         vfs_files,
         next_file_ref_num,
         stdio_streams,
+        open_path,
     )
 }
 
@@ -169,9 +183,12 @@ pub(super) fn ppc_dispatch_stdio_compatibility_with_manager(
     heap_limit: u32,
     files: &mut Vec<PpcFileRecord>,
     writable_refnums: &mut HashSet<u16>,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &mut ProcessVfsFileRecords,
     next_file_ref_num: &mut i16,
     stdio_streams: &mut HashMap<u32, PpcStdioStreamRecord>,
+    open_path: Option<(String, bool)>,
 ) -> PpcImportAction {
     let stream = if operation == PpcStdIoOperation::Printf {
         PPC_STDIO_IOB_ADDR + PPC_STDIO_FILE_SIZE
@@ -304,19 +321,38 @@ pub(super) fn ppc_dispatch_stdio_compatibility_with_manager(
             let writable = mode_kind != b'r' || plus_mode;
             let creates_if_missing = matches!(mode_kind, b'w' | b'a');
             let append_mode = mode_kind == b'a';
-            let requested = decode_mac_roman(&ppc_std_c_string(memory, cpu.gpr[3], 1024));
-            let normalized = ppc_normalize_vfs_path(&requested);
-            if normalized.is_empty() {
+            // The name was resolved as `open` resolves it: relative to the
+            // default directory, never a search of the volume.
+            let Some((requested_path, locked)) = open_path else {
+                return PpcImportAction::Return(0);
+            };
+            if writable && locked {
                 return PpcImportAction::Return(0);
             }
-            let existing_path = ppc_vfs_file_or_resource_path(vfs_files, &[], &normalized)
-                .or_else(|| ppc_vfs_file_or_resource_path_by_basename(vfs_files, &[], &normalized));
-            let path = existing_path.or_else(|| creates_if_missing.then(|| normalized.clone()));
+            let existing_path = ppc_vfs_file_or_resource_path(vfs_files, &[], &requested_path);
+            let path = existing_path.or_else(|| creates_if_missing.then(|| requested_path.clone()));
             let Some(path) = path else {
                 return PpcImportAction::Return(0);
             };
-            let ref_num = *next_file_ref_num;
-            let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
+            let file = vfs_files
+                .iter()
+                .find(|file| file.path.eq_ignore_ascii_case(&path));
+            let old_len = file.map_or(0, |file| file.data.len());
+            let eof = if mode_kind == b'w' { 0 } else { old_len };
+            let position = if append_mode {
+                u32::try_from(eof).unwrap_or(u32::MAX)
+            } else {
+                0
+            };
+            let file_type = file.map_or(0, |file| file.file_type);
+            let fcb = PpcFcbOpen::new(&path, false, writable, eof, file_type, vfs_directories, vfs_volumes);
+            let previous_next_ref = *next_file_ref_num;
+            let Ok(ref_num) = ppc_allocate_file_ref_num(
+                memory,
+                next_file_ref_num,
+                |ref_num| files.iter().any(|file| file.ref_num == ref_num),
+                &fcb,
+            ) else {
                 return PpcImportAction::Return(0);
             };
             let stream_ptr = if let Some(memory_manager) = process_memory_manager.as_deref_mut() {
@@ -331,6 +367,8 @@ pub(super) fn ppc_dispatch_stdio_compatibility_with_manager(
                 ppc_heap_alloc(memory, heap_cursor, heap_limit, PPC_STDIO_FILE_SIZE, true)
             };
             if stream_ptr == 0 {
+                ppc_release_file_ref_num(memory, ref_num);
+                *next_file_ref_num = previous_next_ref;
                 return PpcImportAction::Return(0);
             }
             if vfs_files
@@ -352,17 +390,6 @@ pub(super) fn ppc_dispatch_stdio_compatibility_with_manager(
                     file.dirty = true;
                 }
             }
-            let position = vfs_files
-                .iter()
-                .find(|file| file.path.eq_ignore_ascii_case(&path))
-                .map(|file| {
-                    if append_mode {
-                        u32::try_from(file.data.len()).unwrap_or(u32::MAX)
-                    } else {
-                        0
-                    }
-                })
-                .unwrap_or(0);
             files.push(PpcFileRecord {
                 ref_num,
                 path: path.clone(),
@@ -387,7 +414,6 @@ pub(super) fn ppc_dispatch_stdio_compatibility_with_manager(
                     error: false,
                 },
             );
-            *next_file_ref_num = next_ref_num;
             PpcImportAction::Return(stream_ptr)
         }
         PpcStdIoOperation::FileClose => {
@@ -400,7 +426,7 @@ pub(super) fn ppc_dispatch_stdio_compatibility_with_manager(
             record.closed = true;
             if !record.standard {
                 if let Some(ref_num) = record.ref_num {
-                    files.retain(|file| file.ref_num != ref_num);
+                    ppc_close_access_path(memory, files, ref_num);
                     writable_refnums.remove(&(ref_num as u16));
                 }
             }

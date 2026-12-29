@@ -8,7 +8,7 @@ use crate::memory::{MacMemoryBus, MemoryBus};
 use crate::process_context::DEFAULT_QUICKDRAW_HILITE_COLOR;
 use crate::quickdraw::fonts::{font_id_for_name, font_name_for_id, get_font_face_scaled};
 use crate::quickdraw::raster::region_rows;
-use crate::quickdraw::text::get_glyph;
+use super::framebuffer::get_glyph;
 use crate::systems::macintosh::display::{self, CursorImage};
 use crate::trap::dispatch::{
     selector_operation_route, CachedCopyBitmapInfo, InverseTableCacheEntry, PortDrawState,
@@ -18,9 +18,12 @@ use crate::trap::pict;
 use crate::Result;
 use std::sync::OnceLock;
 
+mod color_mask;
 mod deep_mask_transfer;
 mod gpu_deep_mask;
 mod icon_suite;
+
+pub(crate) use color_mask::PendingColorMask;
 
 #[derive(Clone, Copy)]
 pub(super) struct CopyBitmapInfo {
@@ -113,6 +116,8 @@ pub(super) struct RegionMembershipCache {
 pub(super) use crate::quickdraw::raster::region_rows::RegionBooleanOp;
 
 pub(super) const REGION_HEADER_SIZE: u32 = 10;
+/// Offset of rgnSave in a GrafPort and a CGrafPort (Inside Macintosh Volume I, I-148).
+const GRAF_PORT_RGN_SAVE_OFFSET: u32 = 96;
 const REGION_STOP: i16 = i16::MAX;
 const PALETTE_HEADER_SIZE: u32 = 16;
 const PALETTE_COLOR_INFO_SIZE: u32 = 16;
@@ -505,18 +510,33 @@ fn encode_text_face_style(face: i16) -> u16 {
     ((face as u16) & 0x00FF) << 8
 }
 
-/// ScrollRect geometry for `scroll_color_rows`.
-struct ScrollRows {
-    base: u32,
-    row_bytes: u32,
-    /// The rect's (row, byte column) within the pixmap.
-    origin: (u32, u32),
-    /// The rect's top-left in port coordinates, for tiling the pattern.
-    canvas: (i16, i16),
-    /// Width (bytes) and height of the rect.
-    size: (i32, i32),
-    delta: (i16, i16),
-    background: [u8; 8],
+/// Canonical RGB values of the eight classic QuickDraw colors, in `QDColors`
+/// order: black, yellow, magenta, red, cyan, green, blue, white. Color
+/// QuickDraw uses these rather than pure primaries; green uses 0x8000 to match
+/// the System 7.5.3 ROM `clut` 127 rather than Executor's diverging 0x64AF.
+pub(crate) const LEGACY_QD_COLOR_RGB: [(u16, u16, u16); 8] = [
+    (0x0000, 0x0000, 0x0000), // blackColor (33)
+    (0xFC00, 0xF37D, 0x052F), // yellowColor (69)
+    (0xF2D7, 0x0856, 0x84EC), // magentaColor (137)
+    (0xDD6B, 0x08C2, 0x06A2), // redColor (205)
+    (0x0241, 0xAB54, 0xEAFF), // cyanColor (273)
+    (0x0000, 0x8000, 0x11B0), // greenColor (341)
+    (0x0000, 0x0000, 0xD400), // blueColor (409)
+    (0xFFFF, 0xFFFF, 0xFFFF), // whiteColor (30)
+];
+
+/// Map a classic planar color value (`xxxC MYBr gbwb`, Inside Macintosh I-158)
+/// to its `QDColors` index the way Color QuickDraw's ForeColor/BackColor do
+/// (QDUtil.a): a clear normal bit (bit 0) means white, otherwise the cyan,
+/// magenta and yellow plane bits 8..6 select the entry. Other bits are ignored,
+/// so non-canonical values such as 139 (magenta) or 197 (red) resolve to a
+/// QuickDraw color rather than an unrelated CLUT entry.
+pub(crate) fn legacy_qd_color_plane_index(color: u32) -> usize {
+    if color & 1 == 0 {
+        7
+    } else {
+        ((color >> 6) & 7) as usize
+    }
 }
 
 impl super::TrapDispatcher {
@@ -532,26 +552,60 @@ impl super::TrapDispatcher {
         let old = bus.read_long(port + offset);
         let handle = if self.owned_bit_pixpats.contains(&old)
             && bus.get_alloc_size(old) == Some(4)
-            && bus.get_alloc_size(bus.read_long(old)).is_some_and(|size| size >= 28)
+            && bus
+                .get_alloc_size(bus.read_long(old))
+                .is_some_and(|size| size >= crate::quickdraw::PIXPAT_RECORD_SIZE)
         {
             old
         } else {
-            let record = bus.alloc(28);
-            let handle = bus.alloc(4);
+            let record = bus.alloc(crate::quickdraw::PIXPAT_RECORD_SIZE);
+            let handle = bus.alloc_master_pointer();
             if record == 0 || handle == 0 {
                 if record != 0 { bus.free(record); }
                 if handle != 0 { bus.free(handle); }
                 return;
             }
-            for i in 0..28 { bus.write_byte(record + i, 0); }
+            for i in 0..crate::quickdraw::PIXPAT_RECORD_SIZE {
+                bus.write_byte(record + i, 0);
+            }
             bus.write_long(handle, record);
             self.owned_bit_pixpats.insert(handle);
             handle
         };
         let record = bus.read_long(handle);
         bus.write_word(record, 0);
-        bus.write_bytes(record + 20, &pattern);
+        bus.write_bytes(record + crate::quickdraw::PIXPAT_PAT1_DATA_OFFSET, &pattern);
         bus.write_long(port + offset, handle);
+    }
+
+    /// Copy a loaded 'ppat' resource into a caller-owned PixPat handle.
+    /// Imaging With QuickDraw (1994), pp. 4-88 and 4-103: GetPixPat hands
+    /// back a new pixel pattern whose lifetime is independent of the
+    /// Resource Manager's handle, so DisposePixPat cannot release the
+    /// resource itself.
+    fn copy_ppat_resource_to_new_handle(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        resource_ptr: u32,
+    ) -> u32 {
+        let size = bus.get_alloc_size(resource_ptr).unwrap_or(0);
+        if size == 0 {
+            return 0;
+        }
+        let record = bus.alloc(size);
+        if record == 0 {
+            return 0;
+        }
+        let handle = bus.alloc_master_pointer();
+        if handle == 0 {
+            bus.free(record);
+            return 0;
+        }
+        let bytes = bus.read_bytes(resource_ptr, size as usize);
+        bus.write_bytes(record, &bytes);
+        bus.write_long(handle, record);
+        let _ = self.track_handle_ptr(record, handle);
+        handle
     }
 
     fn dispose_color_compound_handle(&mut self, bus: &mut MacMemoryBus, handle: u32) {
@@ -574,6 +628,9 @@ impl super::TrapDispatcher {
             Self::free_memory_handle(bus, bus.read_long(record + offset));
         }
         Self::free_pixmap_handle(bus, bus.read_long(record + 2));
+        if self.handle_for_ptr(record) == Some(handle) {
+            let _ = self.untrack_handle_ptr(record);
+        }
         bus.free(record);
         bus.write_long(handle, 0);
         bus.free(handle);
@@ -597,38 +654,55 @@ impl super::TrapDispatcher {
         self.std_pix_gateway
     }
 
+    /// Files whose FOND resources the Font Manager can see. With the System
+    /// file current (`UseResFile(0)`), the chain is the System file alone,
+    /// so an application-only family has no name or number there.
+    /// Inside Macintosh Volume I (1985), pp. I-116 and I-223.
+    fn font_family_search_order(&self) -> Vec<u16> {
+        let mut order = self.resource_search_order();
+        if self.system_map_selected {
+            order.retain(|&refnum| refnum != 0);
+        }
+        order
+    }
+
+    /// The font number and name of each font family in the open resource files:
+    /// `FOND` resources, then the `FONT` resources that name a family without
+    /// one.
+    fn loaded_font_families(&self) -> impl Iterator<Item = (i16, &str)> {
+        let named = move |res_type: [u8; 4]| {
+            self.resources
+                .iter()
+                .flat_map(move |resources| {
+                    self.font_family_search_order()
+                        .into_iter()
+                        .filter_map(move |refnum| resources.files.get(&refnum))
+                })
+                .flat_map(|file| &file.named)
+                .filter(move |((named_type, _), _)| *named_type == res_type)
+                .map(|((_, name), (res_id, _))| (*res_id, name.as_str()))
+        };
+        let old_style = named(*b"FONT").filter_map(|(res_id, name)| {
+            let (family, size) = crate::quickdraw::fonts::font_resource_family_and_size(res_id);
+            (size == 0 && !name.is_empty()).then_some((family, name))
+        });
+        named(*b"FOND").chain(old_style)
+    }
+
     pub(super) fn loaded_font_id_for_name(&self, name: &str) -> Option<i16> {
         let needle = name.trim();
         if needle.is_empty() {
             return None;
         }
-        let resources = self.resources.as_ref()?;
-        for refnum in self.resource_search_order() {
-            let Some(file) = resources.files.get(&refnum) else {
-                continue;
-            };
-            for ((res_type, res_name), (res_id, _)) in &file.named {
-                if res_type == b"FOND" && res_name.trim().eq_ignore_ascii_case(needle) {
-                    return Some(*res_id);
-                }
-            }
-        }
-        None
+        self.loaded_font_families()
+            .find(|(_, family_name)| family_name.trim().eq_ignore_ascii_case(needle))
+            .map(|(family, _)| family)
     }
 
     fn loaded_font_name_for_id(&self, font_id: i16) -> Option<&str> {
-        let resources = self.resources.as_ref()?;
-        for refnum in self.resource_search_order() {
-            let Some(file) = resources.files.get(&refnum) else {
-                continue;
-            };
-            for ((res_type, res_name), (res_id, _)) in &file.named {
-                if res_type == b"FOND" && *res_id == font_id {
-                    return Some(res_name.as_str());
-                }
-            }
-        }
-        None
+        self.loaded_font_families()
+            .find(|(family, _)| *family == font_id)
+            .map(|(_, name)| name)
     }
 
     pub(crate) fn dispatch_quickdraw<C: CpuOps>(
@@ -644,6 +718,15 @@ impl super::TrapDispatcher {
             self.load_port_draw_state(bus, port);
         }
         Some(match (is_tool, trap_num) {
+            // _DragDispatch ($ABED): Drag Manager, including ZoomRects and
+            // ZoomRegion. See trap/drag.rs. Handler installation and the
+            // Finder's private $C301 probe keep reporting the manager as
+            // unavailable (below), matching Gestalt, so applications that
+            // check stay on their non-drag paths.
+            (true, 0x3ED) if !matches!(cpu.read_reg(Register::D0), 1 | 2 | 0xC301) => {
+                self.dispatch_drag_manager(cpu, bus)
+            }
+
             // ========== QuickDraw Initialization ==========
 
             // InitGraf ($A86E)
@@ -731,7 +814,7 @@ impl super::TrapDispatcher {
                         bus.write_word(ptr + 4, left);
                         bus.write_word(ptr + 6, bottom);
                         bus.write_word(ptr + 8, right);
-                        let handle = bus.alloc(4);
+                        let handle = bus.alloc_master_pointer();
                         bus.write_long(handle, ptr);
                         handle
                     };
@@ -775,6 +858,7 @@ impl super::TrapDispatcher {
 
                 self.port_draw_states
                     .insert(port_ptr, PortDrawState::default());
+                self.port_pen_patterns_written.remove(&port_ptr);
                 self.set_current_port_state(bus, cpu, port_ptr, None);
                 eprintln!(
                     "[INITGRAF] qd.thePort=${:08X} (default screen port)",
@@ -807,7 +891,7 @@ impl super::TrapDispatcher {
                         bus.write_word(ptr + 4, left);
                         bus.write_word(ptr + 6, bottom);
                         bus.write_word(ptr + 8, right);
-                        let handle = bus.alloc(4);
+                        let handle = bus.alloc_master_pointer();
                         bus.write_long(handle, ptr);
                         handle
                     };
@@ -857,9 +941,14 @@ impl super::TrapDispatcher {
                 bus.write_long(port_ptr + 76, 0); // spExtra = 0 (Fixed)
                 bus.write_long(port_ptr + 80, 0x00000021); // fgColor = blackColor
                 bus.write_long(port_ptr + 84, 0x0000001E); // bkColor = whiteColor
+                // IM:I I-163: colrBit and patStretch are zero; picSave,
+                // rgnSave, polySave and grafProcs are NIL. A stale grafProcs
+                // would route later drawing through garbage bottlenecks.
+                bus.write_bytes(port_ptr + 88, &[0; 20]);
 
                 self.port_draw_states
                     .insert(port_ptr, PortDrawState::default());
+                self.port_pen_patterns_written.remove(&port_ptr);
                 self.set_current_port_state(bus, cpu, port_ptr, None);
                 if trace_dialog_ports_enabled() {
                     eprintln!("[DIALOG-PORT] OpenPort port=${:08X}", port_ptr);
@@ -904,6 +993,7 @@ impl super::TrapDispatcher {
                     bus.write_long(port_ptr + 76, 0);
                     bus.write_long(port_ptr + 80, 0x00000021);
                     bus.write_long(port_ptr + 84, 0x0000001E);
+                    bus.write_bytes(port_ptr + 88, &[0; 20]);
 
                     // IM:I I-164: InitPort does everything OpenPort does
                     // except allocate visRgn/clipRgn. Reinitialize existing
@@ -934,6 +1024,7 @@ impl super::TrapDispatcher {
                 }
                 self.port_draw_states
                     .insert(port_ptr, PortDrawState::default());
+                self.port_pen_patterns_written.remove(&port_ptr);
                 self.set_current_port_state(bus, cpu, port_ptr, None);
                 if trace_dialog_ports_enabled() {
                     eprintln!(
@@ -1233,19 +1324,12 @@ impl super::TrapDispatcher {
                 // Per IM:I I-166, SetOrigin offsets visRgn but NOT clipRgn.
                 // "the pen and clipRgn 'stick' to the coordinate system"
                 // visRgn is at port offset 24; clipRgn at 28 is left unchanged.
+                // A non-rectangular visRgn (a window partly covered by another)
+                // must have its scanline data offset too, not just its
+                // bounding box, or clipping drifts away from the covered area.
                 let vis_handle = bus.read_long(port_ptr + 24);
                 if vis_handle != 0 {
-                    let vis_ptr = bus.read_long(vis_handle);
-                    if vis_ptr != 0 {
-                        let rt = bus.read_word(vis_ptr + 2) as i16;
-                        let rl = bus.read_word(vis_ptr + 4) as i16;
-                        let rb = bus.read_word(vis_ptr + 6) as i16;
-                        let rr = bus.read_word(vis_ptr + 8) as i16;
-                        bus.write_word(vis_ptr + 2, rt.wrapping_add(dv) as u16);
-                        bus.write_word(vis_ptr + 4, rl.wrapping_add(dh) as u16);
-                        bus.write_word(vis_ptr + 6, rb.wrapping_add(dv) as u16);
-                        bus.write_word(vis_ptr + 8, rr.wrapping_add(dh) as u16);
-                    }
+                    Self::offset_region(bus, vis_handle, dh, dv);
                 }
                 Ok(())
             }
@@ -1265,13 +1349,7 @@ impl super::TrapDispatcher {
                 let port_ptr = if *self.current_port != 0 {
                     *self.current_port
                 } else {
-                    let a5 = cpu.read_reg(Register::A5);
-                    let global_ptr = if a5 != 0 { bus.read_long(a5) } else { 0 };
-                    if global_ptr != 0 {
-                        bus.read_long(global_ptr)
-                    } else {
-                        bus.read_long(crate::memory::globals::addr::THE_PORT)
-                    }
+                    self.effective_the_port(bus, cpu.read_reg(Register::A5))
                 };
                 let dst_handle = if port_ptr != 0 {
                     bus.read_long(port_ptr + 28)
@@ -1287,7 +1365,7 @@ impl super::TrapDispatcher {
                         // scratch regions into the port and lets later region
                         // edits corrupt clipping state.
                         // Inside Macintosh Volume I, p. I-192
-                        let Some(dst_ptr) = Self::ensure_region_capacity(bus, dst_handle, size)
+                        let Some(dst_ptr) = self.ensure_region_capacity(bus, dst_handle, size)
                         else {
                             return Some(Ok(()));
                         };
@@ -1322,13 +1400,7 @@ impl super::TrapDispatcher {
                 let port_ptr = if *self.current_port != 0 {
                     *self.current_port
                 } else {
-                    let a5 = cpu.read_reg(Register::A5);
-                    let global_ptr = if a5 != 0 { bus.read_long(a5) } else { 0 };
-                    if global_ptr != 0 {
-                        bus.read_long(global_ptr)
-                    } else {
-                        bus.read_long(crate::memory::globals::addr::THE_PORT)
-                    }
+                    self.effective_the_port(bus, cpu.read_reg(Register::A5))
                 };
                 let clip_rgn = if port_ptr != 0 {
                     bus.read_long(port_ptr + 28)
@@ -1340,7 +1412,7 @@ impl super::TrapDispatcher {
                     if clip_rgn_ptr != 0 {
                         let rgn_size = bus.read_word(clip_rgn_ptr) as u32;
                         let Some(dest_ptr) =
-                            Self::ensure_region_capacity(bus, rgn_handle, rgn_size)
+                            self.ensure_region_capacity(bus, rgn_handle, rgn_size)
                         else {
                             return Some(Ok(()));
                         };
@@ -1373,13 +1445,7 @@ impl super::TrapDispatcher {
                 let port_ptr = if *self.current_port != 0 {
                     *self.current_port
                 } else {
-                    let a5 = cpu.read_reg(Register::A5);
-                    let global_ptr = if a5 != 0 { bus.read_long(a5) } else { 0 };
-                    if global_ptr != 0 {
-                        bus.read_long(global_ptr)
-                    } else {
-                        bus.read_long(crate::memory::globals::addr::THE_PORT)
-                    }
+                    self.effective_the_port(bus, cpu.read_reg(Register::A5))
                 };
                 let clip_rgn_handle = if port_ptr != 0 {
                     bus.read_long(port_ptr + 28)
@@ -1862,8 +1928,14 @@ impl super::TrapDispatcher {
                         }
                         rec.vertices.push((v, h));
                     }
+                } else if let Some((_, _, _, _, _, commands)) = self.recording_picture.as_mut() {
+                    // OpenPicture hides the pen, so lines are saved in the
+                    // picture rather than drawn. Inside Macintosh Volume I,
+                    // I-189; Line opcode $20 in Imaging With QuickDraw (1994),
+                    // p. A-23.
+                    pict::recording_push_line(commands, (v0, h0), (v, h));
                 } else {
-                    self.record_region_line(v0, h0, v, h);
+                    self.record_region_line(bus, v0, h0, v, h);
                     if let Err(e) = self.draw_line(cpu, bus, h0, v0, h, v) {
                         return Some(Err(e));
                     }
@@ -1891,8 +1963,10 @@ impl super::TrapDispatcher {
                         }
                         rec.vertices.push((v1, h1));
                     }
+                } else if let Some((_, _, _, _, _, commands)) = self.recording_picture.as_mut() {
+                    pict::recording_push_line(commands, (v0, h0), (v1, h1));
                 } else {
-                    self.record_region_line(v0, h0, v1, h1);
+                    self.record_region_line(bus, v0, h0, v1, h1);
                     if let Err(e) = self.draw_line(cpu, bus, h0, v0, h1, v1) {
                         return Some(Err(e));
                     }
@@ -1917,7 +1991,7 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let ptr = bus.alloc(10);
                 bus.write_word(ptr, 10);
-                let handle = bus.alloc(4);
+                let handle = bus.alloc_master_pointer();
                 bus.write_long(handle, ptr);
                 // Write result into the caller's pre-allocated slot at SP
                 bus.write_long(sp, handle);
@@ -1970,7 +2044,7 @@ impl super::TrapDispatcher {
                     let src_ptr = bus.read_long(src_handle);
                     if src_ptr != 0 {
                         let size = bus.read_word(src_ptr) as u32;
-                        let Some(dst_ptr) = Self::ensure_region_capacity(bus, dst_handle, size)
+                        let Some(dst_ptr) = self.ensure_region_capacity(bus, dst_handle, size)
                         else {
                             return Some(Ok(()));
                         };
@@ -2086,12 +2160,11 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let info_ptr = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
-                let (face, scale) = get_font_face_scaled(self.tx_font, self.tx_size);
-                let metrics = face.metrics;
-                bus.write_word(info_ptr, (metrics.ascent * scale) as u16);
-                bus.write_word(info_ptr + 2, (metrics.descent * scale) as u16);
-                bus.write_word(info_ptr + 4, (metrics.wid_max * scale) as u16);
-                bus.write_word(info_ptr + 6, (metrics.leading * scale) as u16);
+                let metrics = self.reported_font_info();
+                bus.write_word(info_ptr, metrics.ascent as u16);
+                bus.write_word(info_ptr + 2, metrics.descent as u16);
+                bus.write_word(info_ptr + 4, metrics.wid_max as u16);
+                bus.write_word(info_ptr + 6, metrics.leading as u16);
                 Ok(())
             }
 
@@ -2108,11 +2181,12 @@ impl super::TrapDispatcher {
                 let start_addr = str_ptr + 1;
                 for i in 0..len {
                     let ch = bus.read_byte(start_addr + i as u32) as char;
-                    let advance = if let Some((g, _)) = get_glyph(self.tx_font, self.tx_size, ch) {
-                        i32::from(self.glyph_advance(g))
-                    } else {
-                        i32::from(self.missing_glyph_advance())
-                    };
+                    let advance =
+                        if let Some((g, _)) = get_glyph(self.text_glyph_font(), self.tx_size, ch) {
+                            i32::from(self.glyph_advance(g))
+                        } else {
+                            i32::from(self.missing_glyph_advance())
+                        };
                     total_base += advance;
                 }
                 let total_width = self.proportional_text_width(total_base);
@@ -2130,11 +2204,12 @@ impl super::TrapDispatcher {
             (true, 0x08D) => {
                 let sp = cpu.read_reg(Register::A7);
                 let ch = (bus.read_word(sp) & 0xFF) as u8 as char;
-                let advance = if let Some((g, _)) = get_glyph(self.tx_font, self.tx_size, ch) {
-                    i32::from(self.glyph_advance(g))
-                } else {
-                    i32::from(self.missing_glyph_advance())
-                };
+                let advance =
+                    if let Some((g, _)) = get_glyph(self.text_glyph_font(), self.tx_size, ch) {
+                        i32::from(self.glyph_advance(g))
+                    } else {
+                        i32::from(self.missing_glyph_advance())
+                    };
                 let advance = self.proportional_text_width(advance);
                 bus.write_word(sp + 2, advance as u16);
                 cpu.write_reg(Register::A7, sp + 2);
@@ -2155,11 +2230,12 @@ impl super::TrapDispatcher {
                 let start_addr = text_buf + first_byte as u32;
                 for i in 0..byte_count {
                     let ch = bus.read_byte(start_addr + i as u32) as char;
-                    let advance = if let Some((g, _)) = get_glyph(self.tx_font, self.tx_size, ch) {
-                        i32::from(self.glyph_advance(g))
-                    } else {
-                        i32::from(self.missing_glyph_advance())
-                    };
+                    let advance =
+                        if let Some((g, _)) = get_glyph(self.text_glyph_font(), self.tx_size, ch) {
+                            i32::from(self.glyph_advance(g))
+                        } else {
+                            i32::from(self.missing_glyph_advance())
+                        };
                     total_base += advance;
                 }
                 let total_width = self.proportional_text_width(total_base);
@@ -2240,7 +2316,7 @@ impl super::TrapDispatcher {
                     let mut advance = 0i32;
                     for &byte in &text {
                         advance += if let Some((glyph, _)) =
-                            get_glyph(self.tx_font, self.tx_size, byte as char)
+                            get_glyph(self.text_glyph_font(), self.tx_size, byte as char)
                         {
                             i32::from(self.glyph_advance(glyph))
                         } else {
@@ -2295,9 +2371,10 @@ impl super::TrapDispatcher {
                     );
                 }
                 bus.begin_presentation_text_run(self.tx_mode == 0);
+                let mut erased_right = None;
                 for i in 0..byte_count {
                     let ch = bus.read_byte(start + i as u32) as char;
-                    self.draw_char(cpu, bus, ch);
+                    self.draw_run_char(cpu, bus, ch, &mut erased_right);
                 }
                 bus.end_presentation_text_run();
                 self.refresh_visible_dialog_snapshot_for_port(bus, *self.current_port);
@@ -2360,9 +2437,10 @@ impl super::TrapDispatcher {
 
                 // Render text using draw_char
                 bus.begin_presentation_text_run(self.tx_mode == 0);
+                let mut erased_right = None;
                 for i in 0..byte_count {
                     let ch = bus.read_byte(text_buf + i as u32) as char;
-                    self.draw_char(cpu, bus, ch);
+                    self.draw_run_char(cpu, bus, ch, &mut erased_right);
                 }
                 bus.end_presentation_text_run();
                 self.tx_size = saved_tx_size;
@@ -2765,6 +2843,40 @@ impl super::TrapDispatcher {
 
             // ========== Appearance Manager ==========
 
+            (true, 0x274) if cpu.read_reg(Register::D0) as u16 == 0x24 => {
+                // IsThemeInColor(SInt16 depth, Boolean colorDevice).
+                // Apple Universal Interfaces 3.2, Appearance.h: selector $0024.
+                // Pascal arguments are reversed: the Boolean occupies the
+                // high byte of a word-aligned slot; its padding is not data.
+                let sp = cpu.read_reg(Register::A7);
+                let color_device = bus.read_byte(sp) != 0;
+                let depth = bus.read_word(sp + 2) as i16;
+                let palette = self.ui_theme().palette();
+                let chromatic = [palette.window_background, palette.frame_dark,
+                    palette.frame_light, palette.selection, palette.accent]
+                    .iter().any(|color| color.r != color.g || color.g != color.b);
+                let in_color = depth > 1 && color_device && chromatic;
+                bus.write_word(sp + 4, if in_color { 0x0100 } else { 0 });
+                cpu.write_reg(Register::A7, sp + 4);
+                Ok(())
+            }
+
+            (true, 0x274) if matches!(cpu.read_reg(Register::D0) as u16, 0x0F | 0x10) => {
+                // IsWindowCollapsable ($AA74, selector $000F) and
+                // IsWindowCollapsed ($AA74, selector $0010).
+                // Boolean IsWindowCollapsable(WindowRef window);
+                // Boolean IsWindowCollapsed(WindowRef window);
+                // Apple, MacWindows.h (Universal Interfaces 3.4), lines 4061
+                // and 4073. Systemless windows have no collapse box and are
+                // never collapsed, as the PowerPC binding also answers, so
+                // both queries are FALSE. Freddi Fish 4 asks before every
+                // full-screen redraw.
+                let sp = cpu.read_reg(Register::A7);
+                bus.write_word(sp + 4, 0);
+                cpu.write_reg(Register::A7, sp + 4);
+                Ok(())
+            }
+
             (true, 0x274) if cpu.read_reg(Register::D0) as u16 == 0x15 => {
                 // RegisterAppearanceClient ($AA74, selector $0015)
                 // Registers the current application as an Appearance Manager client.
@@ -2883,7 +2995,7 @@ impl super::TrapDispatcher {
                     pict::recording_push_rect(commands, 0x0030, (r.top, r.left, r.bottom, r.right));
                     return Some(Ok(()));
                 }
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_rect(cpu, bus, &r, ShapeOp::Frame);
@@ -2901,7 +3013,7 @@ impl super::TrapDispatcher {
                     pict::recording_push_rect(commands, 0x0031, (r.top, r.left, r.bottom, r.right));
                     return Some(Ok(()));
                 }
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_rect(cpu, bus, &r, ShapeOp::Paint);
@@ -2914,50 +3026,14 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let rect_ptr = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
-                let r = read_rect(bus, rect_ptr);
-                if trace_qd_colors_enabled() {
-                    eprintln!(
-                        "[QD-COLOR] EraseRect port=${:08X} rect=({},{}..{},{}) bg=({:04X},{:04X},{:04X}) tick={}",
-                        *self.current_port,
-                        r.top,
-                        r.left,
-                        r.bottom,
-                        r.right,
-                        self.bg_color.0,
-                        self.bg_color.1,
-                        self.bg_color.2,
-                        self.current_tick()
-                    );
-                }
-                if trace_eraserect_enabled() {
-                    let a5 = cpu.read_reg(Register::A5);
-                    let global_ptr = bus.read_long(a5);
-                    let port = bus.read_long(global_ptr);
-                    let port_version = bus.read_word(port.wrapping_add(6));
-                    let port_base = if (port_version & 0xC000) != 0 {
-                        let pmh = bus.read_long(port.wrapping_add(2));
-                        if pmh != 0 {
-                            let pm = bus.read_long(pmh);
-                            if pm != 0 {
-                                bus.read_long(pm)
-                            } else {
-                                0
-                            }
-                        } else {
-                            0
-                        }
-                    } else {
-                        bus.read_long(port.wrapping_add(2))
-                    };
-                    eprintln!(
-                        "[ERASERECT] rect=({},{}..{},{}) port=${:08X} portBase=${:08X} screenBase=${:08X}",
-                        r.top, r.left, r.bottom, r.right, port, port_base, self.screen_mode.0,
-                    );
-                }
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
-                    return Some(Ok(()));
-                }
-                self.draw_rect(cpu, bus, &r, ShapeOp::Erase);
+                crate::quickdraw::routines::erase_rect(
+                    &mut M68kQuickDrawRoutines {
+                        dispatcher: self,
+                        cpu,
+                        bus,
+                    },
+                    rect_ptr,
+                );
                 Ok(())
             }
 
@@ -2968,7 +3044,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_rect(cpu, bus, &r, ShapeOp::Invert);
@@ -2983,10 +3059,11 @@ impl super::TrapDispatcher {
             (true, 0x0A5) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 let mut pat = [0u8; 8];
@@ -3039,7 +3116,7 @@ impl super::TrapDispatcher {
                     .into_iter()
                     .map(|(left, right)| (r.left + left, r.left + right))
                     .collect::<Vec<_>>();
-                if self.extend_recording_region_from_spans(r.top, &spans) && self.pn_vis < 0 {
+                if self.extend_recording_region_from_spans(bus, r.top, &spans) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_oval(cpu, bus, &r, ShapeOp::Frame);
@@ -3055,7 +3132,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_oval(cpu, bus, &r, ShapeOp::Paint);
@@ -3071,7 +3148,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_oval(cpu, bus, &r, ShapeOp::Erase);
@@ -3087,7 +3164,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_oval(cpu, bus, &r, ShapeOp::Invert);
@@ -3101,10 +3178,11 @@ impl super::TrapDispatcher {
             (true, 0x0BB) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 let mut pat = [0u8; 8];
@@ -3142,7 +3220,7 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 }
                 let spans = Self::compute_rrect_spans(&r, oval_width, oval_height);
-                if self.extend_recording_region_from_spans(r.top, &spans) && self.pn_vis < 0 {
+                if self.extend_recording_region_from_spans(bus, r.top, &spans) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_round_rect(cpu, bus, &r, oval_width, oval_height, ShapeOp::Frame);
@@ -3173,7 +3251,7 @@ impl super::TrapDispatcher {
                     );
                     return Some(Ok(()));
                 }
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_round_rect(cpu, bus, &r, oval_width, oval_height, ShapeOp::Paint);
@@ -3194,7 +3272,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_round_rect(cpu, bus, &r, oval_width, oval_height, ShapeOp::Erase);
@@ -3215,7 +3293,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_round_rect(cpu, bus, &r, oval_width, oval_height, ShapeOp::Invert);
@@ -3232,12 +3310,13 @@ impl super::TrapDispatcher {
             (true, 0x0B4) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let oval_height = bus.read_word(sp + 4) as i16;
                 let oval_width = bus.read_word(sp + 6) as i16;
                 let rect_ptr = bus.read_long(sp + 8);
                 cpu.write_reg(Register::A7, sp + 12);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 let mut pat = [0u8; 8];
@@ -3307,9 +3386,20 @@ impl super::TrapDispatcher {
                 // Tail-call the guest proc with StdBits' Pascal frame
                 // (srcBits, srcRect, dstRect, mode, maskRgn — no dstBits, since
                 // the destination is the port) and let it drive the blit.
+                //
+                // The proc returns through glue that counts the call finished
+                // and then returns to the caller, so the re-entry guard below
+                // covers only CopyBits calls made while the proc is running.
                 if let Some(bits_proc) = self.custom_bits_proc(bus, cpu) {
                     let return_pc = cpu.read_reg(Register::PC);
                     let mut frame_sp = cpu.read_reg(Register::A7);
+                    let glue = self.bits_proc_return_glue(bus);
+                    if let Some(glue) = glue {
+                        frame_sp = frame_sp.wrapping_sub(4);
+                        bus.write_long(frame_sp, return_pc);
+                        let active = bus.read_word(glue + BITS_PROC_GLUE_ACTIVE_OFFSET);
+                        bus.write_word(glue + BITS_PROC_GLUE_ACTIVE_OFFSET, active.wrapping_add(1));
+                    }
                     for arg in [src_bits_ptr, src_rect_ptr, dst_rect_ptr] {
                         frame_sp = frame_sp.wrapping_sub(4);
                         bus.write_long(frame_sp, arg);
@@ -3320,7 +3410,7 @@ impl super::TrapDispatcher {
                     bus.write_long(frame_sp, mask_rgn);
                     self.bits_proc_reentry = Some((bits_proc, frame_sp));
                     frame_sp = frame_sp.wrapping_sub(4);
-                    bus.write_long(frame_sp, return_pc);
+                    bus.write_long(frame_sp, glue.unwrap_or(return_pc));
                     cpu.write_reg(Register::A7, frame_sp);
                     cpu.write_reg(Register::PC, bits_proc);
                     return Some(Ok(()));
@@ -3409,6 +3499,13 @@ impl super::TrapDispatcher {
                         (dst_top, dst_left, dst_bottom, dst_right),
                         mode,
                     ) {
+                        // Keep the transfer in drawing order with the other
+                        // recorded opcodes, so a picture that mixes lines,
+                        // erases and CopyBits replays all of them.
+                        if let Some((_, _, _, _, _, commands)) = self.recording_picture.as_mut() {
+                            self.recording_picture_bitmap_command_bytes +=
+                                pict::recording_push_bitmap_snapshot(commands, &snapshot);
+                        }
                         if let Some(existing) = self.recording_picture_bitmap.as_mut() {
                             // Each encoded snapshot has its own ten-byte
                             // picture header and end opcode. Keep every band
@@ -3663,16 +3760,6 @@ impl super::TrapDispatcher {
                 };
 
                 let dst_ctab_handle = self.copy_bits_destination_ctab_handle(bus, port, &dst_info);
-                let src_clut_resolution = matches!(src_info.pixel_size, 2 | 4 | 8)
-                    .then(|| self.read_port_clut_with_provenance(bus, src_info.ctab_handle));
-                let src_clut = src_clut_resolution.as_ref().map(|(clut, _)| *clut);
-                let dst_clut_resolution = self.read_indexed_destination_clut_with_provenance(
-                    bus,
-                    dst_ctab_handle,
-                    dst_info.pixel_size,
-                    screen_copybits_rect.is_some(),
-                );
-                let dst_clut = dst_clut_resolution.as_ref().map(|(clut, _)| *clut);
                 let src_ctab_seed = Self::ctab_seed(bus, src_info.ctab_handle);
                 // Executor's translation gate compares the source PixMap's
                 // CTab seed against `CTAB_SEED(PIXMAP_TABLE(GD_PMAP(the_gd)))` —
@@ -3692,6 +3779,73 @@ impl super::TrapDispatcher {
                 } else {
                     Self::ctab_seed(bus, dst_ctab_handle)
                 };
+                // references/executor/src/quickdraw/qStdBits.cpp
+                // A device ColorTable (ctFlags high bit set) explicitly
+                // describes positional device indices. Preserve those
+                // indices when its seed identifies the destination screen's
+                // table, even if SetEntries has temporarily changed the
+                // device RGB entries without changing the logical inverse-
+                // table baseline. During a recognized full-table fade, the
+                // same preservation applies while the hardware CLUT is being
+                // rewritten. A pixMap ColorTable instead associates RGB
+                // values with source pixels and must be matched. Inside
+                // Macintosh Volume V (1986), pp. V-57..V-58, V-138,
+                // V-143..V-145.
+                let source_ctab_ptr = Self::color_table_ptr(bus, src_info.ctab_handle);
+                let source_uses_device_ctab =
+                    source_ctab_ptr != 0 && bus.read_word(source_ctab_ptr + 4) & 0x8000 != 0;
+                let source_is_destination_device = src_ctab_seed.is_some()
+                    && src_ctab_seed == dst_ctab_seed;
+                let skip_device_translation_to_screen = src_info.pixel_size == 8
+                    && dst_ctab_handle == 0
+                    && source_uses_device_ctab
+                    && (source_is_destination_device || self.screen_palette_fade_active);
+                // An all-explicit palette assigns stable device indices, so
+                // same-depth copies preserve those indices. Packed 2/4-bit
+                // sources copied into an 8-bit destination cannot preserve
+                // their indices across the depth change; their RGB values
+                // must still be matched into the destination CTable.
+                let skip_explicit_palette_translation = src_info.pixel_size == dst_info.pixel_size
+                    && self.explicit_palette_ctabs.contains(&src_info.ctab_handle);
+                let skip_8bpp_translation_exception =
+                    skip_device_translation_to_screen || skip_explicit_palette_translation;
+                let fast_identical_8bpp = if src_info.pixel_size == 8
+                    && dst_info.pixel_size == 8
+                    && !trace_copybits_all_enabled()
+                    && !skip_8bpp_translation_exception
+                {
+                    self.ctab_handles_decode_identically_8bpp(
+                        bus,
+                        src_info.ctab_handle,
+                        dst_ctab_handle,
+                        screen_copybits_rect.is_some(),
+                    )
+                } else {
+                    None
+                };
+                let defer_8bpp_clut_decode = src_info.pixel_size == 8
+                    && dst_info.pixel_size == 8
+                    && !trace_copybits_all_enabled()
+                    && (skip_8bpp_translation_exception || fast_identical_8bpp.is_some());
+                let mut src_clut_resolution = if !defer_8bpp_clut_decode
+                    && matches!(src_info.pixel_size, 2 | 4 | 8)
+                {
+                    Some(self.read_port_clut_with_provenance(bus, src_info.ctab_handle))
+                } else {
+                    None
+                };
+                let mut dst_clut_resolution = if !defer_8bpp_clut_decode {
+                    self.read_indexed_destination_clut_with_provenance(
+                        bus,
+                        dst_ctab_handle,
+                        dst_info.pixel_size,
+                        screen_copybits_rect.is_some(),
+                    )
+                } else {
+                    None
+                };
+                let mut src_clut = src_clut_resolution.as_ref().map(|(clut, _)| *clut);
+                let mut dst_clut = dst_clut_resolution.as_ref().map(|(clut, _)| *clut);
                 // One-shot offscreen dump triggered by SYSTEMLESS_TRACE_OFFSCREEN_002EAD50.
                 if trace_offscreen_002ead50_enabled() && src_info.base == 0x002EAD50 {
                     let src_rb = src_info.row_bytes;
@@ -3789,47 +3943,35 @@ impl super::TrapDispatcher {
                 // zero seed continues to mean that the pixels already carry
                 // destination-device indices.
                 // Imaging With QuickDraw 1994, 3-71.
-                // references/executor/src/quickdraw/qStdBits.cpp
-                // A device ColorTable (ctFlags high bit set) explicitly
-                // describes positional device indices. Preserve those
-                // indices when its seed identifies the destination screen's
-                // table, even if SetEntries has temporarily changed the
-                // device RGB entries without changing the logical inverse-
-                // table baseline. During a recognized full-table fade, the
-                // same preservation applies while the hardware CLUT is being
-                // rewritten. A pixMap ColorTable instead associates RGB
-                // values with source pixels and must be matched. Inside
-                // Macintosh Volume V (1986), pp. V-57..V-58, V-138,
-                // V-143..V-145.
-                let source_ctab_ptr = Self::color_table_ptr(bus, src_info.ctab_handle);
-                let source_uses_device_ctab =
-                    source_ctab_ptr != 0 && bus.read_word(source_ctab_ptr + 4) & 0x8000 != 0;
-                let source_is_destination_device = src_ctab_seed.is_some()
-                    && src_ctab_seed == dst_ctab_seed;
-                let skip_device_translation_to_screen = src_info.pixel_size == 8
-                    && dst_ctab_handle == 0
-                    && source_uses_device_ctab
-                    && (source_is_destination_device || self.screen_palette_fade_active);
-                // An all-explicit palette assigns stable device indices, so
-                // same-depth copies preserve those indices. Packed 2/4-bit
-                // sources copied into an 8-bit destination cannot preserve
-                // their indices across the depth change; their RGB values
-                // must still be matched into the destination CTable.
-                let skip_explicit_palette_translation = src_info.pixel_size == dst_info.pixel_size
-                    && self.explicit_palette_ctabs.contains(&src_info.ctab_handle);
                 // A CTable seed is an invalidation token, not proof that two
                 // tables contain the same RGB entries. Applications may reuse
                 // a seed while changing a table in place, and the screen's
                 // live device CLUT may intentionally differ from the Color
                 // Manager's logical table during a fade. Compare the
                 // effective tables before preserving indexed pixels.
-                let indexed_tables_differ = match (src_clut.as_ref(), dst_clut.as_ref()) {
-                    (Some(src_clut), Some(dst_clut)) => src_clut != dst_clut,
-                    _ => src_ctab_seed != dst_ctab_seed,
+                // Palette animation rewrites device cells but keeps the
+                // device ctSeed. A source table that carries that seed was
+                // built for the device's indices, so CopyBits copies them
+                // unchanged while the animated cells differ
+                // (PaletteMgr.a, AnimatePalette).
+                let source_seed_matches_animated_device = dst_ctab_handle == 0
+                    && src_ctab_seed.is_some()
+                    && src_ctab_seed == dst_ctab_seed
+                    && dst_ctab_seed == self.palette_animation_device_seed;
+                let indexed_tables_differ = if fast_identical_8bpp.is_some()
+                    || source_seed_matches_animated_device
+                {
+                    false
+                } else {
+                    match (src_clut.as_ref(), dst_clut.as_ref()) {
+                        (Some(src_clut), Some(dst_clut)) => src_clut != dst_clut,
+                        _ => src_ctab_seed != dst_ctab_seed,
+                    }
                 };
                 let indexed_palette_identity_known = src_info.pixel_size == 8
                     && dst_info.pixel_size == 8
                     && (src_info.ctab_handle == dst_info.ctab_handle
+                        || fast_identical_8bpp == Some(true)
                         || matches!(
                             (src_clut_resolution.as_ref(), dst_clut_resolution.as_ref()),
                             (Some((src_clut, true)), Some((dst_clut, true)))
@@ -3858,17 +4000,7 @@ impl super::TrapDispatcher {
                 } else {
                     None
                 };
-                let src_clut = src_clut.as_ref();
-                let dst_clut = dst_clut.as_ref();
                 let palette_translation = palette_translation.as_ref();
-                let shared_indexed_pixel_mask = Self::shared_indexed_pixel_mask(
-                    src_info.pixel_size,
-                    dst_info.pixel_size,
-                    src_info.ctab_handle,
-                    dst_ctab_handle,
-                    src_clut,
-                    dst_clut,
-                );
                 let transformed_blit = !no_scaling
                     || palette_translation.is_some()
                     || src_info.pixel_size != dst_info.pixel_size
@@ -3948,6 +4080,29 @@ impl super::TrapDispatcher {
                         return Some(Ok(()));
                     }
                 }
+                if defer_8bpp_clut_decode {
+                    src_clut_resolution = Some(
+                        self.read_port_clut_with_provenance(bus, src_info.ctab_handle),
+                    );
+                    dst_clut_resolution = self.read_indexed_destination_clut_with_provenance(
+                        bus,
+                        dst_ctab_handle,
+                        dst_info.pixel_size,
+                        screen_copybits_rect.is_some(),
+                    );
+                    src_clut = src_clut_resolution.as_ref().map(|(clut, _)| *clut);
+                    dst_clut = dst_clut_resolution.as_ref().map(|(clut, _)| *clut);
+                }
+                let src_clut = src_clut.as_ref();
+                let dst_clut = dst_clut.as_ref();
+                let shared_indexed_pixel_mask = Self::shared_indexed_pixel_mask(
+                    src_info.pixel_size,
+                    dst_info.pixel_size,
+                    src_info.ctab_handle,
+                    dst_ctab_handle,
+                    src_clut,
+                    dst_clut,
+                );
 
                 // SYSTEMLESS_TRACE_COPYBITS logs "interesting" CopyBits (mask,
                 // scale, or translation). SYSTEMLESS_TRACE_COPYBITS_ALL logs
@@ -5189,38 +5344,29 @@ impl super::TrapDispatcher {
             // On the present-resource path BasiliskII allocates a
             // fresh 28-byte PixPat record initialised from the 'ppat'
             // resource bytes per IM:V V-46 layout. Systemless HLE
-            // returns the master pointer to the raw 'ppat' resource
-            // bytes wrapped in a handle via find_resource_any +
-            // get_or_create_resource_handle. Apps that call
-            // PenPixPat $AA0A / BackPixPat $AA0B / FillCRect $AA0E
-            // with the handle get the resource bytes directly
-            // (Systemless's PenPixPat / BackPixPat / FillCRect implems
-            // inspect the PixPat record's pat1Data field at offset
-            // +20 for the 8-byte pattern data — this works for ppat
-            // resources whose 1-bit pattern data is at the
-            // documented IM:V V-46 layout offset).
+            // allocates a fresh handle holding a private copy of the
+            // compiled 'ppat' resource, keeping its documented
+            // offset-based layout (PixPat, PixMap, image data and
+            // ColorTable) so PenPixPat $AA0A / BackPixPat $AA0B /
+            // FillCRect $AA0E consume it like the raw resource.
             //
-            // ## Status: Stub → Partial promotion
-            //
-            // Was previously a Stub returning NIL unconditionally.
-            // Promoted to Partial during the stub-with-substantive-body
-            // cleanup. New behavior matches
-            // the prior $A9B9 GetCursor / $A9B8 GetPattern / $A9BB
-            // GetIcon / $A9BC GetPicture / $AA1F GetCIcon Stub→Partial
-            // promotion pattern: route through find_resource_any +
-            // get_or_create_resource_handle for handle stability
-            // across repeated calls (apps cache the handle and reuse
-            // it).
+            // Imaging With QuickDraw (1994), pp. 4-88 and 4-103:
+            // GetPixPat returns a newly allocated pixel pattern that
+            // the caller releases with DisposePixPat. Returning the
+            // Resource Manager's own handle let DisposPixPat free the
+            // resource's master block; the next GetPixPat for the same
+            // ID then received a handle re-filled with that freed
+            // pointer. The PowerPC GetPixPat import already returns a
+            // copy for the same reason.
             //
             // Contract-test coverage in this file (mod tests):
             //   getpixpat_pascal_function_preserves_stack_across_five_missing_calls
+            //   getpixpat_returns_independent_copy_that_survives_dispospixpat
             (true, 0x20C) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_id = bus.read_word(sp) as i16;
                 let handle = match self.find_or_load_resource_any(bus, *b"ppat", pat_id) {
-                    Some((_, data_ptr)) => {
-                        self.get_or_create_resource_handle(bus, *b"ppat", pat_id, data_ptr)
-                    }
+                    Some((_, data_ptr)) => self.copy_ppat_resource_to_new_handle(bus, data_ptr),
                     None => 0,
                 };
                 bus.write_long(sp + 2, handle);
@@ -5615,6 +5761,7 @@ impl super::TrapDispatcher {
                     cpu.write_reg(Register::A7, sp + 10);
                     return Some(Ok(()));
                 }
+                let previous_palette = self.window_palette_handle_exact(window);
                 self.set_window_palette_association(window, palette, updates);
                 if window == DEFAULT_PALETTE_WINDOW {
                     // A dstWindow of (WindowPtr)-1 does not name a window: it
@@ -5630,11 +5777,12 @@ impl super::TrapDispatcher {
                         bus,
                         window,
                         palette,
+                        previous_palette,
                         " default",
                         "nsetpalette_default_palette",
                     );
                 } else {
-                    self.activate_associated_palette_for_window(bus, window);
+                    self.activate_associated_window_palette(bus, window, previous_palette);
                 }
                 cpu.write_reg(Register::A7, sp + 10);
                 Ok(())
@@ -6006,7 +6154,7 @@ impl super::TrapDispatcher {
             // exposed region in updateRgn.
             // PROCEDURE ScrollRect(r: Rect; dh, dv: INTEGER; updateRgn: RgnHandle);
             // Imaging With QuickDraw 1994, 3-112
-            // ScrollRect ($A8EF): Shifts pixels within rect by (dh, dv), fills exposed area, sets updateRgn. Supports 1bpp and 8bpp
+            // ScrollRect ($A8EF): CopyBits within portBits through a mask region, then erases updateRgn (BitMaps.a)
             (true, 0x0EF) => {
                 self.debug_scroll_rect_count = self.debug_scroll_rect_count.saturating_add(1);
                 let sp = cpu.read_reg(Register::A7);
@@ -6034,312 +6182,136 @@ impl super::TrapDispatcher {
                         self.debug_scroll_rect_nonzero_delta_count.saturating_add(1);
                 }
 
-                let w = (right - left) as i32;
-                let h = (bottom - top) as i32;
-                if w <= 0 || h <= 0 {
+                // Color QuickDraw's ScrollRect (BitMaps.a) is CopyBits within
+                // portBits: srcRgn := srcRect ∩ visRgn ∩ clipRgn, the bits move
+                // srcCopy with black/white colours through
+                // maskRgn := srcRgn ∩ OffsetRgn(srcRgn, dh, dv), and updateRgn
+                // := DiffRgn(srcRgn, maskRgn) is erased. Going through
+                // CopyBits resolves the port's real depth, so a classic
+                // GrafPort on a deep screen scrolls whole pixels.
+                // Imaging With QuickDraw (1994), p. 3-112.
+                let the_port = *self.current_port;
+                let empty_update = |d: &Self, bus: &mut MacMemoryBus| {
+                    if update_rgn != 0 {
+                        d.write_region(bus, update_rgn, None, &[]);
+                    }
+                };
+                if self.pn_vis < 0 || (dh == 0 && dv == 0) {
+                    empty_update(self, bus);
                     return Some(Ok(()));
                 }
-
-                // Resolve port pixel geometry from the dispatcher's
-                // current_port (kept in sync with the THE_PORT low-mem
-                // global at 0x09DA by set_current_port_state).
-                let the_port = *self.current_port;
-                let port_top;
-                let port_left;
-                let base_addr;
-                let row_bytes_raw;
-                let is_color;
-
-                let rb_word = bus.read_word(the_port + 0x06);
-                if rb_word & 0xC000 != 0 {
-                    // CGrafPort — portPixMap is a handle at offset +2
-                    is_color = true;
-                    let pm_handle = bus.read_long(the_port + 0x02);
-                    let pm = bus.read_long(pm_handle);
-                    if pm == 0 {
-                        return Some(Ok(()));
-                    }
-                    // Offscreen CGrafPort PixMaps store baseAddr as a
-                    // movable-memory handle. Resolve the handle before
-                    // reading or writing pixels; using the field itself
-                    // would scroll the handle cell rather than the GWorld
-                    // raster. Imaging With QuickDraw (1994), pp. 6-38--6-39.
-                    base_addr = Self::offscreen_pixmap_base_ptr(bus, pm);
-                    row_bytes_raw = bus.read_word(pm + 4) & 0x3FFF;
-                    let bounds_top = bus.read_word(pm + 6) as i16;
-                    let bounds_left = bus.read_word(pm + 8) as i16;
-                    port_top = bounds_top;
-                    port_left = bounds_left;
-                } else {
-                    // Classic GrafPort — portBits at offset +2
-                    is_color = false;
-                    base_addr = bus.read_long(the_port + 0x02);
-                    row_bytes_raw = bus.read_word(the_port + 0x06);
-                    port_top = bus.read_word(the_port + 0x08) as i16;
-                    port_left = bus.read_word(the_port + 0x0A) as i16;
-                }
-
-                let row_bytes = row_bytes_raw as u32;
+                let bits_ptr = self.bitmap_ptr_for_port(bus, the_port);
+                let info = self.resolve_copy_bitmap(bus, bits_ptr);
                 self.debug_scroll_rect_last_port = the_port;
-                self.debug_scroll_rect_last_base = base_addr;
-                self.debug_scroll_rect_last_row_bytes = row_bytes_raw;
-                self.debug_scroll_rect_last_port_bounds_top_left = (port_top, port_left);
-                self.debug_scroll_rect_last_is_color = is_color;
-                let _bytes_per_pixel: u32 = if is_color { 1 } else { 0 }; // 0 means 1bpp
+                self.debug_scroll_rect_last_base = info.base;
+                self.debug_scroll_rect_last_row_bytes = info.row_bytes as u16;
+                self.debug_scroll_rect_last_port_bounds_top_left =
+                    (info.bounds_top, info.bounds_left);
+                self.debug_scroll_rect_last_is_color = bus.read_word(the_port + 6) & 0xC000 == 0xC000;
+                let Some((src_rgn, mask_rgn, dst_rect_handle)) = self.scroll_rect_scratch(bus)
+                else {
+                    empty_update(self, bus);
+                    return Some(Ok(()));
+                };
+                use crate::quickdraw::raster::region_rows::RegionBooleanOp;
+                let in_rect = (top < bottom && left < right).then_some((top, left, bottom, right));
+                self.write_region(bus, src_rgn, in_rect, &[]);
+                for port_rgn in [bus.read_long(the_port + 24), bus.read_long(the_port + 28)] {
+                    if port_rgn != 0 && bus.read_long(port_rgn) != 0 {
+                        self.write_region_boolean_op(
+                            bus,
+                            mask_rgn,
+                            src_rgn,
+                            port_rgn,
+                            RegionBooleanOp::Intersection,
+                        );
+                        self.write_region_boolean_op(
+                            bus,
+                            src_rgn,
+                            mask_rgn,
+                            mask_rgn,
+                            RegionBooleanOp::Union,
+                        );
+                    }
+                }
+                self.write_region_boolean_op(bus, mask_rgn, src_rgn, src_rgn, RegionBooleanOp::Union);
+                Self::offset_region(bus, mask_rgn, dh, dv);
+                self.write_region_boolean_op(
+                    bus,
+                    mask_rgn,
+                    src_rgn,
+                    mask_rgn,
+                    RegionBooleanOp::Intersection,
+                );
 
-                if base_addr == self.screen_mode.0 {
-                    let mut clip_top = top;
-                    let mut clip_left = left;
-                    let mut clip_bottom = bottom;
-                    let mut clip_right = right;
-                    for offset in [24u32, 28u32] {
-                        let rgn_handle = bus.read_long(the_port.wrapping_add(offset));
-                        if rgn_handle == 0 {
-                            continue;
-                        }
-                        let rgn_ptr = bus.read_long(rgn_handle);
-                        if rgn_ptr == 0 {
-                            continue;
-                        }
-                        let rt = bus.read_word(rgn_ptr + 2) as i16;
-                        let rl = bus.read_word(rgn_ptr + 4) as i16;
-                        let rb = bus.read_word(rgn_ptr + 6) as i16;
-                        let rr = bus.read_word(rgn_ptr + 8) as i16;
-                        clip_top = clip_top.max(rt);
-                        clip_left = clip_left.max(rl);
-                        clip_bottom = clip_bottom.min(rb);
-                        clip_right = clip_right.min(rr);
-                    }
-                    if clip_top >= clip_bottom || clip_left >= clip_right {
-                        return Some(Ok(()));
-                    }
+                // Snapshot the rows the scroll can touch for the debug count.
+                let rows = {
+                    let first = top.max(info.bounds_top);
+                    let last = bottom.min(info.bounds_bottom);
+                    (info.base != 0 && first < last && info.row_bytes != 0).then(|| {
+                        let start = info.base
+                            + (i32::from(first) - i32::from(info.bounds_top)) as u32 * info.row_bytes;
+                        (start, (i32::from(last) - i32::from(first)) as u32 * info.row_bytes)
+                    })
+                };
+                let before = rows.map(|(start, len)| bus.read_bytes(start, len as usize));
+
+                let on_screen = info.base == self.screen_mode.0;
+                if on_screen {
                     self.ensure_dialog_background_saved_for_screen_port(bus, the_port);
                 }
-
-                // Read rect pixels into temp buffer.
-                //
-                // For 1bpp, pixel_row_bytes must cover BYTE-aligned reads
-                // from `left & ~7` through `right` (rounded up). The
-                // per-pixel bit lookup below maps buf[0] bit 7 to source
-                // pixel `left & ~7`, then `left_bit_offset_in_buf` corrects
-                // for the sub-byte left edge.
-                let wu = w as u32;
-                let hu = h as u32;
-                let left_bit_offset_in_buf = if is_color { 0 } else { (left as u32) & 7 };
-                let pixel_row_bytes = if is_color {
-                    wu
-                } else {
-                    (left_bit_offset_in_buf + wu).div_ceil(8)
-                };
-                let mut buf = vec![0u8; (pixel_row_bytes * hu) as usize];
-
-                for row in 0..hu {
-                    let src_y = (top - port_top) as u32 + row;
-                    for col in 0..pixel_row_bytes {
-                        let src_x_byte =
-                            (left - port_left) as u32 / (if is_color { 1 } else { 8 }) + col;
-                        let addr = base_addr + src_y * row_bytes + src_x_byte;
-                        buf[(row * pixel_row_bytes + col) as usize] = bus.read_byte(addr);
-                    }
+                let dst_rect_ptr = bus.read_long(dst_rect_handle);
+                bus.write_word(dst_rect_ptr, top.wrapping_add(dv) as u16);
+                bus.write_word(dst_rect_ptr + 2, left.wrapping_add(dh) as u16);
+                bus.write_word(dst_rect_ptr + 4, bottom.wrapping_add(dv) as u16);
+                bus.write_word(dst_rect_ptr + 6, right.wrapping_add(dh) as u16);
+                let saved_colors = self
+                    .copy_bits_colors_override
+                    .replace(([0, 0, 0], [0xFFFF, 0xFFFF, 0xFFFF]));
+                let copied = self.copy_bits_common(
+                    cpu,
+                    bus,
+                    bits_ptr,
+                    bits_ptr,
+                    rect_ptr,
+                    dst_rect_ptr,
+                    0,
+                    mask_rgn,
+                );
+                self.copy_bits_colors_override = saved_colors;
+                if let Err(err) = copied {
+                    return Some(Err(err));
                 }
-
-                // Colour ports move whole row spans, carrying their retained
-                // text row by row; the exposed strip is written per byte.
-                let scrolled = is_color
-                    && self.scroll_color_rows(
-                        bus,
-                        ScrollRows {
-                            base: base_addr,
-                            row_bytes,
-                            origin: ((top - port_top) as u32, (left - port_left) as u32),
-                            canvas: (top, left),
-                            size: (w, h),
-                            delta: (dh, dv),
-                            background: self.bk_pat,
-                        },
-                        &buf,
-                    );
-                if !scrolled {
-                    let mut scroll_pixels: crate::memory::SavedPixels = buf.into();
-                    if is_color {
-                        for row in 0..hu {
-                            let addr = base_addr
-                                + ((top - port_top) as u32 + row) * row_bytes
-                                + (left - port_left) as u32;
-                            bus.capture_pixel_detail(
-                                &mut scroll_pixels,
-                                (row * pixel_row_bytes) as usize,
-                                addr,
-                                pixel_row_bytes as usize,
-                            );
-                        }
-                    }
-                    let buf = scroll_pixels;
-
-                    // BackPat updates the dispatcher-level cache (self.bk_pat).
-                    // sync_port_draw_state mirrors this into classic GrafPort
-                    // memory (+32) for caller visibility, but the cache is the
-                    // canonical source used by drawing routines.
-                    let bg_pat = self.bk_pat;
-
-                    // Write pixels back shifted by (dh, dv). 8bpp uses per-byte
-                    // iteration (each byte = one pixel). 1bpp uses per-pixel
-                    // iteration so sub-byte horizontal shifts are bit-precise.
-                    if is_color {
-                        for dst_row in 0..h {
-                            let src_row = dst_row - dv as i32;
-                            let dst_canvas_y = (top as i32 + dst_row) as usize;
-                            for dst_col_byte in 0..pixel_row_bytes as i32 {
-                                let src_col = dst_col_byte - dh as i32;
-                                let pixel_byte =
-                                    if src_row >= 0 && src_row < h && src_col >= 0 && src_col < w {
-                                        buf[(src_row as u32 * pixel_row_bytes + src_col as u32)
-                                            as usize]
-                                    } else {
-                                        // Exposed area uses port.bgPat. 8bpp:
-                                        // fg_idx=255 for pattern bit set, bg_idx=0
-                                        // otherwise — matches the typical 8bpp CLUT
-                                        // black/white layout.
-                                        let canvas_x = (left + dst_col_byte as i16) as usize;
-                                        let source_is_black =
-                                            bg_pat[dst_canvas_y & 7] & (1 << (7 - (canvas_x & 7))) != 0;
-                                        if source_is_black {
-                                            0xFF
-                                        } else {
-                                            0x00
-                                        }
-                                    };
-                                let dy = (top - port_top) as u32 + dst_row as u32;
-                                let dx = (left - port_left) as u32 + dst_col_byte as u32;
-                                let addr = base_addr + dy * row_bytes + dx;
-                                let old = bus.read_byte(addr);
-                                if old != pixel_byte {
-                                    self.debug_scroll_rect_changed_byte_count =
-                                        self.debug_scroll_rect_changed_byte_count.saturating_add(1);
-                                    self.debug_scroll_rect_last_changed_bytes =
-                                        self.debug_scroll_rect_last_changed_bytes.saturating_add(1);
-                                }
-                                if src_row >= 0 && src_row < h && src_col >= 0 && src_col < w {
-                                    bus.copy_saved_pixel(
-                                        addr,
-                                        &buf,
-                                        (src_row as u32 * pixel_row_bytes + src_col as u32) as usize,
-                                        |index| index,
-                                    );
-                                } else {
-                                    bus.write_byte(addr, pixel_byte);
-                                }
-                            }
-                        }
-                    } else {
-                        for dst_row in 0..h {
-                            let src_row = dst_row - dv as i32;
-                            let dst_canvas_y = (top as i32 + dst_row) as usize;
-                            for dst_col in 0..w {
-                                let src_col = dst_col - dh as i32;
-                                let pixel_bit =
-                                    if src_row >= 0 && src_row < h && src_col >= 0 && src_col < w {
-                                        // Shift the bit lookup by `left & 7` so that
-                                        // src_col=0 maps to source pixel `left`, not
-                                        // to the byte-aligned floor.
-                                        let src_pixel_in_row = left_bit_offset_in_buf + src_col as u32;
-                                        let src_byte_in_row = src_pixel_in_row / 8;
-                                        let src_bit_in_byte = 7 - (src_pixel_in_row & 7) as u8;
-                                        let buf_byte = buf[(src_row as u32 * pixel_row_bytes
-                                            + src_byte_in_row)
-                                            as usize];
-                                        (buf_byte >> src_bit_in_byte) & 1
-                                    } else {
-                                        // Exposed area fills with the port's bgPat
-                                        // (per IM:I I-178). The pattern is tiled in
-                                        // CANVAS coordinates so adjacent scrolls line
-                                        // up.
-                                        let canvas_x = (left + dst_col as i16) as usize;
-                                        if bg_pat[dst_canvas_y & 7] & (1 << (7 - (canvas_x & 7))) != 0 {
-                                            1
-                                        } else {
-                                            0
-                                        }
-                                    };
-                                let dy = (top - port_top) as u32 + dst_row as u32;
-                                let dst_pixel_x = (left - port_left) as u32 + dst_col as u32;
-                                let dst_byte_addr = base_addr + dy * row_bytes + dst_pixel_x / 8;
-                                let dst_bit = 7 - (dst_pixel_x & 7) as u8;
-                                let cur = bus.read_byte(dst_byte_addr);
-                                let new = if pixel_bit != 0 {
-                                    cur | (1 << dst_bit)
-                                } else {
-                                    cur & !(1u8 << dst_bit)
-                                };
-                                if cur != new {
-                                    self.debug_scroll_rect_changed_byte_count =
-                                        self.debug_scroll_rect_changed_byte_count.saturating_add(1);
-                                    self.debug_scroll_rect_last_changed_bytes =
-                                        self.debug_scroll_rect_last_changed_bytes.saturating_add(1);
-                                }
-                                bus.write_byte(dst_byte_addr, new);
-                            }
-                        }
-                    }
-                }
-
-                // Set updateRgn to the exposed rectangle.
                 if update_rgn != 0 {
-                    let rgn_ptr = bus.read_long(update_rgn);
-                    if rgn_ptr != 0 {
-                        // IM:I I-178: updateRgn is set to the vacated area.
-                        // Clamp to the scrolled rect so oversize deltas
-                        // (|dh|>=width, |dv|>=height) produce a full-rect
-                        // update region rather than spilling past bounds.
-                        let (exp_top, exp_left, exp_bottom, exp_right) = if dv > 0 {
-                            let exp_bottom =
-                                (top as i32 + dv as i32).clamp(top as i32, bottom as i32) as i16;
-                            (top, left, exp_bottom, right)
-                        } else if dv < 0 {
-                            let exp_top =
-                                (bottom as i32 + dv as i32).clamp(top as i32, bottom as i32) as i16;
-                            (exp_top, left, bottom, right)
-                        } else if dh > 0 {
-                            let exp_right =
-                                (left as i32 + dh as i32).clamp(left as i32, right as i32) as i16;
-                            (top, left, bottom, exp_right)
-                        } else if dh < 0 {
-                            let exp_left =
-                                (right as i32 + dh as i32).clamp(left as i32, right as i32) as i16;
-                            (top, exp_left, bottom, right)
-                        } else {
-                            (0, 0, 0, 0)
-                        };
-                        // Rectangular region: 10 bytes
-                        bus.write_word(rgn_ptr, 10); // rgnSize
-                        bus.write_word(rgn_ptr + 2, exp_top as u16);
-                        bus.write_word(rgn_ptr + 4, exp_left as u16);
-                        bus.write_word(rgn_ptr + 6, exp_bottom as u16);
-                        bus.write_word(rgn_ptr + 8, exp_right as u16);
-                    }
+                    self.write_region_boolean_op(
+                        bus,
+                        update_rgn,
+                        src_rgn,
+                        mask_rgn,
+                        RegionBooleanOp::Difference,
+                    );
+                    self.draw_rgn(cpu, bus, update_rgn, ShapeOp::Erase);
                 }
 
-                if base_addr == self.screen_mode.0 && self.debug_scroll_rect_last_changed_bytes > 0
-                {
-                    self.refresh_dialog_saved_pixels_after_screen_draw(
-                        bus,
-                        the_port,
-                        (
-                            top.saturating_sub(port_top),
-                            left.saturating_sub(port_left),
-                            bottom.saturating_sub(port_top),
-                            right.saturating_sub(port_left),
-                        ),
+                if let (Some((start, len)), Some(before)) = (rows, before) {
+                    let after = bus.read_bytes(start, len as usize);
+                    let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count() as u64;
+                    self.debug_scroll_rect_last_changed_bytes = changed;
+                    self.debug_scroll_rect_changed_byte_count =
+                        self.debug_scroll_rect_changed_byte_count.saturating_add(changed);
+                }
+                if on_screen && self.debug_scroll_rect_last_changed_bytes > 0 {
+                    let screen_rect = (
+                        top.saturating_sub(info.bounds_top),
+                        left.saturating_sub(info.bounds_left),
+                        bottom.saturating_sub(info.bounds_top),
+                        right.saturating_sub(info.bounds_left),
                     );
+                    self.refresh_dialog_saved_pixels_after_screen_draw(bus, the_port, screen_rect);
                     self.refresh_visible_dialog_snapshot_after_bulk_port_draw(
                         bus,
                         the_port,
-                        (
-                            top.saturating_sub(port_top),
-                            left.saturating_sub(port_left),
-                            bottom.saturating_sub(port_top),
-                            right.saturating_sub(port_left),
-                        ),
+                        screen_rect,
                     );
                 }
 
@@ -6937,6 +6909,19 @@ impl super::TrapDispatcher {
                     } else if color_ptr != 0 {
                         let value = bus.read_word(color_ptr);
                         let foreground = d0_selector == 0x040F;
+                        // How the restored color becomes the port's
+                        // fgColor/bkColor pixel, mirroring the setter the
+                        // ROM's restore goes through.
+                        enum RestoredPixel {
+                            // RGBForeColor/RGBBackColor.
+                            Rgb,
+                            // PmForeColor/PmBackColor, tolerant entry.
+                            PaletteRgb,
+                            // PmForeColor/PmBackColor, explicit or animated
+                            // entry: the device index itself.
+                            PaletteIndex(u8),
+                        }
+                        let mut pixel_rule = None;
                         if value == 0 {
                             let color = (
                                 bus.read_word(color_ptr + 2),
@@ -6950,6 +6935,7 @@ impl super::TrapDispatcher {
                                 self.bg_color = color;
                                 self.pm_bg_color = None;
                             }
+                            pixel_rule = Some(RestoredPixel::Rgb);
                         } else if value == 1 {
                             let palette = bus.read_long(color_ptr + 2);
                             let entry = bus.read_word(color_ptr + 6) as i16;
@@ -6962,7 +6948,8 @@ impl super::TrapDispatcher {
                                 if let Some((rgb, usage, _tolerance)) =
                                     Self::read_palette_color_info(bus, palette, entry as u16)
                                 {
-                                    let color = if usage & (PM_EXPLICIT | PM_ANIMATED) != 0 {
+                                    let indexed = usage & (PM_EXPLICIT | PM_ANIMATED) != 0;
+                                    let color = if indexed {
                                         let [r, g, b] = self.device_clut[(entry as usize) & 0xFF];
                                         (r, g, b)
                                     } else {
@@ -6973,10 +6960,44 @@ impl super::TrapDispatcher {
                                     } else {
                                         self.bg_color = color;
                                     }
+                                    pixel_rule = Some(if indexed {
+                                        RestoredPixel::PaletteIndex(entry as u8)
+                                    } else {
+                                        RestoredPixel::PaletteRgb
+                                    });
                                 }
                             }
                         }
                         self.sync_current_port_draw_state(bus);
+                        // RestoreFore/RestoreBack go through RGBForeColor or
+                        // PmForeColor (and the Back variants), so the port's
+                        // fgColor/bkColor pixel follows the restored color.
+                        // Leaving it stale drew Warcraft II's Startup Options
+                        // button labels in the CDEF's white emboss color.
+                        // Inside Macintosh Volume VI (1991), pp. 20-21 to
+                        // 20-22.
+                        let port = *self.current_port;
+                        match pixel_rule {
+                            Some(RestoredPixel::PaletteIndex(index)) => {
+                                if port != 0 && (bus.read_word(port + 6) & 0xC000) == 0xC000 {
+                                    let (offset, bit) =
+                                        if foreground { (80, 0x01) } else { (84, 0x02) };
+                                    bus.write_long(port + offset, u32::from(index));
+                                    *self.resolved_port_color_fields.entry(port).or_default() |=
+                                        bit;
+                                }
+                            }
+                            Some(rule) => {
+                                let use_screen_itable = matches!(rule, RestoredPixel::Rgb);
+                                self.resolve_current_port_color_pixels(
+                                    bus,
+                                    foreground,
+                                    !foreground,
+                                    use_screen_itable,
+                                );
+                            }
+                            None => {}
+                        }
                     }
                     cpu.write_reg(Register::A7, sp + 4);
                     return Some(Ok(()));
@@ -7405,7 +7426,7 @@ impl super::TrapDispatcher {
                         bus.write_word(entry + 4, std_clut[i as usize][1]);
                         bus.write_word(entry + 6, std_clut[i as usize][2]);
                     }
-                    let h = bus.alloc(4);
+                    let h = bus.alloc_master_pointer();
                     bus.write_long(h, ct_ptr);
                     h
                 } else {
@@ -7470,7 +7491,7 @@ impl super::TrapDispatcher {
                             bus.write_byte(ct_ptr + off, b);
                         }
                         bus.write_long(ct_ptr, self.next_color_table_seed());
-                        let h = bus.alloc(4);
+                        let h = bus.alloc_master_pointer();
                         bus.write_long(h, ct_ptr);
                         self.remember_recent_resource_ctable_fetch(ct_id, h);
                         h
@@ -7593,12 +7614,7 @@ impl super::TrapDispatcher {
                                 requested_right,
                             )
                         };
-                        // Keep offscreen scanlines 16-byte aligned without
-                        // adding padding when the visible width is already
-                        // aligned. Applications can copy complete scanlines
-                        // directly between GWorlds and the screen.
-                        let visible_row_bytes = (width * depth).div_ceil(8);
-                        let row_bytes = visible_row_bytes.div_ceil(16) * 16;
+                        let row_bytes = Self::offscreen_row_bytes(width, depth);
 
                         // IM:VI 21-13: noNewDevice uses the supplied GDevice's
                         // depth and color table; custom cTable requires an
@@ -7631,7 +7647,7 @@ impl super::TrapDispatcher {
                         };
 
                         let pixel_buf = bus.alloc(row_bytes * height);
-                        let pixel_buf_handle = bus.alloc(4);
+                        let pixel_buf_handle = bus.alloc_master_pointer();
                         bus.write_long(pixel_buf_handle, pixel_buf);
                         self.track_handle_ptr(pixel_buf, pixel_buf_handle);
                         let pixmap = bus.alloc(50);
@@ -7654,7 +7670,7 @@ impl super::TrapDispatcher {
                         bus.write_long(pixmap + 42, ctab_handle); // pmTable
                         bus.write_long(pixmap + 46, 0);
 
-                        let pixmap_handle = bus.alloc(4);
+                        let pixmap_handle = bus.alloc_master_pointer();
                         bus.write_long(pixmap_handle, pixmap);
 
                         let associated_gdevice = if no_new_device {
@@ -7677,7 +7693,7 @@ impl super::TrapDispatcher {
                         bus.write_word(vis_rgn_ptr + 4, left as u16);
                         bus.write_word(vis_rgn_ptr + 6, bottom as u16);
                         bus.write_word(vis_rgn_ptr + 8, right as u16);
-                        let vis_rgn = bus.alloc(4);
+                        let vis_rgn = bus.alloc_master_pointer();
                         bus.write_long(vis_rgn, vis_rgn_ptr);
 
                         // Allocate clipRgn = infinite
@@ -7687,7 +7703,7 @@ impl super::TrapDispatcher {
                         bus.write_word(clip_rgn_ptr + 4, (-32767_i16) as u16);
                         bus.write_word(clip_rgn_ptr + 6, 32767_u16);
                         bus.write_word(clip_rgn_ptr + 8, 32767_u16);
-                        let clip_rgn = bus.alloc(4);
+                        let clip_rgn = bus.alloc_master_pointer();
                         bus.write_long(clip_rgn, clip_rgn_ptr);
 
                         // Build CGrafPort with correct layout
@@ -7882,8 +7898,7 @@ impl super::TrapDispatcher {
                         let new_width = ((new_right as i32) - (new_left as i32)).max(1) as u32;
                         let new_height = ((new_bottom as i32) - (new_top as i32)).max(1) as u32;
 
-                        let visible_row_bytes = (new_width * depth).div_ceil(8);
-                        let new_row_bytes = visible_row_bytes.div_ceil(16) * 16;
+                        let new_row_bytes = Self::offscreen_row_bytes(new_width, depth);
                         let new_buf_size = new_row_bytes * new_height;
 
                         let mut result_flags: u32 = 0;
@@ -8513,7 +8528,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_arc(cpu, bus, &r, start_angle, arc_angle, ShapeOp::Frame);
@@ -8533,7 +8548,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_arc(cpu, bus, &r, start_angle, arc_angle, ShapeOp::Paint);
@@ -8553,7 +8568,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_arc(cpu, bus, &r, start_angle, arc_angle, ShapeOp::Erase);
@@ -8573,7 +8588,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_arc(cpu, bus, &r, start_angle, arc_angle, ShapeOp::Invert);
@@ -8594,12 +8609,13 @@ impl super::TrapDispatcher {
             (true, 0x0C2) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let arc_angle = bus.read_word(sp + 4) as i16;
                 let start_angle = bus.read_word(sp + 6) as i16;
                 let rect_ptr = bus.read_long(sp + 8);
                 cpu.write_reg(Register::A7, sp + 12);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 let mut pat = [0u8; 8];
@@ -9432,7 +9448,7 @@ impl super::TrapDispatcher {
 
                 // Allocate a minimal Picture header (will be replaced on ClosePicture)
                 let pic = bus.alloc(12);
-                let handle = bus.alloc(4);
+                let handle = bus.alloc_master_pointer();
                 bus.write_long(handle, pic);
 
                 // Write picFrame into the picture header
@@ -9451,6 +9467,7 @@ impl super::TrapDispatcher {
                     Vec::new(),
                 ));
                 self.recording_picture_bitmap = None;
+                self.recording_picture_bitmap_command_bytes = 0;
 
                 eprintln!(
                     "[TRAP] OpenPicture: handle=${:08X} frame=({},{},{},{})",
@@ -9472,7 +9489,16 @@ impl super::TrapDispatcher {
                 if let Some((handle, top, left, bottom, right, commands)) =
                     self.recording_picture.take()
                 {
-                    let picture = if let Some(mut snapshot) = self.recording_picture_bitmap.take() {
+                    // A picture made only of CopyBits transfers keeps its
+                    // compact bitmap encoding. Once any other opcode has been
+                    // recorded, the command stream (which carries the same
+                    // transfers inline) preserves the full drawing order.
+                    let bitmap_only = commands.len()
+                        == std::mem::take(&mut self.recording_picture_bitmap_command_bytes);
+                    let bitmap_snapshot = self.recording_picture_bitmap.take();
+                    let picture = if let Some(mut snapshot) =
+                        bitmap_snapshot.filter(|_| bitmap_only)
+                    {
                         let size = u16::try_from(snapshot.len()).unwrap_or(0);
                         snapshot[0..2].copy_from_slice(&size.to_be_bytes());
                         for (index, value) in [top, left, bottom, right].into_iter().enumerate() {
@@ -9605,12 +9631,7 @@ impl super::TrapDispatcher {
             // greater than the predefined constant `minSeed` (= 1023)
             // and is intended for use in the ctSeed field of a custom
             // color table so the table is recognised as distinct
-            // during color table translation. Absolute seed values
-            // differ from BII — BII's ROM Color Manager has its own
-            // internal counter initialised above minSeed at boot while
-            // Systemless HLE counts monotonically from 1 via
-            // `next_color_table_seed`. Both engines share the
-            // calling convention and the "non-zero return" envelope.
+            // during color table translation.
             (true, 0x228) => {
                 let sp = cpu.read_reg(Register::A7);
                 bus.write_long(sp, self.next_color_table_seed());
@@ -9804,7 +9825,7 @@ impl super::TrapDispatcher {
                                     let pixel_bytes =
                                         bus.read_bytes(inline_pixel_ptr, pixel_len as usize);
                                     bus.write_bytes(pixel_ptr, &pixel_bytes);
-                                    let pixel_handle = bus.alloc(4);
+                                    let pixel_handle = bus.alloc_master_pointer();
                                     if pixel_handle == 0 {
                                         bus.free(pixel_ptr);
                                         bus.free(icon_ptr);
@@ -9817,7 +9838,7 @@ impl super::TrapDispatcher {
                                     }
                                 }
                             } else {
-                                let pixel_handle = bus.alloc(4);
+                                let pixel_handle = bus.alloc_master_pointer();
                                 if pixel_handle == 0 {
                                     bus.free(icon_ptr);
                                     allocation_failed = true;
@@ -9839,7 +9860,7 @@ impl super::TrapDispatcher {
                                     let ctab_bytes =
                                         bus.read_bytes(ctab_ptr, ctab_total_bytes as usize);
                                     bus.write_bytes(ctab_copy_ptr, &ctab_bytes);
-                                    let ctab_handle = bus.alloc(4);
+                                    let ctab_handle = bus.alloc_master_pointer();
                                     if ctab_handle == 0 {
                                         bus.free(ctab_copy_ptr);
                                         Self::free_handle_and_target(bus, icon_data_handle);
@@ -9871,7 +9892,7 @@ impl super::TrapDispatcher {
                                     if bmap_size == 0 { 0 } else { bmap_data_ptr },
                                 );
                                 bus.write_long(icon_ptr + 78, icon_data_handle);
-                                let icon_handle = bus.alloc(4);
+                                let icon_handle = bus.alloc_master_pointer();
                                 if icon_handle == 0 {
                                     Self::free_handle_and_target(bus, icon_pm_table_handle);
                                     Self::free_handle_and_target(bus, icon_data_handle);
@@ -9991,10 +10012,21 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 }
 
-                // Get current port's pixmap for destination
-                let a5 = cpu.read_reg(Register::A5);
-                let global_ptr = bus.read_long(a5);
-                let port = bus.read_long(global_ptr);
+                // PlotCIcon draws in the port selected by SetPort/SetGWorld.
+                // An application's A5 need not point to QuickDraw globals.
+                // Retain the legacy bootstrap lookup only before a port has
+                // been established, as the other current-port traps do.
+                let port = if *self.current_port != 0 {
+                    *self.current_port
+                } else {
+                    let a5 = cpu.read_reg(Register::A5);
+                    let globals = if a5 != 0 { bus.read_long(a5) } else { 0 };
+                    if globals != 0 {
+                        bus.read_long(globals)
+                    } else {
+                        0
+                    }
+                };
                 if port == 0 {
                     return Some(Ok(()));
                 }
@@ -10031,7 +10063,9 @@ impl super::TrapDispatcher {
                         bus.read_long(pm_ptr + 42),
                     )
                 } else {
-                    let base = bus.read_long(port);
+                    // GrafPort.device occupies the first two bytes; portBits
+                    // is the embedded BitMap beginning at +2 (IM I, I-148).
+                    let base = bus.read_long(port + 2);
                     let (screen_base, _, _, _, screen_ps) = self.screen_mode;
                     let pixel_size = if base == screen_base && screen_ps > 1 {
                         u32::from(screen_ps)
@@ -10040,9 +10074,9 @@ impl super::TrapDispatcher {
                     };
                     (
                         base,
-                        (bus.read_word(port + 4) & 0x3FFF) as u32,
-                        bus.read_word(port + 6) as i16,
+                        (bus.read_word(port + 6) & 0x3FFF) as u32,
                         bus.read_word(port + 8) as i16,
+                        bus.read_word(port + 10) as i16,
                         pixel_size,
                         0,
                     )
@@ -10475,7 +10509,7 @@ impl super::TrapDispatcher {
 
                         let wrote = if let Some((top, left, bottom, right)) = bbox {
                             if rectangle_candidate {
-                                Self::write_region(
+                                self.write_region(
                                     bus,
                                     rgn_handle,
                                     Some((top, left, bottom, right)),
@@ -10483,7 +10517,7 @@ impl super::TrapDispatcher {
                                 )
                             } else {
                                 data_words.push(REGION_STOP);
-                                Self::write_region(
+                                self.write_region(
                                     bus,
                                     rgn_handle,
                                     Some((top, left, bottom, right)),
@@ -10491,7 +10525,7 @@ impl super::TrapDispatcher {
                                 )
                             }
                         } else {
-                            Self::write_region(bus, rgn_handle, None, &[])
+                            self.write_region(bus, rgn_handle, None, &[])
                         };
 
                         if !wrote {
@@ -10500,7 +10534,7 @@ impl super::TrapDispatcher {
                         }
                         wrote_region = true;
                     } else {
-                        Self::write_region(bus, rgn_handle, None, &[]);
+                        self.write_region(bus, rgn_handle, None, &[]);
                         wrote_region = true;
                     }
                     if trace_region_ops_enabled() {
@@ -10707,8 +10741,38 @@ impl super::TrapDispatcher {
             // Imaging With QuickDraw 1994, 3-87
             // Begins recording line and framed-shape outlines into a region;
             // Hide the pen while recording; callers may show it again.
+            // The save handle goes in the port's rgnSave field: collection
+            // follows that field (see region_recording_active).
             (true, 0x0DA) => {
-                self.recording_region = Some(super::dispatch::RegionRecording::default());
+                let port = *self.current_port;
+                let mut save_port = 0;
+                if port != 0 && self.port_allows_draw_state_memory_sync(bus, port) {
+                    if self.region_save_handle == 0 {
+                        // A full heap leaves no save handle: rgnSave stays
+                        // untouched and the whole span is collected.
+                        let ptr = bus.alloc(10);
+                        let handle = if ptr != 0 {
+                            bus.alloc_master_pointer()
+                        } else {
+                            0
+                        };
+                        if handle != 0 {
+                            bus.write_word(ptr, 10);
+                            bus.write_long(handle, ptr);
+                            self.region_save_handle = handle;
+                        } else {
+                            bus.free(ptr);
+                        }
+                    }
+                    if self.region_save_handle != 0 {
+                        bus.write_long(port + GRAF_PORT_RGN_SAVE_OFFSET, self.region_save_handle);
+                        save_port = port;
+                    }
+                }
+                self.recording_region = Some(super::dispatch::RegionRecording {
+                    save_port,
+                    ..Default::default()
+                });
                 self.pn_vis -= 1;
                 self.sync_current_port_draw_state(bus);
                 Ok(())
@@ -10725,13 +10789,16 @@ impl super::TrapDispatcher {
                 let dst_handle = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
                 if let Some(recording) = self.recording_region.take() {
+                    if recording.save_port != 0 {
+                        bus.write_long(recording.save_port + GRAF_PORT_RGN_SAVE_OFFSET, 0);
+                    }
                     self.pn_vis += 1;
                     self.sync_current_port_draw_state(bus);
                     if dst_handle != 0 {
                         if let Some((rows_top, rows)) = Self::recorded_region_rows(&recording) {
-                            Self::write_region_from_rows(bus, dst_handle, rows_top, &rows);
+                            self.write_region_from_rows(bus, dst_handle, rows_top, &rows);
                         } else {
-                            Self::write_region(bus, dst_handle, None, &[]);
+                            self.write_region(bus, dst_handle, None, &[]);
                         }
                     }
                 }
@@ -10761,7 +10828,7 @@ impl super::TrapDispatcher {
                 let dh = bus.read_word(sp + 2) as i16;
                 let rgn_handle = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
-                Self::inset_region(bus, rgn_handle, dh, dv);
+                self.inset_region(bus, rgn_handle, dh, dv);
                 Ok(())
             }
 
@@ -10851,7 +10918,7 @@ impl super::TrapDispatcher {
                 let src_a = bus.read_long(sp + 8);
                 cpu.write_reg(Register::A7, sp + 12);
                 if src_a != 0 && src_b != 0 && dst_handle != 0 {
-                    Self::write_region_boolean_op(
+                    self.write_region_boolean_op(
                         bus,
                         dst_handle,
                         src_a,
@@ -10886,7 +10953,7 @@ impl super::TrapDispatcher {
                 let src_a = bus.read_long(sp + 8);
                 cpu.write_reg(Register::A7, sp + 12);
                 if src_a != 0 && src_b != 0 && dst_handle != 0 {
-                    Self::write_region_boolean_op(
+                    self.write_region_boolean_op(
                         bus,
                         dst_handle,
                         src_a,
@@ -10921,7 +10988,7 @@ impl super::TrapDispatcher {
                 let src_a = bus.read_long(sp + 8);
                 cpu.write_reg(Register::A7, sp + 12);
                 if src_a != 0 && dst_handle != 0 {
-                    Self::write_region_boolean_op(
+                    self.write_region_boolean_op(
                         bus,
                         dst_handle,
                         src_a,
@@ -10956,7 +11023,7 @@ impl super::TrapDispatcher {
                 let src_a = bus.read_long(sp + 8);
                 cpu.write_reg(Register::A7, sp + 12);
                 if src_a != 0 && src_b != 0 && dst_handle != 0 {
-                    Self::write_region_boolean_op(
+                    self.write_region_boolean_op(
                         bus,
                         dst_handle,
                         src_a,
@@ -11128,6 +11195,7 @@ impl super::TrapDispatcher {
                                         self.fg_color = rgb;
                                         self.bg_color = rgb;
                                     }
+                                    self.generated_fill_rgb = rgb;
                                 }
                             } else {
                                 bus.read_bytes_into(port + 40, &mut pattern);
@@ -11143,6 +11211,7 @@ impl super::TrapDispatcher {
                     0x0BD => self.draw_arc(cpu, bus, &r, previous_argument, last_argument, op),
                     _ => self.draw_rect(cpu, bus, &r, op),
                 }
+                self.generated_fill_rgb = None;
                 self.fg_color = saved_fg;
                 self.bg_color = saved_bg;
                 Ok(())
@@ -11365,17 +11434,18 @@ impl super::TrapDispatcher {
                 let numer_ptr = bus.read_long(sp + 8);
                 let text_buf = bus.read_long(sp + 12);
                 let byte_count = bus.read_word(sp + 16) as i16;
-                let (face, scale) = get_font_face_scaled(self.tx_font, self.tx_size);
+                let (_, scale) = get_font_face_scaled(self.tx_font, self.tx_size);
                 let mut total_width = 0i32;
 
                 for i in 0..byte_count {
                     let ch = bus.read_byte(text_buf + i as u32) as char;
-                    let advance =
-                        if let Some((glyph, _)) = get_glyph(self.tx_font, self.tx_size, ch) {
-                            i32::from(self.glyph_advance(glyph) * scale)
-                        } else {
-                            i32::from(self.missing_glyph_advance() * scale)
-                        };
+                    let advance = if let Some((glyph, _)) =
+                        get_glyph(self.text_glyph_font(), self.tx_size, ch)
+                    {
+                        i32::from(self.glyph_advance(glyph) * scale)
+                    } else {
+                        i32::from(self.missing_glyph_advance() * scale)
+                    };
                     total_width += advance;
                 }
 
@@ -11400,11 +11470,11 @@ impl super::TrapDispatcher {
                     as i16;
 
                 if info_ptr != 0 {
-                    let metrics = face.metrics;
-                    bus.write_word(info_ptr, (metrics.ascent * scale) as u16);
-                    bus.write_word(info_ptr + 2, (metrics.descent * scale) as u16);
-                    bus.write_word(info_ptr + 4, (metrics.wid_max * scale) as u16);
-                    bus.write_word(info_ptr + 6, (metrics.leading * scale) as u16);
+                    let metrics = self.reported_font_info();
+                    bus.write_word(info_ptr, metrics.ascent as u16);
+                    bus.write_word(info_ptr + 2, metrics.descent as u16);
+                    bus.write_word(info_ptr + 4, metrics.wid_max as u16);
+                    bus.write_word(info_ptr + 6, metrics.leading as u16);
                 }
 
                 // info(4)+denom(4)+numer(4)+textBuf(4)+byteCount(2) = 18 + result(2)
@@ -11485,7 +11555,7 @@ impl super::TrapDispatcher {
                 // Allocate a placeholder PolyRec (will be filled by ClosePoly).
                 let poly = bus.alloc(14);
                 bus.write_word(poly, 14); // polySize (header only, updated later)
-                let handle = bus.alloc(4);
+                let handle = bus.alloc_master_pointer();
                 bus.write_long(handle, poly);
                 bus.write_long(sp, handle);
                 self.recording_polygon = Some(super::dispatch::PolygonRecording {
@@ -11688,6 +11758,7 @@ impl super::TrapDispatcher {
             (true, 0x0CA) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let poly_handle = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 if self.extend_recording_region_from_poly(bus, poly_handle) && self.pn_vis < 0 {
@@ -11780,6 +11851,7 @@ impl super::TrapDispatcher {
             (true, 0x0D6) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let rgn_handle = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 if self.extend_recording_region_from_rgn(bus, rgn_handle) && self.pn_vis < 0 {
@@ -11885,21 +11957,8 @@ impl super::TrapDispatcher {
                 let dst_bottom = bus.read_word(dst_rect_ptr + 4) as i16;
                 let dst_right = bus.read_word(dst_rect_ptr + 6) as i16;
 
-                let src_w = (src_right - src_left) as i32;
-                let src_h = (src_bottom - src_top) as i32;
-                let dst_w = (dst_right - dst_left) as i32;
-                let dst_h = (dst_bottom - dst_top) as i32;
-
-                let mapped_h = if src_w != 0 {
-                    dst_left as i32 + (pt_h as i32 - src_left as i32) * dst_w / src_w
-                } else {
-                    pt_h as i32
-                };
-                let mapped_v = if src_h != 0 {
-                    dst_top as i32 + (pt_v as i32 - src_top as i32) * dst_h / src_h
-                } else {
-                    pt_v as i32
-                };
+                let mapped_h = qd_map_coordinate(pt_h, src_left, src_right, dst_left, dst_right);
+                let mapped_v = qd_map_coordinate(pt_v, src_top, src_bottom, dst_top, dst_bottom);
 
                 bus.write_word(pt_ptr, mapped_v as u16);
                 bus.write_word(pt_ptr + 2, mapped_h as u16);
@@ -11933,24 +11992,11 @@ impl super::TrapDispatcher {
                     let d_bottom = bus.read_word(dst_rect_ptr + 4) as i16 as i32;
                     let d_right = bus.read_word(dst_rect_ptr + 6) as i16 as i32;
 
-                    let s_w = s_right - s_left;
-                    let s_h = s_bottom - s_top;
-                    let d_w = d_right - d_left;
-                    let d_h = d_bottom - d_top;
-
-                    let map_h = |h: i32| -> i32 {
-                        if s_w != 0 {
-                            d_left + (h - s_left) * d_w / s_w
-                        } else {
-                            h
-                        }
+                    let map_h = |h: i32| -> i16 {
+                        qd_map_coordinate(h as i16, s_left as i16, s_right as i16, d_left as i16, d_right as i16)
                     };
-                    let map_v = |v: i32| -> i32 {
-                        if s_h != 0 {
-                            d_top + (v - s_top) * d_h / s_h
-                        } else {
-                            v
-                        }
+                    let map_v = |v: i32| -> i16 {
+                        qd_map_coordinate(v as i16, s_top as i16, s_bottom as i16, d_top as i16, d_bottom as i16)
                     };
 
                     bus.write_word(r_ptr, map_v(r_top) as u16);
@@ -11961,72 +12007,17 @@ impl super::TrapDispatcher {
                 Ok(())
             }
 
-            // MapRgn ($A8FB)
-            // PROCEDURE MapRgn(rgn: RgnHandle; srcRect, dstRect: Rect);
-            // Inside Macintosh Volume I, I-196
-            //
-            // For Systemless's rectangular-region approximation, MapRgn
-            // applies the same proportional scaling as MapRect to the
-            // region's bbox. A general implementation would map every
-            // vertex of the region's polygon outline.
-            //
-            // Stack: SP+0=dstRect(4), SP+4=srcRect(4), SP+8=rgn(4).
-            // Pops 12.
-            //
-            // Regression coverage:
-            //   maprgn_maps_region_bbox_proportionally
-            //   maprgn_consumes_region_and_rect_arguments
-            // MapRgn ($A8FB): Maps region bbox from srcRect to dstRect proportionally; per IM:I I-196
+            // MapRgn maps every region point, not just its bounding box.
+            // Imaging With QuickDraw (1994), p. 3-107. Pascal arguments:
+            // dstRect, srcRect, rgn; consumes 12 bytes.
             (true, 0x0FB) => {
                 let sp = cpu.read_reg(Register::A7);
                 let dst_rect_ptr = bus.read_long(sp);
                 let src_rect_ptr = bus.read_long(sp + 4);
                 let rgn_handle = bus.read_long(sp + 8);
                 cpu.write_reg(Register::A7, sp + 12);
-
                 if rgn_handle != 0 && src_rect_ptr != 0 && dst_rect_ptr != 0 {
-                    let rgn_ptr = bus.read_long(rgn_handle);
-                    if rgn_ptr != 0 {
-                        let r_top = bus.read_word(rgn_ptr + 2) as i16 as i32;
-                        let r_left = bus.read_word(rgn_ptr + 4) as i16 as i32;
-                        let r_bottom = bus.read_word(rgn_ptr + 6) as i16 as i32;
-                        let r_right = bus.read_word(rgn_ptr + 8) as i16 as i32;
-
-                        let s_top = bus.read_word(src_rect_ptr) as i16 as i32;
-                        let s_left = bus.read_word(src_rect_ptr + 2) as i16 as i32;
-                        let s_bottom = bus.read_word(src_rect_ptr + 4) as i16 as i32;
-                        let s_right = bus.read_word(src_rect_ptr + 6) as i16 as i32;
-
-                        let d_top = bus.read_word(dst_rect_ptr) as i16 as i32;
-                        let d_left = bus.read_word(dst_rect_ptr + 2) as i16 as i32;
-                        let d_bottom = bus.read_word(dst_rect_ptr + 4) as i16 as i32;
-                        let d_right = bus.read_word(dst_rect_ptr + 6) as i16 as i32;
-
-                        let s_w = s_right - s_left;
-                        let s_h = s_bottom - s_top;
-                        let d_w = d_right - d_left;
-                        let d_h = d_bottom - d_top;
-
-                        let mh = |h: i32| -> i32 {
-                            if s_w != 0 {
-                                d_left + (h - s_left) * d_w / s_w
-                            } else {
-                                h
-                            }
-                        };
-                        let mv = |v: i32| -> i32 {
-                            if s_h != 0 {
-                                d_top + (v - s_top) * d_h / s_h
-                            } else {
-                                v
-                            }
-                        };
-
-                        bus.write_word(rgn_ptr + 2, mv(r_top) as u16);
-                        bus.write_word(rgn_ptr + 4, mh(r_left) as u16);
-                        bus.write_word(rgn_ptr + 6, mv(r_bottom) as u16);
-                        bus.write_word(rgn_ptr + 8, mh(r_right) as u16);
-                    }
+                    self.map_region(bus, rgn_handle, src_rect_ptr, dst_rect_ptr);
                 }
                 Ok(())
             }
@@ -12067,26 +12058,13 @@ impl super::TrapDispatcher {
                         let dst_bottom = bus.read_word(dst_rect_ptr + 4) as i16 as i32;
                         let dst_right = bus.read_word(dst_rect_ptr + 6) as i16 as i32;
 
-                        let src_w = src_right - src_left;
-                        let src_h = src_bottom - src_top;
-                        let dst_w = dst_right - dst_left;
-                        let dst_h = dst_bottom - dst_top;
-
                         let size = bus.read_word(poly_ptr) as u32;
-                        // Map bbox (4 words at +2)
+                        // MapPoly maps every vertex with MapPt (IM:I I-197).
                         let map_h = |h: i16| -> i16 {
-                            if src_w != 0 {
-                                (dst_left + (h as i32 - src_left) * dst_w / src_w) as i16
-                            } else {
-                                h
-                            }
+                            qd_map_coordinate(h, src_left as i16, src_right as i16, dst_left as i16, dst_right as i16)
                         };
                         let map_v = |v: i16| -> i16 {
-                            if src_h != 0 {
-                                (dst_top + (v as i32 - src_top) * dst_h / src_h) as i16
-                            } else {
-                                v
-                            }
+                            qd_map_coordinate(v, src_top as i16, src_bottom as i16, dst_top as i16, dst_bottom as i16)
                         };
 
                         // Map bbox
@@ -12468,18 +12446,10 @@ impl super::TrapDispatcher {
             //
             // Stack: SP+0: rgb_ptr(4). Return LongInt at SP+4. Pop to SP+4.
             //
-            // Implementation: linear scan of `device_clut` for the entry with
-            // the smallest sum-of-squared-channel-distances to the requested
-            // RGB. Real Mac ROMs build a 4-bit (or 5-bit) inverse table for
-            // O(1) lookup, but a 256-entry linear scan is fast enough for
-            // Systemless's needs and matches the IM "best available match"
-            // semantic exactly. The high word of the return is forced to
-            // zero per the spec.
-            //
-            // The Pascal FUNCTION calling convention matches BII, but the
-            // absolute LONGINT index differs: BII walks the ROM inverse
-            // table while Systemless does a linear scan.
-            // Color2Index ($AA33): Linear-scan nearest match against device_clut, skips reserved entries, IM:V V-141
+            // An exact match is returned as it is; any other color goes through
+            // the device's 4-bit inverse table. Entries set aside with
+            // ReserveEntry (IM:V V-145) are skipped by a nearest-color scan.
+            // Color2Index ($AA33): Exact match, else 4-bit inverse table of the GDevice ColorTable; skips reserved entries, IM:V V-141
             (true, 0x233) => {
                 let sp = cpu.read_reg(Register::A7);
                 let rgb_ptr = bus.read_long(sp);
@@ -12506,70 +12476,32 @@ impl super::TrapDispatcher {
                     *self.device_clut
                 };
 
-                // Use the same `closest_clut_index` helper as DrawPicture /
-                // CopyBits path so the dst index for a given RGB matches
-                // across QuickDraw entry points. Linear-scan Euclidean
-                // diverges from Mac ROM's MakeITable behavior on inputs that
-                // fall in the same 4-bit cube cell as multiple CLUT entries
-                // — koji's ModalDialog draw routine hit this and produced
-                // a different cube index (195 = teal) than BasiliskII (91 =
-                // pink-purple) for the same dialog colour, with the same
-                // canonical 8bpp CLUT and the same gamma LUT downstream.
-                // Routing both paths through one matcher keeps Color2Index
-                // and the PICT/CopyBits inverse-mapping consistent and
-                // converges with the Mac ROM behaviour BasiliskII inherits
-                // from a real ROM image.
-                //
-                // Per IM:V V-145, reserved entries are excluded from
-                // matching: "A reserved entry cannot be matched by another
-                // client's search procedure, and will never be returned to
-                // another client by Color2Index". The shared helper doesn't
-                // currently honour the reserved-entry skip — preserve the
-                // skip semantic by zeroing reserved entries' RGB before
-                // matching is overkill; instead, fall back to the linear
-                // scan when ANY reserved entries exist.
                 let wanted = [want_r, want_g, want_b];
-                let any_reserved = self.clut_reserved.iter().any(|&r| r);
-                let exact_pos = target_clut.iter().enumerate().position(|(i, &e)| {
-                    if any_reserved
-                        && (gdh == 0 || gdh == self.main_gdevice_handle)
-                        && self.clut_reserved[i]
-                    {
-                        false
-                    } else {
-                        e == wanted
-                    }
-                });
-                let best_idx = if let Some(idx) = exact_pos {
-                    idx
-                } else if any_reserved && (gdh == 0 || gdh == self.main_gdevice_handle) {
-                    let want_r = want_r as i64;
-                    let want_g = want_g as i64;
-                    let want_b = want_b as i64;
-                    let mut best_idx: usize = 0;
-                    let mut best_dist: i64 = i64::MAX;
-                    for (i, entry) in target_clut.iter().enumerate() {
-                        if self.clut_reserved[i] {
-                            continue;
-                        }
-                        let dr = entry[0] as i64 - want_r;
-                        let dg = entry[1] as i64 - want_g;
-                        let db = entry[2] as i64 - want_b;
-                        let dist = dr * dr + dg * dg + db * db;
-                        if dist < best_dist {
-                            best_dist = dist;
-                            best_idx = i;
-                            if dist == 0 {
-                                break;
-                            }
-                        }
-                    }
-                    best_idx
+                let on_main_device = gdh == 0 || gdh == self.main_gdevice_handle;
+                let best_idx = if on_main_device && self.clut_reserved.iter().any(|&r| r) {
+                    let distance = |entry: &[u16; 3]| -> i64 {
+                        entry
+                            .iter()
+                            .zip(wanted)
+                            .map(|(&have, want)| (i64::from(have) - i64::from(want)).pow(2))
+                            .sum()
+                    };
+                    target_clut
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| !self.clut_reserved[*index])
+                        .min_by_key(|(_, entry)| distance(entry))
+                        .map_or(0, |(index, _)| index as u8)
                 } else {
-                    super::pict::closest_clut_index(want_r, want_g, want_b, &target_clut) as usize
+                    let entry_count = Self::gdevice_pixel_size(bus, gdh)
+                        .map_or(256, Self::indexed_ctab_entry_count);
+                    crate::quickdraw::color::inverse_table_index(
+                        &target_clut[..entry_count as usize],
+                        wanted,
+                    )
                 };
 
-                bus.write_long(sp + 4, best_idx as u32);
+                bus.write_long(sp + 4, u32::from(best_idx));
                 cpu.write_reg(Register::A7, sp + 4);
                 Ok(())
             }
@@ -12952,9 +12884,20 @@ impl super::TrapDispatcher {
                 }
                 let count = (req_size as usize) + 1;
 
-                // Destination: NIL handle → write into device_clut directly.
-                let dst_ptr = if dst_handle != 0 {
-                    bus.read_long(dst_handle)
+                // NIL and an explicit current-device table update both the
+                // guest ColorTable and hardware CLUT. Ordinary offscreen tables
+                // affect only their own memory. Neither path changes ctSeed or
+                // invalidates the inverse table (Inside Macintosh V, V-144).
+                let device_table_handle = self.current_gdevice_ctab_handle(bus);
+                let destination_handle = if dst_handle == 0 {
+                    device_table_handle
+                } else {
+                    dst_handle
+                };
+                let updates_device = dst_handle == 0
+                    || (device_table_handle != 0 && destination_handle == device_table_handle);
+                let dst_ptr = if destination_handle != 0 {
+                    bus.read_long(destination_handle)
                 } else {
                     0
                 };
@@ -12991,10 +12934,8 @@ impl super::TrapDispatcher {
                         bus.write_word(dst_entry + 2, r);
                         bus.write_word(dst_entry + 4, g);
                         bus.write_word(dst_entry + 6, b);
-                    } else {
-                        // NIL dstTable → write directly into device_clut.
-                        // Per IM, no ctSeed bump (i.e. don't invalidate
-                        // anything that depends on the inverse table).
+                    }
+                    if updates_device {
                         self.device_clut.set_entry(dst_idx as usize, [r, g, b]);
                     }
                 }
@@ -13135,7 +13076,7 @@ impl super::TrapDispatcher {
                 let pat_xdata = Self::allocate_empty_handle(bus);
                 let pat_xmap = Self::allocate_empty_handle(bus);
                 let rec = bus.alloc(28);
-                let handle = bus.alloc(4);
+                let handle = bus.alloc_master_pointer();
                 if [pat_map, pat_data, pat_xdata, pat_xmap, rec, handle].contains(&0) {
                     Self::free_pixmap_handle(bus, pat_map);
                     for nested in [pat_data, pat_xdata, pat_xmap] {
@@ -13291,34 +13232,34 @@ impl super::TrapDispatcher {
             // ========== Stubs — Mask / Fill ==========
 
             // CalcCMask ($AA4F)
-            // Builds a mask bitmap from a seed fill in a color source. No-op stub.
+            // Builds a mask of the srcRect pixels that paint cannot reach from
+            // outside, with seedRGB (or matchProc) defining the boundary.
             // PROCEDURE CalcCMask(srcBits, dstBits: BitMap; srcRect, maskRect: Rect;
             //                     seedRGB: RGBColor; matchProc: ProcPtr;
             //                     matchData: LongInt);
-            // Imaging With QuickDraw, 3-100
+            // Inside Macintosh Volume V (1986), V-88; ROM MaskAsm.a.
             // Stack: SP+0:matchData(4), SP+4:matchProc(4), SP+8:seedRGB(4),
             //        SP+12:maskRect(4), SP+16:srcRect(4), SP+20:dstBits(4),
             //        SP+24:srcBits(4). Pop 28.
-            // CalcCMask ($AA4F): Pops 28 bytes; color seed-fill mask not synthesized per Imaging With QuickDraw 3-100
+            // CalcCMask ($AA4F): One-bit image through the default or application search procedure, then CalcMask, per IM:V V-88 and ROM MaskAsm.a
             (true, 0x24F) => {
-                let sp = cpu.read_reg(Register::A7);
-                cpu.write_reg(Register::A7, sp + 28);
+                self.dispatch_color_mask(cpu, bus, false);
                 Ok(())
             }
 
             // SeedCFill ($AA50)
-            // Performs a color-seeded flood fill into dstBits. No-op stub.
+            // Builds a mask of the srcRect pixels that paint reaches from the
+            // seed point, through pixels matching the seed colour.
             // PROCEDURE SeedCFill(srcBits, dstBits: BitMap; srcRect, dstRect: Rect;
             //                     seedH, seedV: INTEGER; matchProc: ProcPtr;
             //                     matchData: LongInt);
-            // Imaging With QuickDraw, 3-101
+            // Inside Macintosh Volume V (1986), V-87; ROM MaskAsm.a.
             // Stack: SP+0:matchData(4), SP+4:matchProc(4), SP+8:seedV(2),
             //        SP+10:seedH(2), SP+12:dstRect(4), SP+16:srcRect(4),
             //        SP+20:dstBits(4), SP+24:srcBits(4). Pop 28.
-            // SeedCFill ($AA50): Pops 28 bytes; color flood-fill not implemented per Imaging With QuickDraw 3-101
+            // SeedCFill ($AA50): One-bit image through the default or application search procedure, then SeedFill, per IM:V V-87 and ROM MaskAsm.a
             (true, 0x250) => {
-                let sp = cpu.read_reg(Register::A7);
-                cpu.write_reg(Register::A7, sp + 28);
+                self.dispatch_color_mask(cpu, bus, true);
                 Ok(())
             }
 
@@ -13598,15 +13539,25 @@ impl super::TrapDispatcher {
             // non-NIL AuxCtlHandle for freshly created controls. Systemless
             // mirrors that caller-observable contract for HLE-created
             // controls, while still returning NIL/FALSE for untracked or
-            // already-disposed handles.
+            // already-disposed handles. A NIL control requests the system
+            // default record, whose color table can be compared by identity.
             (true, 0x244) => {
                 let sp = cpu.read_reg(Register::A7);
                 let ctrl_handle = bus.read_long(sp + 4);
                 let aux_ptr = bus.read_long(sp);
-                let aux_handle = self
-                    .control_aux_state(ctrl_handle)
-                    .map(|state| state.handle)
-                    .unwrap_or(0);
+                let aux_handle = match self.control_aux_state(ctrl_handle) {
+                    Some(state) => state.handle,
+                    None if ctrl_handle == 0 => self.ensure_control_aux_record(bus, 0),
+                    // A native (PowerPC) process creates its controls in its
+                    // own heap, so they were never tracked here. A 68K CDEF
+                    // it calls through Mixed Mode still asks for their
+                    // AuxCtlRec (WarCraft II's tab and button CDEFs) and
+                    // must see one, as for any System 7 control.
+                    None if self.is_native_process_control(bus, ctrl_handle) => {
+                        self.ensure_control_aux_record(bus, ctrl_handle)
+                    }
+                    None => 0,
+                };
                 if aux_ptr != 0 {
                     bus.write_long(aux_ptr, aux_handle);
                 }
@@ -13630,21 +13581,15 @@ impl super::TrapDispatcher {
             // PixPatHandle argument, trap pops it, no FUNCTION result slot.
             // Stack: SP+0: deskPixPat(4). Pop 4.
             //
-            // The absolute side effect differs from BII: BII System 7.5.3
-            // ROM honours the documented contract and redraws the desktop
-            // pixel pattern in the WMgrCPort. Systemless runs as a kiosk and
-            // never renders desktop chrome, so this arm is a true no-op
-            // (pops 4 bytes and returns). IM:V V-210 itself notes "This
-            // routine is not for use by applications, and its description is
-            // only included for informational purposes" — applications are
-            // not expected to depend on the visible desktop redraw.
-            //
-            // The shared behaviour is the Pascal PROCEDURE pop-4 calling
-            // convention: A7 is unchanged across single and 5-call
-            // SetDeskCPat(NIL) sequences.
+            // An explicit selection repaints exposed desktop even before
+            // the first window exists. NIL selects the binary DeskPattern.
             (true, 0x247) => {
                 let sp = cpu.read_reg(Register::A7);
+                let handle = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
+                bus.write_long(crate::memory::globals::addr::DESK_C_PAT, handle);
+                self.desktop_pattern_selected = true;
+                self.restore_window_manager_desktop(bus, true);
                 Ok(())
             }
 
@@ -13855,7 +13800,9 @@ impl super::TrapDispatcher {
                     let saved_bg = self.bg_color;
                     self.fg_color = rgb;
                     self.bg_color = rgb;
+                    self.generated_fill_rgb = Some(rgb);
                     self.draw_rect(cpu, bus, &r, ShapeOp::Fill([0xFF; 8]));
+                    self.generated_fill_rgb = None;
                     self.fg_color = saved_fg;
                     self.bg_color = saved_bg;
                     true
@@ -13954,7 +13901,9 @@ impl super::TrapDispatcher {
                         self.fg_color = rgb;
                         self.bg_color = rgb;
                     }
+                    self.generated_fill_rgb = generated_rgb;
                     self.draw_oval(cpu, bus, &r, ShapeOp::Fill(pat));
+                    self.generated_fill_rgb = None;
                     self.fg_color = saved_fg;
                     self.bg_color = saved_bg;
                 }
@@ -14007,7 +13956,9 @@ impl super::TrapDispatcher {
                         self.fg_color = rgb;
                         self.bg_color = rgb;
                     }
+                    self.generated_fill_rgb = generated_rgb;
                     self.draw_round_rect(cpu, bus, &r, oval_width, oval_height, ShapeOp::Fill(pat));
+                    self.generated_fill_rgb = None;
                     self.fg_color = saved_fg;
                     self.bg_color = saved_bg;
                 }
@@ -14062,7 +14013,9 @@ impl super::TrapDispatcher {
                         self.fg_color = rgb;
                         self.bg_color = rgb;
                     }
+                    self.generated_fill_rgb = generated_rgb;
                     self.draw_arc(cpu, bus, &r, start_angle, arc_angle, ShapeOp::Fill(pat));
+                    self.generated_fill_rgb = None;
                     self.fg_color = saved_fg;
                     self.bg_color = saved_bg;
                 }
@@ -14114,7 +14067,9 @@ impl super::TrapDispatcher {
                             self.fg_color = rgb;
                             self.bg_color = rgb;
                         }
+                        self.generated_fill_rgb = generated_rgb;
                         self.draw_rgn(cpu, bus, rgn_handle, ShapeOp::Fill(pat));
+                        self.generated_fill_rgb = None;
                         self.fg_color = saved_fg;
                         self.bg_color = saved_bg;
                     }
@@ -14166,7 +14121,9 @@ impl super::TrapDispatcher {
                         self.fg_color = rgb;
                         self.bg_color = rgb;
                     }
+                    self.generated_fill_rgb = generated_rgb;
                     self.draw_poly(cpu, bus, poly_handle, ShapeOp::Fill(pat));
+                    self.generated_fill_rgb = None;
                     self.fg_color = saved_fg;
                     self.bg_color = saved_bg;
                 }
@@ -14417,7 +14374,7 @@ impl super::TrapDispatcher {
                 let src_bits_ptr = bus.read_long(sp + 20);
                 cpu.write_reg(Register::A7, sp + 24);
 
-                let src_info = self.resolve_copy_bitmap(bus, src_bits_ptr);
+                let mut src_info = self.resolve_copy_bitmap(bus, src_bits_ptr);
                 let mask_info = self.resolve_copy_bitmap(bus, mask_bits_ptr);
                 let dst_info = self.resolve_copy_bitmap(bus, dst_bits_ptr);
 
@@ -14444,6 +14401,28 @@ impl super::TrapDispatcher {
                 let dst_bottom = bus.read_word(dst_rect_ptr + 4) as i16;
                 let dst_right = bus.read_word(dst_rect_ptr + 6) as i16;
 
+                // Some classic sprite sheets, including Backgammon's dice,
+                // store their width and height in reversed BitMap bounds. The
+                // row stride and requested frame identify the vertical layout.
+                let row_width = src_info.row_bytes * 8;
+                if src_info.pixel_size == 1
+                    && src_info.bounds_top == 0
+                    && src_info.bounds_left == 0
+                    && u32::try_from(src_info.bounds_bottom) == Ok(row_width)
+                    && i32::from(src_info.bounds_right) > i32::from(src_info.bounds_bottom)
+                    && src_top >= 0
+                    && src_left >= 0
+                    && src_bottom <= src_info.bounds_right
+                    && src_right <= src_info.bounds_bottom
+                    && Self::guest_range_in_ram(
+                        bus,
+                        src_info.base,
+                        src_info.row_bytes * src_info.bounds_right as u32,
+                    )
+                {
+                    std::mem::swap(&mut src_info.bounds_bottom, &mut src_info.bounds_right);
+                }
+
                 // Indexed pixels are meaningful only through their source
                 // color table. CopyMask uses that table for source color
                 // information and the current GDevice's table for destination
@@ -14452,33 +14431,6 @@ impl super::TrapDispatcher {
                 // 3-119--3-120. In particular, equal ctSeed values do not make
                 // raw indices interchangeable when the tables contain
                 // different colors.
-                let dst_ctab_handle =
-                    self.copy_bits_destination_ctab_handle(bus, *self.current_port, &dst_info);
-                let src_clut = matches!(src_info.pixel_size, 2 | 4 | 8)
-                    .then(|| self.read_port_clut(bus, src_info.ctab_handle));
-                let screen_destination = dst_info.base == self.screen_mode.0
-                    && dst_info.row_bytes == self.screen_mode.1
-                    && dst_info.pixel_size == u32::from(self.screen_mode.4);
-                let dst_clut = self.read_indexed_destination_clut(
-                    bus,
-                    dst_ctab_handle,
-                    dst_info.pixel_size,
-                    screen_destination,
-                );
-                let palette_translation = match (src_clut.as_ref(), dst_clut.as_ref()) {
-                    (Some(src_clut), Some(dst_clut)) if src_clut != dst_clut => {
-                        Some(self.build_palette_translation(
-                            bus,
-                            src_clut,
-                            dst_clut,
-                            dst_ctab_handle,
-                            src_info.pixel_size,
-                            dst_info.pixel_size,
-                        ))
-                    }
-                    _ => None,
-                };
-
                 if src_bottom <= src_top
                     || src_right <= src_left
                     || mask_bottom <= mask_top
@@ -14497,6 +14449,60 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 }
 
+                let dst_ctab_handle =
+                    self.copy_bits_destination_ctab_handle(bus, *self.current_port, &dst_info);
+                let screen_destination = dst_info.base == self.screen_mode.0
+                    && dst_info.row_bytes == self.screen_mode.1
+                    && dst_info.pixel_size == u32::from(self.screen_mode.4);
+                let (bitmap_colors, palette_translation) = if src_info.pixel_size == 8
+                    && dst_info.pixel_size == 8
+                    && self
+                        .ctab_handles_decode_identically_8bpp(
+                            bus,
+                            src_info.ctab_handle,
+                            dst_ctab_handle,
+                            screen_destination,
+                        )
+                        .is_some()
+                {
+                    (None, None)
+                } else {
+                    let src_clut = matches!(src_info.pixel_size, 2 | 4 | 8)
+                        .then(|| self.read_port_clut(bus, src_info.ctab_handle));
+                    let dst_clut = self.read_indexed_destination_clut(
+                        bus,
+                        dst_ctab_handle,
+                        dst_info.pixel_size,
+                        screen_destination,
+                    );
+                    // A masked monochrome source uses the current port's foreground
+                    // and background colors when copied into an indexed PixMap.
+                    let bitmap_colors = dst_clut
+                        .as_ref()
+                        .filter(|_| src_info.pixel_size == 1 && dst_info.pixel_size == 8)
+                        .map(|clut| {
+                            let (foreground, background) =
+                                self.copy_bits_port_draw_colors(bus, *self.current_port);
+                            [background, foreground].map(|rgb| {
+                                self.palette_index_for_rgb(bus, dst_ctab_handle, clut, rgb)
+                            })
+                        });
+                    let palette_translation = match (src_clut.as_ref(), dst_clut.as_ref()) {
+                        (Some(src_clut), Some(dst_clut)) if src_clut != dst_clut => {
+                            Some(self.build_palette_translation(
+                                bus,
+                                src_clut,
+                                dst_clut,
+                                dst_ctab_handle,
+                                src_info.pixel_size,
+                                dst_info.pixel_size,
+                            ))
+                        }
+                        _ => None,
+                    };
+                    (bitmap_colors, palette_translation)
+                };
+
                 let src_w = i32::from(src_right) - i32::from(src_left);
                 let src_h = i32::from(src_bottom) - i32::from(src_top);
                 let mask_w = i32::from(mask_right) - i32::from(mask_left);
@@ -14507,166 +14513,40 @@ impl super::TrapDispatcher {
                 let no_mask_scaling =
                     mask_w == dst_w && mask_h == dst_h && mask_w > 0 && mask_h > 0;
 
-                // The overwhelmingly common indexed CopyMask shape is an
-                // unscaled 8-bit sprite gated by a 1-bit mask. The generic
-                // loop below deliberately supports every admitted depth and
-                // scaling combination, but pays for two bounds/depth
-                // dispatches per destination pixel through
-                // `read_bitmap_pixel`. Prove that the clipped source and mask
-                // spans are wholly in bounds, then fetch each span once per
-                // row and store each opaque run as one span. Span stores fall
-                // back to byte stores while framebuffer tracing or watchpoints
-                // are active; palette translation is unchanged.
-                let clipped_width = i32::from(clip_r) - i32::from(clip_l);
-                let clipped_height = i32::from(clip_b) - i32::from(clip_t);
-                let src_clip_top = i32::from(src_top) + (i32::from(clip_t) - i32::from(dst_top));
-                let src_clip_left = i32::from(src_left) + (i32::from(clip_l) - i32::from(dst_left));
-                let src_clip_bottom = src_clip_top + clipped_height;
-                let src_clip_right = src_clip_left + clipped_width;
-                let mask_clip_top = i32::from(mask_top) + (i32::from(clip_t) - i32::from(dst_top));
-                let mask_clip_left =
-                    i32::from(mask_left) + (i32::from(clip_l) - i32::from(dst_left));
-                let mask_clip_bottom = mask_clip_top + clipped_height;
-                let mask_clip_right = mask_clip_left + clipped_width;
-                let buffered_geometry_valid = src_info.pixel_size == 8
-                    && mask_info.pixel_size == 1
-                    && dst_info.pixel_size == 8
-                    && no_src_scaling
-                    && no_mask_scaling
-                    && src_clip_top >= i32::from(src_info.bounds_top)
-                    && src_clip_left >= i32::from(src_info.bounds_left)
-                    && src_clip_bottom <= i32::from(src_info.bounds_bottom)
-                    && src_clip_right <= i32::from(src_info.bounds_right)
-                    && mask_clip_top >= i32::from(mask_info.bounds_top)
-                    && mask_clip_left >= i32::from(mask_info.bounds_left)
-                    && mask_clip_bottom <= i32::from(mask_info.bounds_bottom)
-                    && mask_clip_right <= i32::from(mask_info.bounds_right);
-                let buffered_spans_disjoint = if buffered_geometry_valid {
-                    let width = clipped_width as u32;
-                    let height = clipped_height as u32;
-                    let src_row = (src_clip_top - i32::from(src_info.bounds_top)) as u32;
-                    let src_col = (src_clip_left - i32::from(src_info.bounds_left)) as u32;
-                    let mask_row = (mask_clip_top - i32::from(mask_info.bounds_top)) as u32;
-                    let mask_col = (mask_clip_left - i32::from(mask_info.bounds_left)) as u32;
-                    let dst_row = (i32::from(clip_t) - i32::from(dst_info.bounds_top)) as u32;
-                    let dst_col = (i32::from(clip_l) - i32::from(dst_info.bounds_left)) as u32;
-                    let mask_first_byte = mask_col / 8;
-                    let mask_first_bit = mask_col % 8;
-                    let mask_byte_count = (mask_first_bit + width).div_ceil(8);
+                // Unscaled 8-bit sprites gated by a 1-bit mask execute through
+                // the shared MaskedRowCopy kernel, fetching each row once and
+                // storing each opaque run as one span; anything it declines
+                // falls back to the generic per-pixel loop below.
+                if src_info.pixel_size == 8 && dst_info.pixel_size == 8 {
+                    use crate::copy_bits::{BytePixmap, MaskedRowCopy, MaskedRowCopyOutcome};
 
-                    let accessed_span = |base: u32,
-                                         row_bytes: u32,
-                                         first_row: u32,
-                                         first_col: u32,
-                                         rows: u32,
-                                         bytes: u32|
-                     -> Option<(u64, u64)> {
-                        if rows == 0 || bytes == 0 || first_col.checked_add(bytes)? > row_bytes {
-                            return None;
-                        }
-                        let start = u64::from(base)
-                            + u64::from(first_row) * u64::from(row_bytes)
-                            + u64::from(first_col);
-                        let end = u64::from(base)
-                            + u64::from(first_row.checked_add(rows - 1)?) * u64::from(row_bytes)
-                            + u64::from(first_col)
-                            + u64::from(bytes);
-                        (end <= u64::from(u32::MAX) + 1).then_some((start, end))
+                    let to_pixmap = |info: CopyBitmapInfo| BytePixmap {
+                        base: info.base,
+                        row_bytes: info.row_bytes,
+                        depth: info.pixel_size,
+                        bounds: [
+                            info.bounds_top,
+                            info.bounds_left,
+                            info.bounds_bottom,
+                            info.bounds_right,
+                        ]
+                        .map(i32::from),
                     };
-                    let src_span = accessed_span(
-                        src_info.base,
-                        src_info.row_bytes,
-                        src_row,
-                        src_col,
-                        height,
-                        width,
-                    );
-                    let mask_span = accessed_span(
-                        mask_info.base,
-                        mask_info.row_bytes,
-                        mask_row,
-                        mask_first_byte,
-                        height,
-                        mask_byte_count,
-                    );
-                    let dst_span = accessed_span(
-                        dst_info.base,
-                        dst_info.row_bytes,
-                        dst_row,
-                        dst_col,
-                        height,
-                        width,
-                    );
-                    match (src_span, mask_span, dst_span) {
-                        (Some(src), Some(mask), Some(dst)) => {
-                            let disjoint = |a: (u64, u64), b: (u64, u64)| a.1 <= b.0 || b.1 <= a.0;
-                            disjoint(src, dst) && disjoint(mask, dst)
-                        }
-                        _ => false,
+                    let outcome = MaskedRowCopy {
+                        source: to_pixmap(src_info),
+                        mask: to_pixmap(mask_info),
+                        destination: to_pixmap(dst_info),
+                        source_rect: [src_top, src_left, src_bottom, src_right].map(i32::from),
+                        mask_rect: [mask_top, mask_left, mask_bottom, mask_right].map(i32::from),
+                        destination_rect: [dst_top, dst_left, dst_bottom, dst_right]
+                            .map(i32::from),
+                        clip: [clip_t, clip_l, clip_b, clip_r].map(i32::from),
+                        palette: palette_translation.as_ref(),
                     }
-                } else {
-                    false
-                };
-                let row_buffered_8bpp_mask = buffered_geometry_valid && buffered_spans_disjoint;
-                if row_buffered_8bpp_mask {
-                    let width = clipped_width as usize;
-                    let src_col = (src_clip_left - i32::from(src_info.bounds_left)) as u32;
-                    let mask_col = (mask_clip_left - i32::from(mask_info.bounds_left)) as u32;
-                    let dst_col = (clip_l - dst_info.bounds_left) as u32;
-                    let mask_first_byte = mask_col / 8;
-                    let mask_first_bit = (mask_col % 8) as usize;
-                    let mask_byte_count = (mask_first_bit + width).div_ceil(8);
-                    let mut source_row = vec![0u8; width];
-                    let mut mask_row = vec![0u8; mask_byte_count];
-
-                    for dy in clip_t..clip_b {
-                        let relative_y = i32::from(dy) - i32::from(clip_t);
-                        let src_row =
-                            (src_clip_top + relative_y - i32::from(src_info.bounds_top)) as u32;
-                        let mask_row_index =
-                            (mask_clip_top + relative_y - i32::from(mask_info.bounds_top)) as u32;
-                        let dst_row = (dy - dst_info.bounds_top) as u32;
-                        bus.read_bytes_into(
-                            src_info.base + src_row * src_info.row_bytes + src_col,
-                            &mut source_row,
-                        );
-                        bus.read_bytes_into(
-                            mask_info.base + mask_row_index * mask_info.row_bytes + mask_first_byte,
-                            &mut mask_row,
-                        );
-
-                        let dst_row_base = dst_info.base + dst_row * dst_info.row_bytes + dst_col;
-                        if let Some(translation) = palette_translation.as_ref() {
-                            for pixel in &mut source_row {
-                                *pixel = translation[*pixel as usize];
-                            }
-                        }
-                        // Store each run of opaque pixels as one span. On a
-                        // presented screen row that is one presentation
-                        // update per run rather than per pixel, with the
-                        // same result as storing the pixels one at a time;
-                        // transparent pixels are not touched.
-                        let opaque = |column: usize| {
-                            let mask_bit = mask_first_bit + column;
-                            mask_row[mask_bit / 8] & (1 << (7 - mask_bit % 8)) != 0
-                        };
-                        let mut column = 0;
-                        while column < width {
-                            if !opaque(column) {
-                                column += 1;
-                                continue;
-                            }
-                            let start = column;
-                            while column < width && opaque(column) {
-                                column += 1;
-                            }
-                            bus.write_bytes(
-                                dst_row_base + start as u32,
-                                &source_row[start..column],
-                            );
-                        }
+                    .execute(bus);
+                    if outcome != MaskedRowCopyOutcome::Declined {
+                        return Some(Ok(()));
                     }
-                    return Some(Ok(()));
                 }
 
                 for dy in clip_t..clip_b {
@@ -14742,11 +14622,14 @@ impl super::TrapDispatcher {
                                 bus.write_byte(addr, new_byte);
                             }
                             8 => {
-                                let dst_pixel = palette_translation
-                                    .as_ref()
-                                    .map_or(src_pixel, |translation| {
-                                        translation[src_pixel as usize]
-                                    });
+                                let dst_pixel = match bitmap_colors {
+                                    Some(colors) => colors[usize::from(src_pixel != 0)],
+                                    None => palette_translation
+                                        .as_ref()
+                                        .map_or(src_pixel, |translation| {
+                                            translation[src_pixel as usize]
+                                        }),
+                                };
                                 bus.write_byte(
                                     dst_info.base + row * dst_info.row_bytes + col,
                                     dst_pixel,
@@ -14827,12 +14710,13 @@ impl super::TrapDispatcher {
                     if text_addr != 0 && count > 0 {
                         for i in 0..(count as u32) {
                             let ch = bus.read_byte(text_addr + i) as char;
-                            let advance =
-                                if let Some((g, _)) = get_glyph(self.tx_font, self.tx_size, ch) {
-                                    self.glyph_advance(g) * scale
-                                } else {
-                                    self.missing_glyph_advance() * scale
-                                };
+                            let advance = if let Some((g, _)) =
+                                get_glyph(self.text_glyph_font(), self.tx_size, ch)
+                            {
+                                self.glyph_advance(g) * scale
+                            } else {
+                                self.missing_glyph_advance() * scale
+                            };
                             offset = offset.saturating_add(advance);
                             bus.write_word(char_locs + (i + 1) * 2, offset as u16);
                         }
@@ -14929,15 +14813,14 @@ impl super::TrapDispatcher {
                 let rec_ptr = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
                 if rec_ptr != 0 {
-                    let (face, scale) = get_font_face_scaled(self.tx_font, self.tx_size);
-                    let metrics = face.metrics;
+                    let metrics = self.reported_font_info();
                     // Convert i16 pixel values to Fixed16.16 by shifting
                     // the integer into the high word.
                     let to_fixed = |v: i16| -> u32 { (v as i32 as u32) << 16 };
-                    bus.write_long(rec_ptr, to_fixed(metrics.ascent * scale));
-                    bus.write_long(rec_ptr + 4, to_fixed(metrics.descent * scale));
-                    bus.write_long(rec_ptr + 8, to_fixed(metrics.leading * scale));
-                    bus.write_long(rec_ptr + 12, to_fixed(metrics.wid_max * scale));
+                    bus.write_long(rec_ptr, to_fixed(metrics.ascent));
+                    bus.write_long(rec_ptr + 4, to_fixed(metrics.descent));
+                    bus.write_long(rec_ptr + 8, to_fixed(metrics.leading));
+                    bus.write_long(rec_ptr + 12, to_fixed(metrics.wid_max));
                     // wTabHandle: not modeled — leave NIL.
                     bus.write_long(rec_ptr + 16, 0);
                 }
@@ -15671,20 +15554,23 @@ impl super::TrapDispatcher {
             //   sp+12..15 srcPtr     (first pushed → deepest)
             // 16-byte total pop, no result slot (PROCEDURE).
             //
-            // BII-vs-Systemless divergence: BII System 7.5.3 ROM walks the src
-            // bit image and writes the lasso-style mask into dst per IM:IV
-            // IV-22.  Systemless HLE is a no-op stub because masks are not
-            // modeled at the QuickDraw bottleneck-proc layer (high-level
-            // CopyMask reads/writes the bitmap directly via Rust code).
-            // The only shared, verifiable behaviour is the 16-byte pop
-            // discipline; IM:IV IV-22 explicitly disclaims clipping, so
-            // the src/dst mask contents are not comparable.
+            // Systemless writes the lasso mask: paint floods 0 bits inward
+            // from every edge of the words*16 x height image, and dst gets 1's
+            // where it never reached. CalcCMask builds on this call.
             //
             // Contract-test coverage in this file (mod tests):
             //   src/trap/quickdraw.rs::tests::calcmask_consumes_16_byte_argument_frame
             //   src/trap/quickdraw.rs::tests::calcmask_five_call_composition_pops_eighty_bytes_total
+            //   src/trap/quickdraw.rs::tests::calcmask_marks_pixels_enclosed_from_the_edges
             (true, 0x038) => {
                 let sp = cpu.read_reg(Register::A7);
+                let words = bus.read_word(sp) as i16;
+                let height = bus.read_word(sp + 2) as i16;
+                let dst_row = bus.read_word(sp + 4) as i16;
+                let src_row = bus.read_word(sp + 6) as i16;
+                let dst_ptr = bus.read_long(sp + 8);
+                let src_ptr = bus.read_long(sp + 12);
+                Self::calc_mask_1bpp(bus, src_ptr, dst_ptr, src_row, dst_row, height, words);
                 cpu.write_reg(Register::A7, sp + 16);
                 Ok(())
             }
@@ -15836,7 +15722,7 @@ impl super::TrapDispatcher {
         for i in 0..50u32 {
             bus.write_byte(pixmap + i, bus.read_byte(gd_pmap + i));
         }
-        let pixmap_handle = bus.alloc(4);
+        let pixmap_handle = bus.alloc_master_pointer();
         bus.write_long(pixmap_handle, pixmap);
         self.cache_portbits_pixmap_handle(bus, port + 2, pixmap_handle);
 
@@ -15847,7 +15733,7 @@ impl super::TrapDispatcher {
         bus.write_word(vis_rgn_ptr + 4, gd_left as u16);
         bus.write_word(vis_rgn_ptr + 6, gd_bottom as u16);
         bus.write_word(vis_rgn_ptr + 8, gd_right as u16);
-        let vis_rgn = bus.alloc(4);
+        let vis_rgn = bus.alloc_master_pointer();
         bus.write_long(vis_rgn, vis_rgn_ptr);
 
         // Allocate clipRgn = infinite rect (-32767..32767)
@@ -15857,7 +15743,7 @@ impl super::TrapDispatcher {
         bus.write_word(clip_rgn_ptr + 4, (-32767_i16) as u16);
         bus.write_word(clip_rgn_ptr + 6, 32767_u16);
         bus.write_word(clip_rgn_ptr + 8, 32767_u16);
-        let clip_rgn = bus.alloc(4);
+        let clip_rgn = bus.alloc_master_pointer();
         bus.write_long(clip_rgn, clip_rgn_ptr);
 
         // Mark as CGrafPort and install allocated handles.
@@ -15978,65 +15864,44 @@ impl super::TrapDispatcher {
         }
     }
 
-    fn inverse_table_byte_count(res: u16) -> usize {
-        1usize << (usize::from(res) * 3)
+    /// The number of logical CLUT entries the table at `ctab_handle` covers:
+    /// one past its highest index, or all 256 for a missing table.
+    fn ctab_covered_entry_count(bus: &MacMemoryBus, ctab_handle: u32) -> usize {
+        let ctab_ptr = Self::color_table_ptr(bus, ctab_handle);
+        if ctab_ptr == 0 {
+            return 256;
+        }
+        let word = |offset: u32| bus.read_word(ctab_ptr.wrapping_add(offset));
+        let entry_count = crate::quickdraw::color::color_table_entry_count(word(6));
+        if word(4) & 0x8000 != 0 {
+            return entry_count;
+        }
+        (0..entry_count as u32)
+            .map(|slot| usize::from(word(8 + slot * 8).min(255)) + 1)
+            .max()
+            .unwrap_or(entry_count)
     }
 
-    fn build_inverse_table_bytes(clut: &[[u16; 3]; 256], res: u16) -> Vec<u8> {
-        if res == 4 && Self::uses_standard_mac_4bpp_gworld_clut(clut) {
-            return Self::standard_mac_4bpp_gworld_itable().to_vec();
-        }
-        if res == 4 && Self::uses_canonical_system_8bpp_clut(clut) {
-            return Self::standard_mac_8bpp_itable().to_vec();
-        }
-
-        let entries = Self::inverse_table_byte_count(res);
-        let mut table = vec![0u8; entries];
-        let res_bits = u32::from(res);
-        let mask = (1u32 << res_bits) - 1;
-        let shift = 16u32 - res_bits;
-        let centre = 1u32 << (15u32 - res_bits);
-
-        for cell in 0u32..entries as u32 {
-            let qb = cell & mask;
-            let qg = (cell >> res_bits) & mask;
-            let qr = (cell >> (res_bits * 2)) & mask;
-            let cr = ((qr << shift) | centre) as i64;
-            let cg = ((qg << shift) | centre) as i64;
-            let cb = ((qb << shift) | centre) as i64;
-            let mut best_idx = 0u8;
-            let mut best_dist = i64::MAX;
-            for (idx, entry) in clut.iter().enumerate() {
-                let dr = cr - i64::from(entry[0]);
-                let dg = cg - i64::from(entry[1]);
-                let db = cb - i64::from(entry[2]);
-                let dist = dr * dr + dg * dg + db * db;
-                if dist < best_dist {
-                    best_dist = dist;
-                    best_idx = idx as u8;
-                }
-            }
-            table[cell as usize] = best_idx;
-        }
-
-        table
-    }
-
-    fn cached_inverse_table_bytes(&mut self, clut: &[[u16; 3]; 256], res: u16) -> Vec<u8> {
-        if let Some(pos) = self
-            .inverse_table_cache
-            .iter()
-            .position(|entry| entry.res == res && entry.clut == *clut)
-        {
+    fn cached_inverse_table_bytes(
+        &mut self,
+        clut: &[[u16; 3]; 256],
+        entry_count: usize,
+        res: u16,
+    ) -> Vec<u8> {
+        use crate::quickdraw::color::{build_inverse_table_bytes, indexed_colors};
+        if let Some(pos) = self.inverse_table_cache.iter().position(|entry| {
+            entry.res == res && entry.entry_count == entry_count && entry.clut == *clut
+        }) {
             let entry = self.inverse_table_cache.remove(pos);
             let bytes = entry.bytes.clone();
             self.inverse_table_cache.push(entry);
             return bytes;
         }
 
-        let bytes = Self::build_inverse_table_bytes(clut, res);
+        let bytes = build_inverse_table_bytes(&indexed_colors(&clut[..entry_count]), res);
         self.inverse_table_cache.push(InverseTableCacheEntry {
             res,
+            entry_count,
             clut: *clut,
             bytes: bytes.clone(),
         });
@@ -16079,10 +15944,54 @@ impl super::TrapDispatcher {
         }
 
         let ptr = bus.alloc(0);
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         bus.write_long(handle, ptr);
         bus.write_long(gd + 6, handle);
         handle
+    }
+
+    /// The table that screen-backed drawing matches RGB colours against.
+    /// Normally the live hardware CLUT; after the application restored the
+    /// logical device ColorTable under a hardware fade (see
+    /// `sync_color_manager_clut_from_screen_ctab`), the logical table.
+    pub(super) fn screen_port_matching_clut(&self) -> [[u16; 3]; 256] {
+        if self.screen_logical_ctab_restored {
+            *self.color_manager_clut
+        } else {
+            *self.device_clut
+        }
+    }
+
+    /// Rebuilding the main screen device's own inverse table re-reads its
+    /// ColorTable from memory. The ROM's MakeITable seeds the table from
+    /// the device's ColorTable, and ITabMatch matches against that same
+    /// table. It does not read the hardware CLUT (ColorMgr.a, MakeITable and
+    /// ITabMatch). Some games fade the hardware with SetEntries, copy their
+    /// real colours back into the device ColorTable, give it a new ctSeed and
+    /// call MakeITable(NIL, NIL, 0). Drawing must then match those colours
+    /// while the screen stays faded.
+    fn sync_color_manager_clut_from_screen_ctab(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        gdh: u32,
+        clut: &[[u16; 3]; 256],
+    ) {
+        if gdh == 0
+            || gdh != self.ensure_main_gdevice(bus)
+            || Self::gdevice_pixel_size(bus, gdh) != Some(8)
+            || Self::color_table_ptr(bus, Self::gdevice_ctab_handle(bus, gdh)) == 0
+            || *clut == *self.device_clut
+        {
+            return;
+        }
+        if trace_palette_enabled() {
+            eprintln!(
+                "[PALETTE] MakeITable restores logical screen ctab cm[0]=({:04X},{:04X},{:04X}) cm[255]=({:04X},{:04X},{:04X})",
+                clut[0][0], clut[0][1], clut[0][2], clut[255][0], clut[255][1], clut[255][2]
+            );
+        }
+        self.color_manager_clut.replace(*clut);
+        self.screen_logical_ctab_restored = true;
     }
 
     fn make_inverse_table(
@@ -16114,9 +16023,13 @@ impl super::TrapDispatcher {
             Self::gdevice_ctab_handle(bus, current_gdh)
         };
         let clut = self.read_ctab_handle_clut(bus, effective_ctab_handle);
+        if itab_handle == 0 && !explicit_ctab {
+            self.sync_color_manager_clut_from_screen_ctab(bus, current_gdh, &clut);
+        }
         let seed = Self::ctab_seed(bus, effective_ctab_handle).unwrap_or(0);
         let res = Self::normalized_itable_resolution(bus, current_gdh, requested_res);
-        let table = self.cached_inverse_table_bytes(&clut, res);
+        let entry_count = Self::ctab_covered_entry_count(bus, effective_ctab_handle);
+        let table = self.cached_inverse_table_bytes(&clut, entry_count, res);
         let record_size = 6 + table.len() as u32;
 
         let mut ptr = bus.read_long(target_handle);
@@ -16190,29 +16103,65 @@ impl super::TrapDispatcher {
         Self::extend_recording_bbox(recording, top, left, bottom, right);
     }
 
+    /// Whether drawing in the current port is collected into the open region.
+    ///
+    /// OpenRgn stores its save handle in the current port's rgnSave field
+    /// (Imaging With QuickDraw 1994, 3-88), and QuickDraw collects lines and
+    /// framed shapes while that field is not NIL. An application can
+    /// therefore pause collection by clearing rgnSave and resume it by
+    /// putting the handle back. MacPaint 1.3's filled polygon does: it draws
+    /// each side twice between OpenRgn and CloseRgn, the second time with
+    /// rgnSave cleared. A port whose memory is not mirrored, or an OpenRgn
+    /// that stored no save handle, keeps collecting for the whole
+    /// OpenRgn..CloseRgn span.
+    pub(crate) fn region_recording_active(&self, bus: &MacMemoryBus) -> bool {
+        let Some(recording) = self.recording_region.as_ref() else {
+            return false;
+        };
+        if recording.save_port == 0 {
+            return true;
+        }
+        let port = *self.current_port;
+        if port == 0 || !self.port_allows_draw_state_memory_sync(bus, port) {
+            return true;
+        }
+        bus.read_long(port + GRAF_PORT_RGN_SAVE_OFFSET) != 0
+    }
+
     /// While OpenRgn..CloseRgn is in progress, rectangular drawing
     /// primitives contribute their mathematical boundary and skip the actual
     /// framebuffer write. Returns true if recording is active.
     pub(crate) fn extend_recording_region(
         &mut self,
+        bus: &MacMemoryBus,
         top: i16,
         left: i16,
         bottom: i16,
         right: i16,
     ) -> bool {
-        if let Some(recording) = self.recording_region.as_mut() {
-            Self::record_region_rect_boundary(recording, top, left, bottom, right);
-            true
-        } else {
-            false
+        if !self.region_recording_active(bus) {
+            return false;
         }
+        let Some(recording) = self.recording_region.as_mut() else {
+            return false;
+        };
+        Self::record_region_rect_boundary(recording, top, left, bottom, right);
+        true
     }
 
     /// Add exact scanline boundaries for a framed QuickDraw shape to the
     /// active region. Each span is recorded as a one-row closed loop, which
     /// preserves QuickDraw's even-odd boundary organization while avoiding a
     /// lossy bounding-box substitution for curved shapes.
-    fn extend_recording_region_from_spans(&mut self, top: i16, spans: &[(i16, i16)]) -> bool {
+    fn extend_recording_region_from_spans(
+        &mut self,
+        bus: &MacMemoryBus,
+        top: i16,
+        spans: &[(i16, i16)],
+    ) -> bool {
+        if !self.region_recording_active(bus) {
+            return false;
+        }
         let Some(recording) = self.recording_region.as_mut() else {
             return false;
         };
@@ -16229,14 +16178,23 @@ impl super::TrapDispatcher {
         true
     }
 
-    pub(crate) fn record_region_line(&mut self, v0: i16, h0: i16, v1: i16, h1: i16) -> bool {
-        if let Some(recording) = self.recording_region.as_mut() {
-            recording.outline_segments.push(((v0, h0), (v1, h1)));
-            Self::extend_recording_bbox(recording, v0.min(v1), h0.min(h1), v0.max(v1), h0.max(h1));
-            true
-        } else {
-            false
+    pub(crate) fn record_region_line(
+        &mut self,
+        bus: &MacMemoryBus,
+        v0: i16,
+        h0: i16,
+        v1: i16,
+        h1: i16,
+    ) -> bool {
+        if !self.region_recording_active(bus) {
+            return false;
         }
+        let Some(recording) = self.recording_region.as_mut() else {
+            return false;
+        };
+        recording.outline_segments.push(((v0, h0), (v1, h1)));
+        Self::extend_recording_bbox(recording, v0.min(v1), h0.min(h1), v0.max(v1), h0.max(h1));
+        true
     }
 
     /// Dereference a PolyHandle and add its actual boundary to the open
@@ -16250,7 +16208,7 @@ impl super::TrapDispatcher {
         bus: &mut MacMemoryBus,
         poly_handle: u32,
     ) -> bool {
-        if self.recording_region.is_none() {
+        if !self.region_recording_active(bus) {
             return false;
         }
         if poly_handle == 0 {
@@ -16293,7 +16251,7 @@ impl super::TrapDispatcher {
         bus: &mut MacMemoryBus,
         rgn_handle: u32,
     ) -> bool {
-        if self.recording_region.is_none() {
+        if !self.region_recording_active(bus) {
             return false;
         }
         let Some((top, left, bottom, right)) = Self::region_bbox(bus, rgn_handle) else {
@@ -16345,6 +16303,7 @@ impl super::TrapDispatcher {
         self.quickdraw_hilite_colors
             .remove_quickdraw_hilite_color(port);
         self.port_draw_states.insert(port, PortDrawState::default());
+        self.port_pen_patterns_written.remove(&port);
     }
 
     /// Allocate the main GDevice in guest memory if not yet done.
@@ -16403,7 +16362,7 @@ impl super::TrapDispatcher {
             bus.write_word(entry + 4, screen_clut[i as usize][1]);
             bus.write_word(entry + 6, screen_clut[i as usize][2]);
         }
-        let ctab_handle = bus.alloc(4);
+        let ctab_handle = bus.alloc_master_pointer();
         bus.write_long(ctab_handle, ctab);
 
         // Allocate the main screen PixMap.
@@ -16433,7 +16392,7 @@ impl super::TrapDispatcher {
         bus.write_long(pixmap + 42, ctab_handle); // pmTable (+42) = CTabHandle
         bus.write_long(pixmap + 46, 0); // pmReserved (+46)
 
-        let pixmap_handle = bus.alloc(4);
+        let pixmap_handle = bus.alloc_master_pointer();
         bus.write_long(pixmap_handle, pixmap);
 
         // Allocate GDevice record (50 bytes)
@@ -16464,7 +16423,7 @@ impl super::TrapDispatcher {
             .expect("validated screen depth has a classic Video.h mode");
         bus.write_long(gd + 42, u32::from(depth_mode));
 
-        let gd_handle = bus.alloc(4);
+        let gd_handle = bus.alloc_master_pointer();
         bus.write_long(gd_handle, gd);
 
         self.main_gdevice_handle = gd_handle;
@@ -16490,7 +16449,7 @@ impl super::TrapDispatcher {
         for off in 0..ctab_size {
             bus.write_byte(new_ctab + off, bus.read_byte(main_ctab + off));
         }
-        let new_ctab_handle = bus.alloc(4);
+        let new_ctab_handle = bus.alloc_master_pointer();
         bus.write_long(new_ctab_handle, new_ctab);
 
         let new_pm = bus.alloc(50);
@@ -16498,7 +16457,7 @@ impl super::TrapDispatcher {
             bus.write_byte(new_pm + off, bus.read_byte(main_pm + off));
         }
         bus.write_long(new_pm + 42, new_ctab_handle);
-        let new_pmh = bus.alloc(4);
+        let new_pmh = bus.alloc_master_pointer();
         bus.write_long(new_pmh, new_pm);
 
         let new_gd = bus.alloc(50);
@@ -16518,7 +16477,7 @@ impl super::TrapDispatcher {
         }
         bus.write_long(new_gd + 42, 128); // default B/W mode per IWQD 5-25
 
-        let new_gdh = bus.alloc(4);
+        let new_gdh = bus.alloc_master_pointer();
         bus.write_long(new_gdh, new_gd);
         new_gdh
     }
@@ -16887,7 +16846,7 @@ impl super::TrapDispatcher {
         bus.write_word(color_info + 14, 0);
     }
 
-    fn create_palette_from_ctab(
+    pub(super) fn create_palette_from_ctab(
         &mut self,
         bus: &mut MacMemoryBus,
         entries: u16,
@@ -16927,7 +16886,7 @@ impl super::TrapDispatcher {
             Self::write_palette_color_info(bus, palette_ptr, index, rgb, src_usage, src_tolerance);
         }
 
-        let palette_handle = bus.alloc(4);
+        let palette_handle = bus.alloc_master_pointer();
         bus.write_long(palette_handle, palette_ptr);
         self.palette_updates.insert(palette_handle, PM_ALL_UPDATES);
         palette_handle
@@ -17179,7 +17138,7 @@ impl super::TrapDispatcher {
             bus.write_word(palette_ptr + offset, 0);
         }
 
-        let palette_handle = bus.alloc(4);
+        let palette_handle = bus.alloc_master_pointer();
         bus.write_long(palette_handle, palette_ptr);
         self.palette_updates.insert(palette_handle, PM_ALL_UPDATES);
         if trace_palette_enabled() {
@@ -17296,6 +17255,7 @@ impl super::TrapDispatcher {
         bus: &mut MacMemoryBus,
         window: u32,
         palette_handle: u32,
+        previous_palette: u32,
         trace_label: &str,
         trace_seed_label: &str,
     ) {
@@ -17316,6 +17276,30 @@ impl super::TrapDispatcher {
         // already drawn by visible background windows, even though their
         // palettes did not request or receive a redraw.
         let mut updated_clut = current_clut;
+        if self.screen_mode.4 == 8
+            && previous_palette != 0
+            && previous_palette != palette_handle
+            && !self.window_palettes.values().any(|&(handle, _)| handle == previous_palette)
+        {
+            // Replacing a palette releases its tolerant allocations. Restore
+            // the system colors only where that palette still owns the
+            // installed RGB, preserving subsequent direct device writes.
+            let default_clut = Self::standard_mac_8bpp_clut();
+            for (&(handle, entry), &slot) in &self.palette_device_indices {
+                let slot = usize::from(slot);
+                if handle == previous_palette
+                    && !self.clut_reserved[slot]
+                    && !self.clut_protected[slot]
+                    && Self::read_palette_color_info(bus, handle, entry)
+                        .is_some_and(|(rgb, usage, _)| {
+                            usage & (PM_TOLERANT | PM_EXPLICIT | PM_ANIMATED) == PM_TOLERANT
+                                && rgb == current_clut[slot]
+                        })
+                {
+                    updated_clut[slot] = default_clut[slot];
+                }
+            }
+        }
         self.palette_device_indices
             .retain(|(palette, _), _| *palette != palette_handle);
         let mut claimed = [false; 256];
@@ -17379,6 +17363,22 @@ impl super::TrapDispatcher {
                 continue;
             }
             let device_index = index & 0xFF;
+            if device_index == 0 || device_index == 255 {
+                // Color QuickDraw requires white at index 0 and black at
+                // index 255. The Palette Manager keeps those endpoints for
+                // itself: an explicit entry there names the endpoint, and
+                // activation restores white and black rather than installing
+                // the entry's color. WarCraft II remaps its art so 255 is
+                // black while its PC-derived palette still lists white there.
+                // Inside Macintosh Volume V (1986), V-162; Volume VI (1991),
+                // 20-13.
+                updated_clut[device_index] = if device_index == 0 { [0xFFFF; 3] } else { [0; 3] };
+                claimed[device_index] = true;
+                installed[device_index] = true;
+                self.palette_device_indices
+                    .insert((palette_handle, index as u16), device_index as u8);
+                continue;
+            }
             updated_clut[device_index] = [
                 bus.read_word(color_info),
                 bus.read_word(color_info + 2),
@@ -17390,11 +17390,10 @@ impl super::TrapDispatcher {
                 .insert((palette_handle, index as u16), device_index as u8);
         }
 
-        // Tolerant colors are allocated unique device indices in palette
-        // order. Their palette positions are logical entry numbers, not CLUT
-        // indices. The selected cell changes only when its current color is
-        // farther away than the entry tolerance. Inside Macintosh Volume V
-        // (1986), V-160..V-162; Volume VI (1991), 20-9 and 20-15.
+        // Reuse a color within tolerance before replacing a device entry.
+        // Reserve those matches before allocating new colors, so later
+        // replacements cannot invalidate a mapping from the same palette.
+        let mut unmatched = Vec::new();
         for index in 0..palette_entries {
             let color_info = Self::palette_color_info_ptr(palette_ptr, index as u32);
             let usage = bus.read_word(color_info + 6) as i16;
@@ -17407,39 +17406,37 @@ impl super::TrapDispatcher {
                 bus.read_word(color_info + 4),
             ];
             let tolerance = bus.read_word(color_info + 8);
-
-            let endpoint = if requested == [0xFFFF; 3] && current_clut[0] == requested {
-                Some(0usize)
-            } else if requested == [0; 3] && current_clut[255] == requested {
-                Some(255usize)
-            } else {
-                None
-            };
-            let device_index = endpoint.or_else(|| {
-                PM_8BPP_ALLOCATION_ORDER
-                    .iter()
-                    .map(|&candidate| usize::from(candidate))
-                    .find(|&candidate| !claimed[candidate])
-            });
-            let Some(device_index) = device_index else {
-                // Unsatisfied requests fall back to courteous matching.
-                continue;
-            };
-            claimed[device_index] = true;
-            installed[device_index] = true;
-            self.palette_device_indices
-                .insert((palette_handle, index as u16), device_index as u8);
-
-            let present = current_clut[device_index];
+            let closest = usize::from(Self::nearest_palette_index(&updated_clut, requested));
             let difference = requested
                 .into_iter()
-                .zip(present)
+                .zip(updated_clut[closest])
                 .map(|(wanted, have)| wanted.abs_diff(have))
                 .max()
                 .unwrap_or(0);
-            if difference > tolerance {
-                updated_clut[device_index] = requested;
+            if difference <= tolerance {
+                claimed[closest] = true;
+                installed[closest] = true;
+                self.palette_device_indices
+                    .insert((palette_handle, index as u16), closest as u8);
+            } else {
+                unmatched.push((index, requested));
             }
+        }
+        for (index, requested) in unmatched {
+            let Some(device_index) = PM_8BPP_ALLOCATION_ORDER
+                .iter()
+                .copied()
+                .find(|&candidate| !claimed[usize::from(candidate)])
+            else {
+                // Unsatisfied requests fall back to courteous matching.
+                continue;
+            };
+            let slot = usize::from(device_index);
+            claimed[slot] = true;
+            installed[slot] = true;
+            updated_clut[slot] = requested;
+            self.palette_device_indices
+                .insert((palette_handle, index as u16), device_index);
         }
         // The Palette Manager compares requests with the device's own
         // ColorTable (gdPMap^^.pmTable), not with a private shadow. Some
@@ -17570,6 +17567,11 @@ impl super::TrapDispatcher {
         }
 
         let device_index = (entry as usize) & 0xFF;
+        // The white (0) and black (255) endpoints are never animated; see
+        // apply_palette_to_active_device.
+        if device_index == 0 || device_index == 255 {
+            return;
+        }
         self.device_clut.set_entry(device_index, rgb);
         self.color_manager_clut.set_entry(device_index, rgb);
 
@@ -17597,9 +17599,12 @@ impl super::TrapDispatcher {
             bus.write_word(entry + 2, rgb[0]);
             bus.write_word(entry + 4, rgb[1]);
             bus.write_word(entry + 6, rgb[2]);
-            let seed = self.next_color_table_seed();
-            bus.write_long(ctab_ptr, seed);
-            self.trace_ctab_seed_write(ctab_ptr, seed, "animate_palette_entry");
+            // The ROM saves the device ctSeed before its SetEntries call and
+            // restores it afterwards ("we didn't really want it to change"),
+            // so the inverse table and any source PixMap that copied this
+            // seed keep treating the table as unchanged.
+            // PaletteMgr.a, AnimateEntry and AnimatePalette.
+            self.palette_animation_device_seed = Some(bus.read_long(ctab_ptr));
         }
     }
 
@@ -17617,7 +17622,7 @@ impl super::TrapDispatcher {
         }
     }
 
-    fn clear_palette_tracking(&mut self, palette: u32) {
+    pub(super) fn clear_palette_tracking(&mut self, palette: u32) {
         if palette == 0 {
             return;
         }
@@ -17674,6 +17679,7 @@ impl super::TrapDispatcher {
             bus,
             window,
             palette_handle,
+            0,
             "",
             "activate_palette_for_window",
         );
@@ -17685,6 +17691,15 @@ impl super::TrapDispatcher {
         &mut self,
         bus: &mut MacMemoryBus,
         window: u32,
+    ) {
+        self.activate_associated_window_palette(bus, window, 0);
+    }
+
+    fn activate_associated_window_palette(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        window: u32,
+        previous_palette: u32,
     ) {
         if window == 0 {
             return;
@@ -17710,6 +17725,7 @@ impl super::TrapDispatcher {
             bus,
             window,
             palette_handle,
+            previous_palette,
             " exact",
             "activate_associated_palette_for_window",
         );
@@ -17768,7 +17784,12 @@ impl super::TrapDispatcher {
     /// still consulting guest memory on every call. The latter is important:
     /// applications may animate or directly modify an offscreen ColorTable.
     fn read_color_table_ptr_clut(&self, bus: &MacMemoryBus, ctab_ptr: u32) -> [[u16; 3]; 256] {
-        let entry_count = usize::from(bus.read_word(ctab_ptr.wrapping_add(6)).min(255)) + 1;
+        use crate::quickdraw::color::{
+            color_table_entry_count, decode_color_table_clut, OutOfRangeColorIndex,
+        };
+
+        let flags = bus.read_word(ctab_ptr.wrapping_add(4));
+        let entry_count = color_table_entry_count(bus.read_word(ctab_ptr.wrapping_add(6)));
         let byte_count = entry_count * 8;
         let mut entries = [0u8; 256 * 8];
         bus.read_bytes_into(ctab_ptr.wrapping_add(8), &mut entries[..byte_count]);
@@ -17776,25 +17797,12 @@ impl super::TrapDispatcher {
         // Treat guest ColorTables as overrides on top of the Color Manager CLUT.
         // Some scratch/offscreen tables do not populate every logical index;
         // zero-filling the rest would collapse unrelated indices to black.
-        let mut clut = *self.color_manager_clut;
-        // Device ColorTables are addressed by entry position. Their
-        // ColorSpec.value low byte is a Color Manager client ID, not a pixel
-        // index; the high byte retains per-entry flags. Inside Macintosh
-        // Volume V (1986), pp. V-142..V-143.
-        let device_table = (bus.read_word(ctab_ptr.wrapping_add(4)) & 0x8000) != 0;
-        for (position, entry) in entries[..byte_count].chunks_exact(8).enumerate() {
-            let value = u16::from_be_bytes([entry[0], entry[1]]) as usize;
-            let red = u16::from_be_bytes([entry[2], entry[3]]);
-            let green = u16::from_be_bytes([entry[4], entry[5]]);
-            let blue = u16::from_be_bytes([entry[6], entry[7]]);
-            let index = if device_table {
-                position
-            } else {
-                value.min(255)
-            };
-            clut[index] = [red, green, blue];
-        }
-        clut
+        decode_color_table_clut(
+            flags,
+            &entries[..byte_count],
+            &self.color_manager_clut,
+            OutOfRangeColorIndex::ClampToLast,
+        )
     }
 
     /// Read a 256-entry CLUT from a CTabHandle in guest memory.
@@ -17821,6 +17829,115 @@ impl super::TrapDispatcher {
         let table_len = 8usize + entry_count as usize * 8;
         let known = handle_is_mapped && bus.is_guest_address_mapped(ctab_ptr, table_len);
         (clut, known)
+    }
+
+    /// Prove that two 8bpp ColorTable handles decode to identical 256-entry
+    /// CLUTs without materializing either `[[u16; 3]; 256]` table. Returns
+    /// `Some(both_provenance_known)` when proven equal, or `None` when the
+    /// tables may differ or cannot be compared directly in flat RAM.
+    pub(super) fn ctab_handles_decode_identically_8bpp(
+        &self,
+        bus: &MacMemoryBus,
+        src_handle: u32,
+        dst_handle: u32,
+        screen_destination: bool,
+    ) -> Option<bool> {
+        let effective_dst_handle =
+            if screen_destination && dst_handle == 0 && self.main_gdevice_handle != 0 {
+                Self::gdevice_ctab_handle(bus, self.main_gdevice_handle)
+            } else {
+                dst_handle
+            };
+        let resolve = |handle: u32| -> (u32, bool) {
+            if handle == 0 {
+                (0, true)
+            } else {
+                let mapped = bus.is_guest_address_mapped(handle, 4);
+                let ptr = bus.read_long(handle);
+                (ptr, mapped && ptr != 0)
+            }
+        };
+        if src_handle == effective_dst_handle {
+            let (ptr, ptr_valid) = resolve(src_handle);
+            let known = if src_handle == 0 {
+                true
+            } else if !ptr_valid {
+                false
+            } else {
+                let entry_count = crate::quickdraw::color::color_table_entry_count(
+                    bus.read_word(ptr.wrapping_add(6)),
+                );
+                let table_len = 8usize + entry_count * 8;
+                bus.is_guest_address_mapped(ptr, table_len)
+            };
+            return Some(known);
+        }
+        let (src_ptr, src_valid) = resolve(src_handle);
+        let (dst_ptr, dst_valid) = resolve(effective_dst_handle);
+        if src_ptr == dst_ptr {
+            if src_ptr == 0 {
+                return Some(src_handle == 0 && effective_dst_handle == 0);
+            }
+            let entry_count = crate::quickdraw::color::color_table_entry_count(
+                bus.read_word(src_ptr.wrapping_add(6)),
+            );
+            let table_len = 8usize + entry_count * 8;
+            let table_mapped = bus.is_guest_address_mapped(src_ptr, table_len);
+            return Some(src_valid && dst_valid && table_mapped);
+        }
+        if src_ptr == 0 || dst_ptr == 0 {
+            return None;
+        }
+        let src_hdr = bus.untraced_ram_slice(src_ptr.wrapping_add(4), 4)?;
+        let dst_hdr = bus.untraced_ram_slice(dst_ptr.wrapping_add(4), 4)?;
+        let src_flags = u16::from_be_bytes([src_hdr[0], src_hdr[1]]);
+        let dst_flags = u16::from_be_bytes([dst_hdr[0], dst_hdr[1]]);
+        let src_size = u16::from_be_bytes([src_hdr[2], src_hdr[3]]);
+        let dst_size = u16::from_be_bytes([dst_hdr[2], dst_hdr[3]]);
+        let entry_count = crate::quickdraw::color::color_table_entry_count(src_size);
+        if entry_count != crate::quickdraw::color::color_table_entry_count(dst_size) {
+            return None;
+        }
+        let byte_count = entry_count * 8;
+        let src_entries = bus.untraced_ram_slice(src_ptr.wrapping_add(8), byte_count)?;
+        let dst_entries = bus.untraced_ram_slice(dst_ptr.wrapping_add(8), byte_count)?;
+        let src_is_device = src_flags & 0x8000 != 0;
+        let dst_is_device = dst_flags & 0x8000 != 0;
+        let equal = if src_is_device == dst_is_device {
+            if src_is_device {
+                // Device tables ignore ColorSpec.value (bytes 0..2); only RGB
+                // (bytes 2..8) determines the decoded CLUT.
+                src_entries == dst_entries
+                    || src_entries
+                        .chunks_exact(8)
+                        .zip(dst_entries.chunks_exact(8))
+                        .all(|(s, d)| s[2..8] == d[2..8])
+            } else {
+                src_entries == dst_entries
+            }
+        } else {
+            // One device table (positional) and one image table (indexed by
+            // ColorSpec.value): decoded CLUTs match whenever every entry's RGB
+            // matches and the image table assigns each slot i to index i.
+            let image_entries = if src_is_device { dst_entries } else { src_entries };
+            src_entries
+                .chunks_exact(8)
+                .zip(dst_entries.chunks_exact(8))
+                .zip(image_entries.chunks_exact(8))
+                .enumerate()
+                .all(|(i, ((s, d), img))| {
+                    s[2..8] == d[2..8] && usize::from(u16::from_be_bytes([img[0], img[1]])) == i
+                })
+        };
+        if !equal {
+            return None;
+        }
+        let table_len = 8usize + byte_count;
+        let known = src_valid
+            && dst_valid
+            && bus.is_guest_address_mapped(src_ptr, table_len)
+            && bus.is_guest_address_mapped(dst_ptr, table_len);
+        Some(known)
     }
 
     pub(crate) fn read_port_clut(&self, bus: &MacMemoryBus, ctab_handle: u32) -> [[u16; 3]; 256] {
@@ -18231,12 +18348,13 @@ impl super::TrapDispatcher {
         (ctab_ptr != 0).then(|| bus.read_long(ctab_ptr))
     }
 
-    fn next_color_table_seed(&mut self) -> u32 {
+    // Standard ColorTables use fixed seeds (including the pixel depth).
+    // Keep generated seeds above that range, as on the PowerPC path.
+    pub(super) const FIRST_DYNAMIC_CT_SEED: u32 = 1024;
+
+    pub(super) fn next_color_table_seed(&mut self) -> u32 {
         let seed = self.next_ct_seed;
-        self.next_ct_seed = self.next_ct_seed.wrapping_add(1);
-        if self.next_ct_seed == 0 {
-            self.next_ct_seed = 1;
-        }
+        self.next_ct_seed = seed.wrapping_add(1).max(Self::FIRST_DYNAMIC_CT_SEED);
         if trace_ctab_seed_enabled() {
             eprintln!(
                 "[CTAB-SEED] tick={} next_ct_seed -> {}",
@@ -18452,7 +18570,67 @@ impl super::TrapDispatcher {
         if pm_ptr == 0 || bus.get_alloc_size(pm_ptr).is_none() {
             return None;
         }
-        Some(CachedCopyBitmapInfo {
+        Some(Self::copy_bitmap_from_pixmap_fields(bus, pm_ptr))
+    }
+
+    /// A color port owned by a native (PowerPC) process keeps its PixMap in
+    /// the process Memory Manager's native heap, which the classic allocator
+    /// does not track. Classic code the process calls through Mixed Mode,
+    /// such as a 68K CDEF passing `&thePort->portBits` to CopyBits, still
+    /// names that port. Imaging With QuickDraw (1994), pp. 4-10--4-12 and
+    /// 3-112--3-113: CopyBits dereferences a cGrafPort's portPixMap.
+    fn native_process_pixmap_info(
+        &self,
+        bus: &MacMemoryBus,
+        pm_handle: u32,
+    ) -> Option<CachedCopyBitmapInfo> {
+        // A PixMap record is 50 bytes. Inside Macintosh: Imaging With
+        // QuickDraw (1994), p. 4-46.
+        const PIXMAP_RECORD_SIZE: u32 = 50;
+        if pm_handle == 0 || !Self::guest_range_in_ram(bus, pm_handle, 4) {
+            return None;
+        }
+        let pm_ptr = bus.read_long(pm_handle);
+        if pm_ptr == 0 || !Self::guest_range_in_ram(bus, pm_ptr, PIXMAP_RECORD_SIZE) {
+            return None;
+        }
+        let memory_manager = self.process_memory_manager();
+        let memory_manager = memory_manager.borrow();
+        if !memory_manager.native_heap_contains(pm_handle, 4)
+            || !memory_manager.native_heap_contains(pm_ptr, PIXMAP_RECORD_SIZE)
+        {
+            return None;
+        }
+        let info = Self::copy_bitmap_from_pixmap_fields(bus, pm_ptr);
+        // rowBytes bit 15 marks a PixMap rather than a BitMap.
+        let is_pixmap = bus.read_word(pm_ptr + 4) & 0x8000 != 0
+            && matches!(info.pixel_size, 1 | 2 | 4 | 8 | 16 | 32)
+            && info.base != 0
+            && info.row_bytes != 0;
+        is_pixmap.then_some(info)
+    }
+
+    /// Whether `ctrl_handle` names a control record a native (PowerPC)
+    /// process built in its own heap. Such controls carry no classic
+    /// allocation records, so only the heap bounds identify them.
+    fn is_native_process_control(&self, bus: &MacMemoryBus, ctrl_handle: u32) -> bool {
+        // The fixed part of a ControlRecord ends at contrlTitle (offset 40).
+        const CONTROL_RECORD_HEADER_SIZE: u32 = 40;
+        if ctrl_handle == 0 || !Self::guest_range_in_ram(bus, ctrl_handle, 4) {
+            return false;
+        }
+        let ctrl_ptr = bus.read_long(ctrl_handle);
+        if ctrl_ptr == 0 || !Self::guest_range_in_ram(bus, ctrl_ptr, CONTROL_RECORD_HEADER_SIZE) {
+            return false;
+        }
+        let memory_manager = self.process_memory_manager();
+        let memory_manager = memory_manager.borrow();
+        memory_manager.native_heap_contains(ctrl_handle, 4)
+            && memory_manager.native_heap_contains(ctrl_ptr, CONTROL_RECORD_HEADER_SIZE)
+    }
+
+    fn copy_bitmap_from_pixmap_fields(bus: &MacMemoryBus, pm_ptr: u32) -> CachedCopyBitmapInfo {
+        CachedCopyBitmapInfo {
             base: Self::offscreen_pixmap_base_ptr(bus, pm_ptr),
             row_bytes: (bus.read_word(pm_ptr + 4) & 0x3FFF) as u32,
             bounds_top: bus.read_word(pm_ptr + 6) as i16,
@@ -18461,7 +18639,7 @@ impl super::TrapDispatcher {
             bounds_right: bus.read_word(pm_ptr + 12) as i16,
             pixel_size: bus.read_word(pm_ptr + 32) as u32,
             ctab_handle: bus.read_long(pm_ptr + 42),
-        })
+        }
     }
 
     fn cache_portbits_pixmap_handle(&mut self, bus: &MacMemoryBus, bits_ptr: u32, pm_handle: u32) {
@@ -18493,90 +18671,19 @@ impl super::TrapDispatcher {
         }
     }
 
-    /// ScrollRect's move for a colour port, a row span at a time. The moved
-    /// spans go through `copy_detail_rows`, which carries retained text as
-    /// the per-pixel copy would (it snapshots every source row first, so the
-    /// overlap is exact in any direction); the exposed strip then takes the
-    /// background pattern byte by byte. `pixels` is the rect as read before
-    /// the scroll, `size.0` bytes per row. Returns false, having written
-    /// nothing, when the row copy declines.
-    fn scroll_color_rows(
-        &mut self,
-        bus: &mut MacMemoryBus,
-        scroll: ScrollRows,
-        pixels: &[u8],
-    ) -> bool {
-        let ScrollRows {
-            base,
-            row_bytes,
-            origin: (y0, x0),
-            canvas: (top, left),
-            size: (w, h),
-            delta: (dh, dv),
-            background,
-        } = scroll;
-        let (dh, dv) = (i32::from(dh), i32::from(dv));
-        let moved_len = (w - dh.abs()).max(0) as usize;
-        let (src_col, dst_col) = if dh >= 0 { (0, dh) } else { (-dh, 0) };
-        let address = |row: i32, col: i32| base + (y0 + row as u32) * row_bytes + x0 + col as u32;
-        let mut rows = Vec::new();
-        let mut moved = Vec::new();
-        if moved_len > 0 {
-            for dst_row in 0..h {
-                let src_row = dst_row - dv;
-                if (0..h).contains(&src_row) {
-                    rows.push((address(src_row, src_col), address(dst_row, dst_col)));
-                    moved.extend_from_slice(
-                        &pixels[(src_row * w + src_col) as usize..][..moved_len],
-                    );
-                }
+    /// ScrollRect's working storage: srcRgn, maskRgn and an 8-byte dstRect,
+    /// allocated once and reused like the ROM's temporary NewRgn pair.
+    fn scroll_rect_scratch(&mut self, bus: &mut MacMemoryBus) -> Option<(u32, u32, u32)> {
+        if self.scroll_rect_scratch.is_none() {
+            let src = Self::allocate_handle_with_data(bus, 10);
+            let mask = Self::allocate_handle_with_data(bus, 10);
+            let rect = Self::allocate_handle_with_data(bus, 8);
+            if [src, mask, rect].iter().any(|&h| h == 0 || bus.read_long(h) == 0) {
+                return None;
             }
+            self.scroll_rect_scratch = Some((src, mask, rect));
         }
-        if rows.is_empty() {
-            return false;
-        }
-        let mut changed: u64 = rows
-            .iter()
-            .zip(moved.chunks_exact(moved_len))
-            .map(|(&(_, to), new)| {
-                let old = bus.read_bytes(to, moved_len);
-                old.iter().zip(new).filter(|(old, new)| old != new).count() as u64
-            })
-            .sum();
-        if !bus.copy_detail_rows(&rows, &moved, moved_len, None) {
-            if bus.presentation.is_some() {
-                return false;
-            }
-            // Without retained text the moved spans are plain stores.
-            for (&(_, to), row) in rows.iter().zip(moved.chunks_exact(moved_len)) {
-                bus.write_bytes(to, row);
-            }
-        }
-        for dst_row in 0..h {
-            let src_row = dst_row - dv;
-            let canvas_y = (i32::from(top) + dst_row) as usize;
-            for dst_col_byte in 0..w {
-                if (0..h).contains(&src_row) && (0..w).contains(&(dst_col_byte - dh)) {
-                    continue;
-                }
-                let canvas_x = (left + dst_col_byte as i16) as usize;
-                let byte = if background[canvas_y & 7] & (1 << (7 - (canvas_x & 7))) != 0 {
-                    0xFF
-                } else {
-                    0x00
-                };
-                let addr = address(dst_row, dst_col_byte);
-                if bus.read_byte(addr) != byte {
-                    changed += 1;
-                }
-                bus.write_byte(addr, byte);
-            }
-        }
-        self.debug_scroll_rect_changed_byte_count =
-            self.debug_scroll_rect_changed_byte_count.saturating_add(changed);
-        self.debug_scroll_rect_last_changed_bytes =
-            self.debug_scroll_rect_last_changed_bytes.saturating_add(changed as _);
-        true
+        self.scroll_rect_scratch
     }
 
     pub(super) fn offscreen_pixmap_base_ptr(bus: &MacMemoryBus, pm_ptr: u32) -> u32 {
@@ -18611,7 +18718,7 @@ impl super::TrapDispatcher {
     ) -> u32 {
         let entry_count = Self::indexed_ctab_entry_count(depth);
         let ctab_ptr = bus.alloc(8 + entry_count * 8);
-        let ctab_handle = bus.alloc(4);
+        let ctab_handle = bus.alloc_master_pointer();
         bus.write_long(ctab_handle, ctab_ptr);
         self.overwrite_color_table_handle(bus, ctab_handle, depth, source_ctab_handle, ct_flags);
         ctab_handle
@@ -18644,7 +18751,7 @@ impl super::TrapDispatcher {
     ) -> u32 {
         let entry_count = Self::indexed_ctab_entry_count(depth);
         let ctab_ptr = bus.alloc(8 + entry_count * 8);
-        let ctab_handle = bus.alloc(4);
+        let ctab_handle = bus.alloc_master_pointer();
         bus.write_long(ctab_handle, ctab_ptr);
         let _ = self.overwrite_color_table_handle_with_clut(bus, ctab_handle, clut, ct_flags);
         ctab_handle
@@ -18927,7 +19034,7 @@ impl super::TrapDispatcher {
         bus.write_word(gd + 40, right as u16);
         bus.write_long(gd + 42, 0);
 
-        let gd_handle = bus.alloc(4);
+        let gd_handle = bus.alloc_master_pointer();
         bus.write_long(gd_handle, gd);
         let pixmap = bus.read_long(pixmap_handle);
         let ctab_handle = if pixmap != 0 {
@@ -18983,7 +19090,7 @@ impl super::TrapDispatcher {
         if pixel_buf == 0 && pixel_bytes > 0 {
             return C_NO_MEM_ERR;
         }
-        let pixel_buf_handle = bus.alloc(4);
+        let pixel_buf_handle = bus.alloc_master_pointer();
         if pixel_buf_handle == 0 {
             return C_NO_MEM_ERR;
         }
@@ -19012,7 +19119,7 @@ impl super::TrapDispatcher {
         bus.write_long(pixmap + 42, ctab_handle);
         bus.write_long(pixmap + 46, 0);
 
-        let pixmap_handle = bus.alloc(4);
+        let pixmap_handle = bus.alloc_master_pointer();
         if pixmap_handle == 0 {
             return C_NO_MEM_ERR;
         }
@@ -19205,6 +19312,39 @@ impl super::TrapDispatcher {
         self.set_gworld_pixels_state(pmh, state);
     }
 
+    /// Free a disposed GWorld's PixMap, its pixel image and, when the GWorld
+    /// had its own device, the colour table NewGWorld built for it.
+    /// Imaging With QuickDraw (1994), p. 6-25.
+    fn release_gworld_pixmap(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        pixmap_handle: u32,
+        owns_color_table: bool,
+    ) {
+        let pixmap = bus.read_long(pixmap_handle);
+        if pixmap != 0 {
+            // baseAddr holds the pixel handle, or the dereferenced image
+            // while the pixels are locked (pp. 6-38 to 6-39).
+            let pixel_handle = match Self::offscreen_pixmap_base_handle(bus, pixmap) {
+                0 => self.handle_for_ptr(bus.read_long(pixmap)).unwrap_or(0),
+                handle => handle,
+            };
+            if pixel_handle != 0 {
+                let pixels = bus.read_long(pixel_handle);
+                if pixels != 0 {
+                    self.untrack_handle_ptr(pixels);
+                }
+                Self::free_handle_and_target(bus, pixel_handle);
+            }
+            if owns_color_table {
+                Self::free_handle_and_target(bus, bus.read_long(pixmap + 42));
+            }
+        }
+        self.gworld_pixel_states
+            .remove_quickdraw_pixel_state(pixmap_handle);
+        Self::free_handle_and_target(bus, pixmap_handle);
+    }
+
     fn dispose_gworld_port<C: CpuOps>(&mut self, cpu: &mut C, bus: &mut MacMemoryBus, port: u32) {
         if port == 0 {
             return;
@@ -19245,17 +19385,32 @@ impl super::TrapDispatcher {
         // compatibility compromise: some games retain those raw guest pointers
         // after disposal, and eagerly recycling them aliases later scratch
         // buffers into stale restore paths.
+        //
+        // That compromise is for classic applications. In a PowerPC process
+        // the only 68K code is Mixed Mode callees such as an application's
+        // CDEF, which may create and dispose a GWorld on every draw; keeping
+        // its storage there exhausts the shared heap within seconds (SCS
+        // Mines' Field Size dialog), so release all of it.
+        let releases_storage = self.guest_calls.current_task_has_native_entry();
         if pixmap_handle != 0 {
-            // Compatibility path for stale `&gworld->portBits` pointers:
-            // preserve a mapping from the disposed `port+2` address to the
-            // still-live PixMap pointer so resolve_copy_bitmap can recover.
-            self.cache_portbits_pixmap_handle(bus, port + 2, pixmap_handle);
+            if releases_storage {
+                self.release_gworld_pixmap(bus, pixmap_handle, owns_attached_gdevice);
+            } else {
+                // Compatibility path for stale `&gworld->portBits` pointers:
+                // preserve a mapping from the disposed `port+2` address to the
+                // still-live PixMap pointer so resolve_copy_bitmap can recover.
+                self.cache_portbits_pixmap_handle(bus, port + 2, pixmap_handle);
+            }
         }
         Self::free_handle_and_target(bus, bus.read_long(port + 24));
         Self::free_handle_and_target(bus, bus.read_long(port + 28));
         if owns_attached_gdevice {
             let gd_ptr = bus.read_long(attached_gdevice);
             if gd_ptr != 0 {
+                if releases_storage {
+                    // gdITable: the inverse table built for this device alone.
+                    Self::free_handle_and_target(bus, bus.read_long(gd_ptr + 6));
+                }
                 bus.free(gd_ptr);
             }
             bus.free(attached_gdevice);
@@ -19268,6 +19423,7 @@ impl super::TrapDispatcher {
             self.manual_cport_screen_witness.clear();
         }
         self.port_draw_states.remove(&port);
+        self.port_pen_patterns_written.remove(&port);
         self.resolved_port_color_fields.remove(&port);
         self.quickdraw_op_colors.remove_quickdraw_op_color(port);
         self.quickdraw_hilite_colors
@@ -19359,12 +19515,13 @@ impl super::TrapDispatcher {
             .with_mut(|current_gdevice| *current_gdevice = resolved_gdh);
         // Re-selecting a port re-arms QDDone for that port.
         self.qddone_seen_ports.remove(&port);
-        bus.write_long(crate::memory::globals::addr::THE_PORT, port);
 
         let a5 = cpu.read_reg(Register::A5);
-        let global_ptr = bus.read_long(a5);
-        if global_ptr != 0 {
-            bus.write_long(global_ptr, port);
+        if a5 != 0 {
+            let global_ptr = bus.read_long(a5);
+            if global_ptr != 0 {
+                bus.write_long(global_ptr, port);
+            }
         }
 
         if port != 0 {
@@ -19580,13 +19737,14 @@ impl super::TrapDispatcher {
     }
 
     fn restore_port_region(
+        &self,
         bus: &mut MacMemoryBus,
         port: u32,
         offset: u32,
         region: &super::dispatch::PortRegionSnapshot,
     ) {
         bus.write_long(port + offset, region.handle);
-        let Some(ptr) = Self::ensure_region_capacity(bus, region.handle, region.bytes.len() as u32)
+        let Some(ptr) = self.ensure_region_capacity(bus, region.handle, region.bytes.len() as u32)
         else {
             return;
         };
@@ -19622,6 +19780,7 @@ impl super::TrapDispatcher {
         for (i, byte) in snapshot.port_state_bytes.iter().copied().enumerate() {
             bus.write_byte(snapshot.port + 32 + i as u32, byte);
         }
+        self.note_port_pen_pattern_written(bus, snapshot.port);
         // The saved fgColor/bgColor words and their interpretation must travel
         // together. A user-item callback can resolve a legacy blackColor (33)
         // into a pixel; retaining that flag after restoring 33 would draw CLUT
@@ -19633,10 +19792,10 @@ impl super::TrapDispatcher {
             self.resolved_port_color_fields.remove(&snapshot.port);
         }
         if let Some(region) = &snapshot.vis_region {
-            Self::restore_port_region(bus, snapshot.port, 24, region);
+            self.restore_port_region(bus, snapshot.port, 24, region);
         }
         if let Some(region) = &snapshot.clip_region {
-            Self::restore_port_region(bus, snapshot.port, 28, region);
+            self.restore_port_region(bus, snapshot.port, 28, region);
         }
     }
 
@@ -19680,6 +19839,22 @@ impl super::TrapDispatcher {
             self.pn_size = state.pn_size;
             self.pn_mode = state.pn_mode;
             self.pn_pat = state.pn_pat;
+            // An application may store a pattern in thePort^.pnPat itself
+            // instead of calling PenPat: MacPaint 1.3 does for its selection
+            // rectangle, a new pattern each tick, then FrameRect. The port
+            // record is QuickDraw's pen (Inside Macintosh Volume I, I-150),
+            // so bytes that changed since they were last seen here win, and
+            // become what the port is known to hold.
+            if let Some(known) = self.port_pen_patterns_written.get(&port).copied() {
+                let stored = Self::classic_port_pen_pattern(bus, port);
+                if stored != known {
+                    self.pn_pat = stored;
+                    self.port_pen_patterns_written.insert(port, stored);
+                    if let Some(cached) = self.port_draw_states.get_mut(&port) {
+                        cached.pn_pat = stored;
+                    }
+                }
+            }
             self.pn_vis = state.pn_vis;
             self.tx_font = bus.read_word(port + 68) as i16;
             self.tx_face = decode_text_face_style(bus.read_word(port + 70));
@@ -19728,6 +19903,9 @@ impl super::TrapDispatcher {
     }
 
     fn copy_bits_port_draw_colors(&self, bus: &MacMemoryBus, port: u32) -> ([u16; 3], [u16; 3]) {
+        if let Some(colors) = self.copy_bits_colors_override {
+            return colors;
+        }
         if port != 0 {
             let port_version = bus.read_word(port + 6);
             if (port_version & 0xC000) == 0xC000 {
@@ -19857,8 +20035,11 @@ impl super::TrapDispatcher {
         if !self.preflight_setdepth_color_tables(bus, color_screen_base, entry_count) {
             return false;
         }
+        // Ports still pointing at the old screen base follow the device.
+        let old_screen_base = bus.read_long(0x0824);
         bus.write_long(0x0824, color_screen_base); // ScrnBase
         bus.write_word(crate::memory::globals::addr::SCREEN_ROW, row_bytes as u16);
+        bus.write_word(crate::memory::globals::addr::CHUNKY_DEPTH, depth);
 
         let sb = crate::memory::globals::addr::SCREEN_BITS;
         bus.write_long(sb, color_screen_base);
@@ -19885,6 +20066,7 @@ impl super::TrapDispatcher {
         self.install_standard_depth_clut(bus, depth, is_color);
         self.sync_screen_backed_cgrafports_depth(
             bus,
+            old_screen_base,
             color_screen_base,
             row_bytes,
             depth,
@@ -19900,6 +20082,17 @@ impl super::TrapDispatcher {
         }
         self.screen_mode = (color_screen_base, row_bytes, width, height, depth);
         true
+    }
+
+    /// Scanline stride of a NewGWorld/UpdateGWorld pixel buffer.
+    ///
+    /// NewGWorld long-aligns the visible scanline, adds four bytes of slop
+    /// and then aligns the stride to 16 bytes, so a 640-pixel 8-bit row is
+    /// 656 bytes, 74 pixels take 80 and 78 pixels take 96. Applications that
+    /// saved GWorld pixels at that stride and read them straight back into
+    /// a GWorld (Gridz) depend on the padding. PowerPC GWorlds share it.
+    pub(crate) fn offscreen_row_bytes(width: u32, depth: u32) -> u32 {
+        ((width * depth).div_ceil(8).next_multiple_of(4) + 4).next_multiple_of(16)
     }
 
     fn row_bytes_for_depth(width: u16, depth: u16) -> Option<u32> {
@@ -20073,9 +20266,34 @@ impl super::TrapDispatcher {
         }
     }
 
+    /// Ports that may draw straight to the screen: every colour port we
+    /// opened, the window list, the current and front ports, and both
+    /// Window Manager ports. The ROM walks PortList for the same purpose;
+    /// GetWMgrPort/GetCWMgrPort callers draw in those ports directly.
+    fn screen_port_candidates(&self) -> Vec<u32> {
+        let mut ports = self.cport_ports.iter().copied().collect::<Vec<_>>();
+        ports.extend(self.window_list.windows());
+        ports.extend([
+            *self.current_port,
+            self.front_window,
+            self.window_manager_port,
+            self.window_manager_cport,
+        ]);
+        ports.sort_unstable();
+        ports.dedup();
+        ports
+    }
+
+    /// Point every screen-backed port at the new screen geometry, as the
+    /// ROM's InitGDevice does for the main device after a mode change: a
+    /// colour port whose pixMap shares the screen base gets the device's
+    /// baseAddr, rowBytes, pixelType/Size and cmpCount/Size, and an
+    /// old-style port gets portBits.baseAddr and rowBytes. Bounds are left
+    /// alone. boot3 QuickDraw/GDevice.a, InitGDevice @portWalkLoop.
     fn sync_screen_backed_cgrafports_depth(
         &mut self,
         bus: &mut MacMemoryBus,
+        old_screen_base: u32,
         screen_base: u32,
         row_bytes: u32,
         depth: u16,
@@ -20084,21 +20302,27 @@ impl super::TrapDispatcher {
         let Some((clut, entry_count)) = Self::standard_screen_depth_clut(depth, is_color) else {
             return;
         };
-        let mut ports = self.cport_ports.iter().copied().collect::<Vec<_>>();
-        ports.extend(self.window_list.windows());
-        ports.extend([*self.current_port, self.front_window]);
-        ports.sort_unstable();
-        ports.dedup();
+        let on_screen = |base: u32| {
+            let base = base & 0x3FFF_FFFF;
+            base == screen_base || (old_screen_base != 0 && base == old_screen_base)
+        };
+        let ports = self.screen_port_candidates();
 
         for port in ports {
-            if port == 0 || (bus.read_word(port + 6) & 0xC000) != 0xC000 {
+            if port == 0 {
+                continue;
+            }
+            if (bus.read_word(port + 6) & 0xC000) != 0xC000 {
+                // Old-style GrafPort: portBits is inline.
+                if on_screen(bus.read_long(port + 2)) {
+                    bus.write_long(port + 2, screen_base);
+                    bus.write_word(port + 6, row_bytes as u16 & 0x3FFF);
+                }
                 continue;
             }
             let pixmap_handle = bus.read_long(port + 2);
             let pixmap = bus.read_long(pixmap_handle);
-            if pixmap == 0
-                || (Self::offscreen_pixmap_base_ptr(bus, pixmap) & 0x3FFF_FFFF) != screen_base
-            {
+            if pixmap == 0 || !on_screen(Self::offscreen_pixmap_base_ptr(bus, pixmap)) {
                 continue;
             }
 
@@ -20107,6 +20331,7 @@ impl super::TrapDispatcher {
             if ctab == 0 {
                 continue;
             }
+            bus.write_long(pixmap, screen_base);
             bus.write_word(pixmap + 4, 0x8000 | row_bytes as u16);
             bus.write_word(pixmap + 32, depth);
             bus.write_word(pixmap + 34, 1);
@@ -20134,12 +20359,10 @@ impl super::TrapDispatcher {
         if Self::color_table_ptr(bus, main_ctab_handle) == 0 {
             return false;
         }
+        // ScrnBase still holds the outgoing screen base here.
+        let old_screen_base = bus.read_long(0x0824) & 0x3FFF_FFFF;
         let mut ctab_handles = vec![main_ctab_handle];
-        let mut ports = self.cport_ports.iter().copied().collect::<Vec<_>>();
-        ports.extend(self.window_list.windows());
-        ports.extend([*self.current_port, self.front_window]);
-        ports.sort_unstable();
-        ports.dedup();
+        let ports = self.screen_port_candidates();
 
         for port in ports {
             if port == 0 || (bus.read_word(port + 6) & 0xC000) != 0xC000 {
@@ -20147,9 +20370,14 @@ impl super::TrapDispatcher {
             }
             let pixmap_handle = bus.read_long(port + 2);
             let pixmap = bus.read_long(pixmap_handle);
-            if pixmap == 0
-                || (Self::offscreen_pixmap_base_ptr(bus, pixmap) & 0x3FFF_FFFF) != screen_base
-            {
+            let base = if pixmap == 0 {
+                0
+            } else {
+                Self::offscreen_pixmap_base_ptr(bus, pixmap) & 0x3FFF_FFFF
+            };
+            let on_screen =
+                base == screen_base || (old_screen_base != 0 && base == old_screen_base);
+            if pixmap == 0 || !on_screen {
                 continue;
             }
             let ctab_handle = bus.read_long(pixmap + 42);
@@ -20175,6 +20403,28 @@ impl super::TrapDispatcher {
         let state = self.current_draw_state();
         self.port_draw_states.insert(*self.current_port, state);
         self.sync_port_draw_state(bus, *self.current_port);
+        self.note_port_pen_pattern_written(bus, *self.current_port);
+    }
+
+    fn classic_port_pen_pattern(bus: &MacMemoryBus, port: u32) -> [u8; 8] {
+        let mut pattern = [0u8; 8];
+        for (i, byte) in pattern.iter_mut().enumerate() {
+            *byte = bus.read_byte(port + 58 + i as u32);
+        }
+        pattern
+    }
+
+    /// Remember the pnPat bytes a classic GrafPort holds once its pen state
+    /// has been written to guest memory (see `load_port_draw_state`).
+    fn note_port_pen_pattern_written(&mut self, bus: &MacMemoryBus, port: u32) {
+        if port == 0
+            || !self.port_allows_draw_state_memory_sync(bus, port)
+            || (bus.read_word(port + 6) & 0xC000) == 0xC000
+        {
+            return;
+        }
+        let stored = Self::classic_port_pen_pattern(bus, port);
+        self.port_pen_patterns_written.insert(port, stored);
     }
 
     pub(super) fn resolve_current_port_color_pixels(
@@ -20205,19 +20455,26 @@ impl super::TrapDispatcher {
             0
         };
         let (resolution_clut, screen_itable) = if pixmap != 0 {
-            let base = Self::offscreen_pixmap_base_ptr(bus, pixmap);
-            let row_bytes = (bus.read_word(pixmap + 4) & 0x3FFF) as u32;
-            let pixel_size = bus.read_word(pixmap + 32);
-            let screen_backed = base == self.screen_mode.0
-                && row_bytes == self.screen_mode.1
-                && pixel_size == self.screen_mode.4;
-            if screen_backed {
-                (*self.device_clut, pixel_size == 8)
-            } else {
-                (self.read_port_clut(bus, bus.read_long(pixmap + 42)), false)
+            use crate::quickdraw::color::{port_color_table, PixelMapLayout, PortColorTable};
+            let layout = PixelMapLayout {
+                base: Self::offscreen_pixmap_base_ptr(bus, pixmap),
+                row_bytes: (bus.read_word(pixmap + 4) & 0x3FFF) as u32,
+                pixel_size: bus.read_word(pixmap + 32),
+            };
+            let screen = PixelMapLayout {
+                base: self.screen_mode.0,
+                row_bytes: self.screen_mode.1,
+                pixel_size: self.screen_mode.4,
+            };
+            match port_color_table(layout, screen) {
+                PortColorTable::ScreenInverseTable => (self.screen_port_matching_clut(), true),
+                PortColorTable::Screen => (self.screen_port_matching_clut(), false),
+                PortColorTable::Own => {
+                    (self.read_port_clut(bus, bus.read_long(pixmap + 42)), false)
+                }
             }
         } else {
-            (*self.device_clut, self.screen_mode.4 == 8)
+            (self.screen_port_matching_clut(), self.screen_mode.4 == 8)
         };
         let logical_screen_clut = *self.color_manager_clut;
 
@@ -20339,7 +20596,7 @@ impl super::TrapDispatcher {
         !Self::looks_like_68k_entry_point(bus, port)
     }
 
-    fn guest_range_in_ram(bus: &MacMemoryBus, addr: u32, len: u32) -> bool {
+    pub(super) fn guest_range_in_ram(bus: &MacMemoryBus, addr: u32, len: u32) -> bool {
         addr.checked_add(len)
             .is_some_and(|end| end <= bus.ram_size())
     }
@@ -21923,11 +22180,41 @@ impl super::TrapDispatcher {
             return None;
         }
         if let Some((active_proc, active_sp)) = self.bits_proc_reentry {
-            if active_proc == bits_proc && cpu.read_reg(Register::A7) <= active_sp {
+            if active_proc == bits_proc
+                && cpu.read_reg(Register::A7) <= active_sp
+                && self.bits_proc_call_active(bus)
+            {
                 return None;
             }
         }
         Some(bits_proc)
+    }
+
+    /// Whether a replacement bitsProc entered from CopyBits has yet to return.
+    /// Without return glue there is no way to tell, so the call is assumed to
+    /// be running.
+    fn bits_proc_call_active(&self, bus: &MacMemoryBus) -> bool {
+        self.bits_proc_return_glue == 0
+            || bus.read_word(self.bits_proc_return_glue + BITS_PROC_GLUE_ACTIVE_OFFSET) != 0
+    }
+
+    /// Return glue for replacement bitsProcs: it lowers the count of running
+    /// procs kept in its own last word, then returns to the CopyBits caller
+    /// whose address sits above the proc's arguments.
+    fn bits_proc_return_glue(&mut self, bus: &mut MacMemoryBus) -> Option<u32> {
+        if self.bits_proc_return_glue != 0 {
+            return Some(self.bits_proc_return_glue);
+        }
+        let glue = bus.alloc(BITS_PROC_GLUE_ACTIVE_OFFSET + 2);
+        if glue == 0 {
+            return None;
+        }
+        bus.write_word(glue, 0x5379); // SUBQ.W #1,(abs).L
+        bus.write_long(glue + 2, glue + BITS_PROC_GLUE_ACTIVE_OFFSET);
+        bus.write_word(glue + 6, 0x4E75); // RTS
+        bus.write_word(glue + BITS_PROC_GLUE_ACTIVE_OFFSET, 0);
+        self.bits_proc_return_glue = glue;
+        Some(glue)
     }
 
     fn copy_bits_fully_clipped_in_current_port(
@@ -21979,6 +22266,34 @@ impl super::TrapDispatcher {
             }
         }
         false
+    }
+
+    /// The color Window Manager port's pixMap when its pixels start at
+    /// `base` and are deeper than one bit. The port is the dispatcher's own,
+    /// such as a PowerPC process's main screen GWorld, whose pixMap lives in
+    /// fixed storage neither allocator tracks.
+    fn color_window_manager_pixmap_at(
+        &self,
+        bus: &MacMemoryBus,
+        base: u32,
+    ) -> Option<CachedCopyBitmapInfo> {
+        // A PixMap record is 50 bytes. Inside Macintosh: Imaging With
+        // QuickDraw (1994), p. 4-46.
+        const PIXMAP_RECORD_SIZE: u32 = 50;
+        let color_port = self.window_manager_cport;
+        if base == 0 || color_port == 0 || !Self::guest_range_in_ram(bus, color_port, 6) {
+            return None;
+        }
+        let pm_handle = bus.read_long(color_port + 2);
+        if pm_handle == 0 || !Self::guest_range_in_ram(bus, pm_handle, 4) {
+            return None;
+        }
+        let pm_ptr = bus.read_long(pm_handle);
+        if pm_ptr == 0 || !Self::guest_range_in_ram(bus, pm_ptr, PIXMAP_RECORD_SIZE) {
+            return None;
+        }
+        let info = Self::copy_bitmap_from_pixmap_fields(bus, pm_ptr);
+        (info.base == base && info.pixel_size > 1).then_some(info)
     }
 
     pub(super) fn resolve_copy_bitmap(&self, bus: &MacMemoryBus, bits_ptr: u32) -> CopyBitmapInfo {
@@ -22036,8 +22351,9 @@ impl super::TrapDispatcher {
         if (raw_word & 0xC000) == 0xC000 {
             let pm_handle = normalize_base(bus.read_long(bits_ptr));
             let direct_pm_ptr = Self::pixmap_ptr_from_handle(bus, pm_handle);
-            let direct_info =
-                direct_pm_ptr.and_then(|pm_ptr| Self::cached_copy_bitmap_from_pixmap(bus, pm_ptr));
+            let direct_info = direct_pm_ptr
+                .and_then(|pm_ptr| Self::cached_copy_bitmap_from_pixmap(bus, pm_ptr))
+                .or_else(|| self.native_process_pixmap_info(bus, pm_handle));
             let cached_info = self.disposed_gworld_portbits.get(&bits_ptr).copied();
             let resolved_info = direct_info.or(cached_info);
             let Some(info) = resolved_info else {
@@ -22094,6 +22410,11 @@ impl super::TrapDispatcher {
                 Self::gdevice_ctab_handle(bus, self.main_gdevice_handle),
                 self.screen_mode.1,
             )
+        } else if let Some(info) = self.color_window_manager_pixmap_at(bus, base) {
+            // The basic Window Manager port draws in the color port's
+            // pixMap, such as a PowerPC process's main screen GWorld while
+            // the host screen mirrors it.
+            (info.pixel_size, info.ctab_handle, info.row_bytes)
         } else {
             (1, 0, raw_row_bytes)
         };
@@ -22409,7 +22730,15 @@ impl super::TrapDispatcher {
         rgb: [u16; 3],
         clut: Option<&[[u16; 3]; 256]>,
     ) -> Option<u32> {
-        match info.pixel_size {
+        Self::rgb_to_depth(info.pixel_size, rgb, clut)
+    }
+
+    pub(super) fn rgb_to_depth(
+        depth: u32,
+        rgb: [u16; 3],
+        clut: Option<&[[u16; 3]; 256]>,
+    ) -> Option<u32> {
+        match depth {
             1 => {
                 let white_distance = u64::from(0xFFFFu16.saturating_sub(rgb[0])).pow(2)
                     + u64::from(0xFFFFu16.saturating_sub(rgb[1])).pow(2)
@@ -22818,7 +23147,12 @@ impl super::TrapDispatcher {
         ))
     }
 
-    fn ensure_region_capacity(bus: &mut MacMemoryBus, rgn_handle: u32, size: u32) -> Option<u32> {
+    fn ensure_region_capacity(
+        &self,
+        bus: &mut MacMemoryBus,
+        rgn_handle: u32,
+        size: u32,
+    ) -> Option<u32> {
         if rgn_handle == 0 {
             return None;
         }
@@ -22827,7 +23161,7 @@ impl super::TrapDispatcher {
         if current_ptr != 0 {
             match bus.get_alloc_size(current_ptr) {
                 Some(current_size) if current_size >= size => return Some(current_ptr),
-                None => return Some(current_ptr),
+                None => return self.ensure_process_region_capacity(bus, rgn_handle, size),
                 _ => {}
             }
         }
@@ -22845,7 +23179,33 @@ impl super::TrapDispatcher {
         Some(new_ptr)
     }
 
-    fn write_region(
+    /// A region whose block the classic bus allocator did not hand out, such
+    /// as a native PowerPC handle passed to 68K definition code, is sized and
+    /// grown by the process Memory Manager that owns it, as SetHandleSize
+    /// would grow it. A block neither
+    /// knows is written in place.
+    fn ensure_process_region_capacity(
+        &self,
+        bus: &mut MacMemoryBus,
+        rgn_handle: u32,
+        size: u32,
+    ) -> Option<u32> {
+        let current_ptr = bus.read_long(rgn_handle);
+        let memory_manager = self.process_memory_manager();
+        let mut memory_manager = memory_manager.borrow_mut();
+        memory_manager.attach_classic_memory_bus(bus);
+        match memory_manager.process_handle_size(bus, rgn_handle) {
+            Some(current_size) if current_size < size => {
+                (memory_manager.set_process_handle_size(bus, rgn_handle, size) == 0)
+                    .then(|| bus.read_long(rgn_handle))
+                    .filter(|ptr| *ptr != 0)
+            }
+            _ => Some(current_ptr),
+        }
+    }
+
+    pub(super) fn write_region(
+        &self,
         bus: &mut MacMemoryBus,
         rgn_handle: u32,
         bbox: Option<(i16, i16, i16, i16)>,
@@ -22861,7 +23221,7 @@ impl super::TrapDispatcher {
         } else {
             REGION_HEADER_SIZE + (data_words.len() as u32 * 2)
         };
-        let Some(rgn_ptr) = Self::ensure_region_capacity(bus, rgn_handle, size) else {
+        let Some(rgn_ptr) = self.ensure_region_capacity(bus, rgn_handle, size) else {
             return false;
         };
 
@@ -22883,6 +23243,71 @@ impl super::TrapDispatcher {
             );
         }
         true
+    }
+
+    fn map_region(&mut self, bus: &mut MacMemoryBus, handle: u32, src: u32, dst: u32) {
+        let Some((ptr, size)) = Self::region_ptr_and_size(bus, handle) else {
+            return;
+        };
+        // Read everything before writing: the rectangle pointers may alias
+        // the region, whose backing storage can move during normalization.
+        let rect = |address| [0, 2, 4, 6].map(|offset| bus.read_word(address + offset) as i16);
+        let from = rect(src);
+        let onto = rect(dst);
+        let bounds = rect(ptr + 2);
+        if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
+            self.write_region(bus, handle, None, &[]);
+            return;
+        }
+        let map = |value: i16, axis: usize| {
+            let span = i64::from(from[axis + 2]) - i64::from(from[axis]);
+            if span == 0 {
+                return value;
+            }
+            let mapped = i64::from(onto[axis])
+                + (i64::from(value) - i64::from(from[axis]))
+                    * (i64::from(onto[axis + 2]) - i64::from(onto[axis]))
+                    / span;
+            mapped.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
+        };
+        let v0 = map(bounds[0], 0);
+        let v1 = map(bounds[2], 0);
+        let h0 = map(bounds[1], 1);
+        let h1 = map(bounds[3], 1);
+        let (top, bottom) = (v0.min(v1), v0.max(v1));
+        let (left, right) = (h0.min(h1), h0.max(h1));
+        if top == bottom || left == right {
+            self.write_region(bus, handle, None, &[]);
+        } else if size <= REGION_HEADER_SIZE {
+            self.write_region(bus, handle, Some((top, left, bottom, right)), &[]);
+        } else {
+            let source = Self::region_rows_for_band(bus, handle, bounds[0], bounds[2]);
+            let mut rows = vec![Vec::new(); Self::region_band_height(top, bottom)];
+            for (index, row) in source.iter().enumerate() {
+                let y = (i32::from(bounds[0]) + index as i32) as i16;
+                let a = map(y, 0);
+                let b = map(y + 1, 0);
+                if a == b || row.is_empty() {
+                    continue;
+                }
+                let intervals = row
+                    .chunks_exact(2)
+                    .map(|pair| {
+                        let a = map(pair[0], 1);
+                        let b = map(pair[1], 1);
+                        (a.min(b), a.max(b))
+                    })
+                    .collect();
+                let mapped = Self::intervals_to_endpoints(intervals);
+                for y in a.min(b)..a.max(b) {
+                    let index = Self::region_row_index(y, top);
+                    rows[index] = Self::union_region_rows(&rows[index], &mapped);
+                }
+            }
+            // Re-encode differential rows so coincident edges introduced by
+            // shrinking disappear and empty/rectangular results stay canonical.
+            self.write_region_from_rows(bus, handle, top, &rows);
+        }
     }
 
     fn region_band_height(top: i16, bottom: i16) -> usize {
@@ -23039,6 +23464,7 @@ impl super::TrapDispatcher {
     }
 
     pub(super) fn write_region_from_rows(
+        &self,
         bus: &mut MacMemoryBus,
         rgn_handle: u32,
         rows_top: i16,
@@ -23065,7 +23491,7 @@ impl super::TrapDispatcher {
         }
 
         let Some((top, left, bottom, right)) = bbox else {
-            return Self::write_region(bus, rgn_handle, None, &[]);
+            return self.write_region(bus, rgn_handle, None, &[]);
         };
 
         let first_row = &rows[Self::region_row_index(top, rows_top)];
@@ -23077,7 +23503,7 @@ impl super::TrapDispatcher {
                 rows[Self::region_row_index(y, rows_top)] == *first_row
             });
         if rectangular {
-            return Self::write_region(bus, rgn_handle, Some((top, left, bottom, right)), &[]);
+            return self.write_region(bus, rgn_handle, Some((top, left, bottom, right)), &[]);
         }
 
         let mut data_words = Vec::new();
@@ -23098,7 +23524,7 @@ impl super::TrapDispatcher {
             previous_row = current_row;
         }
         data_words.push(REGION_STOP);
-        Self::write_region(
+        self.write_region(
             bus,
             rgn_handle,
             Some((top, left, bottom, right)),
@@ -23107,6 +23533,7 @@ impl super::TrapDispatcher {
     }
 
     pub(super) fn write_region_boolean_op(
+        &self,
         bus: &mut MacMemoryBus,
         dst_handle: u32,
         src_a: u32,
@@ -23119,18 +23546,18 @@ impl super::TrapDispatcher {
         let band = match op {
             RegionBooleanOp::Intersection => {
                 let (Some(a), Some(b)) = (bbox_a, bbox_b) else {
-                    return Self::write_region(bus, dst_handle, None, &[]);
+                    return self.write_region(bus, dst_handle, None, &[]);
                 };
                 let top = a.0.max(b.0);
                 let bottom = a.2.min(b.2);
                 if bottom <= top {
-                    return Self::write_region(bus, dst_handle, None, &[]);
+                    return self.write_region(bus, dst_handle, None, &[]);
                 }
                 (top, bottom)
             }
             RegionBooleanOp::Difference => {
                 let Some(a) = bbox_a else {
-                    return Self::write_region(bus, dst_handle, None, &[]);
+                    return self.write_region(bus, dst_handle, None, &[]);
                 };
                 (a.0, a.2)
             }
@@ -23138,13 +23565,13 @@ impl super::TrapDispatcher {
                 (Some(a), Some(b)) => (a.0.min(b.0), a.2.max(b.2)),
                 (Some(a), None) => (a.0, a.2),
                 (None, Some(b)) => (b.0, b.2),
-                (None, None) => return Self::write_region(bus, dst_handle, None, &[]),
+                (None, None) => return self.write_region(bus, dst_handle, None, &[]),
             },
         };
 
         let (top, bottom) = band;
         if bottom <= top {
-            return Self::write_region(bus, dst_handle, None, &[]);
+            return self.write_region(bus, dst_handle, None, &[]);
         }
         let rows_a = Self::region_rows_for_band(bus, src_a, top, bottom);
         let rows_b = Self::region_rows_for_band(bus, src_b, top, bottom);
@@ -23153,7 +23580,7 @@ impl super::TrapDispatcher {
             .zip(rows_b.iter())
             .map(|(lhs, rhs)| Self::combine_region_rows(lhs, rhs, op))
             .collect::<Vec<_>>();
-        Self::write_region_from_rows(bus, dst_handle, top, &rows)
+        self.write_region_from_rows(bus, dst_handle, top, &rows)
     }
 
     pub(super) fn offset_region(bus: &mut MacMemoryBus, rgn_handle: u32, dh: i16, dv: i16) {
@@ -23209,7 +23636,7 @@ impl super::TrapDispatcher {
         region_rows::inset_row(row, dh)
     }
 
-    fn inset_region(bus: &mut MacMemoryBus, rgn_handle: u32, dh: i16, dv: i16) {
+    fn inset_region(&self,bus: &mut MacMemoryBus, rgn_handle: u32, dh: i16, dv: i16) {
         let Some((rgn_ptr, rgn_size)) = Self::region_ptr_and_size(bus, rgn_handle) else {
             return;
         };
@@ -23222,7 +23649,7 @@ impl super::TrapDispatcher {
         let bottom = bus.read_word(rgn_ptr + 6) as i16;
         let right = bus.read_word(rgn_ptr + 8) as i16;
         if bottom <= top || right <= left {
-            let _ = Self::write_region(bus, rgn_handle, None, &[]);
+            let _ = self.write_region(bus, rgn_handle, None, &[]);
             return;
         }
 
@@ -23231,12 +23658,12 @@ impl super::TrapDispatcher {
         let new_bottom = Self::clamp_region_coord(i32::from(bottom) - i32::from(dv));
         let new_right = Self::clamp_region_coord(i32::from(right) - i32::from(dh));
         if new_bottom <= new_top || new_right <= new_left {
-            let _ = Self::write_region(bus, rgn_handle, None, &[]);
+            let _ = self.write_region(bus, rgn_handle, None, &[]);
             return;
         }
 
         if rgn_size <= REGION_HEADER_SIZE {
-            let _ = Self::write_region(
+            let _ = self.write_region(
                 bus,
                 rgn_handle,
                 Some((new_top, new_left, new_bottom, new_right)),
@@ -23293,7 +23720,7 @@ impl super::TrapDispatcher {
             }
         }
 
-        let _ = Self::write_region_from_rows(bus, rgn_handle, new_top, &rows);
+        let _ = self.write_region_from_rows(bus, rgn_handle, new_top, &rows);
     }
 
     #[inline]
@@ -23345,42 +23772,8 @@ impl super::TrapDispatcher {
             return None;
         }
 
-        let region_end = rgn_ptr + rgn_size;
-        let mut cursor = rgn_ptr + REGION_HEADER_SIZE;
-        if cursor + 2 > region_end {
-            return None;
-        }
-
-        let mut next_change_y = bus.read_word(cursor) as i16;
-        cursor += 2;
-        let mut active = Vec::new();
-        let mut rows = Vec::with_capacity(Self::region_band_height(top, bottom));
-
-        for y32 in i32::from(top)..i32::from(bottom) {
-            let y = y32 as i16;
-            while next_change_y != REGION_STOP && next_change_y <= y {
-                let mut delta = Vec::new();
-                loop {
-                    if cursor + 2 > region_end {
-                        return None;
-                    }
-                    let value = bus.read_word(cursor) as i16;
-                    cursor += 2;
-                    if value == REGION_STOP {
-                        break;
-                    }
-                    delta.push(value);
-                }
-                active = Self::merge_region_endpoints(&active, &delta);
-                if cursor + 2 > region_end {
-                    return None;
-                }
-                next_change_y = bus.read_word(cursor) as i16;
-                cursor += 2;
-            }
-            rows.push(active.clone());
-        }
-
+        let storage = bus.read_bytes(rgn_ptr, rgn_size as usize);
+        let rows = region_rows::decode_rows(&storage, top, bottom)?;
         Some(RegionMembershipCache { top, rows })
     }
 
@@ -23652,49 +24045,7 @@ impl super::TrapDispatcher {
         rgb: [u16; 3],
         entry_count: usize,
     ) -> u8 {
-        let entry_count = entry_count.clamp(1, 256);
-        let terminal_index = entry_count - 1;
-        // QuickDraw's inverse tables reserve exact white/black for the first
-        // and last CLUT entries when the endpoints are white/black, rather
-        // than returning an arbitrary duplicate color-cube entry. During
-        // fade-to-black steps entry 0 can temporarily equal black too; keep
-        // canonical black drawing pinned to entry 255 in that collapsed case.
-        // Imaging With QuickDraw 1994, p. 4-82
-        // references/executor/src/quickdraw/qColorMgr.cpp (MakeITable)
-        if rgb == [0, 0, 0] && clut[terminal_index] == [0, 0, 0] {
-            return terminal_index as u8;
-        }
-        if rgb == [0xFFFF, 0xFFFF, 0xFFFF] && clut[0] == [0xFFFF, 0xFFFF, 0xFFFF] {
-            return 0;
-        }
-        if rgb == clut[terminal_index] {
-            return terminal_index as u8;
-        }
-        if rgb == clut[0] {
-            return 0;
-        }
-
-        if let Some((index, _)) = clut[..entry_count]
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| **entry == rgb)
-        {
-            return index as u8;
-        }
-
-        let mut best_index = 0u8;
-        let mut best_distance = u64::MAX;
-        for (index, entry) in clut[..entry_count].iter().enumerate() {
-            let dr = i64::from(entry[0]) - i64::from(rgb[0]);
-            let dg = i64::from(entry[1]) - i64::from(rgb[1]);
-            let db = i64::from(entry[2]) - i64::from(rgb[2]);
-            let distance = (dr * dr + dg * dg + db * db) as u64;
-            if distance < best_distance {
-                best_distance = distance;
-                best_index = index as u8;
-            }
-        }
-        best_index
+        crate::quickdraw::color::nearest_color_index(clut, rgb, entry_count)
     }
 
     pub(super) fn build_palette_translation(
@@ -23834,7 +24185,7 @@ impl super::TrapDispatcher {
         }
     }
 
-    fn indexed_boolean_transfer(
+    pub(crate) fn indexed_boolean_transfer(
         src_pixel: u8,
         dst_pixel: u8,
         mode_base: u16,
@@ -23886,7 +24237,7 @@ impl super::TrapDispatcher {
         })
     }
 
-    fn copy_bits_direct_source_mode_rgb(
+    pub(crate) fn copy_bits_direct_source_mode_rgb(
         src_rgb: [u16; 3],
         dst_rgb: [u16; 3],
         mode_base: u16,
@@ -23898,23 +24249,14 @@ impl super::TrapDispatcher {
         match mode_base {
             0 => Some(src_rgb),
             1 => (!is_white).then(|| Self::colorize_src_or_rgb(src_rgb, fg_rgb, dst_rgb)),
-            2 => is_black.then(|| {
-                [
-                    0xFFFF - dst_rgb[0],
-                    0xFFFF - dst_rgb[1],
-                    0xFFFF - dst_rgb[2],
-                ]
-            }),
+            // Black inverts the destination and white leaves it. A color in
+            // between inverts the bits it lacks, so red on white is red and
+            // the same copy again restores the destination.
+            2 => (!is_white).then(|| std::array::from_fn(|i| dst_rgb[i] ^ !src_rgb[i])),
             3 => (!is_white).then(|| Self::colorize_src_or_rgb(src_rgb, bg_rgb, dst_rgb)),
             4 => Some(Self::colorize_src_copy_rgb(src_rgb, bg_rgb, fg_rgb)),
             5 => (!is_black).then(|| Self::colorize_not_src_or_rgb(src_rgb, fg_rgb, dst_rgb)),
-            6 => is_white.then(|| {
-                [
-                    0xFFFF - dst_rgb[0],
-                    0xFFFF - dst_rgb[1],
-                    0xFFFF - dst_rgb[2],
-                ]
-            }),
+            6 => (!is_black).then(|| std::array::from_fn(|i| dst_rgb[i] ^ src_rgb[i])),
             7 => (!is_black).then(|| Self::colorize_not_src_or_rgb(src_rgb, bg_rgb, dst_rgb)),
             _ => Some(src_rgb),
         }
@@ -23958,28 +24300,7 @@ impl super::TrapDispatcher {
     /// Convert classic ForeColor/BackColor constants to RGB.
     /// Inside Macintosh Volume I (1985), pp. I-173 to I-174.
     fn legacy_qd_color_to_rgb(color: u32) -> (u16, u16, u16) {
-        match color {
-            30 => (0xFFFF, 0xFFFF, 0xFFFF), // whiteColor
-            33 => (0, 0, 0),                // blackColor
-            // Color QuickDraw uses canonical RGB values for the classic
-            // ForeColor/BackColor constants rather than pure primaries.
-            // greenColor (341) uses 0x8000 for green to match System 7.5.3
-            // ROM rather than Executor's diverging 0x64AF.
-            69 => (0xFC00, 0xF37D, 0x052F), // yellowColor
-            // System 7.5.3 normalizes 139 to the same cGrafPort fgColor and
-            // rgbFgColor as the documented magentaColor constant 137. The
-            // extra legacy color-plane bit must not turn into CLUT index 139.
-            137 | 139 => (0xF2D7, 0x0856, 0x84EC), // magentaColor
-            205 => (0xDD6B, 0x08C2, 0x06A2),       // redColor
-            273 => (0x0241, 0xAB54, 0xEAFF),       // cyanColor
-            341 => (0x0000, 0x8000, 0x11B0),       // greenColor
-            409 => (0x0000, 0x0000, 0xD400),       // blueColor
-            _ => {
-                let idx = (color as usize) & 0xFF;
-                let [r, g, b] = Self::standard_mac_8bpp_clut()[idx];
-                (r, g, b)
-            }
-        }
+        LEGACY_QD_COLOR_RGB[legacy_qd_color_plane_index(color)]
     }
 
     fn set_entries_request_in_range(
@@ -24241,6 +24562,7 @@ impl super::TrapDispatcher {
         }
         let target_is_screen = self.set_entries_target_is_screen(bus);
         if target_is_screen {
+            self.screen_logical_ctab_restored = false;
             self.display_gamma
                 .set_implicit(crate::display::default_display_gamma());
         }
@@ -24757,7 +25079,7 @@ impl super::TrapDispatcher {
         // NewPixMap allocates the PixMap handle before its color table.
         // Imaging With QuickDraw (1994), pp. 4-85--4-86.
         let pm_ptr = bus.alloc(50);
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         if pm_ptr == 0 || handle == 0 {
             if pm_ptr != 0 {
                 bus.free(pm_ptr);
@@ -24791,7 +25113,7 @@ impl super::TrapDispatcher {
 
     fn allocate_empty_handle(bus: &mut MacMemoryBus) -> u32 {
         let ptr = bus.alloc(0);
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         if ptr == 0 || handle == 0 {
             if ptr != 0 {
                 bus.free(ptr);
@@ -24815,7 +25137,7 @@ impl super::TrapDispatcher {
         for offset in 0..size {
             bus.write_byte(destination + offset, bus.read_byte(source + offset));
         }
-        let destination_handle = bus.alloc(4);
+        let destination_handle = bus.alloc_master_pointer();
         bus.write_long(destination_handle, destination);
         Some(destination_handle)
     }
@@ -24862,8 +25184,27 @@ impl super::TrapDispatcher {
         bus.free(handle);
     }
 
+    /// Returns the data pointer of `handle`, first growing the block to at
+    /// least `min_size` bytes when it is smaller. The handle keeps its
+    /// existing contents; a block that cannot grow yields 0.
+    fn grow_handle_to_at_least(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        handle: u32,
+        min_size: u32,
+    ) -> u32 {
+        let ptr = bus.read_long(handle);
+        if ptr == 0 {
+            return 0;
+        }
+        match bus.get_alloc_size(ptr) {
+            Some(size) if size >= min_size => ptr,
+            _ => self.resize_handle_allocation(bus, handle, min_size),
+        }
+    }
+
     fn ensure_makergbpat_backing(
-        &self,
+        &mut self,
         bus: &mut MacMemoryBus,
         pp_handle: u32,
         rgb: (u16, u16, u16),
@@ -24876,12 +25217,15 @@ impl super::TrapDispatcher {
         let pat_data_handle = if bus.read_long(pp_ptr + 6) != 0 {
             bus.read_long(pp_ptr + 6)
         } else {
-            let handle = bus.alloc(4);
+            let handle = bus.alloc_master_pointer();
             bus.write_long(pp_ptr + 6, handle);
             handle
         };
+        // ROM MakeRGBPat (Patterns.a) sizes patData to the 16 bytes of its
+        // 8x8 2-bit dither with RSetHSize before writing it; NewPixPat leaves
+        // the handle empty, so writing in place would overrun the heap.
         let pat_data = if pat_data_handle != 0 && bus.read_long(pat_data_handle) != 0 {
-            bus.read_long(pat_data_handle)
+            self.grow_handle_to_at_least(bus, pat_data_handle, 16)
         } else {
             let data = bus.alloc(16);
             if pat_data_handle != 0 {
@@ -24899,12 +25243,12 @@ impl super::TrapDispatcher {
         let pat_map_handle = if bus.read_long(pp_ptr + 2) != 0 {
             bus.read_long(pp_ptr + 2)
         } else {
-            let handle = bus.alloc(4);
+            let handle = bus.alloc_master_pointer();
             bus.write_long(pp_ptr + 2, handle);
             handle
         };
         let pat_map = if pat_map_handle != 0 && bus.read_long(pat_map_handle) != 0 {
-            bus.read_long(pat_map_handle)
+            self.grow_handle_to_at_least(bus, pat_map_handle, 50)
         } else {
             let map = bus.alloc(50);
             if pat_map_handle != 0 {
@@ -24919,12 +25263,12 @@ impl super::TrapDispatcher {
         let ctab_handle = if bus.read_long(pat_map + 42) != 0 {
             bus.read_long(pat_map + 42)
         } else {
-            let handle = bus.alloc(4);
+            let handle = bus.alloc_master_pointer();
             bus.write_long(pat_map + 42, handle);
             handle
         };
         let ctab = if ctab_handle != 0 && bus.read_long(ctab_handle) != 0 {
-            bus.read_long(ctab_handle)
+            self.grow_handle_to_at_least(bus, ctab_handle, 24)
         } else {
             let table = bus.alloc(24);
             if ctab_handle != 0 {
@@ -24963,7 +25307,22 @@ impl super::TrapDispatcher {
         bus.write_word(pp_ptr + 14, 0);
     }
 
-    fn pixpat_fill_pattern(
+    /// The Fill procedures record their pattern in the current port's
+    /// `fillPat` before drawing (Inside Macintosh Volume I, I-150 and
+    /// I-177), so a following StdRect/StdOval `fill` verb or a direct read of
+    /// the port sees it. Only basic GrafPorts hold a `Pattern` at +40.
+    fn store_fill_pattern(&self, bus: &mut MacMemoryBus, a5: u32, pat_ptr: u32) {
+        let port = self.effective_the_port(bus, a5);
+        if port == 0 || pat_ptr == 0 || (bus.read_word(port + 6) & 0xC000) == 0xC000 {
+            return;
+        }
+        for offset in 0..8 {
+            let byte = bus.read_byte(pat_ptr + offset);
+            bus.write_byte(port + 40 + offset, byte);
+        }
+    }
+
+    pub(super) fn pixpat_fill_pattern(
         &self,
         bus: &MacMemoryBus,
         pp_handle: u32,
@@ -24977,37 +25336,19 @@ impl super::TrapDispatcher {
 
     fn read_raw_pixpat_color_table(
         &self,
-        bus: &MacMemoryBus,
+        bus: &mut MacMemoryBus,
         table_ptr: u32,
     ) -> Option<[[u16; 3]; 256]> {
-        if table_ptr == 0 {
+        if table_ptr == 0
+            || crate::quickdraw::pixpat::color_table_count(bus, table_ptr).unwrap_or(0) > 256
+        {
             return None;
         }
-        let count = usize::from(bus.read_word(table_ptr + 6)).saturating_add(1);
-        if count == 0 || count > 256 {
-            return None;
-        }
-        // Device color tables reserve ColorSpec.value for the Color Manager;
-        // their pixel values are implicit from each entry's ordinal position.
-        // Inside Macintosh Volume V (1986), "Color QuickDraw Resource Formats".
-        let uses_implicit_values = (bus.read_word(table_ptr + 4) & 0x8000) != 0;
-        let mut clut = *self.device_clut;
-        for ordinal in 0..count {
-            let entry = table_ptr + 8 + ordinal as u32 * 8;
-            let value = if uses_implicit_values {
-                ordinal
-            } else {
-                usize::from(bus.read_word(entry))
-            };
-            if value < 256 {
-                clut[value] = [
-                    bus.read_word(entry + 2),
-                    bus.read_word(entry + 4),
-                    bus.read_word(entry + 6),
-                ];
-            }
-        }
-        Some(clut)
+        Some(crate::quickdraw::pixpat::read_color_table(
+            bus,
+            table_ptr,
+            *self.device_clut,
+        ))
     }
 
     fn raw_pixpat_pixel_value(
@@ -25043,7 +25384,7 @@ impl super::TrapDispatcher {
 
     pub(super) fn decode_raw_pixpat(
         &self,
-        bus: &MacMemoryBus,
+        bus: &mut MacMemoryBus,
         pp_handle: u32,
     ) -> Option<RawPixPat> {
         if pp_handle == 0 {
@@ -25053,64 +25394,26 @@ impl super::TrapDispatcher {
         if pp_ptr == 0 {
             return None;
         }
-
-        // Compiled 'ppat' resources keep offsets from the PixPat record;
-        // NewPixPat/MakeRGBPat records keep live handles and deliberately
-        // remain on their existing paths.
-        let pat_map_offset = bus.read_long(pp_ptr + 2);
-        let pat_data_offset = bus.read_long(pp_ptr + 6);
-        if !(28..=0x10000).contains(&pat_map_offset)
-            || !(pat_map_offset + 50..=0x200000).contains(&pat_data_offset)
-        {
-            return None;
-        }
-
-        let pat_map_ptr = pp_ptr + pat_map_offset;
-        let read_map = |base_offset: u32| {
-            let row_bytes = u32::from(bus.read_word(pat_map_ptr + base_offset) & 0x3FFF);
-            let top = bus.read_word(pat_map_ptr + base_offset + 2) as i16;
-            let left = bus.read_word(pat_map_ptr + base_offset + 4) as i16;
-            let bottom = bus.read_word(pat_map_ptr + base_offset + 6) as i16;
-            let right = bus.read_word(pat_map_ptr + base_offset + 8) as i16;
-            let pixel_size = bus.read_word(pat_map_ptr + base_offset + 28);
-            let table_offset = bus.read_long(pat_map_ptr + base_offset + 38);
-            (
-                row_bytes,
-                top,
-                left,
-                bottom,
-                right,
-                pixel_size,
-                table_offset,
-            )
-        };
-        let map_valid = |candidate: &(u32, i16, i16, i16, i16, u16, u32)| {
-            let (row_bytes, top, left, bottom, right, pixel_size, table_offset) = *candidate;
+        // Only compiled 'ppat' resources, which keep offsets from the PixPat
+        // record, with an indexed image and a colour table. NewPixPat and
+        // MakeRGBPat records keep live handles and stay on their existing
+        // paths.
+        let image = crate::quickdraw::pixpat::compiled_image(bus, pp_ptr, |map| {
+            let (row_bytes, top, left, bottom, right, pixel_size, table_offset) = *map;
             row_bytes != 0
-                && bottom > top
-                && right > left
+                && i32::from(bottom) > i32::from(top)
+                && i32::from(right) > i32::from(left)
                 && matches!(pixel_size, 1 | 2 | 4 | 8)
                 && table_offset != 0
                 && table_offset <= 0x200000
-        };
-        let raw_map = read_map(0);
-        let live_map = read_map(4);
-        let (row_bytes, top, left, bottom, right, pixel_size, table_offset) = if map_valid(&raw_map)
-        {
-            raw_map
-        } else if map_valid(&live_map) {
-            live_map
-        } else {
-            return None;
-        };
-        let clut = self.read_raw_pixpat_color_table(bus, pp_ptr + table_offset)?;
-
+        })?;
+        let clut = self.read_raw_pixpat_color_table(bus, image.table_ptr)?;
         Some(RawPixPat {
-            data_ptr: pp_ptr + pat_data_offset,
-            row_bytes,
-            width: i32::from(right) - i32::from(left),
-            height: i32::from(bottom) - i32::from(top),
-            pixel_size,
+            data_ptr: image.data_ptr,
+            row_bytes: image.row_bytes,
+            width: image.width,
+            height: image.height,
+            pixel_size: image.pixel_size,
             clut,
         })
     }
@@ -25155,95 +25458,17 @@ impl super::TrapDispatcher {
         if self.pn_vis < 0 || pp_handle == 0 {
             return self.pn_vis < 0;
         }
-        let pp_ptr = bus.read_long(pp_handle);
-        if pp_ptr == 0 {
-            reject!("nil master pointer");
-        }
-
-        // 'ppat' resources store offsets from the start of the PixPat
-        // resource instead of live Handles. NewPixPat-created records store
-        // actual handles here; those continue down the pat1Data fallback path.
-        let pat_map_offset = bus.read_long(pp_ptr + 2);
-        let pat_data_offset = bus.read_long(pp_ptr + 6);
-        if !(28..=0x10000).contains(&pat_map_offset)
-            || !(pat_map_offset + 50..=0x200000).contains(&pat_data_offset)
-        {
-            reject!(
-                "unsupported offsets patMap=${:08X} patData=${:08X}",
-                pat_map_offset,
-                pat_data_offset
-            );
-        }
-
-        let pat_map_ptr = pp_ptr + pat_map_offset;
-        let pat_data_ptr = pp_ptr + pat_data_offset;
-        let read_map = |base_offset: u32| {
-            let row_bytes = u32::from(bus.read_word(pat_map_ptr + base_offset) & 0x3FFF);
-            let top = bus.read_word(pat_map_ptr + base_offset + 2) as i16;
-            let left = bus.read_word(pat_map_ptr + base_offset + 4) as i16;
-            let bottom = bus.read_word(pat_map_ptr + base_offset + 6) as i16;
-            let right = bus.read_word(pat_map_ptr + base_offset + 8) as i16;
-            let pixel_size = bus.read_word(pat_map_ptr + base_offset + 28);
-            let table_offset = bus.read_long(pat_map_ptr + base_offset + 38);
-            (
-                row_bytes,
-                top,
-                left,
-                bottom,
-                right,
-                pixel_size,
-                table_offset,
-            )
+        let Some(pixpat) = self.decode_raw_pixpat(bus, pp_handle) else {
+            reject!("not a compiled indexed 'ppat' record");
         };
-        let map_valid = |candidate: &(u32, i16, i16, i16, i16, u16, u32)| {
-            let (row_bytes, top, left, bottom, right, pixel_size, table_offset) = *candidate;
-            row_bytes != 0
-                && i32::from(bottom) > i32::from(top)
-                && i32::from(right) > i32::from(left)
-                && matches!(pixel_size, 1 | 2 | 4 | 8)
-                && table_offset != 0
-                && table_offset <= 0x200000
-        };
-
-        // Raw 'ppat' resources store the pattern map without baseAddr
-        // (rowBytes at +0). GetPixPat-expanded records can hold a full
-        // live PixMap with baseAddr inserted (rowBytes at +4). Accept both.
-        let raw_map = read_map(0);
-        let live_map = read_map(4);
-        let (src_row_bytes, src_top, src_left, src_bottom, src_right, src_pixel_size, table_offset) =
-            if map_valid(&raw_map) {
-                raw_map
-            } else if map_valid(&live_map) {
-                live_map
-            } else {
-                let (row_bytes, top, left, bottom, right, pixel_size, table_offset) = raw_map;
-                reject!(
-                    "invalid source map raw(rowBytes={} bounds=({},{},{},{}) pixelSize={} table=${:08X}) live(rowBytes={} bounds=({},{},{},{}) pixelSize={} table=${:08X})",
-                    row_bytes,
-                    top,
-                    left,
-                    bottom,
-                    right,
-                    pixel_size,
-                    table_offset,
-                    live_map.0,
-                    live_map.1,
-                    live_map.2,
-                    live_map.3,
-                    live_map.4,
-                    live_map.5,
-                    live_map.6,
-                );
-            };
-        let src_height = i32::from(src_bottom) - i32::from(src_top);
-        let src_width = i32::from(src_right) - i32::from(src_left);
-
-        if table_offset == 0 || table_offset > 0x200000 {
-            reject!("invalid table offset ${:08X}", table_offset);
-        }
-        let Some(src_clut) = self.read_raw_pixpat_color_table(bus, pp_ptr + table_offset) else {
-            reject!("invalid color table at offset ${:08X}", table_offset);
-        };
+        let (pat_data_ptr, src_row_bytes, src_width, src_height, src_pixel_size, src_clut) = (
+            pixpat.data_ptr,
+            pixpat.row_bytes,
+            pixpat.width,
+            pixpat.height,
+            pixpat.pixel_size,
+            pixpat.clut,
+        );
 
         let port = *self.current_port;
         if port == 0 {
@@ -25393,12 +25618,60 @@ impl super::TrapDispatcher {
             self.ensure_dialog_background_saved_for_screen_port(bus, port);
         }
 
+        // The bounding boxes above only trim the fill. A non-rectangular
+        // visRgn or clipRgn (for example a window partly covered by a dialog)
+        // also has to mask individual pixels, as QuickDraw clips every drawing
+        // operation to visRgn and clipRgn. Inside Macintosh Volume I, I-149.
+        let (vis_rgn_handle, clip_rgn_handle) = if skips_region_clip {
+            (0, 0)
+        } else {
+            (
+                bus.read_long(port.wrapping_add(24)),
+                bus.read_long(port.wrapping_add(28)),
+            )
+        };
+        let vis_region_complex = vis_rgn_handle != 0 && Self::region_is_complex(bus, vis_rgn_handle);
+        let clip_region_complex =
+            clip_rgn_handle != 0 && Self::region_is_complex(bus, clip_rgn_handle);
+        let vis_region_cache = if vis_region_complex {
+            Self::build_region_membership_cache(bus, vis_rgn_handle, top, bottom)
+        } else {
+            None
+        };
+        let clip_region_cache = if clip_region_complex {
+            Self::build_region_membership_cache(bus, clip_rgn_handle, top, bottom)
+        } else {
+            None
+        };
+
         for y in top..bottom {
             let dy = (y - bounds_top) as u32;
             let tile_y = i32::from(y).rem_euclid(src_height) as u32;
             for x in left..right {
                 let dx = (x - bounds_left) as u32;
                 if dx >= dst_row_bytes {
+                    continue;
+                }
+                if vis_region_complex
+                    && !Self::region_contains_point_cached(
+                        bus,
+                        vis_rgn_handle,
+                        vis_region_cache.as_ref(),
+                        y,
+                        x,
+                    )
+                {
+                    continue;
+                }
+                if clip_region_complex
+                    && !Self::region_contains_point_cached(
+                        bus,
+                        clip_rgn_handle,
+                        clip_region_cache.as_ref(),
+                        y,
+                        x,
+                    )
+                {
                     continue;
                 }
                 let tile_x = i32::from(x).rem_euclid(src_width) as u32;
@@ -25837,11 +26110,7 @@ impl super::TrapDispatcher {
                 }
             }
         }
-        if *self.current_port != 0 {
-            *self.current_port
-        } else {
-            bus.read_long(crate::memory::globals::addr::THE_PORT)
-        }
+        *self.current_port
     }
 
     fn promote_compiled_crsr_resource(
@@ -25890,7 +26159,7 @@ impl super::TrapDispatcher {
                 bus.read_byte(resource_ptr + data_offset + i),
             );
         }
-        let pixel_data_handle = bus.alloc(4);
+        let pixel_data_handle = bus.alloc_master_pointer();
         bus.write_long(pixel_data_handle, pixel_data_ptr);
 
         let ctab_handle = if table_offset != 0 && table_offset > data_offset {
@@ -25901,7 +26170,7 @@ impl super::TrapDispatcher {
             for i in 0..ctab_len {
                 bus.write_byte(ctab_ptr + i, bus.read_byte(raw_ctab + i));
             }
-            let handle = bus.alloc(4);
+            let handle = bus.alloc_master_pointer();
             bus.write_long(handle, ctab_ptr);
             handle
         } else {
@@ -25909,7 +26178,7 @@ impl super::TrapDispatcher {
         };
 
         let pixmap_ptr = bus.alloc(50);
-        let pixmap_handle = bus.alloc(4);
+        let pixmap_handle = bus.alloc_master_pointer();
         bus.write_long(pixmap_handle, pixmap_ptr);
         bus.write_long(pixmap_ptr, pixel_data_ptr);
         bus.write_word(pixmap_ptr + 4, raw_row_bytes);
@@ -25923,7 +26192,7 @@ impl super::TrapDispatcher {
         bus.write_long(pixmap_ptr + 42, ctab_handle);
 
         let crsr_ptr = bus.alloc(96);
-        let crsr_handle = bus.alloc(4);
+        let crsr_handle = bus.alloc_master_pointer();
         bus.write_long(crsr_handle, crsr_ptr);
         bus.write_word(crsr_ptr, crsr_type);
         bus.write_long(crsr_ptr + 2, pixmap_handle);
@@ -26064,3 +26333,111 @@ impl super::TrapDispatcher {
 
 #[cfg(test)]
 mod tests;
+
+/// The 68K trap dispatcher's side of the shared QuickDraw routines
+/// (`crate::quickdraw::routines`), over the current port.
+struct M68kQuickDrawRoutines<'a, C: CpuOps> {
+    dispatcher: &'a mut crate::trap::TrapDispatcher,
+    cpu: &'a mut C,
+    bus: &'a mut MacMemoryBus,
+}
+
+impl<C: CpuOps> crate::quickdraw::routines::QuickDrawRoutineContext
+    for M68kQuickDrawRoutines<'_, C>
+{
+    #[inline]
+    fn read_rect(&mut self, ptr: u32) -> Option<Rect> {
+        let r = read_rect(self.bus, ptr);
+        if trace_qd_colors_enabled() {
+            eprintln!(
+                "[QD-COLOR] EraseRect port=${:08X} rect=({},{}..{},{}) bg=({:04X},{:04X},{:04X}) tick={}",
+                *self.dispatcher.current_port,
+                r.top,
+                r.left,
+                r.bottom,
+                r.right,
+                self.dispatcher.bg_color.0,
+                self.dispatcher.bg_color.1,
+                self.dispatcher.bg_color.2,
+                self.dispatcher.current_tick()
+            );
+        }
+        if trace_eraserect_enabled() {
+            let a5 = self.cpu.read_reg(Register::A5);
+            let global_ptr = self.bus.read_long(a5);
+            let port = self.bus.read_long(global_ptr);
+            let port_version = self.bus.read_word(port.wrapping_add(6));
+            let port_base = if (port_version & 0xC000) != 0 {
+                let pmh = self.bus.read_long(port.wrapping_add(2));
+                if pmh != 0 {
+                    let pm = self.bus.read_long(pmh);
+                    if pm != 0 {
+                        self.bus.read_long(pm)
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                }
+            } else {
+                self.bus.read_long(port.wrapping_add(2))
+            };
+            eprintln!(
+                "[ERASERECT] rect=({},{}..{},{}) port=${:08X} portBase=${:08X} screenBase=${:08X}",
+                r.top, r.left, r.bottom, r.right, port, port_base, self.dispatcher.screen_mode.0,
+            );
+        }
+        Some(r)
+    }
+
+    #[inline]
+    fn record_picture_rect(&mut self, opcode: u16, rect: Rect) -> bool {
+        let Some((_, _, _, _, _, commands)) = self.dispatcher.recording_picture.as_mut() else {
+            return false;
+        };
+        pict::recording_push_rect(
+            commands,
+            opcode,
+            (rect.top, rect.left, rect.bottom, rect.right),
+        );
+        true
+    }
+
+    #[inline]
+    fn pen_hidden(&mut self) -> bool {
+        self.dispatcher.pn_vis < 0
+    }
+
+    #[inline]
+    fn fill_rect_with_background(&mut self, rect: Rect) {
+        self.dispatcher
+            .draw_rect(self.cpu, self.bus, &rect, ShapeOp::Erase);
+    }
+}
+
+/// Map one coordinate from the span `[src0, src1)` onto `[dst0, dst1)` as
+/// QuickDraw's MapPt does (Inside Macintosh Volume I, I-196). Mac OS 8.1
+/// rounds the scaled offset to the nearest integer, halves away from zero,
+/// rather than truncating; an inverted source span maps everything to
+/// `dst0`, and an empty one leaves the coordinate unchanged. Spans and
+/// offsets wrap to 16 bits like the ROM's word arithmetic.
+pub(crate) fn qd_map_coordinate(value: i16, src0: i16, src1: i16, dst0: i16, dst1: i16) -> i16 {
+    let src_span = i64::from(src1.wrapping_sub(src0));
+    if src_span == 0 {
+        return value;
+    }
+    if src_span < 0 {
+        return dst0;
+    }
+    let dst_span = i64::from(dst1.wrapping_sub(dst0));
+    let product = i64::from(value.wrapping_sub(src0)) * dst_span;
+    let scaled = if product >= 0 {
+        (product + src_span / 2) / src_span
+    } else {
+        -((-product + src_span / 2) / src_span)
+    };
+    (scaled as i16).wrapping_add(dst0)
+}
+
+/// Offset of the running-proc count within the bitsProc return glue.
+const BITS_PROC_GLUE_ACTIVE_OFFSET: u32 = 8;

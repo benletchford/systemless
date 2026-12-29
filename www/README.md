@@ -29,8 +29,10 @@ query parameters) to select the Rust/WASM wgpu presenter. It works with both
 localhost and a browser exposing WebGPU and OffscreenCanvas. The existing
 WebGL/Canvas2D selection remains the default.
 
-The presenter uploads complete RGBA guest frames to a reusable wgpu texture
-and renders them without filtering or an extra sRGB conversion. It holds frame
+The presenter accepts complete RGBA frames, 8-bit indexed frames with their
+256-entry palette, and compact retained-image frames, and expands the indexed
+and compact kinds on the GPU, so the worker no longer converts them to full
+RGBA first. It renders without filtering or an extra sRGB conversion. It holds frame
 credit until asynchronous GPU completion, retaining at most the current frame
 and one newest pending frame. Unsupported WebGPU, startup failure, device loss,
 and failed submissions use the existing Canvas2D recovery path without restarting
@@ -46,7 +48,10 @@ PowerPC guests. Select the dispatch explicitly with
 `gpu_compute=adaptive|force|off`; `adaptive` uses the desktop heuristics and
 keeps small operations on the CPU, while `force` sends every supported
 operation to the GPU for equivalence checks. Compute works only in worker
-execution mode.
+execution mode. Catalogue entries may set `runtime.gpu_compute = true` after
+qualification to select adaptive compute without a URL option. Explicit
+`gpu_compute` options take precedence; `off` disables it and unknown values
+keep CPU rendering. The catalogue default is false.
 
 Guest memory stays authoritative. QuickDraw and QD3D results must be committed
 before the guest resumes, but WebGPU completes readback only on the event loop
@@ -58,10 +63,11 @@ run one at a time on the shared scratch buffers.
 
 `SharedArrayBuffer` requires a cross-origin isolated page. `public/_headers`
 sets `Cross-Origin-Opener-Policy: same-origin` and
-`Cross-Origin-Embedder-Policy: credentialless` for Cloudflare Pages. A local
+`Cross-Origin-Embedder-Policy: require-corp` for Cloudflare Pages. A local
 `trunk serve` does not send them, so compute reports itself unavailable there;
-serve `dist` with those headers instead. Browsers without `credentialless`
-support (Safari), without WebGPU, or without isolation keep CPU rendering.
+serve `dist` with those headers instead. Cross-origin catalogue thumbnails use
+anonymous CORS and require the asset server to return `Access-Control-Allow-Origin`.
+Browsers without WebGPU or without isolation keep CPU rendering.
 
 Failures never alter guest pixels: a declined operation falls back to the CPU,
 and a device loss, worker failure or reply timeout (5 s by default,
@@ -351,4 +357,120 @@ archive artifact. Each archive retains its own provenance, rights, digest and as
 promotion. An empty mapping preserves the existing single-archive behavior, including
 FAT applications. The launch and download selection follow the chosen architecture;
 static pages and prefetch use the default architecture. Distinct original archives
-cannot share a single web pack. The compiled catalogue schema is version 3.
+cannot share a single web pack. The compiled catalogue schema is version 4.
+
+When a port needs different settings, use `architecture_runtime` with its
+architecture key. Each value is a complete runtime configuration. Omitted
+settings use the emulator defaults. For example, `ppc: {}` keeps a PowerPC
+port from inheriting a 68K executable path or CPU speed. Ports without an
+override continue to use the entry's `runtime`.
+
+### Consolidating listings
+
+Search both `expected_sha256` and `sha256` before adding an archive. Check
+the version and executable as well. Keep distinct releases labelled by
+version and use separate selectors for different games on a shared disk.
+When merging duplicate listings, add the old paths to `aliases`, retain the
+verification records and attribution, and register retired save IDs in
+`src/save_store.rs` after confirming the save formats are compatible.
+URL aliases alone do not grant access to another game's saved files.
+
+## Homepage popularity
+
+The homepage defaults to **Popular this month** (the current UTC date plus the
+previous 29 dates). All missing counts are zero; ties use case-insensitive title
+order, then stable ID. A–Z is also available. API failures leave the catalogue
+usable in alphabetical order. Static HTML remains alphabetical until the browser
+loads counts.
+
+Popularity uses a Rust Worker compiled to WebAssembly in Pages advanced mode
+and one D1 database. The handlers live in `www/api/src/lib.rs`; `worker-build`
+generates the JavaScript loader and Wasm module under `dist/_worker.js/`.
+`www/api/pages.js` adapts the generated Worker class to Pages’ `fetch` interface;
+all API validation, D1 queries and caching logic remain in Rust. `_routes.json` restricts
+Functions invocations to `/api/play` and `/api/popularity`; assets and HTML remain
+static. Rankings are cached at each Cloudflare location for one hour and in the
+browser for five minutes. Cache hits still invoke a Function but avoid D1 reads.
+No KV, Durable Objects, analytics vendor or scheduled Worker is needed.
+
+An engaged play requires 30 seconds of visible runtime activity after the first
+paint, plus trusted keyboard or pointer input on the game or mobile controls.
+Download, prefetch, background time, local/preview hosts and browser automation
+do not count. Counts are deduplicated per browser/game/UTC date, across tabs and
+architecture/plugin restarts. A random browser identifier rotates daily; the
+application stores no IP address. Clearing browser storage can count again.
+This is an approximate popularity signal, not a fraud-proof visitor measurement.
+Each identifier can contribute at most 50 different games per day.
+
+The **Configure popularity rate limit** workflow manages an additional Cloudflare
+edge rule: five requests per ten seconds per IP to the `/api/play` path, followed
+by a ten-second block. This path-only rule covers all methods and uses Free-plan
+settings. Cloudflare counters are per data center and enforcement may lag by a
+few seconds, so this is burst protection rather than an exact global quota.
+Shared-IP visitors share the limit; distributed clients can still inflate counts.
+The rule acts before Functions/D1, uses no application database for IP addresses,
+and does not affect catalogue browsing or gameplay. It does not rebuild the site.
+
+Run that workflow once with the existing token granted **Zone Read** and **Zone
+WAF Edit/Write** for **systemless.org**, in addition to its Pages and D1 permissions.
+The workflow finds the zone, creates or updates only the rule with reference
+`systemless_popularity_play`, and verifies it by reading it back. It preserves
+unrelated rules and fails if permissions or the plan's rule capacity prevent
+creation. Reruns are safe. Source: [Cloudflare rate limiting rules](https://developers.cloudflare.com/waf/rate-limiting-rules/).
+
+The server accepts only approved IDs generated as `popularity-games.json` by the
+catalogue page build. D1 atomically inserts the deduplication record and increments
+the daily total with a trigger. Each accepted request also removes a bounded
+batch of expired records, so idle databases can retain older records until traffic
+resumes. Ranking queries exclude expired totals regardless of cleanup progress.
+
+### Cloudflare deployment
+
+The existing GitHub secrets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`
+are sufficient. The token needs D1 Read/Write and Pages Read/Write on that account.
+The deployment workflow finds `systemless-popularity` by name or creates it,
+configures the binding, applies migrations, and deploys Pages with the Functions
+from `www/api`. Deployments share a concurrency group to prevent overlapping
+setup. The database UUID appears in the workflow summary. Optionally pin an
+existing UUID with the production environment variable
+`CLOUDFLARE_POPULARITY_DATABASE_ID`.
+
+Website releases deploy automatically. The **Deploy website** workflow also
+accepts a manual release tag or commit for deploying website changes independently.
+For manual CLI deployment, with the same Cloudflare environment variables set:
+
+```sh
+node www/scripts/configure-popularity.cjs
+cd www
+npx wrangler@4.142.0 d1 migrations apply POPULARITY --remote
+npx wrangler@4.142.0 pages deploy dist --project-name=systemless-org --branch=master
+```
+
+The configure script updates the local `www/wrangler.toml`; do not commit that
+account-specific binding. Missing credentials or failed database setup stop the
+deployment. Preview hosts return empty rankings and reject play recording even if
+a database binding is present. To test the compiled Rust handlers against local
+Cloudflare D1 and Cache implementations:
+
+```sh
+cargo test --locked -p systemless-popularity-api
+sh www/scripts/build-api.sh
+npm ci --prefix www/api
+npm test --prefix www/api
+```
+
+The build pins `worker-build` to the Rust SDK version and runs after Trunk so the
+server bundle survives Trunk's output cleanup. Browser engagement tracking still
+uses `www/src/popularity.js`. No additional Cloudflare credentials are needed.
+
+For a local Pages smoke test, build the site,
+apply migrations with `--local` and run `wrangler pages dev dist`; production host
+checks intentionally disable tracking on localhost.
+
+At modest traffic this can fit Cloudflare's free allowances. D1 currently includes
+5 million rows read/day, 100,000 rows written/day and 5 GB total storage; Workers
+Free includes 100,000 requests/day, shared with other Functions/Workers on the
+account. A play normally writes a visitor row and a daily total, plus later expiry
+writes. Usage depends on traffic, cache distribution and other account workloads.
+See [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/) and
+[Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/).

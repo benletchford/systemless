@@ -49,6 +49,10 @@ impl QuickDrawTextStyle {
         Self(0)
     }
 
+    pub(crate) const fn bits(self) -> u8 {
+        self.0
+    }
+
     pub(crate) const fn is_plain(self) -> bool {
         self.0 == 0
     }
@@ -139,9 +143,27 @@ pub fn get_unicode_glyph(
 }
 
 pub fn get_glyph(font_id: i16, size: i16, ch: char) -> Option<(&'static Glyph, &'static [u8])> {
+    if matches!(ch, '\x01'..='\x02' | '\x04'..='\x07' | '\x0a'..='\x0c' | '\x0e'..='\x10' | '\x13' | '\x15'..='\x1b') {
+        if let Some(hit) = get_macroman_glyph(font_id, size, ch as u8) {
+            return Some(hit);
+        }
+        if let Some(hit) = crate::quickdraw::fonts::system_control_glyph(font_id, size, ch) {
+            return Some(hit);
+        }
+        if ch == '\u{10}' {
+            return crate::quickdraw::fonts::outline::unicode_glyph(font_id, size, '↓');
+        }
+    }
     let face = get_font_face_or_default(font_id, size);
     let glyphs = face.glyphs;
     let data = face.data;
+    // Guest bytes $11 and $12 are the System font's Command and check mark
+    // slots (IM:I I-358), drawn by MDEFs such as PageMaker's via DrawChar.
+    let ch = match ch {
+        '\u{11}' => '\u{2318}',
+        '\u{12}' => '\u{2713}',
+        ch => ch,
+    };
 
     // ASCII range: glyphs start at ' ' (32).
     if (' '..='~').contains(&ch) {
@@ -171,35 +193,17 @@ pub fn get_glyph(font_id: i16, size: i16, ch: char) -> Option<(&'static Glyph, &
     // (COMMAND KEY) for command-key equivalents and U+2713 (CHECK MARK)
     // for checked items; route them through the classic System font
     // Mac Roman symbol slots. Inside Macintosh Volume I, I-247 and I-358.
-    if ch == '\u{2318}' {
-        if let Some(hit) =
-            override_symbol_glyph(font_id, size, override_format::COMMAND_SYMBOL_GLYPH_INDEX)
-        {
-            return Some(hit);
-        }
-        if let Some(hit) = crate::quickdraw::fonts::outline::unicode_glyph(font_id, size, ch) {
-            return Some(hit);
-        }
-        return get_macroman_glyph(font_id, size, 0x11);
-    }
-    if ch == '\u{2713}' {
-        if let Some(hit) =
-            override_symbol_glyph(font_id, size, override_format::CHECKMARK_SYMBOL_GLYPH_INDEX)
-        {
-            return Some(hit);
-        }
-        if let Some(hit) = crate::quickdraw::fonts::outline::unicode_glyph(font_id, size, ch) {
-            return Some(hit);
-        }
-        return get_macroman_glyph(font_id, size, 0x12);
-    }
-    if ch == '\u{14}' || ch == '\u{F8FF}' {
-        if let Some(hit) =
-            override_symbol_glyph(font_id, size, override_format::APPLE_SYMBOL_GLYPH_INDEX)
-        {
-            return Some(hit);
-        }
-        return get_macroman_glyph(font_id, size, 0x14);
+    let symbol = match ch {
+        '\u{2318}' => Some((0x11, override_format::COMMAND_SYMBOL_GLYPH_INDEX)),
+        '\u{2713}' => Some((0x12, override_format::CHECKMARK_SYMBOL_GLYPH_INDEX)),
+        '\x14' | '\u{F8FF}' => Some((0x14, override_format::APPLE_SYMBOL_GLYPH_INDEX)),
+        _ => None,
+    };
+    if let Some((code, index)) = symbol {
+        return override_symbol_glyph(font_id, size, index)
+            .or_else(|| get_macroman_glyph(font_id, size, code))
+            .or_else(|| crate::quickdraw::fonts::system_control_glyph(font_id, size, code as char))
+            .or_else(|| crate::quickdraw::fonts::outline::unicode_glyph(font_id, size, ch));
     }
 
     // HLE chrome stores text as Unicode for layout and logging. Route every
@@ -414,6 +418,21 @@ mod tests {
                     .iter()
                     .any(|pixel| *pixel != 0),
                 "{name} symbol should contain visible pixels"
+            );
+        }
+    }
+
+    #[test]
+    fn guest_symbol_bytes_use_the_system_font_symbol_glyphs() {
+        // Guest DrawChar/DrawText bytes $11 and $12 are the Command and
+        // check mark slots of the System font (IM:I I-358).
+        // A port's txSize of 0 means the default size, 12 (IM:I I-153).
+        for (byte, symbol) in [('\u{11}', '\u{2318}'), ('\u{12}', '\u{2713}')] {
+            let (glyph, _) = get_glyph(0, 0, byte).expect("guest symbol byte glyph");
+            let (expected, _) = get_glyph(0, 12, symbol).unwrap();
+            assert_eq!(
+                (glyph.width, glyph.height, glyph.advance),
+                (expected.width, expected.height, expected.advance)
             );
         }
     }

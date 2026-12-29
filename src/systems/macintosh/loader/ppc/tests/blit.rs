@@ -1437,7 +1437,7 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
     }
 
     #[test]
-    fn hle_import_runner_copybits_converts_16bpp_to_8bpp() {
+    fn hle_import_runner_copybits_converts_16bpp_to_8bpp_without_stale_palette_indices() {
         let pef = synthetic_pef_with_import(b"CopyBits");
         let mut loaded = load_pef_application(&pef).unwrap();
         let scratch = PPC_HEAP_BASE + 0x12600;
@@ -1451,15 +1451,15 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
             &mut loaded.memory,
             src_pixmap,
             src_pixels,
-            4,
+            8,
             0,
             0,
             1,
-            2,
+            4,
             16,
         )
         .unwrap();
-        ppc_write_pixmap(&mut loaded.memory, dst_pixmap, dst_pixels, 2, 0, 0, 1, 2, 8).unwrap();
+        ppc_write_pixmap(&mut loaded.memory, dst_pixmap, dst_pixels, 4, 0, 0, 1, 4, 8).unwrap();
         for index in 0..256u32 {
             let spec = PPC_MAIN_CTABLE + 8 + index * 8;
             loaded.memory.write_u16_be(spec, index as u16).unwrap();
@@ -1475,9 +1475,12 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
             .memory
             .write_u16_be(PPC_MAIN_CTABLE + 8 + 17 * 8 + 6, 0xffff)
             .unwrap();
-        loaded.memory.write_u16_be(src_pixels, 0x7c00).unwrap();
-        loaded.memory.write_u16_be(src_pixels + 2, 0x001f).unwrap();
-        ppc_write_rect(&mut loaded.memory, rect, 0, 0, 1, 2).unwrap();
+        // Repeated colors include RGB555's unused high bit. Every copy must
+        // still resolve against its own current palette snapshot.
+        for (index, pixel) in [0x7c00u16, 0xfc00, 0x001f, 0x801f].into_iter().enumerate() {
+            loaded.memory.write_u16_be(src_pixels + index as u32 * 2, pixel).unwrap();
+        }
+        ppc_write_rect(&mut loaded.memory, rect, 0, 0, 1, 4).unwrap();
         loaded.cpu.gpr[3] = src_pixmap;
         loaded.cpu.gpr[4] = dst_pixmap;
         loaded.cpu.gpr[5] = rect;
@@ -1489,7 +1492,21 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
         assert_eq!(probe.handled_import_count, 1);
         assert_eq!(probe.unsupported_import_index, None);
         assert_eq!(loaded.memory.read_u8(dst_pixels), Some(42));
-        assert_eq!(loaded.memory.read_u8(dst_pixels + 1), Some(17));
+        assert_eq!(loaded.memory.read_u8(dst_pixels + 1), Some(42));
+        assert_eq!(loaded.memory.read_u8(dst_pixels + 2), Some(17));
+        assert_eq!(loaded.memory.read_u8(dst_pixels + 3), Some(17));
+
+        for (index, component, value) in [(42, 2, 0), (17, 6, 0), (71, 2, 0xffff), (99, 6, 0xffff)] {
+            loaded.memory.write_u16_be(PPC_MAIN_CTABLE + 8 + index * 8 + component, value).unwrap();
+        }
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        let probe = loaded.run_with_hle_imports(64);
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(probe.unsupported_import_index, None);
+        for (offset, expected) in [71u8, 71, 99, 99].into_iter().enumerate() {
+            assert_eq!(loaded.memory.read_u8(dst_pixels + offset as u32), Some(expected));
+        }
     }
 
     #[test]
@@ -2114,6 +2131,51 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
     }
 
     #[test]
+    fn copybits_preserves_zero_seed_8bpp_offscreen_indices() {
+        let pef = synthetic_pef_with_import(b"CopyBits");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let base = PPC_HEAP_BASE + 0x16000;
+        loaded.memory.add_region(base, vec![0; 0x2000]);
+        let source = base;
+        let destination = base + 0x40;
+        let source_pixels = base + 0x80;
+        let destination_pixels = base + 0x90;
+        let rect = base + 0xa0;
+        let source_handle = base + 0xb0;
+        let destination_handle = base + 0xb4;
+        let source_table = base + 0x100;
+        let destination_table = base + 0xa00;
+        let mut colors = [[0; 3]; 256];
+        colors[0] = [0xffff; 3];
+        colors[178] = [0x6666, 0x5454, 0x3636];
+        let table = ppc_color_table_bytes(0, &colors).unwrap();
+        for (pixmap, pixels, handle, address) in [
+            (source, source_pixels, source_handle, source_table),
+            (destination, destination_pixels, destination_handle, destination_table),
+        ] {
+            ppc_write_pixmap(&mut loaded.memory, pixmap, pixels, 4, 0, 0, 1, 4, 8).unwrap();
+            loaded.memory.write_u32_be(pixmap + 42, handle).unwrap();
+            loaded.memory.write_u32_be(handle, address).unwrap();
+            loaded.memory.write_bytes(address, &table).unwrap();
+        }
+        // The current screen retains its unrelated system palette. Matching
+        // offscreen tables must preserve even duplicate-black pixel indices.
+        loaded.memory.write_bytes(source_pixels, &[178, 96, 160, 255]).unwrap();
+        ppc_write_rect(&mut loaded.memory, rect, 0, 0, 1, 4).unwrap();
+        loaded.cpu.gpr[3] = source;
+        loaded.cpu.gpr[4] = destination;
+        loaded.cpu.gpr[5] = rect;
+        loaded.cpu.gpr[6] = rect;
+        loaded.cpu.gpr[7] = 0;
+        let probe = loaded.run_with_hle_imports(64);
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(probe.unsupported_import_index, None);
+        let mut actual = [0; 4];
+        loaded.memory.read_bytes_into(destination_pixels, &mut actual).unwrap();
+        assert_eq!(actual, [178, 96, 160, 255]);
+    }
+
+    #[test]
     fn hle_import_runner_copybits_4bpp_preserves_matching_image_table_indices() {
         let pef = synthetic_pef_with_import(b"CopyBits");
         let mut loaded = load_pef_application(&pef).unwrap();
@@ -2212,6 +2274,23 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
         assert_eq!(probe.handled_import_count, 1);
         assert_eq!(probe.unsupported_import_index, None);
         assert_eq!(loaded.memory.read_u8(dst_pixels), Some(0xad));
+
+        // Resource palettes may have zero seeds. Content equality still
+        // proves the same index space, even with a different current device.
+        for (source_seed, destination_seed) in [(0, 0), (0, 5), (4, 0)] {
+            loaded.memory.write_u32_be(src_ctable, source_seed).unwrap();
+            loaded.memory.write_u32_be(dst_ctable, destination_seed).unwrap();
+            loaded.memory.write_u8(dst_pixels, 0xa0).unwrap();
+            loaded.cpu.pc = loaded.entry_pc;
+            loaded.cpu.gpr[3] = src_pixmap;
+            loaded.cpu.gpr[4] = dst_pixmap;
+            loaded.cpu.gpr[5] = rect;
+            loaded.cpu.gpr[6] = rect;
+            loaded.cpu.gpr[7] = 0;
+            let probe = loaded.run_with_hle_imports(64);
+            assert_eq!(probe.handled_import_count, 1);
+            assert_eq!(loaded.memory.read_u8(dst_pixels), Some(0xad));
+        }
 
         // A reused seed is insufficient when the ordinary image tables no
         // longer describe the same colors.
@@ -2552,6 +2631,7 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
             row_bytes: 8,
             pixels_locked: false,
             pixels_no_purge: false,
+            private_gdevice: false,
         };
 
         let resolved = ppc_resolve_pixmap_ctable_handle_with_provenance(
@@ -2934,6 +3014,7 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
                 row_bytes: 8,
                 pixels_locked: false,
                 pixels_no_purge: false,
+                private_gdevice: false,
             });
             SYNTHESIZED_PIXMAP
         } else {
@@ -3512,6 +3593,7 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
                 row_bytes: 3,
                 pixels_locked: false,
                 pixels_no_purge: false,
+                private_gdevice: false,
             });
             loaded
                 .memory
@@ -3922,6 +4004,10 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
             .memory
             .write_u32_be(src_ctable_handle, src_ctable)
             .unwrap();
+        // An animated copy of the device table keeps the device's ctSeed.
+        let main_ctable = loaded.memory.read_u32_be(PPC_MAIN_CTABLE_HANDLE).unwrap();
+        let device_seed = loaded.memory.read_u32_be(main_ctable).unwrap();
+        loaded.memory.write_u32_be(src_ctable, device_seed).unwrap();
         loaded.memory.write_u16_be(src_ctable + 4, 0x8000).unwrap();
         loaded.memory.write_u16_be(src_ctable + 6, 1).unwrap();
         loaded.memory.write_u16_be(src_ctable + 8, 0).unwrap();
@@ -3943,6 +4029,62 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
         // A device ColorTable's RGB may change independently during palette
         // animation. The source pixel is already a device index.
         assert_eq!(loaded.memory.read_u8(dst_pixels), Some(1));
+    }
+
+    #[test]
+    fn hle_import_runner_copybits_maps_device_flagged_resource_clut() {
+        let pef = synthetic_pef_with_import(b"CopyBits");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let scratch = PPC_HEAP_BASE + 0x13300;
+        let src_pixels = scratch;
+        let dst_pixels = scratch + 0x10;
+        let src_pixmap = scratch + 0x20;
+        let dst_pixmap = scratch + 0x60;
+        let src_ctable_handle = scratch + 0xa0;
+        let src_ctable = scratch + 0xb0;
+        let rect = scratch + 0xd0;
+        loaded.memory.add_region(scratch, vec![0; 0x100]);
+        ppc_write_pixmap(&mut loaded.memory, src_pixmap, src_pixels, 1, 0, 0, 1, 1, 8).unwrap();
+        ppc_write_pixmap(&mut loaded.memory, dst_pixmap, dst_pixels, 1, 0, 0, 1, 1, 8).unwrap();
+        loaded
+            .memory
+            .write_u32_be(src_pixmap + 42, src_ctable_handle)
+            .unwrap();
+        loaded
+            .memory
+            .write_u32_be(dst_pixmap + 42, PPC_MAIN_CTABLE_HANDLE)
+            .unwrap();
+        loaded
+            .memory
+            .write_u32_be(src_ctable_handle, src_ctable)
+            .unwrap();
+        // A 'clut' resource (Diablo II's clut 3200) may carry the device
+        // flag while being an unrelated GWorld image table with its own seed.
+        loaded.memory.write_u16_be(src_ctable + 4, 0x8000).unwrap();
+        loaded.memory.write_u16_be(src_ctable + 6, 1).unwrap();
+        loaded.memory.write_u16_be(src_ctable + 8, 0).unwrap();
+        loaded.memory.write_u16_be(src_ctable + 10, 0xffff).unwrap();
+        loaded.memory.write_u16_be(src_ctable + 16, 1).unwrap();
+        loaded.memory.write_u16_be(src_ctable + 18, 0xffff).unwrap();
+        loaded.memory.write_u8(src_pixels, 1).unwrap();
+        ppc_write_rect(&mut loaded.memory, rect, 0, 0, 1, 1).unwrap();
+        loaded.cpu.gpr[3] = src_pixmap;
+        loaded.cpu.gpr[4] = dst_pixmap;
+        loaded.cpu.gpr[5] = rect;
+        loaded.cpu.gpr[6] = rect;
+        loaded.cpu.gpr[7] = 0;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(probe.unsupported_import_index, None);
+        // Its pixels are colour-mapped: entry 1 is pure red, which the
+        // screen table holds at a different index.
+        let screen = ppc_read_ctable_clut(&mut loaded.memory, PPC_MAIN_CTABLE_HANDLE, &[[0; 3]; 256])
+            .unwrap();
+        let red = crate::systems::macintosh::trap::pict::closest_clut_index(0xffff, 0, 0, &screen);
+        assert_ne!(red, 1);
+        assert_eq!(loaded.memory.read_u8(dst_pixels), Some(red));
     }
 
     #[test]
@@ -4048,6 +4190,93 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
 
         assert_eq!(probe.unsupported_import_index, None);
         assert_eq!(loaded.memory.read_u8(dst_pixels), Some(77));
+    }
+
+    #[test]
+    fn copybits_translates_through_the_current_offscreen_gworld_table() {
+        assert_eq!(copybits_from_offscreen_port(false), 42);
+    }
+
+    #[test]
+    fn copybits_to_the_screen_keeps_the_main_device_table_from_an_offscreen_port() {
+        assert_ne!(copybits_from_offscreen_port(true), 42);
+    }
+
+    fn copybits_from_offscreen_port(dst_is_screen: bool) -> u8 {
+        let pef = synthetic_pef_with_import(b"CopyBits");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let scratch = PPC_HEAP_BASE + 0x15000;
+        let src_pixels = scratch;
+        let port_pixels = scratch + 0x10;
+        let screen_base = loaded
+            .gworlds
+            .iter()
+            .find(|record| record.port == PPC_MAIN_GWORLD)
+            .unwrap()
+            .base_addr;
+        let dst_pixels = if dst_is_screen { screen_base } else { port_pixels };
+        let src_pixmap = scratch + 0x20;
+        let dst_pixmap = scratch + 0x60;
+        let src_ctable_handle = scratch + 0xa0;
+        let src_ctable = scratch + 0xb0;
+        let dst_ctable_handle = scratch + 0xd0;
+        let dst_ctable = scratch + 0xe0;
+        let rect = scratch + 0x900;
+        let port = scratch + 0x920;
+        loaded.memory.add_region(scratch, vec![0; 0xa00]);
+        ppc_write_pixmap(&mut loaded.memory, src_pixmap, src_pixels, 1, 0, 0, 1, 1, 8).unwrap();
+        ppc_write_pixmap(&mut loaded.memory, dst_pixmap, dst_pixels, 1, 0, 0, 1, 1, 8).unwrap();
+        for (pixmap, handle, table) in [
+            (src_pixmap, src_ctable_handle, src_ctable),
+            (dst_pixmap, dst_ctable_handle, dst_ctable),
+        ] {
+            loaded.memory.write_u32_be(pixmap + 42, handle).unwrap();
+            loaded.memory.write_u32_be(handle, table).unwrap();
+        }
+        loaded.memory.write_u16_be(src_ctable + 6, 1).unwrap();
+        loaded.memory.write_u16_be(src_ctable + 16, 1).unwrap();
+        loaded.memory.write_u16_be(src_ctable + 18, 0xffff).unwrap();
+        loaded.memory.write_u16_be(dst_ctable + 6, 255).unwrap();
+        for index in 0..256u32 {
+            loaded
+                .memory
+                .write_u16_be(dst_ctable + 8 + index * 8, index as u16)
+                .unwrap();
+        }
+        loaded
+            .memory
+            .write_u16_be(dst_ctable + 8 + 42 * 8 + 2, 0xffff)
+            .unwrap();
+        loaded.memory.write_u8(src_pixels, 1).unwrap();
+        ppc_write_rect(&mut loaded.memory, rect, 0, 0, 1, 1).unwrap();
+        loaded.gworlds.push(PpcGWorldRecord {
+            ui_theme: crate::ui_theme::UiThemeId::ClassicSystem7,
+            port,
+            pixmap_handle: 0,
+            pixmap: dst_pixmap,
+            base_addr: port_pixels,
+            gdevice: PPC_MAIN_GDEVICE,
+            width: 1,
+            height: 1,
+            depth: 8,
+            row_bytes: 1,
+            pixels_locked: false,
+            pixels_no_purge: false,
+            private_gdevice: false,
+        });
+        loaded
+            .current_gworld
+            .with_mut(|current_gworld| *current_gworld = port);
+        loaded.cpu.gpr[3] = src_pixmap;
+        loaded.cpu.gpr[4] = dst_pixmap;
+        loaded.cpu.gpr[5] = rect;
+        loaded.cpu.gpr[6] = rect;
+        loaded.cpu.gpr[7] = 0;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.unsupported_import_index, None);
+        loaded.memory.read_u8(dst_pixels).unwrap()
     }
 
     #[test]
@@ -4185,13 +4414,7 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
                 .write_u16_be(palette + 20 + entry as u32 * 16, color[2])
                 .unwrap();
         }
-        loaded
-            .memory
-            .write_u32_be(
-                PPC_MAIN_GWORLD + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET,
-                palette_handle,
-            )
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(PPC_MAIN_GWORLD, (palette_handle, 0));
         assert_eq!(
             ppc_copy_bits_linked_palette_clut(
                 &mut loaded.memory,
@@ -4248,13 +4471,7 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
         loaded.memory.write_u16_be(ctable + 6, 5).unwrap();
         loaded.memory.write_u32_be(palette_handle, palette).unwrap();
         loaded.memory.write_u16_be(palette, 5).unwrap();
-        loaded
-            .memory
-            .write_u32_be(
-                PPC_MAIN_GWORLD + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET,
-                palette_handle,
-            )
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(PPC_MAIN_GWORLD, (palette_handle, 0));
         let mut dst_clut = [[0; 3]; 256];
         let colors = [
             [0x1000, 0x2000, 0x3000],
@@ -4338,10 +4555,7 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
             .write_u16_be(ctable + 14, absent_fallback[2])
             .unwrap();
         dst_clut[56] = absent_fallback;
-        loaded
-            .memory
-            .write_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET, 0)
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(PPC_MAIN_GWORLD, (0, 0));
         let map = ppc_copy_bits_palette_index_map(
             &mut loaded.memory,
             ctable_handle,
@@ -4459,10 +4673,7 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
             .toolbox_startup
             .active_device_palettes
             .insert(PPC_MAIN_GDEVICE, palette_handle);
-        loaded
-            .memory
-            .write_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET, 0)
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(PPC_MAIN_GWORLD, (0, 0));
         loaded.toolbox_startup.application_palette = 0;
         loaded.memory.write_u8(src_pixels, 0).unwrap();
         ppc_write_rect(&mut loaded.memory, rect, 0, 0, 1, 1).unwrap();
@@ -4906,3 +5117,440 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
         assert!(ppc_point_in_region_storage(&storage, 1, 3));
         assert!(!ppc_point_in_region_storage(&storage, 1, 0));
     }
+
+#[test]
+fn indexed_to_direct16_row_copies_match_the_per_pixel_loop() {
+    // Unscaled 8-bit to 16-bit copies take a row fast path. Every case must
+    // leave memory exactly as the per-pixel loop does: masks, transparency,
+    // source and destination overlapping, destination rectangles clipped by
+    // their PixMap, and a source rectangle reaching outside its PixMap
+    // (which falls back to the loop).
+    let cases = [
+        ((0, 0, 5, 7), (0, 0, 5, 7)),
+        ((0, 0, 5, 7), (-1, -2, 4, 5)),
+        ((1, 2, 4, 6), (3, 4, 6, 8)),
+        ((0, 0, 5, 7), (4, 8, 9, 15)),
+        // Source pixels outside the source PixMap: the loop skips them.
+        ((-1, -1, 4, 6), (0, 0, 5, 7)),
+    ];
+    for (source_rect, destination_rect) in cases {
+        for (mode, masked) in [(0, false), (0, true), (36, false), (36, true)] {
+            // The destination lies in the source's place, apart from it, or
+            // across the end of mapped memory (a write fails part way).
+            for placement in ["alias", "apart", "unmapped"] {
+                let mut results = Vec::new();
+                for generic in [true, false] {
+                    super::super::quickdraw::FORCE_GENERIC_COPY_BITS.with(|forced| forced.set(generic));
+                    let mut loaded =
+                        load_pef_application(&synthetic_pef_with_import(b"CopyBits")).unwrap();
+                    let base = PPC_HEAP_BASE + 0x18000;
+                    loaded
+                        .memory
+                        .add_region(base, (0..0x2000).map(|i| (i * 73 + 0xa5) as u8).collect());
+                    let source = base;
+                    // A small region alone at a high address: rows past its
+                    // end are unmapped.
+                    const ISLAND: u32 = 0x7000_0000;
+                    loaded.memory.add_region(ISLAND, vec![0x5a; 0x100]);
+                    let destination = match placement {
+                        "alias" => base + 9,
+                        "apart" => base + 0x400,
+                        _ => ISLAND + 0x100 - 3 * 31 - 4,
+                    };
+                    let records = base + 0x1000;
+                    ppc_write_pixmap(&mut loaded.memory, records, source, 10, 0, 0, 5, 7, 8)
+                        .unwrap();
+                    ppc_write_pixmap(&mut loaded.memory, records + 0x40, destination, 31, 0, 0, 8, 13, 16)
+                        .unwrap();
+                    let (top, left, bottom, right) = source_rect;
+                    ppc_write_rect(&mut loaded.memory, records + 0x80, top, left, bottom, right).unwrap();
+                    let (top, left, bottom, right) = destination_rect;
+                    ppc_write_rect(&mut loaded.memory, records + 0x90, top, left, bottom, right).unwrap();
+                    loaded.cpu.gpr[3] = records;
+                    loaded.cpu.gpr[4] = records + 0x40;
+                    loaded.cpu.gpr[5] = records + 0x80;
+                    loaded.cpu.gpr[6] = records + 0x90;
+                    loaded.cpu.gpr[7] = mode;
+                    loaded.cpu.gpr[8] = if masked { records + 0xa0 } else { 0 };
+                    let storage = crate::trap::test_helpers::region_storage_bytes(
+                        (0, 1, 4, 12),
+                        &[0, 1, 5, 7, 12, i16::MAX, 4, 1, 5, 7, 12, i16::MAX, i16::MAX],
+                    );
+                    loaded.memory.write_u32_be(records + 0xa0, records + 0xb0).unwrap();
+                    loaded.memory.write_bytes(records + 0xb0, &storage).unwrap();
+                    let clut = std::array::from_fn(|i| {
+                        [(i as u16) * 257, ((255 - i) as u16) * 257, ((i * 37 % 256) as u16) * 257]
+                    });
+                    // Source pixels in the transparent colour (index 1 below).
+                    let bits = ppc_resolve_pixmap_bits(&mut loaded.memory, &[], records).unwrap();
+                    for y in 0..5 {
+                        for x in 0..7 {
+                            if (x + y) % 3 == 0 {
+                                ppc_write_pixmap_raw_pixel(&mut loaded.memory, bits, x, y, 1).unwrap();
+                            }
+                        }
+                    }
+                    let result = ppc_copy_bits(
+                        &mut loaded.cpu,
+                        &mut loaded.memory,
+                        &[],
+                        0,
+                        0,
+                        &loaded.toolbox_startup,
+                        &clut,
+                        PPC_RGB_BLACK,
+                        Some(3),
+                        PPC_RGB_WHITE,
+                        Some(1),
+                        PPC_RGB_BLACK,
+                    );
+                    let mut pixels = vec![0; 0x2100];
+                    loaded.memory.read_bytes_into(base, &mut pixels[..0x2000]).unwrap();
+                    loaded
+                        .memory
+                        .read_bytes_into(ISLAND, &mut pixels[0x2000..])
+                        .unwrap();
+                    results.push((result, pixels));
+                }
+                super::super::quickdraw::FORCE_GENERIC_COPY_BITS.with(|forced| forced.set(false));
+                assert!(
+                    results[0] == results[1],
+                    "source {source_rect:?} destination {destination_rect:?} mode {mode} masked {masked} {placement}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn indexed_to_direct16_span_masks_rect_and_empty_match_per_pixel_loop() {
+    // Exercise rectangular (10-byte), empty (degenerate bbox), and complex
+    // masks across opaque (mode 0) and transparent (mode 36) transfers.
+    let rect_mask = crate::trap::test_helpers::region_storage_bytes((1, 2, 4, 10), &[]);
+    let empty_mask = crate::trap::test_helpers::region_storage_bytes((4, 2, 1, 10), &[]);
+    let complex_mask = crate::trap::test_helpers::region_storage_bytes(
+        (0, 1, 5, 11),
+        &[0, 1, 4, 6, 11, i16::MAX, 2, 2, 5, 8, 10, i16::MAX, 5, 2, 5, 8, 10, i16::MAX, i16::MAX],
+    );
+    let clut = std::array::from_fn(|i| {
+        [(i as u16) * 257, ((255 - i) as u16) * 257, ((i * 53 % 256) as u16) * 257]
+    });
+
+    for (label, storage) in [
+        ("rect", rect_mask.as_slice()),
+        ("empty", empty_mask.as_slice()),
+        ("complex", complex_mask.as_slice()),
+    ] {
+        for (mode, back_pixel) in [(0u32, Some(1u8)), (36, Some(1)), (36, Some(255))] {
+            let mut results = Vec::new();
+            for generic in [true, false] {
+                super::super::quickdraw::FORCE_GENERIC_COPY_BITS.with(|forced| forced.set(generic));
+                let mut loaded =
+                    load_pef_application(&synthetic_pef_with_import(b"CopyBits")).unwrap();
+                let base = PPC_HEAP_BASE + 0x18000;
+                loaded
+                    .memory
+                    .add_region(base, (0..0x2000).map(|i| (i * 41 + 0x33) as u8).collect());
+                let source = base;
+                let destination = base + 0x400;
+                let records = base + 0x1000;
+                ppc_write_pixmap(&mut loaded.memory, records, source, 12, 0, 0, 6, 12, 8).unwrap();
+                ppc_write_pixmap(&mut loaded.memory, records + 0x40, destination, 24, 0, 0, 6, 12, 16)
+                    .unwrap();
+                ppc_write_rect(&mut loaded.memory, records + 0x80, 0, 0, 6, 12).unwrap();
+                ppc_write_rect(&mut loaded.memory, records + 0x90, 0, 0, 6, 12).unwrap();
+                loaded.cpu.gpr[3] = records;
+                loaded.cpu.gpr[4] = records + 0x40;
+                loaded.cpu.gpr[5] = records + 0x80;
+                loaded.cpu.gpr[6] = records + 0x90;
+                loaded.cpu.gpr[7] = mode;
+                loaded.cpu.gpr[8] = records + 0xa0;
+                loaded.memory.write_u32_be(records + 0xa0, records + 0xb0).unwrap();
+                loaded.memory.write_bytes(records + 0xb0, storage).unwrap();
+                let bits = ppc_resolve_pixmap_bits(&mut loaded.memory, &[], records).unwrap();
+                for y in 0..6 {
+                    for x in 0..12 {
+                        let px = if (x + y) % 4 == 0 { 1 } else { ((x * 7 + y * 13) % 256) as u32 };
+                        ppc_write_pixmap_raw_pixel(&mut loaded.memory, bits, x, y, px).unwrap();
+                    }
+                }
+                let result = ppc_copy_bits(
+                    &mut loaded.cpu,
+                    &mut loaded.memory,
+                    &[],
+                    0,
+                    0,
+                    &loaded.toolbox_startup,
+                    &clut,
+                    PPC_RGB_BLACK,
+                    Some(3),
+                    PPC_RGB_WHITE,
+                    back_pixel,
+                    PPC_RGB_BLACK,
+                );
+                let mut pixels = vec![0; 0x2000];
+                loaded.memory.read_bytes_into(base, &mut pixels).unwrap();
+                results.push((result, pixels));
+            }
+            super::super::quickdraw::FORCE_GENERIC_COPY_BITS.with(|forced| forced.set(false));
+            assert_eq!(
+                results[0], results[1],
+                "mask={label} mode={mode} back_pixel={back_pixel:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn copy_bits_boolean_modes_follow_color_quickdraw_table() {
+    // Imaging With QuickDraw (1994), Table 4-1: Boolean source modes apply
+    // the foreground and background colors to black and white source
+    // pixels; notSrcCopy with a white foreground and black background
+    // therefore copies (Abbalone 3D saves and restores screen areas so).
+    const RED: u16 = 0x7c00;
+    let white = PPC_RGB_WHITE;
+    let black = PPC_RGB_BLACK;
+    for (mode, fore, back, expected) in [
+        (1u32, black, white, [0x0000, RED]),
+        (2, black, white, [0x03ff, RED]),
+        (3, black, white, [0x7fff, RED]),
+        (4, black, white, [0x7fff, 0x0000]),
+        (4, white, black, [0x0000, 0x7fff]),
+        (5, black, white, [RED, 0x0000]),
+        (6, black, white, [RED, 0x03ff]),
+        (7, black, white, [RED, 0x7fff]),
+    ] {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(b"CopyBits")).unwrap();
+        let base = PPC_HEAP_BASE + 0x18000;
+        loaded.memory.add_region(base, vec![0; 0x200]);
+        let (source, destination, records) = (base, base + 0x40, base + 0x100);
+        loaded.memory.write_bytes(source, &[0x00, 0x00, 0x7f, 0xff]).unwrap();
+        loaded.memory.write_bytes(destination, &[0x7c, 0x00, 0x7c, 0x00]).unwrap();
+        ppc_write_pixmap(&mut loaded.memory, records, source, 4, 0, 0, 1, 2, 16).unwrap();
+        ppc_write_pixmap(&mut loaded.memory, records + 0x40, destination, 4, 0, 0, 1, 2, 16)
+            .unwrap();
+        ppc_write_rect(&mut loaded.memory, records + 0x80, 0, 0, 1, 2).unwrap();
+        loaded.cpu.gpr[3] = records;
+        loaded.cpu.gpr[4] = records + 0x40;
+        loaded.cpu.gpr[5] = records + 0x80;
+        loaded.cpu.gpr[6] = records + 0x80;
+        loaded.cpu.gpr[7] = mode;
+        loaded.cpu.gpr[8] = 0;
+        assert!(ppc_copy_bits(
+            &mut loaded.cpu,
+            &mut loaded.memory,
+            &[],
+            0,
+            0,
+            &loaded.toolbox_startup,
+            &[[0; 3]; 256],
+            fore,
+            None,
+            back,
+            None,
+            PPC_RGB_BLACK,
+        ));
+        let mut pixels = [0u8; 4];
+        loaded.memory.read_bytes_into(destination, &mut pixels).unwrap();
+        let actual = [
+            u16::from_be_bytes([pixels[0], pixels[1]]),
+            u16::from_be_bytes([pixels[2], pixels[3]]),
+        ];
+        assert_eq!(actual, expected, "mode={mode} fore={fore:?}");
+    }
+
+    // Bitmaps combine their bits directly.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"CopyBits")).unwrap();
+    let base = PPC_HEAP_BASE + 0x18000;
+    loaded.memory.add_region(base, vec![0; 0x200]);
+    let (source, destination, records) = (base, base + 0x40, base + 0x100);
+    loaded.memory.write_bytes(source, &[0b1100_0000]).unwrap();
+    loaded.memory.write_bytes(destination, &[0b1010_0000]).unwrap();
+    ppc_write_pixmap(&mut loaded.memory, records, source, 2, 0, 0, 1, 4, 1).unwrap();
+    ppc_write_pixmap(&mut loaded.memory, records + 0x40, destination, 2, 0, 0, 1, 4, 1).unwrap();
+    ppc_write_rect(&mut loaded.memory, records + 0x80, 0, 0, 1, 4).unwrap();
+    loaded.cpu.gpr[3] = records;
+    loaded.cpu.gpr[4] = records + 0x40;
+    loaded.cpu.gpr[5] = records + 0x80;
+    loaded.cpu.gpr[6] = records + 0x80;
+    loaded.cpu.gpr[7] = 2; // srcXor
+    loaded.cpu.gpr[8] = 0;
+    assert!(ppc_copy_bits(
+        &mut loaded.cpu,
+        &mut loaded.memory,
+        &[],
+        0,
+        0,
+        &loaded.toolbox_startup,
+        &[[0; 3]; 256],
+        PPC_RGB_BLACK,
+        None,
+        PPC_RGB_WHITE,
+        None,
+        PPC_RGB_BLACK,
+    ));
+    assert_eq!(loaded.memory.read_u8(destination), Some(0b0110_0000));
+}
+
+#[test]
+fn copy_bits_xor_of_a_colored_pixel_draws_it_on_white_and_undoes_itself() {
+    // PageMaker 7 copies its red "more text" handle to the page with srcXor.
+    let (white16, red16) = (&[0x7f, 0xff][..], &[0x6c, 0x20][..]);
+    let (white32, red32) = (&[0, 0xff, 0xff, 0xff][..], &[0, 0xdd, 0x08, 0x06][..]);
+    // notSrcXor takes the complement, so cyan stands for red there.
+    let (cyan16, cyan32) = (&[0x13, 0xdf][..], &[0, 0x22, 0xf7, 0xf9][..]);
+    for (depth, mode, source, white, expected) in [
+        (16u32, 2u32, red16, white16, red16),
+        (16, 6, cyan16, white16, red16),
+        (32, 2, red32, white32, red32),
+        (32, 6, cyan32, white32, red32),
+    ] {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(b"CopyBits")).unwrap();
+        let base = PPC_HEAP_BASE + 0x18000;
+        loaded.memory.add_region(base, vec![0; 0x200]);
+        let (from, to, records) = (base, base + 0x40, base + 0x100);
+        loaded.memory.write_bytes(from, source).unwrap();
+        loaded.memory.write_bytes(to, white).unwrap();
+        for (record, pixels) in [(records, from), (records + 0x40, to)] {
+            let memory = &mut loaded.memory;
+            ppc_write_pixmap(memory, record, pixels, 4, 0, 0, 1, 1, depth).unwrap();
+        }
+        ppc_write_rect(&mut loaded.memory, records + 0x80, 0, 0, 1, 1).unwrap();
+        for result in [expected, white] {
+            loaded.cpu.gpr[3] = records;
+            loaded.cpu.gpr[4] = records + 0x40;
+            loaded.cpu.gpr[5] = records + 0x80;
+            loaded.cpu.gpr[6] = records + 0x80;
+            loaded.cpu.gpr[7] = mode;
+            loaded.cpu.gpr[8] = 0;
+            assert!(ppc_copy_bits(
+                &mut loaded.cpu,
+                &mut loaded.memory,
+                &[],
+                0,
+                0,
+                &loaded.toolbox_startup,
+                &[[0; 3]; 256],
+                PPC_RGB_BLACK,
+                None,
+                PPC_RGB_WHITE,
+                None,
+                PPC_RGB_BLACK,
+            ));
+            let mut pixel = vec![0; result.len()];
+            loaded.memory.read_bytes_into(to, &mut pixel).unwrap();
+            assert_eq!(pixel, result, "depth={depth} mode={mode}");
+        }
+    }
+}
+
+#[test]
+fn copy_bits_into_the_current_port_clips_to_vis_and_clip_regions() {
+    // Imaging With QuickDraw (1994), p. 3-116: a copy whose destination is
+    // the current port's pixel image is also clipped to its clipRgn and
+    // visRgn. Bad Mojo copies a 256-row overlay whose lower rows lie below
+    // its ClipRect'd scene; unclipped, they painted a white band under the
+    // scene and over the roach. Other destinations stay unclipped.
+    const RED: u16 = 0x7c00;
+    const BLUE: u16 = 0x001f;
+    let run = |current_port_is_destination: bool| {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(b"CopyBits")).unwrap();
+        let base = PPC_HEAP_BASE + 0x18000;
+        loaded.memory.add_region(base, vec![0; 0x400]);
+        let (source, destination, records) = (base, base + 0x40, base + 0x100);
+        let (port, pixmap_handle, vis, clip) = (base + 0x200, base + 0x280, base + 0x300, base + 0x340);
+        loaded.memory.write_bytes(source, &[0x7c, 0x00].repeat(6)).unwrap();
+        loaded.memory.write_bytes(destination, &[0x00, 0x1f].repeat(6)).unwrap();
+        ppc_write_pixmap(&mut loaded.memory, records, source, 12, 0, 0, 1, 6, 16).unwrap();
+        ppc_write_pixmap(&mut loaded.memory, records + 0x40, destination, 12, 0, 0, 1, 6, 16)
+            .unwrap();
+        ppc_write_rect(&mut loaded.memory, records + 0x80, 0, 0, 1, 6).unwrap();
+        // CGrafPort: portPixMap handle, portVersion $C000, visRgn, clipRgn.
+        loaded.memory.write_u32_be(pixmap_handle, records + 0x40).unwrap();
+        loaded.memory.write_u32_be(port + 2, pixmap_handle).unwrap();
+        loaded.memory.write_u16_be(port + 6, 0xc000).unwrap();
+        for (handle, rect) in [(vis, (0, 0, 1, 5)), (clip, (0, 2, 1, 6))] {
+            let region = handle + 8;
+            loaded.memory.write_u32_be(handle, region).unwrap();
+            loaded.memory.write_u16_be(region, 10).unwrap();
+            ppc_write_rect(&mut loaded.memory, region + 2, rect.0, rect.1, rect.2, rect.3)
+                .unwrap();
+        }
+        loaded.memory.write_u32_be(port + PPC_CGRAF_PORT_VIS_RGN_OFFSET, vis).unwrap();
+        loaded.memory.write_u32_be(port + PPC_CGRAF_PORT_CLIP_RGN_OFFSET, clip).unwrap();
+        loaded.cpu.gpr[3] = records;
+        loaded.cpu.gpr[4] = if current_port_is_destination { port + 2 } else { records + 0x40 };
+        loaded.cpu.gpr[5] = records + 0x80;
+        loaded.cpu.gpr[6] = records + 0x80;
+        loaded.cpu.gpr[7] = 0;
+        loaded.cpu.gpr[8] = 0;
+        let current_port = if current_port_is_destination { port } else { 0 };
+        assert!(ppc_copy_bits(
+            &mut loaded.cpu,
+            &mut loaded.memory,
+            &[],
+            current_port,
+            0,
+            &loaded.toolbox_startup,
+            &[[0; 3]; 256],
+            PPC_RGB_BLACK,
+            None,
+            PPC_RGB_WHITE,
+            None,
+            PPC_RGB_BLACK,
+        ));
+        (0..6)
+            .map(|x| loaded.memory.read_u16_be(destination + 2 * x).unwrap())
+            .collect::<Vec<_>>()
+    };
+    // visRgn columns 0..5 ∩ clipRgn columns 2..6 = columns 2..5.
+    assert_eq!(run(true), [BLUE, BLUE, RED, RED, RED, BLUE]);
+    assert_eq!(run(false), [RED; 6]);
+}
+
+#[test]
+fn masked_src_copy_skips_unmapped_pixels_and_transfers_readable_pixels() {
+    const SRC: u32 = 0x7000_0000;
+    let records = PPC_HEAP_BASE + 0x18000;
+    let destination = records + 0x140;
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"CopyBits")).unwrap();
+    loaded.memory.add_region(records, vec![0; 0x200]);
+    loaded.memory.add_region(SRC, vec![0x12, 0x34]);
+    loaded.memory.add_region(SRC + 6, vec![0x56, 0x78]);
+    for (addr, pixels) in [(records, SRC), (records + 0x40, destination)] {
+        ppc_write_pixmap(&mut loaded.memory, addr, pixels, 8, 0, 0, 1, 4, 16).unwrap();
+    }
+    let rect = records + 0x80;
+    let handle = records + 0xa0;
+    ppc_write_rect(&mut loaded.memory, rect, 0, 0, 1, 4).unwrap();
+    loaded.memory.write_u32_be(handle, handle + 8).unwrap();
+    for endpoints in [
+        &[][..],
+        &[0, 0, 1, 2, 4, i16::MAX, 1, 0, 1, 2, 4, i16::MAX, i16::MAX][..],
+    ] {
+        let storage = crate::trap::test_helpers::region_storage_bytes((0, 0, 1, 4), endpoints);
+        loaded.memory.write_bytes(handle + 8, &storage).unwrap();
+        loaded.memory.write_bytes(destination, &[0xaa; 8]).unwrap();
+        loaded.cpu.gpr[3..9].copy_from_slice(&[records, records + 0x40, rect, rect, 0, handle]);
+        assert!(ppc_copy_bits(
+            &mut loaded.cpu,
+            &mut loaded.memory,
+            &[],
+            0,
+            0,
+            &loaded.toolbox_startup,
+            &[[0; 3]; 256],
+            PPC_RGB_BLACK,
+            None,
+            PPC_RGB_WHITE,
+            None,
+            PPC_RGB_BLACK,
+        ));
+        let mut actual = [0; 8];
+        loaded
+            .memory
+            .read_bytes_into(destination, &mut actual)
+            .unwrap();
+        assert_eq!(actual, [0x12, 0x34, 0xaa, 0xaa, 0xaa, 0xaa, 0x56, 0x78]);
+    }
+}

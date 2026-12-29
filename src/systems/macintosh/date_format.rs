@@ -17,6 +17,7 @@ pub(crate) fn ppc_write_date_string(
     form: i16,
     result: u32,
     intl_handle: u32,
+    c_string: bool,
 ) {
     let resource = if intl_handle == 0 {
         TrapDispatcher::system_intl_default_body(if form == 0 { 0 } else { 1 })
@@ -29,9 +30,7 @@ pub(crate) fn ppc_write_date_string(
     let Some(bytes) = resource.and_then(|resource| format_date(seconds, form, &resource)) else {
         return;
     };
-    if result != 0 && ppc_optional_pstring_output_can_write(memory, result, &bytes) {
-        let _ = ppc_write_pstring_bytes(memory, result, &bytes);
-    }
+    write_formatted(memory, result, &bytes, c_string);
 }
 
 // TimeString is the renamed IUTimePString.
@@ -41,6 +40,7 @@ pub(crate) fn ppc_write_time_string(
     want_seconds: bool,
     result: u32,
     intl_handle: u32,
+    c_string: bool,
 ) {
     let resource = if intl_handle == 0 {
         TrapDispatcher::system_intl_default_body(0)
@@ -57,9 +57,7 @@ pub(crate) fn ppc_write_time_string(
     else {
         return;
     };
-    if result != 0 && ppc_optional_pstring_output_can_write(memory, result, &bytes) {
-        let _ = ppc_write_pstring_bytes(memory, result, &bytes);
-    }
+    write_formatted(memory, result, &bytes, c_string);
 }
 
 // Inside Macintosh: Text (1993), pp. 5-87--5-88, B-23--B-26.
@@ -76,7 +74,7 @@ pub(crate) fn ppc_write_long_date_string(
     } else {
         0
     };
-    ppc_write_date_string(memory, seconds, form, result, intl_handle);
+    ppc_write_date_string(memory, seconds, form, result, intl_handle, false);
 }
 
 // LongTimeString formats a 64-bit LongDateTime record.
@@ -87,12 +85,20 @@ pub(crate) fn ppc_write_long_time_string(
     result: u32,
     intl_handle: u32,
 ) {
+    // LongDateTime counts signed seconds from midnight on January 1, 1904.
+    // Only the time of day is needed, including for dates before the epoch.
     let seconds = if date_time_ptr != 0 {
-        memory.read_u32_be(date_time_ptr + 4).unwrap_or(0)
+        let high = memory.read_u32_be(date_time_ptr).unwrap_or(0);
+        let low = date_time_ptr
+            .checked_add(4)
+            .and_then(|addr| memory.read_u32_be(addr))
+            .unwrap_or(0);
+        let timestamp = (i64::from(high) << 32) | i64::from(low);
+        timestamp.rem_euclid(i64::from(crate::time_manager::SECONDS_PER_DAY)) as u32
     } else {
         0
     };
-    ppc_write_time_string(memory, seconds, want_seconds, result, intl_handle);
+    ppc_write_time_string(memory, seconds, want_seconds, result, intl_handle, false);
 }
 
 fn decimal(value: u16, width: usize) -> Vec<u8> {
@@ -419,6 +425,22 @@ mod tests {
     }
 
     #[test]
+    fn long_time_uses_signed_seconds_across_midnight() {
+        let mut memory = PpcSectionMem::default();
+        memory.add_region(0x4000, vec![0; 8]);
+        memory.add_region(0x5000, vec![0; 256]);
+        for (seconds, expected) in [
+            (-90_i64, "11:58:30 PM"),
+            (60_000 * 86_400 + 42, "12:00:42 AM"),
+        ] {
+            memory.write_bytes(0x4000, &seconds.to_be_bytes()).unwrap();
+            ppc_write_long_time_string(&mut memory, 0x4000, true, 0x5000, 0);
+            let output = crate::loader::ppc::ppc_read_pstring_bytes(&mut memory, 0x5000).unwrap();
+            assert_eq!(output, expected.as_bytes(), "seconds = {seconds}");
+        }
+    }
+
+    #[test]
     fn ppc_write_long_date_time_string_tests() {
         let mut memory = PpcSectionMem::default();
         let long_date_time_ptr = 0x1000;
@@ -450,5 +472,18 @@ mod tests {
         let time_bytes =
             crate::loader::ppc::ppc_read_pstring_bytes(&mut memory, result_time_ptr).unwrap();
         assert_eq!(time_bytes, b"12:00:00 PM");
+    }
+}
+
+fn write_formatted(memory: &mut PpcSectionMem, result: u32, bytes: &[u8], c_string: bool) {
+    if result == 0 || !ppc_optional_pstring_output_can_write(memory, result, bytes) {
+        return;
+    }
+    if c_string {
+        let bytes = &bytes[..bytes.len().min(255)];
+        let _ = memory.write_bytes(result, bytes);
+        let _ = memory.write_u8(result + bytes.len() as u32, 0);
+    } else {
+        let _ = ppc_write_pstring_bytes(memory, result, bytes);
     }
 }

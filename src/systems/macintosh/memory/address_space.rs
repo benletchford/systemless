@@ -11,6 +11,7 @@ use m68k::core::memory::{BusFault, BusFaultKind};
 use m68k::AddressBus;
 use ppc::{PpcMemory, PpcSectionMem, PpcSectionMemSpan, try_allocate_instruction_cache_token};
 use std::cell::UnsafeCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::bus::SharedRamRegion;
@@ -175,6 +176,99 @@ pub(crate) enum GuestMemoryRoute {
     Mixed,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// While `Some`, every report to the observers of guest memory, in order.
+    pub(crate) static NOTE_WRITE_LOG: std::cell::RefCell<Option<Vec<(u32, Vec<u8>)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A small direct-mapped cache of pages that no store can make the
+/// presentation change: off the screen, with no offscreen detail page bit.
+/// Almost every guest store lands on such a page, and the presentation's own
+/// test costs a borrow and several range checks per store.
+///
+/// A page stops being quiet only when a presentation is installed or an
+/// offscreen page bit is set; both bump `observed_page_events`, which empties
+/// the cache. Glyph and erase state cannot make a quiet page observed:
+/// `PresentationSlot::write_bytes` ignores stores outside the screen and the
+/// offscreen pages whatever they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PresentationPageStatus {
+    Quiet,
+    Active,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct QuietPresentationPages {
+    /// Page number plus one per slot, with `QUIET_PRESENTATION_FLAG` set for
+    /// quiet pages and clear for observed (active) pages; zero is empty.
+    pages: [u32; QUIET_PRESENTATION_SLOTS],
+    events: u64,
+}
+
+const QUIET_PRESENTATION_SLOTS: usize = 64;
+const QUIET_PRESENTATION_PAGE_SHIFT: u32 = super::presentation::STORE_FILTER_PAGE_SHIFT;
+const QUIET_PRESENTATION_FLAG: u32 = 1 << 31;
+
+impl Default for QuietPresentationPages {
+    fn default() -> Self {
+        Self {
+            pages: [0; QUIET_PRESENTATION_SLOTS],
+            events: 0,
+        }
+    }
+}
+
+impl QuietPresentationPages {
+    /// The single page `addr..addr + len` lies in, when it does.
+    #[inline]
+    fn page(addr: u32, len: usize) -> Option<u32> {
+        let last = addr.checked_add((len as u32).checked_sub(1)?)?;
+        let page = addr >> QUIET_PRESENTATION_PAGE_SHIFT;
+        (last >> QUIET_PRESENTATION_PAGE_SHIFT == page).then_some(page)
+    }
+
+    #[inline]
+    fn classify(&self, addr: u32, len: usize) -> PresentationPageStatus {
+        let Some(page) = Self::page(addr, len) else {
+            return PresentationPageStatus::Unknown;
+        };
+        if self.events != super::observed_page_events() {
+            return PresentationPageStatus::Unknown;
+        }
+        let entry = self.pages[page as usize % QUIET_PRESENTATION_SLOTS];
+        let tag = page + 1;
+        if entry == (tag | QUIET_PRESENTATION_FLAG) {
+            PresentationPageStatus::Quiet
+        } else if entry == tag {
+            PresentationPageStatus::Active
+        } else {
+            PresentationPageStatus::Unknown
+        }
+    }
+
+    #[inline(never)]
+    fn learn(&mut self, presentation: &super::presentation::PresentationSlot, addr: u32, len: usize) {
+        let Some(page) = Self::page(addr, len) else {
+            return;
+        };
+        let events = super::observed_page_events();
+        if self.events != events {
+            self.pages = [0; QUIET_PRESENTATION_SLOTS];
+            self.events = events;
+        }
+        let tag = page + 1;
+        let entry = if presentation.page_may_be_observed(page << QUIET_PRESENTATION_PAGE_SHIFT) {
+            tag
+        } else {
+            tag | QUIET_PRESENTATION_FLAG
+        };
+        self.pages[page as usize % QUIET_PRESENTATION_SLOTS] = entry;
+    }
+}
+
 /// A sparse guest address space that can be executed by either CPU backend.
 ///
 /// The region implementation remains private so loaders and runtime services
@@ -184,8 +278,20 @@ pub(crate) enum GuestMemoryRoute {
 struct GuestAddressSpaceState {
     quickdraw_gpu_renderer: crate::quickdraw::gpu::QuickDrawGpuSlot,
     presentation: super::presentation::PresentationSlot,
+    /// Pages a store cannot make the presentation change, so `note_write`
+    /// skips it there. See `QuietPresentationPages`.
+    quiet_presentation_pages: QuietPresentationPages,
     regions: PpcSectionMem,
     ordinary_regions: Vec<OrdinaryRegionMapping>,
+    /// Sorted, coalesced non-overlapping `[start, end)` intervals of every
+    /// nonempty valid entry in `ordinary_regions`. Allows `route_range_state`
+    /// and `sparse_mapping_overlaps_state` to classify ordinary sparse ranges
+    /// in O(log K) instead of linearly scanning every section/heap chunk.
+    ordinary_merged: Vec<(u64, u64)>,
+    /// True if any entry in `ordinary_regions` is empty or overflows `u64`, in
+    /// which case range queries fall back to the original linear scan so
+    /// degenerate edge cases preserve exact semantics.
+    ordinary_has_degenerate: bool,
     shared_regions: Vec<SharedRegionMapping>,
     /// Derived envelope of nonempty shared mappings; extended on every insert
     /// and copied with detached snapshots. It only rejects impossible hits.
@@ -206,16 +312,27 @@ struct GuestAddressSpaceState {
     /// bulk ranges (a mirror row is routed and then promoted), and a range
     /// spans many scalar intervals, so this cache needs its own entries.
     route_lookup: LookupCache,
+    /// Derived envelope of `executed_pages`; rejects impossible hits (such as
+    /// VRAM writes far above application code) without touching the bitmap.
+    executed_bounds: std::ops::Range<u64>,
     /// Pages we have issued a writable-code token for. A write into one of
     /// them may have rewritten a cached decode, so it retires that page's
     /// tokens; a clear bit proves the write cannot have touched executed code
     /// and costs the write path one word test.
     executed_pages: PageIndex,
+    /// Per-4-KiB-page 64-byte line masks of addresses that actually received
+    /// a writable-code token. When guest data shares a 4 KiB page with guest
+    /// code, stores to non-code lines on that page avoid retiring `code_epoch`
+    /// and forcing the JIT to re-validate every block.
+    executed_lines: HashMap<u32, u64>,
+    /// Direct-mapped cache of `executed_lines` entries keyed by `page + 1`
+    /// (zero is empty) so hot mixed-page data stores skip hashing.
+    executed_line_cache: [(u32, u64); EXECUTED_LINE_CACHE_SLOTS],
     /// Recent instruction tokens for fully mapped, unaliased pages. Calls
     /// commonly alternate between code pages; retain their mapping proofs instead of
     /// resolving each page again on every call and return. Every rotation
     /// clears the entries so a stale token cannot outlive its generation.
-    instruction_token_cache: [CodeTokenSlot; INSTRUCTION_TOKEN_CACHE_SLOTS],
+    instruction_token_cache: [InstructionTokenCacheSlot; INSTRUCTION_TOKEN_CACHE_SLOTS],
     /// Tokens issued per code page, retired by a write to that page. Guest
     /// data shares 4 KiB pages with guest code, so retiring per page keeps
     /// data traffic from invalidating every block in the process.
@@ -225,6 +342,12 @@ struct GuestAddressSpaceState {
     /// and by every clone, from the same non-reusing namespace. `0` makes
     /// every dispatch check tokens.
     code_epoch: u64,
+    /// [`PpcMemory::direct_read_epoch`]: renewed by every new region or
+    /// shared mapping and by every clone, from a non-reusing namespace.
+    layout_epoch: u64,
+    /// Bumped whenever a page is first marked in `executed_pages`, so that
+    /// pages offered for direct writes stop being offered.
+    executed_generation: u64,
 }
 
 impl GuestAddressSpaceState {
@@ -242,11 +365,18 @@ impl GuestAddressSpaceState {
         }
         // A new mapping can shadow a cached span or fall inside a cached gap.
         self.renew_code_epoch();
+        self.renew_layout_epoch();
         self.instruction_lookup.clear();
         self.data_lookup.clear();
         self.route_lookup.clear();
-        self.instruction_token_cache.fill(CodeTokenSlot::default());
+        self.instruction_token_cache
+            .fill(InstructionTokenCacheSlot::default());
         self.shared_regions.push(mapping);
+    }
+
+    /// Invalidate every page the JIT reads directly.
+    fn renew_layout_epoch(&mut self) {
+        self.layout_epoch = try_allocate_instruction_cache_token().unwrap_or(0);
     }
 
     /// Invalidate every token check the JIT remembers.
@@ -297,13 +427,86 @@ impl GuestAddressSpaceState {
         Some(token)
     }
 
+    fn mark_executed_lines(&mut self, page: u32, line_mask: u64) {
+        let entry = self.executed_lines.entry(page).or_insert(0);
+        *entry |= line_mask;
+        let updated = *entry;
+        self.executed_line_cache[(page as usize) & EXECUTED_LINE_CACHE_MASK] = (page + 1, updated);
+    }
+
+    fn mark_executed_range(&mut self, start: u64, end: u64) {
+        if end <= start {
+            return;
+        }
+        let first = (start >> CODE_PAGE_SHIFT) as usize;
+        if first >= CODE_PAGE_COUNT {
+            return;
+        }
+        let last = (((end - 1) >> CODE_PAGE_SHIFT) as usize).min(CODE_PAGE_COUNT - 1);
+        let bounds_start = (first as u64) << CODE_PAGE_SHIFT;
+        let bounds_end = ((last as u64) + 1) << CODE_PAGE_SHIFT;
+        if self.executed_bounds.is_empty() {
+            self.executed_bounds = bounds_start..bounds_end;
+        } else {
+            self.executed_bounds.start = self.executed_bounds.start.min(bounds_start);
+            self.executed_bounds.end = self.executed_bounds.end.max(bounds_end);
+        }
+        self.executed_pages.mark(start, end);
+        for page in first..=last {
+            let page = page as u32;
+            self.mark_executed_lines(page, code_line_mask_in_page(page, start, end));
+        }
+    }
+
+    #[inline]
+    fn executed_lines_for_page(&self, page: u32) -> u64 {
+        let cached = self.executed_line_cache[(page as usize) & EXECUTED_LINE_CACHE_MASK];
+        if cached.0 == page + 1 {
+            return cached.1;
+        }
+        self.executed_lines.get(&page).copied().unwrap_or(0)
+    }
+
+    #[inline(always)]
+    fn may_overlap_executed_code(&self, start: u64, end: u64) -> bool {
+        start < self.executed_bounds.end
+            && self.executed_bounds.start < end
+            && self.executed_pages.may_overlap(start, end)
+            && self.executed_lines_overlap(start, end)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn executed_lines_overlap(&self, start: u64, end: u64) -> bool {
+        if end <= start {
+            return false;
+        }
+        let first = (start >> CODE_PAGE_SHIFT) as usize;
+        if first >= CODE_PAGE_COUNT {
+            return false;
+        }
+        let last = (((end - 1) >> CODE_PAGE_SHIFT) as usize).min(CODE_PAGE_COUNT - 1);
+        if last - first >= 64 {
+            return true;
+        }
+        for page in first..=last {
+            let page = page as u32;
+            let mask = self.executed_lines_for_page(page);
+            if mask != 0 && (mask & code_line_mask_in_page(page, start, end)) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Retire the tokens issued for the pages `start..end` touches. The next
     /// fetch from such a page mints a fresh token, so any block decoded from
     /// its previous contents can never be matched again.
     #[cold]
     fn retire_code_tokens(&mut self, start: u64, end: u64) {
         self.renew_code_epoch();
-        self.instruction_token_cache.fill(CodeTokenSlot::default());
+        self.instruction_token_cache
+            .fill(InstructionTokenCacheSlot::default());
         let Some(slots) = self.page_tokens.as_deref_mut() else {
             return;
         };
@@ -328,17 +531,63 @@ impl GuestAddressSpaceState {
     fn retire_all_code_tokens(&mut self) {
         self.renew_code_epoch();
         self.page_tokens = None;
-        self.instruction_token_cache.fill(CodeTokenSlot::default());
+        self.instruction_token_cache
+            .fill(InstructionTokenCacheSlot::default());
+    }
+
+    /// Fixed-width counterpart of [`Self::note_write`] for scalar `u8`/`u16`/
+    /// `u32`/`u64` stores, routing active presentation updates through
+    /// `PresentationSlot::write_fixed_bytes`.
+    #[inline]
+    fn note_write_fixed<const N: usize>(&mut self, addr: u32, bytes: [u8; N]) {
+        #[cfg(test)]
+        NOTE_WRITE_LOG.with_borrow_mut(|log| {
+            if let Some(log) = log {
+                log.push((addr, bytes.to_vec()));
+            }
+        });
+        match self.quiet_presentation_pages.classify(addr, N) {
+            PresentationPageStatus::Quiet => {}
+            PresentationPageStatus::Active => {
+                self.presentation.write_fixed_bytes(addr, bytes);
+            }
+            PresentationPageStatus::Unknown => {
+                self.presentation.write_fixed_bytes(addr, bytes);
+                self.quiet_presentation_pages
+                    .learn(&self.presentation, addr, N);
+            }
+        }
+        let start = u64::from(addr);
+        let end = start.saturating_add(N as u64);
+        if self.may_overlap_executed_code(start, end) {
+            self.retire_code_tokens(start, end);
+        }
     }
 
     /// Report a completed write to the observers of guest memory: the
     /// presentation mirror, and the generation behind writable-code tokens.
     #[inline]
     fn note_write(&mut self, addr: u32, bytes: &[u8]) {
-        self.presentation.write_bytes(addr, bytes);
+        #[cfg(test)]
+        NOTE_WRITE_LOG.with_borrow_mut(|log| {
+            if let Some(log) = log {
+                log.push((addr, bytes.to_vec()));
+            }
+        });
+        match self.quiet_presentation_pages.classify(addr, bytes.len()) {
+            PresentationPageStatus::Quiet => {}
+            PresentationPageStatus::Active => {
+                self.presentation.write_bytes(addr, bytes);
+            }
+            PresentationPageStatus::Unknown => {
+                self.presentation.write_bytes(addr, bytes);
+                self.quiet_presentation_pages
+                    .learn(&self.presentation, addr, bytes.len());
+            }
+        }
         let start = u64::from(addr);
         let end = start.saturating_add(bytes.len() as u64);
-        if self.executed_pages.may_overlap(start, end) {
+        if self.may_overlap_executed_code(start, end) {
             self.retire_code_tokens(start, end);
         }
     }
@@ -558,13 +807,10 @@ fn shared_run_at(state: &GuestAddressSpaceState, address: u32) -> Option<SharedR
 /// span one mapping owns, or the gap between mappings.
 #[inline]
 fn shared_lookup_at(state: &GuestAddressSpaceState, address: u32) -> SharedLookup {
-    let page_start =
-        u64::from(address >> super::page_index::PAGE_SHIFT) << super::page_index::PAGE_SHIFT;
-    let page_end = page_start + (1u64 << super::page_index::PAGE_SHIFT);
-    if !state.shared_pages.may_overlap(page_start, page_end) {
+    if let Some(span) = state.shared_pages.unmarked_span(address) {
         return SharedLookup::Gap {
-            start: page_start,
-            end: page_end,
+            start: span.start,
+            end: span.end,
         };
     }
     if let Some(run) = shared_run_at(state, address) {
@@ -665,6 +911,51 @@ fn read_shared_bytes(
         // runner serializes the source allocation.
         unsafe { mapping.region.read_into(offset, &mut dst[consumed..consumed + span]) }
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OrdinaryRangeMatch {
+    None,
+    Partial,
+    Full,
+}
+
+fn insert_ordinary_merged(merged: &mut Vec<(u64, u64)>, start: u64, end: u64) {
+    let idx = merged.partition_point(|&(_, m_end)| m_end < start);
+    let mut new_start = start;
+    let mut new_end = end;
+    let mut j = idx;
+    while j < merged.len() && merged[j].0 <= new_end {
+        new_start = new_start.min(merged[j].0);
+        new_end = new_end.max(merged[j].1);
+        j += 1;
+    }
+    if idx == j {
+        merged.insert(idx, (new_start, new_end));
+    } else {
+        merged[idx] = (new_start, new_end);
+        if j > idx + 1 {
+            merged.drain(idx + 1..j);
+        }
+    }
+}
+
+#[inline]
+fn classify_ordinary_range(
+    state: &GuestAddressSpaceState,
+    start: u64,
+    end: u64,
+) -> OrdinaryRangeMatch {
+    let merged = &state.ordinary_merged;
+    let idx = merged.partition_point(|&(_, m_end)| m_end <= start);
+    if idx >= merged.len() || merged[idx].0 >= end {
+        return OrdinaryRangeMatch::None;
+    }
+    if merged[idx].0 <= start && end <= merged[idx].1 {
+        OrdinaryRangeMatch::Full
+    } else {
+        OrdinaryRangeMatch::Partial
+    }
 }
 
 #[inline]
@@ -781,6 +1072,24 @@ fn routed_byte_is_writable_state(
 /// shared-mapping filter so both sides of a write agree on what a page is.
 const CODE_PAGE_SHIFT: u32 = super::page_index::PAGE_SHIFT;
 const CODE_PAGE_COUNT: usize = super::page_index::PAGE_COUNT;
+/// Sub-page line granularity for writable-code retirement: 64 bytes per line,
+/// giving 64 lines per 4 KiB page (one `u64` mask per executed code page).
+const CODE_LINE_SHIFT: u32 = 6;
+const EXECUTED_LINE_CACHE_SLOTS: usize = 16;
+const EXECUTED_LINE_CACHE_MASK: usize = EXECUTED_LINE_CACHE_SLOTS - 1;
+
+#[inline]
+fn code_line_mask_in_page(page: u32, start: u64, end: u64) -> u64 {
+    let page_start = u64::from(page) << CODE_PAGE_SHIFT;
+    let page_end = page_start + (1u64 << CODE_PAGE_SHIFT);
+    let clamped_start = start.max(page_start) - page_start;
+    let clamped_last = (end.min(page_end) - 1) - page_start;
+    let first_line = (clamped_start >> CODE_LINE_SHIFT) as u32;
+    let last_line = (clamped_last >> CODE_LINE_SHIFT) as u32;
+    let head = u64::MAX << first_line;
+    let tail = u64::MAX >> (63 - last_line);
+    head & tail
+}
 
 /// Slots in the direct-mapped token table. Executed code occupies a handful
 /// of pages, so collisions are rare and only cost a re-decode.
@@ -824,6 +1133,14 @@ struct CodeTokenSlot {
     token: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct InstructionTokenCacheSlot {
+    page: u32,
+    writable: bool,
+    token: u64,
+    executed_lines: u64,
+}
+
 /// Answer the instruction-cache token for an address served by sparse regions.
 ///
 /// `PpcSectionMem` tokenizes only read-only regions, treating a writable one
@@ -839,7 +1156,14 @@ fn sparse_instruction_token(state: &mut GuestAddressSpaceState, addr: u32) -> Op
     let writable = state.regions.writable_span(addr, 4).is_some();
     let token = if writable {
         let start = u64::from(addr);
-        state.executed_pages.mark(start, start + 4);
+        let end = start + 4;
+        if !state.executed_pages.may_overlap(start, end) {
+            // The page leaves the direct-write table. The JIT checks that
+            // table's epoch again only when the code epoch moves.
+            state.executed_generation += 1;
+            state.renew_code_epoch();
+        }
+        state.mark_executed_range(start, end);
         state.writable_code_token(addr)?
     } else {
         state.regions.instruction_cache_token(addr)?
@@ -861,8 +1185,18 @@ fn sparse_instruction_token(state: &mut GuestAddressSpaceState, addr: u32) -> Op
                 .is_some()
         };
     if full_page {
+        let executed_lines = if writable {
+            state.executed_lines_for_page(page)
+        } else {
+            0
+        };
         state.instruction_token_cache[(page as usize) & INSTRUCTION_TOKEN_CACHE_MASK] =
-            CodeTokenSlot { page, token };
+            InstructionTokenCacheSlot {
+                page,
+                writable,
+                token,
+                executed_lines,
+            };
     }
     Some(token)
 }
@@ -926,12 +1260,20 @@ fn route_range_state(
         return GuestMemoryRoute::Unmapped;
     }
 
-    let ordinary_overlap = ranges_overlap(start, end, ordinary_ranges(state));
-    if ordinary_overlap {
-        if ranges_cover_ordinary(state, start, end) {
-            return GuestMemoryRoute::Sparse;
+    if !state.ordinary_has_degenerate {
+        match classify_ordinary_range(state, start, end) {
+            OrdinaryRangeMatch::Full => return GuestMemoryRoute::Sparse,
+            OrdinaryRangeMatch::Partial => return GuestMemoryRoute::Mixed,
+            OrdinaryRangeMatch::None => {}
         }
-        return GuestMemoryRoute::Mixed;
+    } else {
+        let ordinary_overlap = ranges_overlap(start, end, ordinary_ranges(state));
+        if ordinary_overlap {
+            if ranges_cover_ordinary(state, start, end) {
+                return GuestMemoryRoute::Sparse;
+            }
+            return GuestMemoryRoute::Mixed;
+        }
     }
 
     let Some(flat_limit) = flat_limit else {
@@ -959,6 +1301,34 @@ fn sparse_mapping_overlaps_state(state: &GuestAddressSpaceState, address: u32, l
         return true;
     };
     let range_start = u64::from(address);
+    if !state.ordinary_has_degenerate {
+        let merged = &state.ordinary_merged;
+        let idx = merged.partition_point(|&(_, m_end)| m_end <= range_start);
+        for &(ordinary_start, ordinary_end) in &merged[idx..] {
+            if ordinary_start >= end {
+                break;
+            }
+            let mut cursor = ordinary_start.max(range_start);
+            let clipped_end = ordinary_end.min(end);
+            while cursor < clipped_end {
+                let mut shared_end = cursor;
+                for shared in &state.shared_regions {
+                    let Some(mapping_end) = mapping_end(shared.base, shared.region.len()) else {
+                        continue;
+                    };
+                    let mapping_start = u64::from(shared.base);
+                    if mapping_start <= cursor && cursor < mapping_end {
+                        shared_end = shared_end.max(mapping_end.min(clipped_end));
+                    }
+                }
+                if shared_end == cursor {
+                    return true;
+                }
+                cursor = shared_end;
+            }
+        }
+        return false;
+    }
     for ordinary in &state.ordinary_regions {
         let Some(ordinary_end) = mapping_end(ordinary.base, ordinary.len) else {
             return true;
@@ -1130,6 +1500,57 @@ fn write_routed_u32_state(
     Some(())
 }
 
+/// The 4 KiB pages lying wholly inside a mapping of `len` bytes at `base`,
+/// if `page` is one of them.
+fn mapping_pages_holding(base: u32, len: usize, page: u32) -> Option<std::ops::RangeInclusive<u32>> {
+    let start = u64::from(base);
+    let end = start + len as u64;
+    let page_start = u64::from(page) << 12;
+    (start <= page_start && page_start + (1 << 12) <= end)
+        .then(|| (start.div_ceil(1 << 12) as u32)..=((end >> 12) - 1) as u32)
+}
+
+/// The run of pages around `page` that `direct_read_page` offers, at most
+/// `max_pages` further pages each way and never outside `pages` (one
+/// allocation), as (host pointer, first guest address, length). Each next
+/// page must also sit at the next host address.
+fn direct_read_run(
+    page: u32,
+    max_pages: u32,
+    pages: std::ops::RangeInclusive<u32>,
+    mut direct_read_page: impl FnMut(u32) -> Option<*const u8>,
+) -> Option<(*const u8, u32, u32)> {
+    let first = direct_read_page(page)?;
+    let (mut low, mut low_ptr) = (page, first);
+    for _ in 0..max_pages {
+        let Some(previous) = low.checked_sub(1).filter(|previous| pages.contains(previous)) else {
+            break;
+        };
+        match direct_read_page(previous) {
+            Some(ptr) if ptr.wrapping_add(1 << 12) == low_ptr => {
+                low = previous;
+                low_ptr = ptr;
+            }
+            _ => break,
+        }
+    }
+    let (mut high, mut high_ptr) = (page, first);
+    for _ in 0..max_pages {
+        let Some(next) = high.checked_add(1).filter(|next| pages.contains(next)) else {
+            break;
+        };
+        match direct_read_page(next) {
+            Some(ptr) if high_ptr.wrapping_add(1 << 12) == ptr => {
+                high = next;
+                high_ptr = ptr;
+            }
+            _ => break,
+        }
+    }
+    let len = (high - low + 1).checked_mul(1 << 12)?;
+    Some((low_ptr, low << 12, len))
+}
+
 impl SharedGuestAddressSpace {
     pub(crate) fn set_quickdraw_gpu_renderer(
         &self,
@@ -1139,7 +1560,12 @@ impl SharedGuestAddressSpace {
     }
 
     pub(crate) fn set_presentation(&self, slot: super::presentation::PresentationSlot) {
-        self.with_state_mut(|state| state.presentation = slot);
+        self.with_state_mut(|state| {
+            state.presentation = slot;
+            state.quiet_presentation_pages = QuietPresentationPages::default();
+        });
+        // Pages the old slot left unobserved may be observed by the new one.
+        super::note_observed_page_event();
     }
     fn new(memory: &GuestAddressSpace) -> Self {
         Self(Rc::clone(&memory.0))
@@ -1154,6 +1580,43 @@ impl SharedGuestAddressSpace {
 
     fn adapter(&self) -> GuestAddressSpace {
         GuestAddressSpace(Rc::clone(&self.0))
+    }
+
+    /// Identity of the current direct-read layout; see
+    /// [`PpcMemory::direct_read_epoch`]. `None` while no layout qualifies.
+    pub(crate) fn direct_read_epoch(&self) -> Option<[u64; 2]> {
+        PpcMemory::direct_read_epoch(&self.adapter())
+    }
+
+    /// The contiguous run of direct-readable 4 KiB pages around `anchor`, at
+    /// most `max_pages` further pages each way, as (host pointer, first guest
+    /// address, length). Pages qualify as for [`PpcMemory::direct_read_page`]:
+    /// no shared mapping may touch them, so reads have no side effects. The
+    /// run stays inside the one ordinary mapping that holds the anchor's
+    /// page, whose bytes are a single allocation: neighbouring guest pages in
+    /// another mapping belong to another allocation even if its host address
+    /// happens to follow. The pointer stays valid until `direct_read_epoch`
+    /// changes.
+    pub(crate) fn direct_read_span(
+        &self,
+        anchor: u32,
+        max_pages: u32,
+    ) -> Option<(*const u8, u32, u32)> {
+        let mut adapter = self.adapter();
+        let page = anchor >> 12;
+        // Pages wholly inside the newest ordinary mapping holding the anchor's
+        // page. Without one, only the anchor's page, which
+        // `direct_read_page` offers only when its region holds all of it.
+        let pages = adapter
+            .state()
+            .ordinary_regions
+            .iter()
+            .rev()
+            .find_map(|mapping| mapping_pages_holding(mapping.base, mapping.len, page))
+            .unwrap_or(page..=page);
+        direct_read_run(page, max_pages, pages, |page| {
+            PpcMemory::direct_read_page(&mut adapter, page)
+        })
     }
 
     /// Ask the process-owned router which backing owns an access. The optional
@@ -1256,6 +1719,92 @@ impl SharedGuestAddressSpace {
         self.with_state_mut(|state| read_routed_u8_state(state, address, flat_limit))
     }
 
+    /// A scalar read from an ordinary sparse mapping in one ledger lookup and
+    /// one region-map read. `route` followed by `read_routed_*` reaches the
+    /// same value for this case after resolving the range twice and reading
+    /// the region map twice. `None` when a shared mapping may touch the range
+    /// or no sparse mapping holds it; the caller then takes the routed path.
+    #[inline]
+    pub(crate) fn read_sparse_u8(&self, address: u32) -> Option<u8> {
+        self.with_state_mut(|state| {
+            let end = range_end(address, 1)?;
+            matches!(
+                state.resolve_range_span(address, u64::from(address), end),
+                RangeSpan::NoMapping
+            )
+            .then(|| PpcMemory::read_u8(&mut state.regions, address))
+            .flatten()
+        })
+    }
+
+    /// A scalar write into a writable ordinary sparse mapping in one ledger
+    /// lookup, the writability check and one region-map write, noting the
+    /// write as `write_routed_*` does. `false` when a shared mapping may touch
+    /// the range or the bytes aren't one writable sparse span; the caller then
+    /// takes the routed path, which decides those cases as before.
+    #[inline]
+    pub(crate) fn write_sparse(&self, address: u32, bytes: &[u8]) -> bool {
+        self.with_state_mut(|state| {
+            let Some(end) = range_end(address, bytes.len()) else {
+                return false;
+            };
+            if !matches!(
+                state.resolve_range_span(address, u64::from(address), end),
+                RangeSpan::NoMapping
+            ) || state.regions.writable_span(address, bytes.len()).is_none()
+            {
+                return false;
+            }
+            let written = match *bytes {
+                [b0] => PpcMemory::write_u8(&mut state.regions, address, b0),
+                [b0, b1] => PpcMemory::write_u16_be(
+                    &mut state.regions,
+                    address,
+                    u16::from_be_bytes([b0, b1]),
+                ),
+                [b0, b1, b2, b3] => PpcMemory::write_u32_be(
+                    &mut state.regions,
+                    address,
+                    u32::from_be_bytes([b0, b1, b2, b3]),
+                ),
+                _ => None,
+            };
+            if written.is_none() {
+                return false;
+            }
+            state.note_write(address, bytes);
+            true
+        })
+    }
+
+    /// As [`Self::read_sparse_u8`], for a big-endian word.
+    #[inline]
+    pub(crate) fn read_sparse_u16(&self, address: u32) -> Option<u16> {
+        self.with_state_mut(|state| {
+            let end = range_end(address, 2)?;
+            matches!(
+                state.resolve_range_span(address, u64::from(address), end),
+                RangeSpan::NoMapping
+            )
+            .then(|| PpcMemory::read_u16_be(&mut state.regions, address))
+            .flatten()
+        })
+    }
+
+    /// As [`Self::read_sparse_u8`], for a big-endian long.
+    #[inline]
+    pub(crate) fn read_sparse_u32(&self, address: u32) -> Option<u32> {
+        self.with_state_mut(|state| {
+            let end = range_end(address, 4)?;
+            matches!(
+                state.resolve_range_span(address, u64::from(address), end),
+                RangeSpan::NoMapping
+            )
+            .then(|| PpcMemory::read_u32_be(&mut state.regions, address))
+            .flatten()
+        })
+    }
+
     #[inline]
     pub(crate) fn read_routed_u16(&self, address: u32, flat_limit: Option<u32>) -> Option<u16> {
         self.with_state_mut(|state| read_routed_u16_state(state, address, flat_limit))
@@ -1264,6 +1813,35 @@ impl SharedGuestAddressSpace {
     #[inline]
     pub(crate) fn read_routed_u32(&self, address: u32, flat_limit: Option<u32>) -> Option<u32> {
         self.with_state_mut(|state| read_routed_u32_state(state, address, flat_limit))
+    }
+
+    #[inline]
+    pub(crate) fn read_routed_bytes_into(
+        &self,
+        address: u32,
+        dst: &mut [u8],
+        flat_limit: Option<u32>,
+    ) -> Option<()> {
+        if dst.is_empty() {
+            return Some(());
+        }
+        let end = range_end(address, dst.len())?;
+        self.with_state_mut(|state| {
+            if !state.overlaps_shared(u64::from(address), end) {
+                return state.regions.read_bytes_into(address, dst);
+            }
+            if read_shared_bytes(state, address, dst).is_some() {
+                return Some(());
+            }
+            for (offset, byte) in dst.iter_mut().enumerate() {
+                *byte = read_routed_u8_state(
+                    state,
+                    address.wrapping_add(offset as u32),
+                    flat_limit,
+                )?;
+            }
+            Some(())
+        })
     }
 
     #[inline]
@@ -1294,6 +1872,18 @@ impl SharedGuestAddressSpace {
         flat_limit: Option<u32>,
     ) -> Option<()> {
         self.with_state_mut(|state| write_routed_u32_state(state, address, value, flat_limit))
+    }
+
+    /// Whether `address..address + len` lies in one writable sparse span
+    /// that no shared mapping touches. `false` proves nothing: callers fall
+    /// back to [`Self::routed_byte_is_writable`] for each byte.
+    #[inline]
+    pub(crate) fn sparse_range_is_writable(&self, address: u32, len: usize) -> bool {
+        self.with_state_mut(|state| {
+            let start = u64::from(address);
+            !state.overlaps_shared(start, start + len as u64)
+                && state.regions.writable_span(address, len).is_some()
+        })
     }
 
     #[inline]
@@ -1340,8 +1930,11 @@ impl Clone for GuestAddressSpace {
         Self(Rc::new(UnsafeCell::new(GuestAddressSpaceState {
             regions: state.regions.clone(),
             presentation: Default::default(),
+            quiet_presentation_pages: QuietPresentationPages::default(),
             quickdraw_gpu_renderer: Default::default(),
             ordinary_regions: state.ordinary_regions.clone(),
+            ordinary_merged: state.ordinary_merged.clone(),
+            ordinary_has_degenerate: state.ordinary_has_degenerate,
             shared_bounds: state.shared_bounds.clone(),
             shared_pages: state.shared_pages.clone(),
             shared_regions: state
@@ -1359,16 +1952,22 @@ impl Clone for GuestAddressSpace {
             instruction_lookup: LookupCache::default(),
             data_lookup: LookupCache::default(),
             route_lookup: LookupCache::default(),
+            executed_bounds: state.executed_bounds.clone(),
             executed_pages: state.executed_pages.clone(),
+            executed_lines: state.executed_lines.clone(),
+            executed_line_cache: state.executed_line_cache,
             // A detached clone holds independent copies of the same regions,
             // which then diverge. Inheriting its parent's tokens would let a
             // CPU that has run both reuse blocks decoded from the other's
             // memory, so the clone mints its own from the first fetch.
             page_tokens: None,
             // Detached regions are fresh allocations; let the clone re-resolve.
-            instruction_token_cache: [CodeTokenSlot::default(); INSTRUCTION_TOKEN_CACHE_SLOTS],
+            instruction_token_cache:
+                [InstructionTokenCacheSlot::default(); INSTRUCTION_TOKEN_CACHE_SLOTS],
             // The clone mints its own tokens (see `page_tokens` above).
             code_epoch: try_allocate_instruction_cache_token().unwrap_or(0),
+            layout_epoch: try_allocate_instruction_cache_token().unwrap_or(0),
+            executed_generation: state.executed_generation,
         })))
     }
 }
@@ -1426,23 +2025,35 @@ impl GuestAddressSpace {
     /// Map a writable region. Newer mappings take precedence over overlaps.
     pub fn add_region(&mut self, base: u32, bytes: Vec<u8>) {
         let state = self.state_mut();
-        state.ordinary_regions.push(OrdinaryRegionMapping {
-            base,
-            len: bytes.len(),
-        });
+        let len = bytes.len();
+        state.ordinary_regions.push(OrdinaryRegionMapping { base, len });
+        if len == 0 {
+            state.ordinary_has_degenerate = true;
+        } else if let Some(end) = mapping_end(base, len) {
+            insert_ordinary_merged(&mut state.ordinary_merged, u64::from(base), end);
+        } else {
+            state.ordinary_has_degenerate = true;
+        }
         state.regions.add_region(base, bytes);
         state.retire_all_code_tokens();
+        state.renew_layout_epoch();
     }
 
     /// Map a read-only region. Newer mappings take precedence over overlaps.
     pub fn add_readonly_region(&mut self, base: u32, bytes: Vec<u8>) {
         let state = self.state_mut();
-        state.ordinary_regions.push(OrdinaryRegionMapping {
-            base,
-            len: bytes.len(),
-        });
+        let len = bytes.len();
+        state.ordinary_regions.push(OrdinaryRegionMapping { base, len });
+        if len == 0 {
+            state.ordinary_has_degenerate = true;
+        } else if let Some(end) = mapping_end(base, len) {
+            insert_ordinary_merged(&mut state.ordinary_merged, u64::from(base), end);
+        } else {
+            state.ordinary_has_degenerate = true;
+        }
         state.regions.add_readonly_region(base, bytes);
         state.retire_all_code_tokens();
+        state.renew_layout_epoch();
     }
 
     /// Publish runtime-generated code with system provenance in owned storage.
@@ -1810,7 +2421,7 @@ impl GuestAddressSpace {
             })?;
         }
         let start = u64::from(addr);
-        if state.executed_pages.may_overlap(start, end) {
+        if state.may_overlap_executed_code(start, end) {
             state.retire_code_tokens(start, end);
         }
         Some(())
@@ -1830,15 +2441,48 @@ impl GuestAddressSpace {
         if rows.is_empty() || row_len == 0 {
             return false;
         }
-        if !rows.iter().all(|&(_, destination)| self.plain_writable(destination, row_len)) {
+        let spans: Vec<(u32, u32, usize)> = rows
+            .iter()
+            .map(|&(source, destination)| (source, destination, row_len))
+            .collect();
+        self.copy_detail_spans(&spans, pixels, palette)
+    }
+
+    /// Whether every (source, destination, length) span's destination is
+    /// nonempty and `plain_writable`. The rows of one transfer lie in one
+    /// destination buffer, and a plain writable range has only plain
+    /// writable subranges, so one check of the envelope stands for every
+    /// span; per-span checks remain for an envelope that is not plain (for
+    /// example, one crossing a mapping between rows).
+    fn spans_plain_writable(&mut self, spans: &[(u32, u32, usize)]) -> bool {
+        if spans.is_empty() || spans.iter().any(|&(_, _, len)| len == 0) {
             return false;
         }
-        let spans: Vec<(u32, u32, usize)> =
-            rows.iter().map(|&(source, destination)| (source, destination, row_len)).collect();
+        let envelope = spans.iter().try_fold((u32::MAX, 0u32), |(low, high), &(_, destination, len)| {
+            let end = destination.checked_add(u32::try_from(len).ok()?)?;
+            Some((low.min(destination), high.max(end)))
+        });
+        if envelope.is_some_and(|(low, high)| self.plain_writable(low, (high - low) as usize)) {
+            return true;
+        }
+        spans
+            .iter()
+            .all(|&(_, destination, len)| self.plain_writable(destination, len))
+    }
+
+    pub(crate) fn copy_detail_spans(
+        &mut self,
+        spans: &[(u32, u32, usize)],
+        pixels: &[u8],
+        palette: Option<&[u8; 256]>,
+    ) -> bool {
+        if !self.spans_plain_writable(spans) {
+            return false;
+        }
         let presentation = self.presentation();
-        presentation.copy_detail_spans(&spans, pixels, palette, |destination, row| {
+        presentation.copy_detail_spans(spans, pixels, palette, |destination, row| {
             self.write_bytes_unpresented(destination, row)
-                .expect("plain_writable proved the row writable");
+                .expect("plain_writable proved the span writable");
         })
     }
 
@@ -1975,14 +2619,23 @@ impl GuestAddressSpace {
         if u64::from(addr) + u64::from(len) > (1u64 << 32) {
             return false;
         }
-        const PREFLIGHT_CHUNK: u32 = 4096;
+        const PREFLIGHT_CHUNK: usize = 4096;
+        let mut stack_scratch = [0u8; 64];
+        let mut heap_scratch = Vec::new();
         let mut offset = 0;
         while offset < len {
-            let chunk_len = (len - offset).min(PREFLIGHT_CHUNK) as usize;
+            let chunk_len = ((len - offset) as usize).min(PREFLIGHT_CHUNK);
             let address = addr + offset;
-            let mut bytes = vec![0; chunk_len];
-            if self.read_bytes_into(address, &mut bytes).is_none()
-                || self.write_bytes(address, &bytes).is_none()
+            let bytes: &mut [u8] = if chunk_len <= stack_scratch.len() {
+                &mut stack_scratch[..chunk_len]
+            } else {
+                if heap_scratch.len() < chunk_len {
+                    heap_scratch.resize(chunk_len, 0);
+                }
+                &mut heap_scratch[..chunk_len]
+            };
+            if self.read_bytes_into(address, bytes).is_none()
+                || self.write_bytes(address, bytes).is_none()
             {
                 return false;
             }
@@ -2066,6 +2719,85 @@ impl GuestAddressSpace {
         Some(())
     }
 
+    /// `write_u16_be_in_span` without the report. The caller owes
+    /// [`Self::report_span_write`] for every word stored this way before
+    /// anything else can observe guest memory; a run of adjacent words may be
+    /// reported together.
+    #[inline]
+    pub(crate) fn write_u16_be_in_span_unreported(
+        &mut self,
+        span: GuestWritableSpan,
+        relative_offset: usize,
+        value: u16,
+    ) -> Option<()> {
+        span.address_of(relative_offset)?;
+        self.state_mut()
+            .regions
+            .write_u16_be_in_span(span.span, relative_offset, value)
+    }
+
+    /// Report `bytes`, just stored at `relative_offset` of a span by
+    /// [`Self::write_u16_be_in_span_unreported`], as one write, without
+    /// reading them back.
+    ///
+    /// The caller guarantees that `bytes` are exactly what the span now holds
+    /// at that offset: the values it stored, with nothing else writing there
+    /// since. This is not a way to report arbitrary bytes. The caller also
+    /// keeps each report within [`Self::SPAN_REPORT_CHUNK_WORDS`] words, so
+    /// the observers see the chunks [`Self::report_span_write`] would make.
+    pub(crate) fn report_span_written_bytes(
+        &mut self,
+        span: GuestWritableSpan,
+        relative_offset: usize,
+        bytes: &[u8],
+    ) {
+        debug_assert!(bytes.len() <= Self::SPAN_REPORT_CHUNK_WORDS * 2);
+        #[cfg(test)]
+        for (word, stored) in bytes.chunks_exact(2).enumerate() {
+            let held = self
+                .read_u16_be_in_span(span, relative_offset + word * 2)
+                .map(u16::to_be_bytes);
+            assert_eq!(held, Some([stored[0], stored[1]]), "reported bytes differ from the span");
+        }
+        if let Some(address) = span.address_of(relative_offset) {
+            self.state_mut().note_write(address, bytes);
+        }
+    }
+
+    /// Words per observer report of a span run.
+    pub(crate) const SPAN_REPORT_CHUNK_WORDS: usize = 64;
+
+    /// Report `words` adjacent big-endian words of a span, starting at
+    /// `relative_offset`, as written with the values they now hold. The
+    /// observers work on ranges, so this is the report of each word in turn.
+    pub(crate) fn report_span_write(
+        &mut self,
+        span: GuestWritableSpan,
+        relative_offset: usize,
+        words: usize,
+    ) {
+        const CHUNK_WORDS: usize = GuestAddressSpace::SPAN_REPORT_CHUNK_WORDS;
+        let state = self.state_mut();
+        let mut bytes = [0u8; CHUNK_WORDS * 2];
+        let mut done = 0;
+        while done < words {
+            let count = (words - done).min(CHUNK_WORDS);
+            let first = relative_offset + done * 2;
+            for word in 0..count {
+                let Some(value) = state.regions.read_u16_be_in_span(span.span, first + word * 2)
+                else {
+                    return;
+                };
+                bytes[word * 2..word * 2 + 2].copy_from_slice(&value.to_be_bytes());
+            }
+            let Some(address) = span.address_of(first) else {
+                return;
+            };
+            state.note_write(address, &bytes[..count * 2]);
+            done += count;
+        }
+    }
+
     #[inline]
     fn bus_fault(address: u32) -> BusFault {
         BusFault {
@@ -2081,6 +2813,60 @@ impl GuestAddressSpace {
 }
 
 impl PpcMemory for GuestAddressSpace {
+    /// A page no shared mapping may touch has only the sparse map behind it,
+    /// read without side effects, so generated code may read it directly.
+    fn direct_read_page(&mut self, page: u32) -> Option<*const u8> {
+        let state = self.state_mut();
+        let start = u64::from(page) << 12;
+        if state.may_overlap_shared(start, start + (1 << 12)) {
+            return None;
+        }
+        PpcMemory::direct_read_page(&mut state.regions, page)
+    }
+
+    fn direct_read_epoch(&self) -> Option<[u64; 2]> {
+        let state = self.state();
+        if state.layout_epoch == 0 {
+            return None;
+        }
+        // The sparse map's identity separates memories and clones; the
+        // layout epoch moves with every region and shared mapping added.
+        let [regions, _] = PpcMemory::direct_read_epoch(&state.regions)?;
+        Some([regions, state.layout_epoch])
+    }
+
+    /// A store through the pointer skips `note_write`, so only a page that
+    /// needs none of it qualifies: sparse and writable, with no shared
+    /// mapping, no code executed from it and nothing the presentation shows.
+    fn direct_write_page(&mut self, page: u32) -> Option<*mut u8> {
+        let state = self.state_mut();
+        let start = u64::from(page) << 12;
+        let end = start + (1 << 12);
+        if state.may_overlap_shared(start, end)
+            || state.executed_pages.may_overlap(start, end)
+            || state.presentation.page_may_be_observed(page << 12)
+        {
+            return None;
+        }
+        PpcMemory::direct_write_page(&mut state.regions, page)
+    }
+
+    fn direct_write_epoch(&self) -> Option<[u64; 4]> {
+        let state = self.state();
+        if state.layout_epoch == 0 || state.code_epoch == 0 {
+            return None;
+        }
+        let [regions, _] = PpcMemory::direct_read_epoch(&state.regions)?;
+        // Presentation installs and new offscreen pages bump the observed-page
+        // counter; a newly executed page bumps the executed generation.
+        Some([
+            regions,
+            state.layout_epoch,
+            super::observed_page_events(),
+            state.executed_generation,
+        ])
+    }
+
     #[inline]
     fn read_u8(&mut self, addr: u32) -> Option<u8> {
         let state = self.state_mut();
@@ -2098,6 +2884,12 @@ impl PpcMemory for GuestAddressSpace {
         };
         let state = self.state_mut();
         let start = u64::from(addr);
+        // A word on pages no shared mapping touches has only the sparse map
+        // behind it. The page filter proves that in one test, before the
+        // ledger cache, whose answers for such pages span a single page each.
+        if !state.may_overlap_shared(start, end) {
+            return PpcMemory::read_u16_be(&mut state.regions, addr);
+        }
         let (lookup, needs_store) = state.data_lookup.resolve(state, addr, start, end);
         if needs_store {
             state.data_lookup.store(lookup);
@@ -2135,6 +2927,12 @@ impl PpcMemory for GuestAddressSpace {
         };
         let state = self.state_mut();
         let start = u64::from(addr);
+        // A word on pages no shared mapping touches has only the sparse map
+        // behind it. The page filter proves that in one test, before the
+        // ledger cache, whose answers for such pages span a single page each.
+        if !state.may_overlap_shared(start, end) {
+            return PpcMemory::read_u32_be(&mut state.regions, addr);
+        }
         let (lookup, needs_store) = state.data_lookup.resolve(state, addr, start, end);
         if needs_store {
             state.data_lookup.store(lookup);
@@ -2174,7 +2972,28 @@ impl PpcMemory for GuestAddressSpace {
             return None;
         };
         let state = self.state_mut();
-        if !state.overlaps_shared(u64::from(addr), end) {
+        let start = u64::from(addr);
+        if !state.may_overlap_shared(start, end) {
+            return state.regions.read_u64_be(addr);
+        }
+        let (lookup, needs_store) = state.data_lookup.resolve(state, addr, start, end);
+        if needs_store {
+            state.data_lookup.store(lookup);
+        }
+        if lookup.covers(start, end) {
+            return match lookup {
+                SharedLookup::Gap { .. } => state.regions.read_u64_be(addr),
+                SharedLookup::Owned(run) => {
+                    let mapping = &state.shared_regions[run.index];
+                    let offset = (start - u64::from(mapping.base)) as usize;
+                    let mut bytes = [0; 8];
+                    // SAFETY: the cached span proves all 8 bytes have this owner.
+                    unsafe { mapping.region.read_into(offset, &mut bytes) }?;
+                    Some(u64::from_be_bytes(bytes))
+                }
+            };
+        }
+        if !state.overlaps_shared(start, end) {
             return state.regions.read_u64_be(addr);
         }
         match route_range_state(state, addr, 8, None) {
@@ -2236,11 +3055,19 @@ impl PpcMemory for GuestAddressSpace {
         };
         let state = self.state_mut();
         let page = addr >> CODE_PAGE_SHIFT;
-        let cached = state.instruction_token_cache[(page as usize) & INSTRUCTION_TOKEN_CACHE_MASK];
+        let slot_index = (page as usize) & INSTRUCTION_TOKEN_CACHE_MASK;
+        let cached = state.instruction_token_cache[slot_index];
         if cached.token != 0
             && cached.page == page
             && (end - 1) >> CODE_PAGE_SHIFT == u64::from(page)
         {
+            if cached.writable {
+                let line_mask = code_line_mask_in_page(page, u64::from(addr), end);
+                if (cached.executed_lines & line_mask) != line_mask {
+                    state.instruction_token_cache[slot_index].executed_lines |= line_mask;
+                    state.mark_executed_lines(page, line_mask);
+                }
+            }
             return Some(cached.token);
         }
         if !state.overlaps_shared(u64::from(addr), end) {
@@ -2262,7 +3089,7 @@ impl PpcMemory for GuestAddressSpace {
         let start = u64::from(addr);
         if !state.overlaps_shared(start, start + 1) {
             PpcMemory::write_u8(&mut state.regions, addr, value)?;
-            state.note_write(addr, &[value]);
+            state.note_write_fixed(addr, [value]);
             return Some(());
         }
         write_routed_u8_state(state, addr, value, None)
@@ -2276,6 +3103,13 @@ impl PpcMemory for GuestAddressSpace {
         let state = self.state_mut();
         let start = u64::from(addr);
         let bytes = value.to_be_bytes();
+        // As for reads: the page filter proves the sparse map is the only
+        // backing before the ledger cache is consulted.
+        if !state.may_overlap_shared(start, end) {
+            PpcMemory::write_u16_be(&mut state.regions, addr, value)?;
+            state.note_write_fixed(addr, bytes);
+            return Some(());
+        }
         let (lookup, needs_store) = state.data_lookup.resolve(state, addr, start, end);
         if needs_store {
             state.data_lookup.store(lookup);
@@ -2284,7 +3118,7 @@ impl PpcMemory for GuestAddressSpace {
             return match lookup {
                 SharedLookup::Gap { .. } => {
                     PpcMemory::write_u16_be(&mut state.regions, addr, value)?;
-                    state.note_write(addr, &bytes);
+                    state.note_write_fixed(addr, bytes);
                     Some(())
                 }
                 SharedLookup::Owned(run) => {
@@ -2295,7 +3129,7 @@ impl PpcMemory for GuestAddressSpace {
                     let offset = (start - u64::from(mapping.base)) as usize;
                     // SAFETY: the cached span proves both bytes have this owner.
                     unsafe { mapping.region.write_from(offset, &bytes) }?;
-                    state.note_write(addr, &bytes);
+                    state.note_write_fixed(addr, bytes);
                     Some(())
                 }
             };
@@ -2317,6 +3151,13 @@ impl PpcMemory for GuestAddressSpace {
         let state = self.state_mut();
         let start = u64::from(addr);
         let bytes = value.to_be_bytes();
+        // As for reads: the page filter proves the sparse map is the only
+        // backing before the ledger cache is consulted.
+        if !state.may_overlap_shared(start, end) {
+            PpcMemory::write_u32_be(&mut state.regions, addr, value)?;
+            state.note_write_fixed(addr, bytes);
+            return Some(());
+        }
         let (lookup, needs_store) = state.data_lookup.resolve(state, addr, start, end);
         if needs_store {
             state.data_lookup.store(lookup);
@@ -2325,7 +3166,7 @@ impl PpcMemory for GuestAddressSpace {
             return match lookup {
                 SharedLookup::Gap { .. } => {
                     PpcMemory::write_u32_be(&mut state.regions, addr, value)?;
-                    state.note_write(addr, &bytes);
+                    state.note_write_fixed(addr, bytes);
                     Some(())
                 }
                 SharedLookup::Owned(run) => {
@@ -2337,7 +3178,7 @@ impl PpcMemory for GuestAddressSpace {
                     // SAFETY: see `read_shared_bytes`; the span proves the
                     // word lies wholly inside this writable mapping.
                     unsafe { mapping.region.write_from(offset, &bytes) }?;
-                    state.note_write(addr, &bytes);
+                    state.note_write_fixed(addr, bytes);
                     Some(())
                 }
             };
@@ -2348,7 +3189,7 @@ impl PpcMemory for GuestAddressSpace {
         // and an unmapped one cannot accept the write either.
         if !state.overlaps_shared(start, end) {
             PpcMemory::write_u32_be(&mut state.regions, addr, value)?;
-            state.note_write(addr, &bytes);
+            state.note_write_fixed(addr, bytes);
             return Some(());
         }
         match route_range_state(state, addr, 4, None) {
@@ -2366,20 +3207,52 @@ impl PpcMemory for GuestAddressSpace {
             return None;
         };
         let state = self.state_mut();
-        if !state.overlaps_shared(u64::from(addr), end) {
+        let start = u64::from(addr);
+        let bytes = value.to_be_bytes();
+        if !state.may_overlap_shared(start, end) {
             state.regions.write_u64_be(addr, value)?;
-            state.note_write(addr, &value.to_be_bytes());
+            state.note_write_fixed(addr, bytes);
+            return Some(());
+        }
+        let (lookup, needs_store) = state.data_lookup.resolve(state, addr, start, end);
+        if needs_store {
+            state.data_lookup.store(lookup);
+        }
+        if lookup.covers(start, end) {
+            return match lookup {
+                SharedLookup::Gap { .. } => {
+                    state.regions.write_u64_be(addr, value)?;
+                    state.note_write_fixed(addr, bytes);
+                    Some(())
+                }
+                SharedLookup::Owned(run) => {
+                    let mapping = &state.shared_regions[run.index];
+                    if !mapping.writable {
+                        return None;
+                    }
+                    let offset = (start - u64::from(mapping.base)) as usize;
+                    // SAFETY: see `read_shared_bytes`; the span proves all 8
+                    // bytes lie wholly inside this writable mapping.
+                    unsafe { mapping.region.write_from(offset, &bytes) }?;
+                    state.note_write_fixed(addr, bytes);
+                    Some(())
+                }
+            };
+        }
+        if !state.overlaps_shared(start, end) {
+            state.regions.write_u64_be(addr, value)?;
+            state.note_write_fixed(addr, bytes);
             return Some(());
         }
         match route_range_state(state, addr, 8, None) {
             GuestMemoryRoute::Sparse => {
                 state.regions.write_u64_be(addr, value)?;
-                state.note_write(addr, &value.to_be_bytes());
+                state.note_write_fixed(addr, bytes);
                 Some(())
             }
             GuestMemoryRoute::Shared
             | GuestMemoryRoute::SharedReadOnly
-            | GuestMemoryRoute::Mixed => self.write_bytes(addr, &value.to_be_bytes()),
+            | GuestMemoryRoute::Mixed => self.write_bytes(addr, &bytes),
             GuestMemoryRoute::Flat | GuestMemoryRoute::Unmapped => None,
         }
     }
@@ -2474,7 +3347,7 @@ pub(crate) mod write_log {
         LOG.with(|log| log.borrow_mut().take().unwrap_or_default())
     }
 
-    pub(super) fn record(address: u32, len: usize) {
+    pub(crate) fn record(address: u32, len: usize) {
         LOG.with(|log| {
             if let Some(log) = log.borrow_mut().as_mut() {
                 log.push((address, len));
@@ -2485,13 +3358,168 @@ pub(crate) mod write_log {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn detail_span_writability_checks_rows_apart_when_their_envelope_is_not_plain() {
+        let mut memory = GuestAddressSpace::new();
+        memory.add_region(0x10000, vec![0; 0x100]);
+        memory.add_region(0x20000, vec![0; 0x100]);
+        // Rows of one buffer: the envelope is plain.
+        assert!(memory.spans_plain_writable(&[(0, 0x10000, 16), (0, 0x10040, 16)]));
+        // Each row is plain, but the envelope spans the unmapped gap.
+        assert!(memory.spans_plain_writable(&[(0, 0x10000, 16), (0, 0x20000, 16)]));
+        // A row outside every mapping.
+        assert!(!memory.spans_plain_writable(&[(0, 0x10000, 16), (0, 0x30000, 16)]));
+        // A row running off the end of its region.
+        assert!(!memory.spans_plain_writable(&[(0, 0x100F8, 16)]));
+        assert!(!memory.spans_plain_writable(&[(0, 0x10000, 0)]));
+        assert!(!memory.spans_plain_writable(&[]));
+    }
     use super::{
-        shared_lookup_at, GuestAddressSpace, GuestIsa, SharedLookup, SharedRamRegion,
+        direct_read_run, mapping_pages_holding, shared_lookup_at, GuestAddressSpace, GuestIsa, SharedLookup, SharedRamRegion,
         CODE_PAGE_SHIFT, INSTRUCTION_TOKEN_CACHE_MASK, INSTRUCTION_TOKEN_CACHE_SLOTS,
     };
     use crate::memory::{GuestMemoryRoute, MacMemoryBus, MemoryBus};
     use m68k::{AddressBus, BatchExit, CpuCore, StepResult};
     use ppc::{PpcCpu, PpcMemory, PpcRunResult};
+
+    #[test]
+    fn sparse_stream_bypasses_ledger_and_observes_new_aliases() {
+        const BASE: u32 = 0x20000;
+        let mut memory = GuestAddressSpace::new();
+        memory.add_region(BASE, vec![0x55; 64 * 4096]);
+        let mut bus = MacMemoryBus::new(16);
+        MemoryBus::write_long(&mut bus, 0, 0x1122_3344);
+        let shared = bus.shared_ram_region(0, 4).unwrap();
+        // SAFETY: all accesses to these adapters are serialized in this test.
+        unsafe {
+            memory.add_shared_region(0x1000, shared.clone());
+            memory.add_shared_region(0x100000, shared.clone());
+        }
+        for page in 0..64 {
+            let address = BASE + page * 4096;
+            assert_eq!(memory.read_u32_be(address), Some(0x5555_5555));
+            // The page filter now proves this access is sparse before the
+            // ledger is consulted. A cold ledger is not a lookup miss.
+            assert!(memory
+                .state()
+                .data_lookup
+                .covering(u64::from(address), u64::from(address) + 4)
+                .is_none());
+        }
+
+        // An alias published inside a previously plain interval must immediately
+        // take precedence over the old sparse bytes through the updated filter.
+        unsafe { memory.add_shared_region(BASE + 4096, shared) };
+        assert_eq!(memory.read_u32_be(BASE + 4096), Some(0x1122_3344));
+        assert_eq!(memory.read_u32_be(BASE + 8192), Some(0x5555_5555));
+    }
+
+    /// The one-lookup sparse scalar accesses agree with the routed path,
+    /// decline wherever it must decide, and keep its write bookkeeping.
+    #[test]
+    fn sparse_scalar_accesses_match_the_routed_path() {
+        const BASE: u32 = 0x0100_0000;
+        let mut memory = GuestAddressSpace::new();
+        let bytes: Vec<u8> = (0..0x4000u32).map(|i| i as u8).collect();
+        memory.add_region(BASE, bytes);
+        memory.add_readonly_region(BASE + 0x8000, vec![0x77; 0x1000]);
+        let view = memory.shared_view();
+        for address in [BASE, BASE + 0x123, BASE + 0x3ffc, BASE + 0x8010] {
+            assert_eq!(
+                view.read_sparse_u8(address),
+                view.read_routed_u8(address, None)
+            );
+            assert_eq!(
+                view.read_sparse_u16(address),
+                view.read_routed_u16(address, None)
+            );
+            assert_eq!(
+                view.read_sparse_u32(address),
+                view.read_routed_u32(address, None)
+            );
+            assert!(view.read_sparse_u32(address).is_some());
+        }
+        // Unmapped, and a long crossing the end of a region: the routed path
+        // decides.
+        assert_eq!(view.read_sparse_u16(BASE + 0x5000), None);
+        assert_eq!(view.read_sparse_u32(BASE + 0x3ffe), None);
+
+        assert!(view.write_sparse(BASE + 0x100, &[1, 2, 3, 4]));
+        assert_eq!(view.read_routed_u32(BASE + 0x100, None), Some(0x0102_0304));
+        assert!(view.write_sparse(BASE + 0x104, &[9]));
+        assert_eq!(view.read_routed_u8(BASE + 0x104, None), Some(9));
+        // Read-only and unmapped bytes are left to the routed path.
+        assert!(!view.write_sparse(BASE + 0x8010, &[0, 0]));
+        assert_eq!(view.read_routed_u16(BASE + 0x8010, None), Some(0x7777));
+        assert!(!view.write_sparse(BASE + 0x5000, &[0]));
+
+        // A store into a page code executed from retires its tokens, as a
+        // routed store does.
+        let token = memory.instruction_cache_token(BASE + 0x1000).unwrap();
+        assert!(view.write_sparse(BASE + 0x1000, &[0x4e, 0x71]));
+        assert_ne!(memory.instruction_cache_token(BASE + 0x1000), Some(token));
+
+        // A shared mapping takes precedence: the sparse paths decline it.
+        unsafe {
+            memory.add_shared_region(
+                BASE + 0x2800,
+                SharedRamRegion::from_owned_bytes(vec![0xaa; 0x100]),
+            )
+        };
+        assert_eq!(view.read_sparse_u16(BASE + 0x2800), None);
+        assert_eq!(view.read_routed_u16(BASE + 0x2800, None), Some(0xaaaa));
+        assert!(!view.write_sparse(BASE + 0x2800, &[0]));
+    }
+
+    /// Generated code reads and writes a page directly only while nothing
+    /// observes the page: no shared mapping, and for writes no code executed
+    /// from it. The epochs move when a page stops qualifying.
+    #[test]
+    fn direct_pages_exclude_shared_mappings_and_executed_code() {
+        const BASE: u32 = 0x0100_0000;
+        let page = |offset: u32| (BASE + offset) >> 12;
+        let mut memory = GuestAddressSpace::new();
+        memory.add_region(BASE, vec![0x60; 0x4000]);
+        memory.add_readonly_region(BASE + 0x8000, vec![0x60; 0x1000]);
+        assert!(memory.direct_read_page(page(0)).is_some());
+        assert!(memory.direct_write_page(page(0)).is_some());
+        assert!(memory.direct_read_page(page(0x8000)).is_some());
+        assert!(memory.direct_write_page(page(0x8000)).is_none());
+
+        // Executing code from a writable page withdraws it from direct writes:
+        // a store there must retire the page's code tokens.
+        let (read, write) = (memory.direct_read_epoch(), memory.direct_write_epoch());
+        let code = memory.code_epoch();
+        assert!(memory.instruction_cache_token(BASE + 0x1000).is_some());
+        assert_eq!(memory.direct_read_epoch(), read);
+        assert_ne!(memory.direct_write_epoch(), write);
+        // The JIT looks at the write epoch again only when the code epoch moves.
+        assert_ne!(memory.code_epoch(), code);
+        assert!(memory.direct_read_page(page(0x1000)).is_some());
+        assert!(memory.direct_write_page(page(0x1000)).is_none());
+        // Executing from it again moves nothing.
+        let write = memory.direct_write_epoch();
+        assert!(memory.instruction_cache_token(BASE + 0x1004).is_some());
+        assert_eq!(memory.direct_write_epoch(), write);
+
+        // A shared mapping withdraws the pages it may touch from both.
+        unsafe {
+            memory.add_shared_region(
+                BASE + 0x2800,
+                SharedRamRegion::from_owned_bytes(vec![0; 0x100]),
+            )
+        };
+        assert_ne!(memory.direct_read_epoch(), read);
+        assert!(memory.direct_read_page(page(0x2000)).is_none());
+        assert!(memory.direct_write_page(page(0x2000)).is_none());
+        assert!(memory.direct_write_page(page(0x3000)).is_some());
+
+        // A detached clone is a different memory.
+        let clone = memory.clone();
+        assert_ne!(clone.direct_read_epoch(), memory.direct_read_epoch());
+        assert_ne!(clone.direct_write_epoch(), memory.direct_write_epoch());
+    }
 
     /// The code epoch must change whenever an instruction token could, and
     /// stay put for plain data traffic, so the JIT can skip token checks.
@@ -2508,8 +3536,13 @@ mod tests {
         memory.write_u32_be(0x12000, 1).unwrap();
         assert_eq!(memory.code_epoch(), after_fetch);
         assert_eq!(memory.instruction_cache_token(0x10000), Some(token));
-        // A write to the executed page retires its token and the epoch.
+        // Data writes to an unexecuted 64-byte line on the same 4 KiB page
+        // also leave the epoch and unrelated code token intact.
         memory.write_u32_be(0x10040, 0).unwrap();
+        assert_eq!(memory.code_epoch(), after_fetch);
+        assert_eq!(memory.instruction_cache_token(0x10000), Some(token));
+        // A write to the executed 64-byte line retires its token and the epoch.
+        memory.write_u32_be(0x1003c, 0).unwrap();
         assert_ne!(memory.code_epoch(), after_fetch);
         assert_ne!(memory.instruction_cache_token(0x10000), Some(token));
 
@@ -2700,6 +3733,121 @@ mod tests {
             stats.regions_compiled <= 5,
             "regions formed again and again: {stats:?}"
         );
+    }
+
+    /// Data writes to an unexecuted 64-byte line on a mixed code+data 4 KiB
+    /// page must not bump `code_epoch` during a hot JIT loop, while a later
+    /// write to a callee line fetched via `instruction_token_cache` hit must
+    /// still retire the page token and bump `code_epoch`.
+    #[cfg(feature = "jit")]
+    #[test]
+    fn mixed_page_data_writes_preserve_code_epoch_while_code_line_writes_retire() {
+        let program: [(u32, u32); 10] = [
+            (0x10000, 0x3860_0000), // li r3, 0
+            (0x10004, 0x3cc0_0001), // lis r6, 1
+            (0x10008, 0x60c6_0800), // ori r6, r6, 0x800 (data in the code page)
+            (0x1000c, 0x38e0_0400), // li r7, 1024
+            (0x10010, 0x7ce9_03a6), // mtctr r7
+            (0x10014, 0x4800_00ed), // bl 0x10100
+            (0x10018, 0x9066_0000), // stw r3, 0(r6)
+            (0x1001c, 0x4200_fff8), // bdnz 0x10014
+            (0x10100, 0x3863_0001), // addi r3, r3, 1
+            (0x10104, 0x4e80_0020), // blr
+        ];
+        let mut memory = GuestAddressSpace::new();
+        let mut bytes = vec![0; 0x1000];
+        for (addr, word) in program {
+            let offset = (addr - 0x10000) as usize;
+            bytes[offset..offset + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        memory.add_region(0x10000, bytes);
+        let mut cpu = PpcCpu::new();
+        cpu.pc = 0x10000;
+        cpu.enable_jit(ppc::PpcJitConfig {
+            threshold: 0,
+            verify: true,
+            jitdump: false,
+            background: false,
+            hot_threshold: 8,
+        })
+        .unwrap();
+
+        // Warm up the first few iterations so both code lines (0x10000 and 0x10100)
+        // are tokenized and compiled.
+        cpu.run_with_imports(&mut memory, 200, 0x10020, 0, 0, |_, _, _| unreachable!());
+        let epoch_after_warmup = memory.code_epoch();
+        let token_after_warmup = memory.instruction_cache_token(0x10100).unwrap();
+
+        // Finish the remaining ~1000 iterations writing to 0x10800: code_epoch
+        // and the page's code token must not budge.
+        while cpu.pc != 0x10020 {
+            cpu.run_with_imports(&mut memory, 500, 0x10020, 0, 0, |_, _, _| unreachable!());
+        }
+        assert_eq!(cpu.gpr[3], 1024);
+        assert_eq!(
+            memory.code_epoch(),
+            epoch_after_warmup,
+            "data stores to an unexecuted line on a mixed page bumped code_epoch"
+        );
+        assert_eq!(
+            memory.instruction_cache_token(0x10100),
+            Some(token_after_warmup)
+        );
+
+        // Now overwrite the callee at 0x10100 (originally tokenized via cache hit
+        // on page 0x10): this MUST bump code_epoch and retire the token.
+        memory.write_u32_be(0x10100, 0x3863_0002).unwrap();
+        assert_ne!(memory.code_epoch(), epoch_after_warmup);
+        assert_ne!(
+            memory.instruction_cache_token(0x10100),
+            Some(token_after_warmup)
+        );
+    }
+
+    #[test]
+    fn quiet_presentation_cache_classifies_active_and_quiet_pages_across_installs() {
+        use super::PresentationPageStatus;
+
+        const SCREEN_BASE: u32 = 0x0001_0000;
+        const HEAP_ADDR: u32 = 0x0002_0000;
+
+        let mut bus = MacMemoryBus::new(256 * 1024);
+        let mut memory = GuestAddressSpace::new();
+        memory.add_region(SCREEN_BASE, vec![0u8; 0x20000]);
+
+        // Before a presentation is installed, both pages learn as Quiet on write.
+        PpcMemory::write_u32_be(&mut memory, SCREEN_BASE, 0x1122_3344).unwrap();
+        assert_eq!(
+            memory.state().quiet_presentation_pages.classify(SCREEN_BASE, 4),
+            PresentationPageStatus::Quiet
+        );
+
+        // Installing a presentation covering SCREEN_BASE bumps observed_page_events,
+        // invalidating the cached Quiet entry; subsequent writes classify SCREEN_BASE
+        // as Active (still updating presentation) and HEAP_ADDR as Quiet.
+        let mut palette = [[0u8; 3]; 256];
+        palette[0xAA] = [0x12, 0x34, 0x56];
+        bus.enable_outline_presentation((SCREEN_BASE, 64, 64, 16, 8), palette, 2);
+        memory.shared_view().set_presentation(bus.presentation.clone());
+        assert_eq!(
+            memory.state().quiet_presentation_pages.classify(SCREEN_BASE, 4),
+            PresentationPageStatus::Unknown
+        );
+        PpcMemory::write_u32_be(&mut memory, SCREEN_BASE, 0xAAAA_AAAA).unwrap();
+        PpcMemory::write_u32_be(&mut memory, HEAP_ADDR, 0x5555_5555).unwrap();
+        assert_eq!(
+            memory.state().quiet_presentation_pages.classify(SCREEN_BASE, 4),
+            PresentationPageStatus::Active
+        );
+        assert_eq!(
+            memory.state().quiet_presentation_pages.classify(HEAP_ADDR, 4),
+            PresentationPageStatus::Quiet
+        );
+
+        // A second write while Active must still deliver pixels to Presentation.
+        let epoch_before = bus.presentation_epoch();
+        PpcMemory::write_u32_be(&mut memory, SCREEN_BASE + 4, 0xAAAA_AAAA).unwrap();
+        assert!(bus.presentation_epoch() > epoch_before);
     }
 
     const M68K_TRACE_HEAD: u32 = 0x1000;
@@ -2902,6 +4050,123 @@ mod tests {
             &mut reference,
             &mut reference_bus,
         );
+    }
+
+    /// A direct-read run never crosses into another mapping's pages, even
+    /// when that mapping's host bytes happen to start where the first
+    /// mapping's end: adjacent pointers do not make one allocation.
+    #[test]
+    fn direct_read_run_stays_inside_its_mapping_despite_adjacent_host_pages() {
+        const BASE: usize = 0x10_0000;
+        // Every page from 0x100 to 0x108 sits at the next host address, as
+        // two separate allocations placed back to back could.
+        let contiguous = |page: u32| {
+            (0x100..=0x108)
+                .contains(&page)
+                .then(|| (BASE + (page as usize - 0x100) * 0x1000) as *const u8)
+        };
+
+        let run = direct_read_run(0x102, 8, 0x100..=0x103, contiguous);
+
+        assert_eq!(run, Some((BASE as *const u8, 0x100 << 12, 4 << 12)));
+        let run = direct_read_run(0x105, 8, 0x104..=0x108, contiguous);
+        assert_eq!(
+            run,
+            Some(((BASE + 4 * 0x1000) as *const u8, 0x104 << 12, 5 << 12))
+        );
+        // Unbounded except by pointer adjacency, the run would join them.
+        assert_eq!(
+            direct_read_run(0x102, 8, 0..=u32::MAX >> 12, contiguous).map(|run| run.2),
+            Some(9 << 12)
+        );
+    }
+
+    #[test]
+    fn mapping_pages_holding_counts_only_whole_pages() {
+        // 0x1800..0x4800 wholly holds pages 2 and 3.
+        assert_eq!(mapping_pages_holding(0x1800, 0x3000, 2), Some(2..=3));
+        assert_eq!(mapping_pages_holding(0x1800, 0x3000, 3), Some(2..=3));
+        assert_eq!(mapping_pages_holding(0x1800, 0x3000, 1), None);
+        assert_eq!(mapping_pages_holding(0x1800, 0x3000, 4), None);
+    }
+
+    #[test]
+    fn direct_read_spans_end_where_each_ordinary_mapping_ends() {
+        const HEAD: u32 = 0x0100_0000;
+        let mut memory = GuestAddressSpace::new();
+        memory.add_region(HEAD, vec![0; 0x4000]);
+        memory.add_region(HEAD + 0x4000, vec![0; 0x2000]);
+        let shared = memory.shared_view();
+
+        let (_, first, len) = shared.direct_read_span(HEAD + 0x1000, 16).expect("first span");
+        assert_eq!((first, len), (HEAD, 0x4000));
+        let (_, first, len) = shared
+            .direct_read_span(HEAD + 0x5000, 16)
+            .expect("second span");
+        assert_eq!((first, len), (HEAD + 0x4000, 0x2000));
+    }
+
+    /// 68K code in a PowerPC process's ordinary memory runs with that memory
+    /// offered to the batch loop as read-only direct regions around the PC
+    /// and stack, and still matches stepped execution after its code changes.
+    #[test]
+    fn powerpc_process_memory_is_offered_to_m68k_batches_read_only() {
+        const HEAD: u32 = 0x0100_0000;
+        let mut memory = GuestAddressSpace::new();
+        memory.add_region(HEAD, vec![0; 0x4000]);
+        // Next in guest addresses, but separate host storage: a region ends
+        // where its host bytes do.
+        memory.add_region(HEAD + 0x4000, vec![0; 0x1000]);
+        let mut bus = MacMemoryBus::new(64 * 1024);
+        bus.attach_guest_address_space(memory.shared_view());
+        install_m68k_trace_loop(&mut bus, HEAD);
+        bus.set_powerpc_region_anchors(HEAD, HEAD + 0x3ffc);
+        let regions = AddressBus::fast_mem_regions(&mut bus);
+        let region = regions[0].expect("the PC's region is offered");
+        assert_eq!(
+            (region.base, region.len, region.writable),
+            (HEAD, 0x4000, false)
+        );
+        // SAFETY: the region covers HEAD and the backing is unchanged.
+        assert_eq!(unsafe { *region.ptr.add(1) }, 0x80);
+        assert!(regions[1].is_none(), "the stack lies in the same region");
+
+        // The reference steps the same code with no direct regions.
+        let mut reference_memory = GuestAddressSpace::new();
+        reference_memory.add_region(HEAD, vec![0; 0x4000]);
+        let mut reference_bus = MacMemoryBus::new(64 * 1024);
+        reference_bus.attach_guest_address_space(reference_memory.shared_view());
+        install_m68k_trace_loop(&mut reference_bus, HEAD);
+        assert!(AddressBus::fast_mem_regions(&mut reference_bus)[0].is_none());
+        let mut cpu = m68k_trace_cpu(HEAD);
+        let mut reference = m68k_trace_cpu(HEAD);
+        warm_m68k_trace_and_step_reference(&mut cpu, &mut bus, &mut reference, &mut reference_bus);
+        // Rewrite the second ADDQ through the bus, as a store would.
+        MemoryBus::write_word(&mut bus, HEAD + 2, 0x5481);
+        MemoryBus::write_word(&mut reference_bus, HEAD + 2, 0x5481);
+        assert_m68k_trace_matches_step(
+            HEAD,
+            &mut cpu,
+            &mut bus,
+            &mut reference,
+            &mut reference_bus,
+        );
+
+        // A shared mapping laid over part of the region withdraws its pages.
+        // SAFETY: all accesses in this test are serialized.
+        unsafe {
+            memory.add_shared_region(
+                HEAD + 0x2000,
+                SharedRamRegion::from_owned_bytes(vec![0; 0x100]),
+            )
+        };
+        let region = AddressBus::fast_mem_regions(&mut bus)[0].expect("the PC's pages remain");
+        assert_eq!((region.base, region.len), (HEAD, 0x2000));
+
+        // A classic bus has no PowerPC process memory to offer.
+        let mut classic = MacMemoryBus::new(64 * 1024);
+        classic.set_powerpc_region_anchors(0x1000, 0x2000);
+        assert!(AddressBus::fast_mem_regions(&mut classic)[0].is_none());
     }
 
     #[test]
@@ -3143,6 +4408,68 @@ mod tests {
         assert_ne!(before, after, "span write left the code token intact");
 
         run_cached_add(&mut cpu, &mut CountingGuestAddressSpace::new(&mut memory), PPC_CODE, 2);
+    }
+
+    /// Words stored without a report are in guest memory before it, and the
+    /// one report of a run retires executed code exactly as the per-word
+    /// reports would: on the pages the run touches and nowhere else.
+    #[test]
+    fn a_reported_run_of_span_words_retires_the_code_it_overwrites() {
+        const PPC_CODE: u32 = 0x0300_0000;
+        const ADD_ONE: u32 = 0x3863_0001;
+        const ADD_TWO: u32 = 0x3863_0002;
+        const BLR: u32 = 0x4e80_0020;
+        // More words than one report chunk, ending on the executed page.
+        const WORDS: usize = 150;
+
+        let mut code = vec![0u8; 0x2000];
+        code[0x1000..0x1004].copy_from_slice(&ADD_ONE.to_be_bytes());
+        code[0x1004..0x1008].copy_from_slice(&BLR.to_be_bytes());
+        let mut memory = GuestAddressSpace::new();
+        memory.add_region(PPC_CODE, code);
+        let span = memory.writable_span(PPC_CODE, 0x2000).expect("writable span");
+        let entry = PPC_CODE + 0x1000;
+
+        let mut cpu = PpcCpu::new();
+        run_cached_add(&mut cpu, &mut CountingGuestAddressSpace::new(&mut memory), entry, 1);
+        let before = PpcMemory::instruction_cache_token(&mut memory, entry).unwrap();
+
+        // A run that stays on the page below the code retires nothing.
+        for word in 0..WORDS {
+            memory
+                .write_u16_be_in_span_unreported(span, 0x100 + word * 2, word as u16 + 1)
+                .expect("span store");
+        }
+        memory.report_span_write(span, 0x100, WORDS);
+        assert_eq!(PpcMemory::read_u16_be(&mut memory, PPC_CODE + 0x100), Some(1));
+        assert_eq!(
+            PpcMemory::read_u16_be(&mut memory, PPC_CODE + 0x100 + (WORDS as u32 - 1) * 2),
+            Some(WORDS as u16)
+        );
+        assert_eq!(
+            PpcMemory::instruction_cache_token(&mut memory, entry),
+            Some(before)
+        );
+
+        // A run that ends by rewriting the first instruction; only its last
+        // two words lie on the executed page.
+        let first = 0x1004 - WORDS * 2;
+        for word in 0..WORDS {
+            let value = match first + word * 2 {
+                0x1000 => (ADD_TWO >> 16) as u16,
+                0x1002 => (ADD_TWO & 0xffff) as u16,
+                _ => 0,
+            };
+            memory
+                .write_u16_be_in_span_unreported(span, first + word * 2, value)
+                .expect("span store");
+        }
+        assert_eq!(PpcMemory::read_u32_be(&mut memory, entry), Some(ADD_TWO));
+        memory.report_span_write(span, first, WORDS);
+        let after = PpcMemory::instruction_cache_token(&mut memory, entry).unwrap();
+        assert_ne!(before, after, "the reported run left the code token intact");
+
+        run_cached_add(&mut cpu, &mut CountingGuestAddressSpace::new(&mut memory), entry, 2);
     }
 
     #[test]
@@ -3626,7 +4953,7 @@ mod tests {
         assert!(matches!(
             gap,
             SharedLookup::Gap {
-                start: 0x1000,
+                start: 0,
                 end: 0x2000
             }
         ));
@@ -4471,6 +5798,84 @@ mod tests {
         assert_ne!(token, 0);
     }
 
+    /// Words on pages the shared-page filter clears take the sparse map
+    /// directly. Every 16- and 32-bit access around plain, shared, read-only
+    /// and unmapped boundaries must still equal its byte-wise result,
+    /// including words that begin on a plain page and end on a shared one.
+    #[test]
+    fn scalar_words_match_bytes_around_shared_page_boundaries() {
+        use crate::memory::bus::SharedRamRegion;
+
+        const PAGE: u32 = 0x1000;
+        const BASE: u32 = 0x0700_0000;
+        let build = || {
+            let mut memory = GuestAddressSpace::new();
+            let pattern = |seed: u32, len: u32| {
+                (0..len).map(|n| (n.wrapping_mul(31) + n / 253 + seed) as u8).collect::<Vec<u8>>()
+            };
+            // Four plain pages, the third aliased by a shared mapping, then a
+            // read-only page; the page after that is unmapped. A second shared
+            // mapping far above puts the pages between inside the shared
+            // bounds, so only the page filter can clear them.
+            memory.add_region(BASE, pattern(1, 4 * PAGE));
+            memory.add_readonly_region(BASE + 4 * PAGE, pattern(9, PAGE));
+            // SAFETY: the test owns the backing and accesses it serially.
+            unsafe {
+                memory.add_shared_region(
+                    BASE + 2 * PAGE,
+                    SharedRamRegion::from_owned_bytes(pattern(5, PAGE)),
+                );
+                memory.add_shared_region(
+                    BASE + 16 * PAGE,
+                    SharedRamRegion::from_owned_bytes(pattern(7, PAGE)),
+                );
+            }
+            memory
+        };
+        let edges = [0, PAGE, 2 * PAGE, 3 * PAGE, 4 * PAGE, 5 * PAGE];
+        for edge in edges {
+            for delta in -5i32..=5 {
+                let Some(addr) = (BASE + edge).checked_add_signed(delta) else {
+                    continue;
+                };
+                for width in [2usize, 4] {
+                    let mut memory = build();
+                    let bytes: Option<Vec<u8>> = (0..width as u32)
+                        .map(|n| PpcMemory::read_u8(&mut memory, addr + n))
+                        .collect();
+                    let word = if width == 2 {
+                        PpcMemory::read_u16_be(&mut memory, addr).map(u32::from)
+                    } else {
+                        PpcMemory::read_u32_be(&mut memory, addr)
+                    };
+                    let expected = bytes.map(|bytes| {
+                        bytes.iter().fold(0u32, |word, byte| (word << 8) | u32::from(*byte))
+                    });
+                    assert_eq!(word, expected, "read addr={addr:#x} width={width}");
+
+                    // A scalar store is all or nothing, like the bulk store.
+                    let value = 0xa1b2_c3d4u32;
+                    let stored = &value.to_be_bytes()[4 - width..];
+                    let mut reference = build();
+                    let expected = reference.write_bytes(addr, stored);
+                    let result = if width == 2 {
+                        PpcMemory::write_u16_be(&mut memory, addr, value as u16)
+                    } else {
+                        PpcMemory::write_u32_be(&mut memory, addr, value)
+                    };
+                    assert_eq!(result, expected, "write addr={addr:#x} width={width}");
+                    for near in addr.saturating_sub(8)..addr + 12 {
+                        assert_eq!(
+                            PpcMemory::read_u8(&mut memory, near),
+                            PpcMemory::read_u8(&mut reference, near),
+                            "after write addr={addr:#x} width={width} near={near:#x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// The scalar fast path must keep reporting writes: a write that lands in
     /// executed code rotates its token even when no shared mapping overlaps.
     #[test]
@@ -4483,6 +5888,9 @@ mod tests {
         PpcMemory::write_u32_be(&mut memory, CODE, 0x1122_3344).expect("writable code");
         let second = PpcMemory::instruction_cache_token(&mut memory, CODE).expect("token");
         assert_ne!(first, second, "a write must retire the page's token");
+        PpcMemory::write_u16_be(&mut memory, CODE + 8, 0x5566).expect("writable code");
+        let third = PpcMemory::instruction_cache_token(&mut memory, CODE).expect("token");
+        assert_ne!(second, third, "a 16-bit write must retire the page's token");
 
         // A read-only ordinary region cannot accept the write, and the failure
         // must not depend on the ledger cache being warm.
@@ -4718,5 +6126,194 @@ mod tests {
             memory.shared_view().route(0x0002_0000, 0x100, None),
             GuestMemoryRoute::SharedReadOnly
         );
+    }
+
+    #[test]
+    fn u64_data_lookup_fast_path_matches_shared_readonly_gap_mixed_and_observers() {
+        use crate::memory::bus::SharedRamRegion;
+
+        let shared_rw = SharedRamRegion::from_owned_bytes(vec![0x11; 0x1000]);
+        let shared_ro = SharedRamRegion::from_owned_bytes(vec![0x22; 0x1000]);
+        // Sub-page shared mapping on page 0x0005_0000 (upper half) so accesses
+        // to the sparse lower half pass `may_overlap_shared` and hit `SharedLookup::Gap`.
+        let shared_subpage = SharedRamRegion::from_owned_bytes(vec![0x55; 0x0800]);
+        let mut memory = GuestAddressSpace::new();
+        memory.add_region(0x0001_0000, vec![0x33; 0x1000]);
+        // Sparse backing contiguous with the end of `shared_rw` to test mixed boundary spans.
+        memory.add_region(0x0002_1000, vec![0x44; 0x1000]);
+        memory.add_region(0x0005_0000, vec![0x66; 0x0800]);
+        // SAFETY: all accesses in this test are serialized on this thread.
+        unsafe {
+            memory.add_shared_region(0x0002_0000, shared_rw);
+            memory.add_shared_readonly_region(None, 0x0003_0000, shared_ro);
+            memory.add_shared_region(0x0005_0800, shared_subpage);
+        }
+
+        let mut bus = MacMemoryBus::new(0x0004_0000);
+        let palette = std::array::from_fn(|i| [i as u8; 3]);
+        bus.enable_outline_presentation((0x0002_0000, 64, 64, 16, 8), palette, 2);
+        memory.shared_view().set_presentation(bus.presentation.clone());
+
+        // 1. Writable shared region: fast path reads, writes, and notifies Presentation observers.
+        let pres_before = bus.presentation_epoch();
+        assert_eq!(
+            PpcMemory::read_u64_be(&mut memory, 0x0002_0100),
+            Some(0x1111_1111_1111_1111)
+        );
+        assert_eq!(
+            PpcMemory::write_u64_be(&mut memory, 0x0002_0100, 0x0123_4567_89AB_CDEF),
+            Some(())
+        );
+        assert_eq!(
+            PpcMemory::read_u64_be(&mut memory, 0x0002_0100),
+            Some(0x0123_4567_89AB_CDEF)
+        );
+        assert!(
+            bus.presentation_epoch() > pres_before,
+            "shared write_u64_be fast path must notify Presentation observers"
+        );
+
+        // 2. Read-only shared region: read succeeds, write fails without modifying bytes.
+        assert_eq!(
+            PpcMemory::read_u64_be(&mut memory, 0x0003_0080),
+            Some(0x2222_2222_2222_2222)
+        );
+        assert_eq!(
+            PpcMemory::write_u64_be(&mut memory, 0x0003_0080, 0xDEAD_BEEF_CAFE_BABE),
+            None
+        );
+        assert_eq!(
+            PpcMemory::read_u64_be(&mut memory, 0x0003_0080),
+            Some(0x2222_2222_2222_2222)
+        );
+
+        // 3. Sparse region outside shared bounds (`!may_overlap_shared` early-out) and
+        //    sparse gap sharing a 4 KiB page with a shared mapping (`SharedLookup::Gap`).
+        for (addr, initial, written, label) in [
+            (
+                0x0001_0040u32,
+                0x3333_3333_3333_3333u64,
+                0xFEDC_BA98_7654_3210u64,
+                "unshared page write_u64_be fast path",
+            ),
+            (
+                0x0005_0040u32,
+                0x6666_6666_6666_6666u64,
+                0x1122_3344_5566_7788u64,
+                "SharedLookup::Gap write_u64_be fast path",
+            ),
+        ] {
+            assert!(PpcMemory::instruction_cache_token(&mut memory, addr).is_some());
+            let epoch_before = PpcMemory::code_epoch(&memory);
+            assert_eq!(PpcMemory::read_u64_be(&mut memory, addr), Some(initial));
+            assert_eq!(PpcMemory::write_u64_be(&mut memory, addr, written), Some(()));
+            assert_eq!(PpcMemory::read_u64_be(&mut memory, addr), Some(written));
+            assert_ne!(
+                PpcMemory::code_epoch(&memory),
+                epoch_before,
+                "{label} must bump code_epoch on executed lines"
+            );
+        }
+
+        // 4. Mixed boundary straddling shared_rw (0x20FFC..0x21000) and sparse (0x21000..0x21004).
+        assert_eq!(
+            PpcMemory::read_u64_be(&mut memory, 0x0002_0FFC),
+            Some(0x1111_1111_4444_4444)
+        );
+        assert_eq!(
+            PpcMemory::write_u64_be(&mut memory, 0x0002_0FFC, 0xAAAA_BBBB_CCCC_DDDD),
+            Some(())
+        );
+        assert_eq!(
+            PpcMemory::read_u64_be(&mut memory, 0x0002_0FFC),
+            Some(0xAAAA_BBBB_CCCC_DDDD)
+        );
+
+        // 5. End-to-end PPC lfd + stfd through PpcCpu into shared writable region.
+        let mut cpu = PpcCpu::new();
+        // lfd f1, 0(r3); stfd f1, 8(r3); blr
+        let code: [u32; 3] = [0xC823_0000, 0xD823_0008, 0x4E80_0020];
+        memory.add_region(
+            0x0004_0000,
+            code.into_iter().flat_map(u32::to_be_bytes).collect(),
+        );
+        cpu.pc = 0x0004_0000;
+        cpu.lr = 0;
+        cpu.gpr[3] = 0x0002_0100;
+        assert_eq!(
+            cpu.run_with_imports(&mut memory, 16, 0, 0, 0, |_, _, _| {
+                unreachable!("no imports")
+            }),
+            PpcRunResult::Halted { pc: 0, cycles: 3 }
+        );
+        assert_eq!(
+            PpcMemory::read_u64_be(&mut memory, 0x0002_0108),
+            Some(0x0123_4567_89AB_CDEF)
+        );
+    }
+
+    #[test]
+    fn ordinary_merged_routes_bulk_adjacent_overlapping_and_gap_ranges() {
+        let mut space = GuestAddressSpace::new();
+        // Two touching ordinary regions (0x1000..0x1020 and 0x1020..0x1040)
+        // plus a third overlapping region (0x1030..0x1050) and a disjoint
+        // region (0x2000..0x2040).
+        space.add_region(0x1000, vec![0x11; 0x20]);
+        space.add_region(0x1020, vec![0x22; 0x20]);
+        space.add_readonly_region(0x1030, vec![0x33; 0x20]);
+        space.add_region(0x2000, vec![0x44; 0x40]);
+
+        let flat_limit = Some(0x10_0000);
+        // Contiguous multi-byte span crossing touching + overlapping ordinary regions.
+        assert_eq!(
+            space.route(0x1010, 0x38, flat_limit),
+            GuestMemoryRoute::Sparse
+        );
+        // Inside the disjoint gap (0x1050..0x2000): falls back to Flat below limit.
+        assert_eq!(space.route(0x1100, 16, flat_limit), GuestMemoryRoute::Flat);
+        assert_eq!(space.route(0x1100, 16, None), GuestMemoryRoute::Unmapped);
+        // Spanning an ordinary region and a gap -> Mixed.
+        assert_eq!(space.route(0x1048, 16, flat_limit), GuestMemoryRoute::Mixed);
+        assert_eq!(space.route(0x1FF8, 16, flat_limit), GuestMemoryRoute::Mixed);
+        // Below all ordinary regions -> Flat.
+        assert_eq!(space.route(0x0200, 16, flat_limit), GuestMemoryRoute::Flat);
+        // Above all ordinary regions -> Flat below limit, Unmapped above limit.
+        assert_eq!(space.route(0x3000, 16, flat_limit), GuestMemoryRoute::Flat);
+        assert_eq!(
+            space.route(0x20_0000, 16, flat_limit),
+            GuestMemoryRoute::Unmapped
+        );
+
+        // Detached clone must preserve ordinary_merged routing identically.
+        let cloned = space.clone();
+        assert_eq!(
+            cloned.route(0x1010, 0x38, flat_limit),
+            GuestMemoryRoute::Sparse
+        );
+        assert_eq!(cloned.route(0x1100, 16, flat_limit), GuestMemoryRoute::Flat);
+        assert_eq!(
+            cloned.route(0x1048, 16, flat_limit),
+            GuestMemoryRoute::Mixed
+        );
+
+        // `sparse_mapping_overlaps` with a shared alias covering part of the
+        // merged ordinary interval must report false inside the covered subrange
+        // and true wherever an uncovered ordinary byte remains.
+        let mut shared_space = space.clone();
+        let alias = SharedRamRegion::from_owned_bytes(vec![0xAA; 0x30]);
+        // SAFETY: `alias` stays alive for the duration of `shared_space` in this test.
+        unsafe { shared_space.add_shared_region(0x1010, alias) };
+        assert!(!super::sparse_mapping_overlaps_state(shared_space.state(), 0x1010, 0x30));
+        assert!(super::sparse_mapping_overlaps_state(shared_space.state(), 0x1000, 0x20));
+        assert!(super::sparse_mapping_overlaps_state(shared_space.state(), 0x1030, 0x20));
+        assert!(!super::sparse_mapping_overlaps_state(shared_space.state(), 0x1100, 0x100));
+
+        // Degenerate zero-length region falls back cleanly without breaking routes.
+        space.add_region(0x1800, Vec::new());
+        assert_eq!(
+            space.route(0x1010, 0x38, flat_limit),
+            GuestMemoryRoute::Sparse
+        );
+        assert_eq!(space.route(0x1100, 16, flat_limit), GuestMemoryRoute::Flat);
     }
 }

@@ -15,6 +15,54 @@ mod parallel;
 
 const INDEXED_8_GUARD_BYTES: usize = 4;
 const INDEXED_8_MAP_ENTRIES: usize = 256;
+const ROW_COPY_SCRATCH_MAX_RETAINED: usize = 4 * 1024 * 1024;
+
+thread_local! {
+    static ROW_COPY_PIXELS: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct RowCopyScratch {
+    buf: Vec<u8>,
+    len: usize,
+}
+
+impl RowCopyScratch {
+    fn take(len: usize) -> Self {
+        let mut buf = ROW_COPY_PIXELS.with(|cell| cell.take());
+        if buf.len() < len {
+            buf.resize(len, 0);
+        }
+        Self { buf, len }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        &mut self.buf[..self.len]
+    }
+
+    fn into_vec(mut self) -> Vec<u8> {
+        let mut buf = std::mem::take(&mut self.buf);
+        buf.truncate(self.len);
+        buf
+    }
+}
+
+impl Drop for RowCopyScratch {
+    fn drop(&mut self) {
+        if self.buf.capacity() <= ROW_COPY_SCRATCH_MAX_RETAINED && !self.buf.is_empty() {
+            let buf = std::mem::take(&mut self.buf);
+            ROW_COPY_PIXELS.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                if buf.capacity() > slot.capacity() {
+                    *slot = buf;
+                }
+            });
+        }
+    }
+}
 
 /// Pure horizontal plan for the indexed 8-bit identity-palette shrink path.
 /// Destination indices are relative to the complete, unclipped destination
@@ -293,6 +341,12 @@ pub(crate) trait CopyBitsMemory {
 
     fn read_copy_row(&mut self, address: u32, bytes: &mut [u8]) -> Option<()>;
     fn write_copy_row(&mut self, address: u32, bytes: &[u8]) -> Option<()>;
+
+    /// Store one opaque CopyMask run using the adapter's write semantics.
+    fn write_masked_run(&mut self, address: u32, bytes: &[u8]) -> Option<()> {
+        self.write_copy_row(address, bytes)
+    }
+
     fn capture_copy_detail(
         &self,
         _address: u32,
@@ -326,6 +380,14 @@ pub(crate) trait CopyBitsMemory {
         _rows: &[(u32, u32)],
         _pixels: &[u8],
         _row_len: usize,
+        _palette: Option<&[u8; 256]>,
+    ) -> bool {
+        false
+    }
+    fn copy_spans_with_detail(
+        &mut self,
+        _spans: &[(u32, u32, usize)],
+        _pixels: &[u8],
         _palette: Option<&[u8; 256]>,
     ) -> bool {
         false
@@ -379,6 +441,14 @@ impl CopyBitsMemory for GuestAddressSpace {
         palette: Option<&[u8; 256]>,
     ) -> bool {
         self.copy_detail_rows(rows, pixels, row_len, palette)
+    }
+    fn copy_spans_with_detail(
+        &mut self,
+        spans: &[(u32, u32, usize)],
+        pixels: &[u8],
+        palette: Option<&[u8; 256]>,
+    ) -> bool {
+        self.copy_detail_spans(spans, pixels, palette)
     }
     fn capture_copy_detail(
         &self,
@@ -486,6 +556,14 @@ impl CopyBitsMemory for MacMemoryBus {
     ) -> bool {
         self.copy_detail_rows(rows, pixels, row_len, palette)
     }
+    fn copy_spans_with_detail(
+        &mut self,
+        spans: &[(u32, u32, usize)],
+        pixels: &[u8],
+        palette: Option<&[u8; 256]>,
+    ) -> bool {
+        self.copy_detail_spans(spans, pixels, palette)
+    }
     fn capture_copy_detail(
         &self,
         address: u32,
@@ -557,6 +635,13 @@ impl CopyBitsMemory for MacMemoryBus {
             return None;
         }
         self.read_bytes_into(address, bytes);
+        Some(())
+    }
+
+    fn write_masked_run(&mut self, address: u32, bytes: &[u8]) -> Option<()> {
+        // The classic 8-bit trap delegates the whole run to the bus, which
+        // can ignore a read-only overlay and continue into writable memory.
+        self.write_bytes(address, bytes);
         Some(())
     }
 
@@ -1394,8 +1479,8 @@ impl RowCopy<'_> {
         let Some(pixel_count) = count.checked_mul(row_len) else {
             return RowCopyOutcome::ReadOrGeometryFailure;
         };
-        let mut pixels = vec![0; pixel_count];
-        for ((source, _), row) in addresses.iter().zip(pixels.chunks_exact_mut(row_len)) {
+        let mut pixels = RowCopyScratch::take(pixel_count);
+        for ((source, _), row) in addresses.iter().zip(pixels.as_mut_slice().chunks_exact_mut(row_len)) {
             if memory.read_copy_row(*source, row).is_none() {
                 return RowCopyOutcome::ReadOrGeometryFailure;
             }
@@ -1405,14 +1490,14 @@ impl RowCopy<'_> {
             let groups = (0..count as u32).map(|y| [y, y + 1]).collect();
             if let Some(output) = gpu_blit_bytes(
                 memory,
-                &pixels,
+                pixels.as_slice(),
                 depth,
                 pixel_width as u32,
                 columns,
                 groups,
                 self.palette,
             ) {
-                let mut source: SavedPixels = pixels.into();
+                let mut source: SavedPixels = pixels.into_vec().into();
                 if matches!(depth, 8 | 16 | 32) {
                     for (row, (address, _)) in addresses.iter().enumerate() {
                         memory.capture_copy_detail(*address, &mut source, row * row_len, row_len);
@@ -1440,11 +1525,11 @@ impl RowCopy<'_> {
             }
         }
         if matches!(depth, 8 | 16 | 32)
-            && memory.copy_rows_with_detail(&addresses, &pixels, row_len, self.palette)
+            && memory.copy_rows_with_detail(&addresses, pixels.as_slice(), row_len, self.palette)
         {
             return RowCopyOutcome::Completed;
         }
-        let mut pixels: SavedPixels = pixels.into();
+        let mut pixels: SavedPixels = pixels.into_vec().into();
         if matches!(depth, 8 | 16 | 32) {
             for (row, (source, _)) in addresses.iter().enumerate() {
                 memory.capture_copy_detail(*source, &mut pixels, row * row_len, row_len);
@@ -1620,6 +1705,501 @@ impl RowCopy<'_> {
             }
         }
         RowCopyOutcome::Completed
+    }
+
+    /// Snapshot all region-clipped horizontal spans before writing so aliased
+    /// source/destination buffers observe pre-write pixels across every band.
+    /// `clip_rows[i]` lists sorted `[left, right)` endpoint pairs for scanline
+    /// `band_top + i`. For rectangular clips the adapter has already narrowed
+    /// `self.clip` to the region bounds and can omit the band.
+    pub(crate) fn execute_clipped_rows(
+        self,
+        memory: &mut impl CopyBitsMemory,
+        band: Option<(i32, &[Vec<i16>])>,
+    ) -> RowCopyOutcome {
+        let depth = self.source.depth;
+        let byte_aligned =
+            matches!(depth, 8 | 16 | 24 | 32) && (self.palette.is_none() || depth == 8);
+        if memory.gpu_blits_enabled()
+            || self.mode != 0
+            || depth != self.destination.depth
+            || !byte_aligned
+        {
+            return RowCopyOutcome::Declined;
+        }
+        let [st, sl, sb, sr] = self.source_rect;
+        let [dt, dl, db, dr] = self.destination_rect;
+        let Some(width) = sr.checked_sub(sl) else {
+            return RowCopyOutcome::ReadOrGeometryFailure;
+        };
+        let Some(height) = sb.checked_sub(st) else {
+            return RowCopyOutcome::ReadOrGeometryFailure;
+        };
+        let Some(destination_width) = dr.checked_sub(dl) else {
+            return RowCopyOutcome::ReadOrGeometryFailure;
+        };
+        let Some(destination_height) = db.checked_sub(dt) else {
+            return RowCopyOutcome::ReadOrGeometryFailure;
+        };
+        if width <= 0 || height <= 0 || destination_width <= 0 || destination_height <= 0 {
+            return RowCopyOutcome::NoOp;
+        }
+        if destination_width != width || destination_height != height {
+            return RowCopyOutcome::Declined;
+        }
+        let Some(x_delta) = sl.checked_sub(dl) else {
+            return RowCopyOutcome::ReadOrGeometryFailure;
+        };
+        let Some(y_delta) = st.checked_sub(dt) else {
+            return RowCopyOutcome::ReadOrGeometryFailure;
+        };
+        let [sbt, sbl, sbb, sbr] = self.source.bounds;
+        let [dbt, dbl, dbb, dbr] = self.destination.bounds;
+        let [ct, cl, cb, cr] = self.clip;
+        let Some(source_top) = sbt.checked_sub(y_delta) else {
+            return RowCopyOutcome::ReadOrGeometryFailure;
+        };
+        let Some(source_left) = sbl.checked_sub(x_delta) else {
+            return RowCopyOutcome::ReadOrGeometryFailure;
+        };
+        let Some(source_bottom) = sbb.checked_sub(y_delta) else {
+            return RowCopyOutcome::ReadOrGeometryFailure;
+        };
+        let Some(source_right) = sbr.checked_sub(x_delta) else {
+            return RowCopyOutcome::ReadOrGeometryFailure;
+        };
+        let top = dt.max(dbt).max(ct).max(source_top);
+        let left = dl.max(dbl).max(cl).max(source_left);
+        let bottom = db.min(dbb).min(cb).min(source_bottom);
+        let right = dr.min(dbr).min(cr).min(source_right);
+        if top >= bottom || left >= right {
+            return RowCopyOutcome::NoOp;
+        }
+        let lanes = (depth / 8) as usize;
+        let mut spans: Vec<(u32, u32, usize)> = Vec::new();
+        let mut span_rows: Vec<usize> = Vec::new();
+        let mut total_bytes = 0usize;
+
+        for (row_offset, y) in (top..bottom).enumerate() {
+            let intervals: &[i16] = if let Some((band_top, clip_rows)) = band {
+                let Some(intervals) = y
+                    .checked_sub(band_top)
+                    .and_then(|offset| usize::try_from(offset).ok())
+                    .and_then(|index| clip_rows.get(index))
+                else {
+                    return RowCopyOutcome::Declined;
+                };
+                intervals
+            } else {
+                &[i16::MIN, i16::MAX]
+            };
+            if intervals.len() % 2 != 0 || intervals.windows(2).any(|pair| pair[0] > pair[1]) {
+                return RowCopyOutcome::Declined;
+            }
+            let Some(source_y) = y.checked_add(y_delta) else {
+                return RowCopyOutcome::ReadOrGeometryFailure;
+            };
+            for pair in intervals.chunks_exact(2) {
+                let span_left = i32::from(pair[0]).max(left);
+                let span_right = i32::from(pair[1]).min(right);
+                if span_left >= span_right {
+                    continue;
+                }
+                let Some(span_len) = span_right
+                    .checked_sub(span_left)
+                    .and_then(|px| usize::try_from(px).ok())
+                    .and_then(|px| px.checked_mul(lanes))
+                else {
+                    return RowCopyOutcome::ReadOrGeometryFailure;
+                };
+                let Some(source_x) = span_left.checked_add(x_delta) else {
+                    return RowCopyOutcome::ReadOrGeometryFailure;
+                };
+                let Some(source_address) = self.source.row_address(source_x, source_y, span_len)
+                else {
+                    return RowCopyOutcome::ReadOrGeometryFailure;
+                };
+                let Some(destination_address) =
+                    self.destination.row_address(span_left, y, span_len)
+                else {
+                    return RowCopyOutcome::ReadOrGeometryFailure;
+                };
+                let Some(next_total) = total_bytes.checked_add(span_len) else {
+                    return RowCopyOutcome::ReadOrGeometryFailure;
+                };
+                total_bytes = next_total;
+                spans.push((source_address, destination_address, span_len));
+                span_rows.push(row_offset);
+            }
+        }
+        if spans.is_empty() {
+            return RowCopyOutcome::NoOp;
+        }
+        let mut pixels = Vec::new();
+        if pixels.try_reserve_exact(total_bytes).is_err() {
+            return RowCopyOutcome::ReadOrGeometryFailure;
+        }
+        pixels.resize(total_bytes, 0);
+        let mut offset = 0usize;
+        for &(source, _, len) in &spans {
+            if memory
+                .read_copy_row(source, &mut pixels[offset..offset + len])
+                .is_none()
+            {
+                // The scalar masked path skips individual unreadable pixels.
+                // All spans are still snapshots and no write has started.
+                return RowCopyOutcome::Declined;
+            }
+            offset += len;
+        }
+        if matches!(depth, 8 | 16 | 32)
+            && memory.copy_spans_with_detail(&spans, &pixels, self.palette)
+        {
+            return RowCopyOutcome::Completed;
+        }
+        let mut pixels: SavedPixels = pixels.into();
+        if matches!(depth, 8 | 16 | 32) {
+            let mut detail_offset = 0usize;
+            for &(source, _, len) in &spans {
+                memory.capture_copy_detail(source, &mut pixels, detail_offset, len);
+                detail_offset += len;
+            }
+        }
+        let mut write_offset = 0usize;
+        for (&(_, destination, len), &rows_written) in spans.iter().zip(&span_rows) {
+            if memory
+                .write_copy_pixels(destination, &pixels, write_offset, len, self.palette)
+                .is_none()
+            {
+                return RowCopyOutcome::WriteFailure { rows_written };
+            }
+            write_offset += len;
+        }
+        RowCopyOutcome::Completed
+    }
+}
+
+/// Unscaled 1-bit-masked byte-aligned transfer (`CopyMask`), consumed before
+/// any guest callback can run.
+pub(crate) struct MaskedRowCopy<'a> {
+    pub(crate) source: BytePixmap,
+    pub(crate) mask: BytePixmap,
+    pub(crate) destination: BytePixmap,
+    pub(crate) source_rect: [i32; 4],
+    pub(crate) mask_rect: [i32; 4],
+    pub(crate) destination_rect: [i32; 4],
+    pub(crate) clip: [i32; 4],
+    pub(crate) palette: Option<&'a [u8; 256]>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[must_use = "only Declined permits a caller to try another raster path"]
+pub(crate) enum MaskedRowCopyOutcome {
+    Completed { wrote_any: bool },
+    NoOp,
+    Declined,
+    WriteFailure { rows_completed: usize },
+}
+
+impl MaskedRowCopy<'_> {
+    /// Executes an unscaled 8- or 16-bit `CopyMask` gated by a 1-bit mask.
+    ///
+    /// Source and mask spans are verified in-bounds, disjoint from the
+    /// destination, and readable across every clipped row before any
+    /// destination byte is written, so a decline leaves destination memory
+    /// untouched for the caller's per-pixel fallback.
+    pub(crate) fn execute(self, memory: &mut impl CopyBitsMemory) -> MaskedRowCopyOutcome {
+        let depth = self.source.depth;
+        if self.mask.depth != 1
+            || self.destination.depth != depth
+            || !matches!(depth, 8 | 16)
+            || (depth != 8 && self.palette.is_some())
+        {
+            return MaskedRowCopyOutcome::Declined;
+        }
+        let [st, sl, sb, sr] = self.source_rect;
+        let [mt, ml, mb, mr] = self.mask_rect;
+        let [dt, dl, db, dr] = self.destination_rect;
+        let (Some(sw), Some(sh), Some(mw), Some(mh), Some(dw), Some(dh)) = (
+            sr.checked_sub(sl),
+            sb.checked_sub(st),
+            mr.checked_sub(ml),
+            mb.checked_sub(mt),
+            dr.checked_sub(dl),
+            db.checked_sub(dt),
+        ) else {
+            return MaskedRowCopyOutcome::Declined;
+        };
+        if sw <= 0 || sh <= 0 || mw <= 0 || mh <= 0 || dw <= 0 || dh <= 0 {
+            return MaskedRowCopyOutcome::NoOp;
+        }
+        if sw != dw || sh != dh || mw != dw || mh != dh {
+            return MaskedRowCopyOutcome::Declined;
+        }
+
+        let [dbt, dbl, dbb, dbr] = self.destination.bounds;
+        let [ct, cl, cb, cr] = self.clip;
+        let top = dt.max(dbt).max(ct);
+        let left = dl.max(dbl).max(cl);
+        let bottom = db.min(dbb).min(cb);
+        let right = dr.min(dbr).min(cr);
+        if top >= bottom || left >= right {
+            return MaskedRowCopyOutcome::NoOp;
+        }
+
+        let (Some(width_i32), Some(height_i32)) =
+            (right.checked_sub(left), bottom.checked_sub(top))
+        else {
+            return MaskedRowCopyOutcome::Declined;
+        };
+        let (Ok(width), Ok(height)) = (usize::try_from(width_i32), usize::try_from(height_i32))
+        else {
+            return MaskedRowCopyOutcome::Declined;
+        };
+        let lanes = (depth / 8) as usize;
+        let Some(row_len) = width.checked_mul(lanes) else {
+            return MaskedRowCopyOutcome::Declined;
+        };
+        let (Some(dx_off), Some(dy_off)) = (left.checked_sub(dl), top.checked_sub(dt)) else {
+            return MaskedRowCopyOutcome::Declined;
+        };
+        let (Some(src_top), Some(src_left), Some(mask_top), Some(mask_left)) = (
+            st.checked_add(dy_off),
+            sl.checked_add(dx_off),
+            mt.checked_add(dy_off),
+            ml.checked_add(dx_off),
+        ) else {
+            return MaskedRowCopyOutcome::Declined;
+        };
+        let (Some(src_bottom), Some(src_right), Some(mask_bottom), Some(mask_right)) = (
+            src_top.checked_add(height_i32),
+            src_left.checked_add(width_i32),
+            mask_top.checked_add(height_i32),
+            mask_left.checked_add(width_i32),
+        ) else {
+            return MaskedRowCopyOutcome::Declined;
+        };
+
+        let [sbt, sbl, sbb, sbr] = self.source.bounds;
+        let [mbt, mbl, mbb, mbr] = self.mask.bounds;
+        if src_top < sbt
+            || src_left < sbl
+            || src_bottom > sbb
+            || src_right > sbr
+            || mask_top < mbt
+            || mask_left < mbl
+            || mask_bottom > mbb
+            || mask_right > mbr
+        {
+            return MaskedRowCopyOutcome::Declined;
+        }
+
+        let src_row0 = (src_top - sbt) as u32;
+        let src_col_bytes = match u32::try_from(src_left - sbl)
+            .ok()
+            .and_then(|col| col.checked_mul(lanes as u32))
+        {
+            Some(bytes) => bytes,
+            None => return MaskedRowCopyOutcome::Declined,
+        };
+        let mask_row0 = (mask_top - mbt) as u32;
+        let mask_col_bits = (mask_left - mbl) as u32;
+        let mask_first_byte = mask_col_bits / 8;
+        let mask_first_bit = (mask_col_bits % 8) as usize;
+        let Some(mask_row_len) = mask_first_bit
+            .checked_add(width)
+            .map(|bits| bits.div_ceil(8))
+        else {
+            return MaskedRowCopyOutcome::Declined;
+        };
+        let dst_row0 = (top - dbt) as u32;
+        let dst_col_bytes = match u32::try_from(left - dbl)
+            .ok()
+            .and_then(|col| col.checked_mul(lanes as u32))
+        {
+            Some(bytes) => bytes,
+            None => return MaskedRowCopyOutcome::Declined,
+        };
+        let (Ok(row_len_u32), Ok(mask_len_u32), Ok(rows_u32)) = (
+            u32::try_from(row_len),
+            u32::try_from(mask_row_len),
+            u32::try_from(height),
+        ) else {
+            return MaskedRowCopyOutcome::Declined;
+        };
+
+        let accessed_span = |base: u32,
+                             row_bytes: u32,
+                             first_row: u32,
+                             first_col: u32,
+                             rows: u32,
+                             bytes: u32|
+         -> Option<(u64, u64)> {
+            if rows == 0 || bytes == 0 || first_col.checked_add(bytes)? > row_bytes {
+                return None;
+            }
+            let start =
+                u64::from(base) + u64::from(first_row) * u64::from(row_bytes) + u64::from(first_col);
+            let end = u64::from(base)
+                + u64::from(first_row.checked_add(rows - 1)?) * u64::from(row_bytes)
+                + u64::from(first_col)
+                + u64::from(bytes);
+            (end <= 1u64 << 32).then_some((start, end))
+        };
+        let (Some(src_span), Some(mask_span), Some(dst_span)) = (
+            accessed_span(
+                self.source.base,
+                self.source.row_bytes,
+                src_row0,
+                src_col_bytes,
+                rows_u32,
+                row_len_u32,
+            ),
+            accessed_span(
+                self.mask.base,
+                self.mask.row_bytes,
+                mask_row0,
+                mask_first_byte,
+                rows_u32,
+                mask_len_u32,
+            ),
+            accessed_span(
+                self.destination.base,
+                self.destination.row_bytes,
+                dst_row0,
+                dst_col_bytes,
+                rows_u32,
+                row_len_u32,
+            ),
+        ) else {
+            return MaskedRowCopyOutcome::Declined;
+        };
+        let disjoint = |a: (u64, u64), b: (u64, u64)| a.1 <= b.0 || b.1 <= a.0;
+        if !disjoint(src_span, dst_span) || !disjoint(mask_span, dst_span) {
+            return MaskedRowCopyOutcome::Declined;
+        }
+
+        let (Some(total_src_bytes), Some(total_mask_bytes)) =
+            (height.checked_mul(row_len), height.checked_mul(mask_row_len))
+        else {
+            return MaskedRowCopyOutcome::Declined;
+        };
+        if total_src_bytes > 4_194_304 || total_mask_bytes > 524_288 {
+            return MaskedRowCopyOutcome::Declined;
+        }
+
+        const INLINE_SRC_CAP: usize = 4096;
+        const INLINE_MASK_CAP: usize = 512;
+        let mut inline_src = [0u8; INLINE_SRC_CAP];
+        let mut heap_src = Vec::new();
+        let src_buf: &mut [u8] = if total_src_bytes <= INLINE_SRC_CAP {
+            &mut inline_src[..total_src_bytes]
+        } else {
+            if heap_src.try_reserve_exact(total_src_bytes).is_err() {
+                return MaskedRowCopyOutcome::Declined;
+            }
+            heap_src.resize(total_src_bytes, 0);
+            &mut heap_src
+        };
+
+        let mut inline_mask = [0u8; INLINE_MASK_CAP];
+        let mut heap_mask = Vec::new();
+        let mask_buf: &mut [u8] = if total_mask_bytes <= INLINE_MASK_CAP {
+            &mut inline_mask[..total_mask_bytes]
+        } else {
+            if heap_mask.try_reserve_exact(total_mask_bytes).is_err() {
+                return MaskedRowCopyOutcome::Declined;
+            }
+            heap_mask.resize(total_mask_bytes, 0);
+            &mut heap_mask
+        };
+
+        let src_row0_addr = src_span.0 as u32;
+        let mask_row0_addr = mask_span.0 as u32;
+        let dst_row0_addr = dst_span.0 as u32;
+        for row in 0..height {
+            let r = row as u32;
+            let src_addr = src_row0_addr + r * self.source.row_bytes;
+            let mask_addr = mask_row0_addr + r * self.mask.row_bytes;
+            if memory
+                .read_copy_row(src_addr, &mut src_buf[row * row_len..(row + 1) * row_len])
+                .is_none()
+                || memory
+                    .read_copy_row(
+                        mask_addr,
+                        &mut mask_buf[row * mask_row_len..(row + 1) * mask_row_len],
+                    )
+                    .is_none()
+            {
+                return MaskedRowCopyOutcome::Declined;
+            }
+        }
+
+        let mut wrote_any = false;
+        for row in 0..height {
+            let source_row = &mut src_buf[row * row_len..(row + 1) * row_len];
+            let mask_row = &mask_buf[row * mask_row_len..(row + 1) * mask_row_len];
+            let dst_row_base = dst_row0_addr + (row as u32) * self.destination.row_bytes;
+            let opaque = |column: usize| {
+                let bit = mask_first_bit + column;
+                mask_row[bit / 8] & (0x80 >> (bit & 7)) != 0
+            };
+            let mut column = 0usize;
+            while column < width {
+                while column + 8 <= width
+                    && ((mask_first_bit + column) & 7) == 0
+                    && mask_row[(mask_first_bit + column) / 8] == 0
+                {
+                    column += 8;
+                }
+                if column >= width {
+                    break;
+                }
+                if !opaque(column) {
+                    column += 1;
+                    continue;
+                }
+                let start = column;
+                column += 1;
+                while column + 8 <= width
+                    && ((mask_first_bit + column) & 7) == 0
+                    && mask_row[(mask_first_bit + column) / 8] == 0xff
+                {
+                    column += 8;
+                }
+                while column < width && opaque(column) {
+                    column += 1;
+                }
+
+                let byte_start = start * lanes;
+                let byte_end = column * lanes;
+                if let Some(palette) = self.palette {
+                    for pixel in &mut source_row[byte_start..byte_end] {
+                        *pixel = palette[*pixel as usize];
+                    }
+                }
+                wrote_any = true;
+                let dst_addr = dst_row_base + byte_start as u32;
+                if memory
+                    .write_masked_run(dst_addr, &source_row[byte_start..byte_end])
+                    .is_none()
+                {
+                    for px in start..column {
+                        let px_start = px * lanes;
+                        let px_addr = dst_row_base + px_start as u32;
+                        if memory
+                            .write_copy_row(px_addr, &source_row[px_start..px_start + lanes])
+                            .is_none()
+                        {
+                            return MaskedRowCopyOutcome::WriteFailure {
+                                rows_completed: row,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+        MaskedRowCopyOutcome::Completed { wrote_any }
     }
 }
 
@@ -3588,6 +4168,390 @@ mod tests {
             let mut actual = [0; 8];
             memory.read_bytes_into(DESTINATION, &mut actual).unwrap();
             assert_eq!(actual, [7, 7, 7, 7, 0xAA, 0xAA, 0xAA, 0xAA]);
+        }
+    }
+
+    fn run_masked(
+        memory: &mut GuestAddressSpace,
+        classic: bool,
+        copy: MaskedRowCopy<'_>,
+    ) -> MaskedRowCopyOutcome {
+        if classic {
+            let mut bus = MacMemoryBus::new(0x10000);
+            bus.set_addressing_32_bit(true);
+            bus.attach_guest_address_space(memory.shared_view());
+            copy.execute(&mut bus)
+        } else {
+            copy.execute(memory)
+        }
+    }
+
+    #[test]
+    fn masked_row_copy_matches_per_pixel_oracle_across_bit_phases_palettes_and_depths() {
+        const MASK: u32 = 0x0300_0000;
+        let palette = std::array::from_fn(|i| (255 - i) as u8);
+        for classic in [false, true] {
+            for depth in [8u32, 16] {
+                for mapped in [false, true] {
+                    if mapped && depth != 8 {
+                        continue;
+                    }
+                    for mask_left_bit in [0i32, 1, 3, 7, 8, 11] {
+                        let lanes = (depth / 8) as usize;
+                        let width = 26i32;
+                        let height = 4i32;
+                        let src_stride = (width as usize + 5) * lanes;
+                        let dst_stride = (width as usize + 7) * lanes;
+                        let mask_stride = 8usize;
+
+                        let src_init: Vec<u8> = (0..src_stride * (height as usize + 3))
+                            .map(|i| (i * 53 + 17) as u8)
+                            .collect();
+                        let dst_init: Vec<u8> = (0..dst_stride * (height as usize + 3))
+                            .map(|i| (i * 29 + 0x91) as u8)
+                            .collect();
+                        // Exercise all-zero bytes, all-one bytes, and mixed bit runs.
+                        let mask_init: Vec<u8> = vec![
+                            0x00, 0xff, 0b1011_0100, 0x00, 0xff, 0xaa, 0x55, 0x00,
+                            0xff, 0x00, 0xff, 0b0110_1001, 0x00, 0x0f, 0xf0, 0x00,
+                            0b1000_0001, 0x00, 0x00, 0xff, 0xff, 0b1100_0011, 0x00, 0x00,
+                            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                            0xff, 0xaa, 0x00, 0xff, 0x55, 0x00, 0xff, 0x80,
+                            0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0,
+                        ];
+
+                        let mut memory = GuestAddressSpace::new();
+                        memory.add_region(SOURCE, src_init.clone());
+                        memory.add_region(MASK, mask_init.clone());
+                        memory.add_region(DESTINATION, dst_init.clone());
+
+                        let src_bounds = [-2, -3, height + 1, width + 2];
+                        let mask_bounds = [-1, -4, height + 2, 60];
+                        let dst_bounds = [0, 0, height + 2, width + 4];
+                        let src_rect = [-1, -2, height - 1, width - 2];
+                        let mask_rect = [0, mask_left_bit - 4, height, mask_left_bit - 4 + width];
+                        let dst_rect = [1, 2, height + 1, width + 2];
+                        let clip = [1, 3, height, width + 1];
+
+                        let outcome = run_masked(
+                            &mut memory,
+                            classic,
+                            MaskedRowCopy {
+                                source: pixmap(SOURCE, src_stride as u32, depth, src_bounds),
+                                mask: pixmap(MASK, mask_stride as u32, 1, mask_bounds),
+                                destination: pixmap(
+                                    DESTINATION,
+                                    dst_stride as u32,
+                                    depth,
+                                    dst_bounds,
+                                ),
+                                source_rect: src_rect,
+                                mask_rect,
+                                destination_rect: dst_rect,
+                                clip,
+                                palette: mapped.then_some(&palette),
+                            },
+                        );
+                        assert_eq!(outcome, MaskedRowCopyOutcome::Completed { wrote_any: true });
+
+                        let mut expected = dst_init.clone();
+                        for dy in clip[0]..clip[2] {
+                            let sy = src_rect[0] + (dy - dst_rect[0]);
+                            let my = mask_rect[0] + (dy - dst_rect[0]);
+                            for dx in clip[1]..clip[3] {
+                                let sx = src_rect[1] + (dx - dst_rect[1]);
+                                let mx = mask_rect[1] + (dx - dst_rect[1]);
+                                let mbit = (mx - mask_bounds[1]) as usize;
+                                let mbyte = (my - mask_bounds[0]) as usize * mask_stride + mbit / 8;
+                                if mask_init[mbyte] & (0x80 >> (mbit & 7)) == 0 {
+                                    continue;
+                                }
+                                let s_off = (sy - src_bounds[0]) as usize * src_stride
+                                    + (sx - src_bounds[1]) as usize * lanes;
+                                let d_off = (dy - dst_bounds[0]) as usize * dst_stride
+                                    + (dx - dst_bounds[1]) as usize * lanes;
+                                for lane in 0..lanes {
+                                    let mut b = src_init[s_off + lane];
+                                    if mapped {
+                                        b = palette[b as usize];
+                                    }
+                                    expected[d_off + lane] = b;
+                                }
+                            }
+                        }
+
+                        let mut actual = vec![0; dst_init.len()];
+                        memory.read_bytes_into(DESTINATION, &mut actual).unwrap();
+                        assert_eq!(
+                            actual, expected,
+                            "classic={classic} depth={depth} mapped={mapped} bit={mask_left_bit}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn masked_row_copy_handles_empty_masks_declines_aliases_and_commits_partial_readonly_runs() {
+        const MASK: u32 = 0x0300_0000;
+        for classic in [false, true] {
+            let mut memory = GuestAddressSpace::new();
+            memory.add_region(SOURCE, vec![9; 16]);
+            memory.add_region(MASK, vec![0; 8]);
+            memory.add_region(DESTINATION, vec![0x5a; 16]);
+            assert_eq!(
+                run_masked(
+                    &mut memory,
+                    classic,
+                    MaskedRowCopy {
+                        source: pixmap(SOURCE, 4, 8, [0, 0, 4, 4]),
+                        mask: pixmap(MASK, 2, 1, [0, 0, 4, 4]),
+                        destination: pixmap(DESTINATION, 4, 8, [0, 0, 4, 4]),
+                        source_rect: [0, 0, 4, 4],
+                        mask_rect: [0, 0, 4, 4],
+                        destination_rect: [0, 0, 4, 4],
+                        clip: [0, 0, 4, 4],
+                        palette: None,
+                    },
+                ),
+                MaskedRowCopyOutcome::Completed { wrote_any: false }
+            );
+
+            // Aliasing source/destination or mask/destination declines without writing.
+            for (src_base, mask_base) in [(DESTINATION, MASK), (SOURCE, DESTINATION)] {
+                assert_eq!(
+                    run_masked(
+                        &mut memory,
+                        classic,
+                        MaskedRowCopy {
+                            source: pixmap(src_base, 4, 8, [0, 0, 4, 4]),
+                            mask: pixmap(mask_base, 2, 1, [0, 0, 4, 4]),
+                            destination: pixmap(DESTINATION, 4, 8, [0, 0, 4, 4]),
+                            source_rect: [0, 0, 4, 4],
+                            mask_rect: [0, 0, 4, 4],
+                            destination_rect: [0, 0, 4, 4],
+                            clip: [0, 0, 4, 4],
+                            palette: None,
+                        },
+                    ),
+                    MaskedRowCopyOutcome::Declined
+                );
+            }
+
+            // Unmapped second source row declines before touching row 0.
+            let mut partial = GuestAddressSpace::new();
+            partial.add_region(SOURCE, vec![7; 4]);
+            partial.add_region(MASK, vec![0xff; 4]);
+            partial.add_region(DESTINATION, vec![0xaa; 8]);
+            assert_eq!(
+                run_masked(
+                    &mut partial,
+                    classic,
+                    MaskedRowCopy {
+                        source: pixmap(SOURCE, 4, 8, [0, 0, 2, 4]),
+                        mask: pixmap(MASK, 2, 1, [0, 0, 2, 4]),
+                        destination: pixmap(DESTINATION, 4, 8, [0, 0, 2, 4]),
+                        source_rect: [0, 0, 2, 4],
+                        mask_rect: [0, 0, 2, 4],
+                        destination_rect: [0, 0, 2, 4],
+                        clip: [0, 0, 2, 4],
+                        palette: None,
+                    },
+                ),
+                MaskedRowCopyOutcome::Declined
+            );
+            let mut untouched = [0; 8];
+            partial.read_bytes_into(DESTINATION, &mut untouched).unwrap();
+            assert_eq!(untouched, [0xaa; 8]);
+
+            // Read-only byte mid-run on row 1 commits row 0 and the writable prefix of row 1.
+            let mut ro = GuestAddressSpace::new();
+            ro.add_region(SOURCE, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+            ro.add_region(MASK, vec![0xf0, 0xf0]);
+            ro.add_region(DESTINATION, vec![0xaa; 8]);
+            ro.add_readonly_region(DESTINATION + 6, vec![0xaa]);
+            assert_eq!(
+                run_masked(
+                    &mut ro,
+                    classic,
+                    MaskedRowCopy {
+                        source: pixmap(SOURCE, 4, 8, [0, 0, 2, 4]),
+                        mask: pixmap(MASK, 1, 1, [0, 0, 2, 4]),
+                        destination: pixmap(DESTINATION, 4, 8, [0, 0, 2, 4]),
+                        source_rect: [0, 0, 2, 4],
+                        mask_rect: [0, 0, 2, 4],
+                        destination_rect: [0, 0, 2, 4],
+                        clip: [0, 0, 2, 4],
+                        palette: None,
+                    },
+                ),
+                if classic {
+                    MaskedRowCopyOutcome::Completed { wrote_any: true }
+                } else {
+                    MaskedRowCopyOutcome::WriteFailure { rows_completed: 1 }
+                }
+            );
+            let mut committed = [0; 8];
+            ro.read_bytes_into(DESTINATION, &mut committed).unwrap();
+            let last = if classic { 8 } else { 0xaa };
+            assert_eq!(committed, [1, 2, 3, 4, 5, 6, 0xaa, last]);
+        }
+    }
+
+    #[test]
+    fn clipped_row_spans_match_per_pixel_oracle_across_holes_aliases_palettes_and_depths() {
+        let clip_rows = vec![
+            vec![0, 12],
+            vec![0, 3, 7, 12],
+            vec![2, 5, 8, 11],
+            vec![],
+            vec![1, 10],
+        ];
+        let palette: [u8; 256] = std::array::from_fn(|i| 255 - i as u8);
+        for depth in [8u32, 16, 32] {
+            let lanes = (depth / 8) as usize;
+            let row_bytes = (14 * lanes + 4) as u32;
+            let buf_len = row_bytes as usize * 8;
+            for use_palette in [false, true] {
+                if use_palette && depth != 8 {
+                    continue;
+                }
+                for alias_shift in [None, Some((1i32, 2i32))] {
+                    let initial: Vec<u8> =
+                        (0..buf_len).map(|i| ((i * 53 + 19) & 0xff) as u8).collect();
+                    let src_base = 0x10_0000u32;
+                    let dst_base = if alias_shift.is_some() {
+                        src_base
+                    } else {
+                        0x18_0000u32
+                    };
+                    let [dt, dl] = alias_shift.map_or([0, 0], |(dy, dx)| [dy, dx]);
+                    let src_rect = [0, 0, 5, 12];
+                    let dst_rect = [dt, dl, dt + 5, dl + 12];
+                    let band_top = dt;
+                    let shifted_rows: Vec<Vec<i16>> = clip_rows
+                        .iter()
+                        .map(|r| r.iter().map(|&x| x + dl as i16).collect())
+                        .collect();
+
+                    let mut expected = initial.clone();
+                    let mut dst_init: Vec<u8> =
+                        (0..buf_len).map(|i| ((i * 97 + 0x5a) & 0xff) as u8).collect();
+                    let oracle_buf = if alias_shift.is_some() {
+                        &mut expected
+                    } else {
+                        &mut dst_init
+                    };
+                    for row in 0..5i32 {
+                        let dy = dt + row;
+                        let intervals = &shifted_rows[row as usize];
+                        for col in 0..12i32 {
+                            let dx = dl + col;
+                            let covered = intervals
+                                .chunks_exact(2)
+                                .any(|p| dx >= i32::from(p[0]) && dx < i32::from(p[1]));
+                            if !covered {
+                                continue;
+                            }
+                            let s_off = row as usize * row_bytes as usize + col as usize * lanes;
+                            let d_off = dy as usize * row_bytes as usize + dx as usize * lanes;
+                            for b in 0..lanes {
+                                let mut byte = initial[s_off + b];
+                                if use_palette {
+                                    byte = palette[byte as usize];
+                                }
+                                oracle_buf[d_off + b] = byte;
+                            }
+                        }
+                    }
+                    let expected_bytes = oracle_buf.clone();
+
+                    let mut ppc = GuestAddressSpace::new();
+                    ppc.add_region(src_base, initial.clone());
+                    if alias_shift.is_none() {
+                        ppc.add_region(dst_base, (0..buf_len).map(|i| ((i * 97 + 0x5a) & 0xff) as u8).collect());
+                    }
+                    assert_eq!(
+                        RowCopy {
+                            mode: 0,
+                            source: pixmap(src_base, row_bytes, depth, [0, 0, 8, 14]),
+                            destination: pixmap(dst_base, row_bytes, depth, [0, 0, 8, 14]),
+                            source_rect: src_rect,
+                            destination_rect: dst_rect,
+                            clip: dst_rect,
+                            palette: use_palette.then_some(&palette),
+                        }
+                        .execute_clipped_rows(&mut ppc, Some((band_top, &shifted_rows))),
+                        RowCopyOutcome::Completed
+                    );
+                    let mut actual_ppc = vec![0u8; buf_len];
+                    ppc.read_bytes_into(dst_base, &mut actual_ppc).unwrap();
+                    assert_eq!(actual_ppc, expected_bytes, "ppc depth={depth} pal={use_palette} alias={alias_shift:?}");
+
+                    let mut bus = MacMemoryBus::new(0x40_0000);
+                    bus.write_bytes(src_base, &initial);
+                    if alias_shift.is_none() {
+                        let init_dst: Vec<u8> =
+                            (0..buf_len).map(|i| ((i * 97 + 0x5a) & 0xff) as u8).collect();
+                        bus.write_bytes(dst_base, &init_dst);
+                    }
+                    assert_eq!(
+                        RowCopy {
+                            mode: 0,
+                            source: pixmap(src_base, row_bytes, depth, [0, 0, 8, 14]),
+                            destination: pixmap(dst_base, row_bytes, depth, [0, 0, 8, 14]),
+                            source_rect: src_rect,
+                            destination_rect: dst_rect,
+                            clip: dst_rect,
+                            palette: use_palette.then_some(&palette),
+                        }
+                        .execute_clipped_rows(&mut bus, Some((band_top, &shifted_rows))),
+                        RowCopyOutcome::Completed
+                    );
+                    let mut actual_bus = vec![0u8; buf_len];
+                    bus.read_bytes_into(dst_base, &mut actual_bus);
+                    assert_eq!(actual_bus, expected_bytes, "m68k depth={depth} pal={use_palette} alias={alias_shift:?}");
+                }
+            }
+        }
+
+        // Empty covered intervals return NoOp without touching memory.
+        let mut ppc = GuestAddressSpace::new();
+        assert_eq!(
+            RowCopy {
+                mode: 0,
+                source: pixmap(SOURCE, 8, 8, [0, 0, 2, 8]),
+                destination: pixmap(DESTINATION, 8, 8, [0, 0, 2, 8]),
+                source_rect: [0, 2, 2, 6],
+                destination_rect: [0, 2, 2, 6],
+                clip: [0, 2, 2, 6],
+                palette: None,
+            }
+            .execute_clipped_rows(&mut ppc, Some((0, &[vec![0, 2, 6, 8], vec![]]))),
+            RowCopyOutcome::NoOp
+        );
+    }
+
+    #[test]
+    fn row_copy_scratch_reuses_high_water_length_across_large_small_large_copies() {
+        {
+            let mut large = RowCopyScratch::take(2048);
+            assert_eq!(large.as_slice().len(), 2048);
+            large.as_mut_slice().fill(0xAA);
+        }
+        {
+            let mut small = RowCopyScratch::take(32);
+            assert_eq!(small.as_slice().len(), 32);
+            assert!(small.buf.len() >= 2048, "small take must retain high-water buf.len()");
+            small.as_mut_slice().fill(0x55);
+        }
+        {
+            let large_again = RowCopyScratch::take(2048);
+            assert_eq!(large_again.as_slice().len(), 2048);
+            assert!(large_again.buf.len() >= 2048);
+            let vec = large_again.into_vec();
+            assert_eq!(vec.len(), 2048);
         }
     }
 }

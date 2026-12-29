@@ -10,6 +10,8 @@ pub mod globals;
 pub use address_space::{GuestAddressSpace, GuestWritableSpan};
 #[cfg(test)]
 pub(crate) use address_space::write_log;
+#[cfg(test)]
+pub(crate) use address_space::NOTE_WRITE_LOG;
 pub(crate) use address_space::{
     flat_memory_route, GuestMemoryRoute, SharedGuestAddressSpace,
 };
@@ -140,6 +142,30 @@ impl m68k::AddressBus for MacMemoryBus {
     fn tracked_store_filter(&mut self) -> *const u8 {
         self.store_filter_for_batch()
     }
+
+    #[inline]
+    fn code_page_epoch(&mut self) -> Option<u64> {
+        MacMemoryBus::code_page_epoch(self)
+    }
+
+    #[inline]
+    fn mark_code_page(&mut self, page: u32) -> bool {
+        MacMemoryBus::mark_code_page(self, page)
+    }
+
+    /// A PowerPC process's memory around the 68K PC and stack, read-only.
+    fn fast_mem_regions(&mut self) -> [Option<m68k::FastMemRegion>; m68k::MAX_FAST_MEM_REGIONS] {
+        let mut out = [None; m68k::MAX_FAST_MEM_REGIONS];
+        for (slot, &(ptr, base, len)) in out.iter_mut().zip(self.powerpc_direct_regions()) {
+            *slot = Some(m68k::FastMemRegion {
+                ptr: ptr as *mut u8,
+                base,
+                len,
+                writable: false,
+            });
+        }
+        out
+    }
 }
 
 /// Bumped by every event that can make a JIT store filter page stop being
@@ -153,6 +179,19 @@ pub(crate) fn note_store_filter_event() {
 
 pub(crate) fn store_filter_events() -> u64 {
     STORE_FILTER_EVENTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Bumped whenever a page may start to be observed by a presentation: a
+/// presentation is installed or replaced, or an offscreen page bit is set.
+/// Caches of pages proven unobserved compare it with the value they last saw.
+static OBSERVED_PAGE_EVENTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(crate) fn note_observed_page_event() {
+    OBSERVED_PAGE_EVENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn observed_page_events() -> u64 {
+    OBSERVED_PAGE_EVENTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub(crate) mod presentation;

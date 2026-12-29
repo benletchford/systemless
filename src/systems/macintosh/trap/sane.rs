@@ -77,6 +77,7 @@ fn sane_op_name(op: u16) -> &'static str {
         0x1A => "FCOS",
         0x1C => "FTAN",
         0x1E => "FATAN",
+        0x20 => "FRAND",
         _ => "Felems",
     }
 }
@@ -86,7 +87,105 @@ fn elems_op_name(opcode: u16) -> &'static str {
     match (opcode & 0x8000 != 0, opcode & 0x00FF) {
         (true, 0x10) => "FXPWRI",
         (true, 0x12) => "FXPWRY",
+        (true, 0x14) => "FCOMPOUND",
+        (true, 0x16) => "FANNUITY",
         (_, op) => sane_op_name(op),
+    }
+}
+
+/// FCOMPOUND: (1 + rate) ^ periods.
+/// Apple Numerics Manual, 2nd ed. (1988), pp. 64-65.
+fn compound(rate: f64, periods: f64) -> f64 {
+    if rate.is_nan() || periods.is_nan() || rate < -1.0 || (rate == 0.0 && periods.is_infinite()) {
+        return f64::NAN;
+    }
+    let base = 1.0 + rate;
+    if base - 1.0 == rate {
+        libm::pow(base, periods)
+    } else {
+        // Keep the digits of a small rate that 1 + rate rounds away.
+        libm::exp(periods * libm::log1p(rate))
+    }
+}
+
+/// FANNUITY: (1 - (1 + rate) ^ -periods) / rate, or periods for a zero rate.
+/// Apple Numerics Manual, 2nd ed. (1988), p. 65.
+fn annuity(rate: f64, periods: f64) -> f64 {
+    if rate.is_nan() || periods.is_nan() || rate < -1.0 {
+        return f64::NAN;
+    }
+    if rate == 0.0 || periods == 0.0 {
+        return periods;
+    }
+    let growth = libm::expm1(-periods * libm::log1p(rate));
+    if growth.is_infinite() {
+        // The quotient can still be finite: divide between two half powers.
+        let half = compound(rate, -periods / 2.0);
+        return -(half / rate) * half;
+    }
+    -growth / rate
+}
+
+/// The neighbour of `x` in the direction of `y`. Each value is a sign and a
+/// magnitude that steps by one between neighbours; NaNs lie above `infinity`.
+/// Apple Numerics Manual, 2nd ed. (1988), pp. 41 and 50.
+fn next_after(x: (bool, u128), y: (bool, u128), infinity: u128, quiet_bit: u128) -> (bool, u128) {
+    if x.1 > infinity {
+        return (x.0, x.1 | quiet_bit);
+    }
+    if y.1 > infinity {
+        return (y.0, y.1 | quiet_bit);
+    }
+    if x == y || (x.1 == 0 && y.1 == 0) {
+        x
+    } else if x.1 == 0 {
+        (y.0, 1)
+    } else if x.0 == y.0 && y.1 > x.1 {
+        (x.0, x.1 + 1)
+    } else {
+        (x.0, x.1 - 1)
+    }
+}
+
+/// FNEXT: replace the value at `src` with its neighbour toward the one at
+/// `dst`. Both have format `fmt`: extended, double or single.
+/// Apple Numerics Manual, 2nd ed. (1988), p. 151 and Table E-12 (p. 270).
+fn step_toward(bus: &mut MacMemoryBus, src: u32, dst: u32, fmt: u16) {
+    use super::extended80::Extended80;
+    match fmt {
+        0 => {
+            let read = |addr| {
+                let value = Extended80::read_from_bus(bus, addr);
+                (value.sign, value.magnitude())
+            };
+            let (x, y) = (read(src), read(dst));
+            let next = next_after(x, y, Extended80::INFINITE_MAGNITUDE, 1 << 62);
+            if next != x {
+                Extended80::from_magnitude(next.0, next.1).write_to_bus(bus, src);
+            }
+        }
+        1 => {
+            let read = |addr| {
+                let (high, low) = (bus.read_long(addr), bus.read_long(addr + 4));
+                let bits = (u64::from(high) << 32) | u64::from(low);
+                (bits >> 63 != 0, u128::from(bits & !(1 << 63)))
+            };
+            let infinity = u128::from(f64::INFINITY.to_bits());
+            let next = next_after(read(src), read(dst), infinity, 1 << 51);
+            let bits = (u64::from(next.0) << 63) | next.1 as u64;
+            bus.write_long(src, (bits >> 32) as u32);
+            bus.write_long(src + 4, bits as u32);
+        }
+        2 => {
+            let read = |addr| {
+                let bits = bus.read_long(addr);
+                (bits >> 31 != 0, u128::from(bits & !(1 << 31)))
+            };
+            let infinity = u128::from(f32::INFINITY.to_bits());
+            let next = next_after(read(src), read(dst), infinity, 1 << 22);
+            bus.write_long(src, (u32::from(next.0) << 31) | next.1 as u32);
+        }
+        _ => {}
     }
 }
 
@@ -274,6 +373,7 @@ impl super::TrapDispatcher {
             0x00 | 0x02 | 0x04 | 0x06 | // add, sub, mul, div
             0x08 | 0x09 | 0x0A | 0x0C |  // cmp, decimal-to-binary, cpx, rem
             0x0E | 0x10 |                 // z2x, x2z (conversions)
+            0x11 | 0x13 |                 // cpysgn, next (both change src)
             0x18 |                         // scalb (scale binary, two-address)
             0x1C // class (classify, two-address: src=ext, dst=int16)
         );
@@ -351,6 +451,20 @@ impl super::TrapDispatcher {
                 return Ok(());
             }
 
+            if op == 0x11 {
+                // FCPYSGN: SRC takes the sign of DST. The sign is the top bit
+                // in each of the formats allowed: single, double, extended.
+                // Apple Numerics Manual, 2nd ed. (1988), p. 150.
+                let sign = bus.read_byte(dst_ptr) & 0x80;
+                let magnitude = bus.read_byte(src_ptr) & 0x7F;
+                bus.write_byte(src_ptr, sign | magnitude);
+                return Ok(());
+            }
+            if op == 0x13 {
+                step_toward(bus, src_ptr, dst_ptr, fmt);
+                return Ok(());
+            }
+
             if !trace_sane && !trace_sane_nan {
                 match op {
                     0x0E => {
@@ -363,7 +477,7 @@ impl super::TrapDispatcher {
                     0x10 => {
                         // FX2Z: convert extended src to dst format. Avoid the
                         // generic path's unused dst and src-format reads.
-                        Extended80::read_from_bus(bus, src_ptr).write_format(bus, dst_ptr, fmt);
+                        self.convert_from_extended(bus, src_ptr, dst_ptr, fmt);
                         return Ok(());
                     }
                     0x18 => {
@@ -452,8 +566,7 @@ impl super::TrapDispatcher {
                 }
                 0x10 => {
                     // FX2Z: convert extended src to dst format
-                    let ext_val = Extended80::read_from_bus(bus, src_ptr);
-                    ext_val.write_format(bus, dst_ptr, fmt);
+                    self.convert_from_extended(bus, src_ptr, dst_ptr, fmt);
                     return Ok(());
                 }
                 0x18 => {
@@ -520,7 +633,7 @@ impl super::TrapDispatcher {
                 0x0D => fp1_result("FNEG", -dst_f),
                 0x0F => fp1_result("FABS", dst_f.abs()),
                 0x12 => fp1_result("FSQRT", libm::sqrt(dst_f)),
-                0x14 => fp1_result("FRTI", libm::rint(dst_f)),
+                0x14 => fp1_result("FRTI", self.round_to_integral(dst_f)),
                 0x16 => fp1_result("FTTI", libm::trunc(dst_f)),
                 0x1A => {
                     let result_ext = dst_ext.logb();
@@ -536,17 +649,50 @@ impl super::TrapDispatcher {
                     }
                     Some(result_ext)
                 }
-                0x01 | 0x17 => {
-                    bus.write_word(dst_ptr, 0);
+                // Environmental control: Apple Numerics Manual, 2nd ed.
+                // (1988), pp. 164-165 and Table E-21 (p. 274).
+                0x01 => {
+                    self.sane_environment = bus.read_word(dst_ptr);
+                    return Ok(());
+                } // FSETENV
+                0x03 => {
+                    bus.write_word(dst_ptr, self.sane_environment);
                     return Ok(());
                 } // FGETENV
-                0x03 | 0x09 | 0x19 | 0x1E => {
+                0x17 => {
+                    bus.write_word(dst_ptr, self.sane_environment);
+                    self.sane_environment = 0;
                     return Ok(());
-                } // FSETENV/FSETXCP/FPROCEXIT
+                } // FPROCENTRY
+                0x19 => {
+                    let exceptions = self.sane_environment & 0x1F00;
+                    self.sane_environment = bus.read_word(dst_ptr) | exceptions;
+                    return Ok(());
+                } // FPROCEXIT
+                0x15 => {
+                    let exception = bus.read_word(dst_ptr);
+                    if exception <= 4 {
+                        self.sane_environment |= 0x0100 << exception;
+                    }
+                    return Ok(());
+                } // FSETXCP
+                0x1B => {
+                    // The result replaces only the high byte of the index.
+                    let exception = bus.read_word(dst_ptr);
+                    let raised =
+                        exception <= 4 && self.sane_environment & (0x0100 << exception) != 0;
+                    bus.write_byte(dst_ptr, u8::from(raised));
+                    return Ok(());
+                } // FTESTXCP
+                // Halt control: pp. 168-169 and Table E-22 (p. 274).
                 0x05 => {
-                    bus.write_word(dst_ptr, 0);
+                    self.sane_halt_vector = bus.read_long(dst_ptr);
                     return Ok(());
-                } // FGETERR
+                } // FSETHV
+                0x07 => {
+                    bus.write_long(dst_ptr, self.sane_halt_vector);
+                    return Ok(());
+                } // FGETHV
                 _ => None,
             };
 
@@ -567,6 +713,28 @@ impl super::TrapDispatcher {
         Ok(())
     }
 
+    /// Round to an integral value in the current SANE rounding direction.
+    /// Apple Numerics Manual, 2nd ed. (1988), pp. 52 and 163.
+    fn round_to_integral(&self, value: f64) -> f64 {
+        match self.sane_environment & 0x6000 {
+            0x2000 => value.ceil(),
+            0x4000 => value.floor(),
+            0x6000 => value.trunc(),
+            _ => libm::rint(value),
+        }
+    }
+
+    /// FX2Z: convert the extended value at `src` to format `fmt` at `dst`.
+    /// The integer formats (4 to 6) follow the current rounding direction.
+    fn convert_from_extended(&self, bus: &mut MacMemoryBus, src: u32, dst: u32, fmt: u16) {
+        use super::extended80::Extended80;
+        let mut value = Extended80::read_from_bus(bus, src);
+        if matches!(fmt, 4..=6) {
+            value = Extended80::from(self.round_to_integral(f64::from(value)));
+        }
+        value.write_format(bus, dst, fmt);
+    }
+
     /// Handle Elems68K (Pack5) transcendental operations.
     ///
     /// Opcode format is the same as FP68K: format bits in 13-11, operation in lower bits.
@@ -575,6 +743,8 @@ impl super::TrapDispatcher {
     ///
     /// Two-address: SP+0: opcode(2), SP+2: dst_ptr(4), SP+6: src_ptr(4) = 10 bytes
     /// One-address: SP+0: opcode(2), SP+2: dst_ptr(4) = 6 bytes
+    /// Three-address: SP+0: opcode(2), SP+2: dst_ptr(4), SP+6: periods_ptr(4),
+    ///   SP+10: rate_ptr(4) = 14 bytes
     fn handle_elems68k<C: CpuOps>(
         &mut self,
         opcode: u16,
@@ -599,7 +769,29 @@ impl super::TrapDispatcher {
 
         use super::extended80::Extended80;
 
-        // The high bit marks Elems68K's two-address power/financial forms.
+        if matches!(opcode, 0xC014 | 0xC016) {
+            // FCOMPOUND / FANNUITY: DST = op(SRC2 = rate, SRC = periods), all
+            // extended. Apple Numerics Manual, 2nd ed. (1988), p. 174 and
+            // Table E-23 (p. 275).
+            let dst_ptr = bus.read_long(sp + 2);
+            let periods_ptr = bus.read_long(sp + 6);
+            let rate_ptr = bus.read_long(sp + 10);
+            cpu.write_reg(Register::A7, sp + 14);
+
+            let periods = f64::from(Extended80::read_from_bus(bus, periods_ptr));
+            let rate = f64::from(Extended80::read_from_bus(bus, rate_ptr));
+            let result = if opcode == 0xC014 {
+                compound(rate, periods)
+            } else {
+                annuity(rate, periods)
+            };
+            let name = elems_op_name(opcode);
+            report_nan_if_enabled(trap_pc, trap_caller, name, rate, Some(periods), result);
+            Extended80::from(result).write_to_bus(bus, dst_ptr);
+            return Ok(());
+        }
+
+        // The high bit marks Elems68K's two-address power forms.
         // Abuse uses opcode 0x8012; treating that as one-address leaves the
         // source pointer on the stack and corrupts the caller's return sequence.
         let is_two_addr_elem = (opcode & 0x8000) != 0;
@@ -778,6 +970,9 @@ impl super::TrapDispatcher {
             0x1A => libm::cos(x),
             0x1C => libm::tan(x),
             0x1E => libm::atan(x),
+            // FRANDX: the next value in the sequence for the seed x.
+            // Apple Numerics Manual, 2nd ed. (1988), p. 67.
+            0x20 => libm::fmod(16_807.0 * x, 2_147_483_647.0),
             _ => return val,
         };
         // Warn when result is NaN/inf via the shared reporter.
@@ -985,8 +1180,9 @@ impl super::TrapDispatcher {
 mod tests {
     use super::super::extended80::Extended80;
     use super::super::test_helpers::{setup, MockCpu, TEST_SP};
+    use super::super::TrapDispatcher;
     use crate::cpu::{CpuOps, Register};
-    use crate::memory::MemoryBus;
+    use crate::memory::{MacMemoryBus, MemoryBus};
 
     const DST_ADDR: u32 = 0x300000;
     const SRC_ADDR: u32 = 0x300100;
@@ -1405,38 +1601,264 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_fgetenv() {
-        let (mut disp, mut cpu, mut bus) = setup();
-        let sp = TEST_SP;
+    fn call_fp68k(
+        opcode: u16,
+        disp: &mut TrapDispatcher,
+        cpu: &mut MockCpu,
+        bus: &mut MacMemoryBus,
+        operands: &[u32],
+    ) {
+        call_sane(0x1EB, opcode, disp, cpu, bus, operands);
+    }
 
-        // Pre-fill dst with non-zero to verify it gets cleared
-        bus.write_word(DST_ADDR, 0xFFFF);
-
-        bus.write_word(sp, 0x0001); // FGETENV opcode
-        bus.write_long(sp + 2, DST_ADDR);
-
-        disp.dispatch_sane(true, 0x1EB, &mut cpu, &mut bus);
-
-        let env_word = bus.read_word(DST_ADDR);
-        assert_eq!(env_word, 0, "expected environment word 0, got {}", env_word);
-        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 6);
+    fn call_sane(
+        trap: u16,
+        opcode: u16,
+        disp: &mut TrapDispatcher,
+        cpu: &mut MockCpu,
+        bus: &mut MacMemoryBus,
+        operands: &[u32],
+    ) {
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_word(TEST_SP, opcode);
+        for (index, operand) in operands.iter().enumerate() {
+            bus.write_long(TEST_SP + 2 + 4 * index as u32, *operand);
+        }
+        disp.dispatch_sane(true, trap, cpu, bus);
+        assert_eq!(
+            cpu.read_reg(Register::A7),
+            TEST_SP + 2 + 4 * operands.len() as u32
+        );
     }
 
     #[test]
-    fn test_fsetenv() {
+    fn pack4_environment_calls_set_get_save_and_restore_the_word() {
         let (mut disp, mut cpu, mut bus) = setup();
-        let sp = TEST_SP;
+        let env = |disp: &mut TrapDispatcher, cpu: &mut MockCpu, bus: &mut MacMemoryBus| {
+            call_fp68k(0x0003, disp, cpu, bus, &[SRC_ADDR]);
+            bus.read_word(SRC_ADDR)
+        };
+        assert_eq!(env(&mut disp, &mut cpu, &mut bus), 0);
 
-        disp.write_fp_extended(&mut bus, DST_ADDR, 0.0);
+        bus.write_word(DST_ADDR, 0x2010);
+        call_fp68k(0x0001, &mut disp, &mut cpu, &mut bus, &[DST_ADDR]);
+        assert_eq!(bus.read_word(DST_ADDR), 0x2010, "FSETENV only reads");
+        assert_eq!(env(&mut disp, &mut cpu, &mut bus), 0x2010);
 
-        bus.write_word(sp, 0x001E); // FSETENV opcode
-        bus.write_long(sp + 2, DST_ADDR);
+        bus.write_word(DST_ADDR, 0xFFFF);
+        call_fp68k(0x0017, &mut disp, &mut cpu, &mut bus, &[DST_ADDR]);
+        assert_eq!(bus.read_word(DST_ADDR), 0x2010, "FPROCENTRY saves the word");
+        assert_eq!(env(&mut disp, &mut cpu, &mut bus), 0);
 
-        disp.dispatch_sane(true, 0x1EB, &mut cpu, &mut bus);
+        // FPROCEXIT keeps exception flags raised since the entry.
+        disp.sane_environment = 0x4100;
+        call_fp68k(0x0019, &mut disp, &mut cpu, &mut bus, &[DST_ADDR]);
+        assert_eq!(env(&mut disp, &mut cpu, &mut bus), 0x2110);
+    }
 
-        // FSETENV is a no-op in the emulator; just verify SP advanced
-        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 6);
+    #[test]
+    fn pack4_exception_calls_set_and_test_one_flag() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        disp.sane_environment = 0x601F;
+        for index in 0..5u16 {
+            let flag = 0x0100 << index;
+            let test = |disp: &mut TrapDispatcher, cpu: &mut MockCpu, bus: &mut MacMemoryBus| {
+                bus.write_long(DST_ADDR, u32::from(index) << 16 | 0xA5A5);
+                call_fp68k(0x001B, disp, cpu, bus, &[DST_ADDR]);
+                bus.read_long(DST_ADDR)
+            };
+            let clear = u32::from(index) << 16 | 0xA5A5;
+            assert_eq!(test(&mut disp, &mut cpu, &mut bus), clear);
+
+            bus.write_long(SRC_ADDR, clear);
+            call_fp68k(0x0015, &mut disp, &mut cpu, &mut bus, &[SRC_ADDR]);
+            assert_eq!(bus.read_long(SRC_ADDR), clear, "FSETXCP only reads");
+            assert_eq!(disp.sane_environment, 0x601F | flag);
+            assert_eq!(test(&mut disp, &mut cpu, &mut bus), 0x0100_0000 | clear);
+            disp.sane_environment = 0x601F;
+        }
+
+        // Only indexes 0 to 4 name an exception.
+        disp.sane_environment = 0x7F1F;
+        for index in [5, 16, 0xFFFF] {
+            bus.write_word(DST_ADDR, index);
+            call_fp68k(0x0015, &mut disp, &mut cpu, &mut bus, &[DST_ADDR]);
+            assert_eq!(disp.sane_environment, 0x7F1F);
+            call_fp68k(0x001B, &mut disp, &mut cpu, &mut bus, &[DST_ADDR]);
+            assert_eq!(bus.read_word(DST_ADDR), index & 0x00FF);
+        }
+    }
+
+    #[test]
+    fn pack4_halt_vector_calls_store_and_return_the_vector() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        bus.write_long(DST_ADDR, 0x0012_3456);
+        call_fp68k(0x0005, &mut disp, &mut cpu, &mut bus, &[DST_ADDR]);
+        assert_eq!(bus.read_long(DST_ADDR), 0x0012_3456, "FSETHV only reads");
+
+        bus.write_bytes(SRC_ADDR, &[0xA5; 12]);
+        call_fp68k(0x0007, &mut disp, &mut cpu, &mut bus, &[SRC_ADDR + 4]);
+        assert_eq!(bus.read_long(SRC_ADDR), 0xA5A5_A5A5);
+        assert_eq!(bus.read_long(SRC_ADDR + 4), 0x0012_3456);
+        assert_eq!(bus.read_long(SRC_ADDR + 8), 0xA5A5_A5A5);
+        assert_eq!(disp.sane_environment, 0);
+    }
+
+    #[test]
+    fn pack4_copysign_changes_only_the_source_sign() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        // The leading words of zero, one, infinity and a signaling NaN.
+        let leading = [
+            0x0000, 0x3F80, 0x3FF0, 0x3FFF, 0x7F80, 0x7FF0, 0x7FFF, 0x7FA0,
+        ];
+        for source in leading.into_iter().flat_map(|word| [word, word | 0x8000]) {
+            for destination in [0x0000, 0x8000, 0x3FFF, 0xBFFF, 0x7FFF, 0xFFFF] {
+                bus.write_bytes(SRC_ADDR, &[0x5A; 12]);
+                bus.write_bytes(DST_ADDR, &[0xA5; 12]);
+                bus.write_word(SRC_ADDR, source);
+                bus.write_word(DST_ADDR, destination);
+                let operands = [DST_ADDR, SRC_ADDR];
+                call_fp68k(0x0011, &mut disp, &mut cpu, &mut bus, &operands);
+                let expected = source & 0x7FFF | destination & 0x8000;
+                assert_eq!(bus.read_word(SRC_ADDR), expected);
+                assert_eq!(bus.read_bytes(SRC_ADDR + 2, 10), [0x5A; 10]);
+                assert_eq!(bus.read_word(DST_ADDR), destination);
+                assert_eq!(bus.read_bytes(DST_ADDR + 2, 10), [0xA5; 10]);
+            }
+        }
+    }
+
+    /// FNEXT on left-aligned operand bytes. Checks that the direction operand
+    /// and the bytes after the source are unchanged.
+    fn run_fnext(opcode: u16, size: usize, source: u128, direction: u128) -> u128 {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let mut source_bytes = [0xA5; 16];
+        source_bytes[..size].copy_from_slice(&source.to_be_bytes()[16 - size..]);
+        let mut direction_bytes = [0x5A; 16];
+        direction_bytes[..size].copy_from_slice(&direction.to_be_bytes()[16 - size..]);
+        bus.write_bytes(SRC_ADDR, &source_bytes);
+        bus.write_bytes(DST_ADDR, &direction_bytes);
+        let operands = [DST_ADDR, SRC_ADDR];
+        call_fp68k(opcode, &mut disp, &mut cpu, &mut bus, &operands);
+        assert_eq!(bus.read_bytes(DST_ADDR, 16), direction_bytes);
+        let result = bus.read_bytes(SRC_ADDR, 16);
+        assert_eq!(result[size..], source_bytes[size..]);
+        result[..size]
+            .iter()
+            .fold(0, |bits, byte| bits << 8 | u128::from(*byte))
+    }
+
+    #[test]
+    fn pack4_nextafter_steps_the_source_in_its_own_format() {
+        let single = |x: f32, y: f32| {
+            let bits = run_fnext(0x1013, 4, x.to_bits().into(), y.to_bits().into());
+            bits as u32
+        };
+        let double = |x: f64, y: f64| {
+            let bits = run_fnext(0x0813, 8, x.to_bits().into(), y.to_bits().into());
+            bits as u64
+        };
+        assert_eq!(single(1.0, 2.0), 0x3F80_0001);
+        assert_eq!(single(1.0, -2.0), 0x3F7F_FFFF);
+        assert_eq!(single(-1.0, -2.0), 0xBF80_0001);
+        assert_eq!(single(-1.0, 2.0), 0xBF7F_FFFF);
+        assert_eq!(single(0.0, -1.0), 0x8000_0001);
+        assert_eq!(single(-0.0, 1.0), 0x0000_0001);
+        assert_eq!(single(-0.0, 0.0), 0x8000_0000);
+        assert_eq!(single(f32::from_bits(1), -1.0), 0);
+        assert_eq!(single(f32::MAX, f32::INFINITY), 0x7F80_0000);
+        assert_eq!(single(f32::INFINITY, 0.0), f32::MAX.to_bits());
+        assert_eq!(single(f32::INFINITY, f32::INFINITY), 0x7F80_0000);
+
+        assert_eq!(double(1.0, 2.0), 0x3FF0_0000_0000_0001);
+        assert_eq!(double(1.0, f64::NEG_INFINITY), 0x3FEF_FFFF_FFFF_FFFF);
+        assert_eq!(double(0.0, -1.0), 0x8000_0000_0000_0001);
+        assert_eq!(double(f64::MIN_POSITIVE, 0.0), 0x000F_FFFF_FFFF_FFFF);
+        assert_eq!(double(f64::MIN, f64::NEG_INFINITY), 0xFFF0_0000_0000_0000);
+        assert_eq!(double(3.0, 3.0), 3.0f64.to_bits());
+
+        // A NaN operand is the result, made quiet if it was signaling.
+        assert_eq!(run_fnext(0x1013, 4, 0x7F80_2600, 0), 0x7FC0_2600);
+        assert_eq!(run_fnext(0x1013, 4, 0, 0xFFC0_2600), 0xFFC0_2600);
+        let signaling = 0x7FF0_04C0_0000_0000;
+        assert_eq!(run_fnext(0x0813, 8, 0, signaling), 0x7FF8_04C0_0000_0000);
+    }
+
+    #[test]
+    fn pack4_nextafter_steps_extended_values() {
+        const ONE: u64 = 1 << 63;
+        for (source, direction, expected) in [
+            ((0x3FFF, ONE), (0x4000, ONE), (0x3FFF, ONE + 1)),
+            ((0x3FFF, ONE), (0x0000, 0), (0x3FFE, u64::MAX)),
+            ((0xBFFF, ONE), (0xC000, ONE), (0xBFFF, ONE + 1)),
+            ((0x3FFF, u64::MAX), (0x7FFF, 0), (0x4000, ONE)),
+            // Zero and the denormalized range.
+            ((0x0000, 0), (0x3FFF, ONE), (0x0000, 1)),
+            ((0x0000, 0), (0xBFFF, ONE), (0x8000, 1)),
+            ((0x8000, 0), (0x0000, 0), (0x8000, 0)),
+            ((0x8000, 1), (0x3FFF, ONE), (0x8000, 0)),
+            ((0x0000, ONE - 1), (0x3FFF, ONE), (0x0000, ONE)),
+            ((0x0000, u64::MAX), (0x3FFF, ONE), (0x0001, ONE)),
+            ((0x0001, ONE), (0x0000, 0), (0x0000, u64::MAX)),
+            // The largest finite value and infinity.
+            ((0x7FFE, u64::MAX), (0x7FFF, 0), (0x7FFF, 0)),
+            ((0x7FFF, 0), (0x0000, 0), (0x7FFE, u64::MAX)),
+            ((0xFFFF, ONE), (0x0000, 0), (0xFFFE, u64::MAX)),
+            ((0x7FFF, ONE), (0x7FFF, 0), (0x7FFF, ONE)),
+            // 1.0 without the integer bit set.
+            ((0x4000, ONE >> 1), (0x4000, ONE), (0x3FFF, ONE + 1)),
+            ((0x4000, ONE >> 1), (0x3FFF, ONE), (0x4000, ONE >> 1)),
+            // NaNs.
+            (
+                (0x7FFF, 0xC026 << 48),
+                (0x3FFF, ONE),
+                (0x7FFF, 0xC026 << 48),
+            ),
+            (
+                (0x3FFF, ONE),
+                (0xFFFF, 0x8026 << 48),
+                (0xFFFF, 0xC026 << 48),
+            ),
+        ] {
+            let bits =
+                |(head, significand): (u16, u64)| u128::from(head) << 64 | u128::from(significand);
+            let result = run_fnext(0x0013, 10, bits(source), bits(direction));
+            assert_eq!(result, bits(expected), "{source:X?} toward {direction:X?}");
+        }
+    }
+
+    #[test]
+    fn pack4_integral_rounding_follows_the_environment() {
+        let values = [2.5, 3.5, -2.5, 0.000_001, -0.000_001];
+        for (environment, expected) in [
+            (0x0000, [2.0, 4.0, -2.0, 0.0, 0.0]),
+            (0x2000, [3.0, 4.0, -2.0, 1.0, 0.0]),
+            (0x4000, [2.0, 3.0, -3.0, 0.0, -1.0]),
+            (0x6000, [2.0, 3.0, -2.0, 0.0, 0.0]),
+        ] {
+            let (mut disp, mut cpu, mut bus) = setup();
+            bus.write_word(DST_ADDR, environment);
+            call_fp68k(0x0001, &mut disp, &mut cpu, &mut bus, &[DST_ADDR]);
+            for (value, expected) in values.into_iter().zip(expected) {
+                disp.write_fp_extended(&mut bus, DST_ADDR, value);
+                call_fp68k(0x0014, &mut disp, &mut cpu, &mut bus, &[DST_ADDR]);
+                assert_eq!(disp.read_fp_extended(&bus, DST_ADDR), expected);
+
+                // FTINTX truncates in every rounding direction.
+                disp.write_fp_extended(&mut bus, DST_ADDR, value);
+                call_fp68k(0x0016, &mut disp, &mut cpu, &mut bus, &[DST_ADDR]);
+                assert_eq!(disp.read_fp_extended(&bus, DST_ADDR), value.trunc());
+
+                disp.write_fp_extended(&mut bus, SRC_ADDR, value);
+                let operands = [DST_ADDR, SRC_ADDR];
+                call_fp68k(0x2010, &mut disp, &mut cpu, &mut bus, &operands);
+                assert_eq!(f64::from(bus.read_word(DST_ADDR) as i16), expected);
+                call_fp68k(0x2810, &mut disp, &mut cpu, &mut bus, &operands);
+                assert_eq!(f64::from(bus.read_long(DST_ADDR) as i32), expected);
+                call_fp68k(0x3010, &mut disp, &mut cpu, &mut bus, &operands);
+                assert_eq!(disp.read_fp_comp(&bus, DST_ADDR), expected);
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1483,6 +1905,104 @@ mod tests {
             "expected {expected}, got {result}"
         );
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 10);
+    }
+
+    #[test]
+    fn pack5_randomx_steps_the_seed() {
+        for (seed, next) in [
+            (1.0, 16_807.0),
+            (16_807.0, 282_475_249.0),
+            (282_475_249.0, 1_622_650_073.0),
+            (2_147_483_646.0, 2_147_466_840.0),
+        ] {
+            assert_eq!(run_elems_one_addr(0x0020, seed), (next, TEST_SP + 6));
+        }
+    }
+
+    /// FCOMPOUND or FANNUITY. Checks that only the ten result bytes change.
+    fn run_financial(opcode: u16, rate: f64, periods: f64) -> f64 {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let rate_addr = DECFORM_ADDR;
+        bus.write_bytes(DST_ADDR, &[0xA5; 16]);
+        disp.write_fp_extended(&mut bus, SRC_ADDR, periods);
+        disp.write_fp_extended(&mut bus, rate_addr, rate);
+        let inputs = [bus.read_bytes(SRC_ADDR, 16), bus.read_bytes(rate_addr, 16)];
+        let operands = [DST_ADDR, SRC_ADDR, rate_addr];
+        call_sane(0x1EC, opcode, &mut disp, &mut cpu, &mut bus, &operands);
+        assert_eq!(bus.read_bytes(SRC_ADDR, 16), inputs[0]);
+        assert_eq!(bus.read_bytes(rate_addr, 16), inputs[1]);
+        assert_eq!(bus.read_bytes(DST_ADDR + 10, 6), [0xA5; 6]);
+        disp.read_fp_extended(&bus, DST_ADDR)
+    }
+
+    fn assert_financial(opcode: u16, cases: &[(f64, f64, f64)]) {
+        for &(rate, periods, expected) in cases {
+            let result = run_financial(opcode, rate, periods);
+            let close = expected.is_finite()
+                && (result - expected).abs() <= expected.abs() * 1e-14;
+            assert!(
+                result == expected || close || (result.is_nan() && expected.is_nan()),
+                "{opcode:04X}({rate}, {periods}) = {result}, expected {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn pack5_compound_takes_a_rate_and_a_number_of_periods() {
+        const INF: f64 = f64::INFINITY;
+        const NAN: f64 = f64::NAN;
+        assert_eq!(run_financial(0xC014, 1.0, 10.0), 1024.0);
+        assert_financial(
+            0xC014,
+            &[
+                (0.05, 2.0, 1.1025),
+                (0.1, -2.0, 1.0 / 1.21),
+                (3.0, 0.5, 2.0),
+                (1e-20, 1e20, std::f64::consts::E),
+                (0.0, 5.0, 1.0),
+                (0.1, 0.0, 1.0),
+                (0.1, INF, INF),
+                (0.1, -INF, 0.0),
+                (0.0, INF, NAN),
+                (0.0, -INF, NAN),
+                (-1.0, 2.0, 0.0),
+                (-1.0, 0.0, 1.0),
+                (-1.0, -2.0, INF),
+                (-1.5, 2.0, NAN),
+                (-INF, 2.0, NAN),
+                (NAN, 0.0, NAN),
+                (0.0, NAN, NAN),
+            ],
+        );
+    }
+
+    #[test]
+    fn pack5_annuity_takes_a_rate_and_a_number_of_periods() {
+        const INF: f64 = f64::INFINITY;
+        const NAN: f64 = f64::NAN;
+        assert_financial(
+            0xC016,
+            &[
+                (1.0, 2.0, 0.75),
+                (0.1, 2.0, 0.21 / 0.121),
+                (0.1, -2.0, -2.1),
+                (1e-20, 12.0, 12.0),
+                (0.0, 12.0, 12.0),
+                (0.0, -12.0, -12.0),
+                (0.0, INF, INF),
+                (0.1, 0.0, 0.0),
+                (0.25, INF, 4.0),
+                (0.25, -INF, -INF),
+                (1e100, -4.0, -1e300),
+                (1e100, -5.0, -INF),
+                (-1.0, 2.0, INF),
+                (-1.0, 0.0, 0.0),
+                (-1.0, -2.0, -1.0),
+                (-1.5, 2.0, NAN),
+                (NAN, 0.0, NAN),
+                (0.0, NAN, NAN),
+            ],
+        );
     }
 
     #[test]

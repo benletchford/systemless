@@ -5,6 +5,7 @@ use crate::cpu::{CpuOps, Register};
 use crate::memory::{MacMemoryBus, MemoryBus};
 use crate::quickdraw::fonts::MONO_COVERAGE_THRESHOLD;
 use crate::quickdraw::raster::spans;
+use crate::quickdraw::raster::transfer::BitRowOp;
 use crate::Result;
 
 /// Linear-blend of fg → bg by `alpha` (0=bg, 255=fg). Channels are 16-bit
@@ -347,17 +348,22 @@ fn indexed_shape_color_index(
 /// The RGB of the ColorSpec whose `value` field is `wanted_value`, if the
 /// table has one: the entry at that ordinal is tried first (index-addressed
 /// tables), then the table is scanned (device tables carry client IDs in
-/// `value`). The table is fetched into a local buffer with one bulk read;
+/// `value`). The table is fetched into a stack buffer with one bulk read;
 /// the scan used to issue a bus read per entry, and it runs for every shape.
 #[allow(dead_code)]
 fn ctab_rgb_for_value(bus: &MacMemoryBus, ctab_handle: u32, wanted_value: u8) -> Option<[u16; 3]> {
-    let entries = ctab_entries(bus, ctab_handle)?;
-    ctab_entries_rgb_for_value(&entries, wanted_value)
+    let mut buf = [0u8; 256 * 8];
+    let entries = ctab_entries_into(bus, ctab_handle, &mut buf)?;
+    ctab_entries_rgb_for_value(entries, wanted_value)
 }
 
 /// The ColorSpec entries of a color table (8 bytes each: value, r, g, b),
-/// read in one bulk transfer.
-fn ctab_entries(bus: &MacMemoryBus, ctab_handle: u32) -> Option<Vec<u8>> {
+/// read in one bulk transfer into a caller-supplied stack buffer.
+fn ctab_entries_into<'a>(
+    bus: &MacMemoryBus,
+    ctab_handle: u32,
+    buf: &'a mut [u8; 256 * 8],
+) -> Option<&'a [u8]> {
     if ctab_handle == 0 {
         return None;
     }
@@ -365,10 +371,9 @@ fn ctab_entries(bus: &MacMemoryBus, ctab_handle: u32) -> Option<Vec<u8>> {
     if ctab == 0 {
         return None;
     }
-    let count = usize::from(bus.read_word(ctab + 6).min(255)) + 1;
-    let mut entries = vec![0u8; count * 8];
-    bus.read_bytes_into(ctab + 8, &mut entries);
-    Some(entries)
+    let byte_len = (usize::from(bus.read_word(ctab + 6).min(255)) + 1) * 8;
+    bus.read_bytes_into(ctab + 8, &mut buf[..byte_len]);
+    Some(&buf[..byte_len])
 }
 
 fn ctab_entries_rgb_for_value(entries: &[u8], wanted_value: u8) -> Option<[u16; 3]> {
@@ -394,11 +399,12 @@ fn ctab_entries_rgb_for_value(entries: &[u8], wanted_value: u8) -> Option<[u16; 
 }
 
 fn ctab_uses_noncanonical_black(bus: &MacMemoryBus, ctab_handle: u32) -> bool {
-    let Some(entries) = ctab_entries(bus, ctab_handle) else {
+    let mut buf = [0u8; 256 * 8];
+    let Some(entries) = ctab_entries_into(bus, ctab_handle, &mut buf) else {
         return false;
     };
-    ctab_entries_rgb_for_value(&entries, 1) == Some([0, 0, 0])
-        && ctab_entries_rgb_for_value(&entries, 255) != Some([0, 0, 0])
+    ctab_entries_rgb_for_value(entries, 1) == Some([0, 0, 0])
+        && ctab_entries_rgb_for_value(entries, 255) != Some([0, 0, 0])
 }
 
 fn trace_menu_probe_points() -> [(&'static str, i16, i16); 2] {
@@ -442,14 +448,6 @@ fn normalize_boolean_transfer_mode(mode: i16) -> i16 {
     }
 }
 
-/// What a whole-row 1bpp operation does to every bit of the clipped rect.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum BitRowOp {
-    Set,
-    Clear,
-    Toggle,
-}
-
 /// A solid all-black pattern sets every bit and a solid all-white pattern
 /// clears every bit (`apply_boolean_transfer_1` in srcCopy: the result is
 /// the source bit); anything else needs the per-pixel pattern lookup.
@@ -463,66 +461,125 @@ fn solid_bit_row_op(pattern: [u8; 8]) -> Option<BitRowOp> {
     }
 }
 
-/// Apply `op` to bits `first_bit..end_bit` (MSB-first, as QuickDraw packs
-/// them) of the 1bpp row at `row_base`: masked read-modify-write of the two
-/// edge bytes, one bulk write for the whole bytes between.
-fn apply_bit_row_op(
-    bus: &mut MacMemoryBus,
-    row_base: u32,
-    first_bit: u32,
-    end_bit: u32,
-    op: BitRowOp,
-) {
-    debug_assert!(first_bit < end_bit);
-    let first_byte = first_bit / 8;
-    let last_byte = (end_bit - 1) / 8;
-    let head_mask = 0xFFu8 >> (first_bit % 8);
-    let tail_mask = 0xFFu8 << (7 - ((end_bit - 1) % 8));
-    let apply = |old: u8, mask: u8| match op {
-        BitRowOp::Set => old | mask,
-        BitRowOp::Clear => old & !mask,
-        BitRowOp::Toggle => old ^ mask,
-    };
-    if first_byte == last_byte {
-        let addr = row_base + first_byte;
-        bus.write_byte(addr, apply(bus.read_byte(addr), head_mask & tail_mask));
-        return;
-    }
-    let head_addr = row_base + first_byte;
-    bus.write_byte(head_addr, apply(bus.read_byte(head_addr), head_mask));
-    let middle = last_byte - first_byte - 1;
-    if middle > 0 {
-        let middle_addr = head_addr + 1;
-        match op {
-            BitRowOp::Set => bus.fill_bytes(middle_addr, middle, 0xFF),
-            BitRowOp::Clear => bus.fill_bytes(middle_addr, middle, 0x00),
-            BitRowOp::Toggle => {
-                let mut row = vec![0u8; middle as usize];
-                bus.read_bytes_into(middle_addr, &mut row);
-                for byte in row.iter_mut() {
-                    *byte = !*byte;
-                }
-                bus.write_bytes(middle_addr, &row);
-            }
-        }
-    }
-    let tail_addr = row_base + last_byte;
-    bus.write_byte(tail_addr, apply(bus.read_byte(tail_addr), tail_mask));
-}
-
 fn invert_indexed_pixel(old: u8) -> u8 {
     255 - old
 }
 
+#[cfg(test)]
 fn apply_boolean_transfer_1(old: bool, mode: i16, source_is_black: bool) -> bool {
+    apply_colorized_transfer_1(old, mode, source_is_black, OneBitInks::BLACK_ON_WHITE)
+}
+
+/// The bits Color QuickDraw writes for the foreground and background when
+/// a port draws into a one-bit destination (`ColorMap`, QDUtil.a). The
+/// port's colours still apply there, so `ForeColor(whiteColor)` paints white
+/// bits rather than black ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OneBitInks {
+    foreground: bool,
+    background: bool,
+}
+
+impl OneBitInks {
+    const BLACK_ON_WHITE: Self = Self {
+        foreground: true,
+        background: false,
+    };
+
+    /// A basic GrafPort (`remapOld1bit`): starting from black on white, with
+    /// `colrBit` zero the foreground is cleared when the classic fgColor's
+    /// normal bit (bit 0) is clear and the background is set when bkColor's
+    /// normal bit is set. Only whiteColor clears that bit, and it is the only
+    /// classic value that resolves to RGB white. A negative `colrBit` keeps
+    /// the defaults; positive values select the planar separation the ROM
+    /// performs for colour printing, which this does not model. Inside
+    /// Macintosh Volume I (1985), pp. I-158 and I-173.
+    fn for_basic_port(colr_bit: i16, fg_color: (u16, u16, u16), bg_color: (u16, u16, u16)) -> Self {
+        const WHITE: (u16, u16, u16) = (0xFFFF, 0xFFFF, 0xFFFF);
+        if colr_bit != 0 {
+            return Self::BLACK_ON_WHITE;
+        }
+        Self {
+            foreground: fg_color != WHITE,
+            background: bg_color != WHITE,
+        }
+    }
+
+    /// A CGrafPort's fgColor and bkColor already hold pixels resolved for its
+    /// one-bit table, so `ColorMap` (QDUtil.a, `DoOneBit`) inks with their low
+    /// bits. When two different colours resolve to the same pixel it first
+    /// replaces the foreground with the index of the inverted foreground
+    /// colour, so the two stay distinguishable.
+    fn for_color_port(
+        fg_pixel: u8,
+        bg_pixel: u8,
+        fg_color: (u16, u16, u16),
+        bg_color: (u16, u16, u16),
+        clut: &[[u16; 3]; 256],
+    ) -> Self {
+        let mut fg_pixel = fg_pixel;
+        if fg_pixel & 1 == bg_pixel & 1 && fg_color != bg_color {
+            let (r, g, b) = fg_color;
+            fg_pixel = shape_palette_index_for_rgb([!r, !g, !b], 1, clut);
+        }
+        Self {
+            foreground: fg_pixel & 1 != 0,
+            background: bg_pixel & 1 != 0,
+        }
+    }
+
+    /// The bit a solid pattern leaves under `patCopy`: the foreground ink
+    /// where the pattern is black, the background ink where it is white.
+    fn solid_row_op(self, op: BitRowOp) -> BitRowOp {
+        let ink = match op {
+            BitRowOp::Set => self.foreground,
+            BitRowOp::Clear => self.background,
+            BitRowOp::Toggle => return op,
+        };
+        if ink {
+            BitRowOp::Set
+        } else {
+            BitRowOp::Clear
+        }
+    }
+}
+
+/// `apply_boolean_transfer_1` with the port's colours applied the way
+/// Color QuickDraw's 1-bit blitters use FCOLOR and BCOLOR: copy modes write
+/// the foreground or background ink, or modes write the foreground where the
+/// source is black, bic modes write the background there, and xor modes
+/// ignore colour. With black-on-white inks this is the classic transfer.
+fn apply_colorized_transfer_1(
+    old: bool,
+    mode: i16,
+    source_is_black: bool,
+    inks: OneBitInks,
+) -> bool {
     let mode = normalize_boolean_transfer_mode(mode);
     let source_is_black = source_is_black ^ (mode & 4 != 0);
     match mode & 3 {
-        0 => source_is_black,
-        1 => old || source_is_black,
+        0 => {
+            if source_is_black {
+                inks.foreground
+            } else {
+                inks.background
+            }
+        }
+        1 => {
+            if source_is_black {
+                inks.foreground
+            } else {
+                old
+            }
+        }
         2 => old ^ source_is_black,
-        3 => old && !source_is_black,
-        _ => source_is_black,
+        _ => {
+            if source_is_black {
+                inks.background
+            } else {
+                old
+            }
+        }
     }
 }
 
@@ -611,7 +668,7 @@ fn apply_boolean_transfer_32(
 }
 
 impl super::TrapDispatcher {
-    pub(super) fn draw_rect<C: CpuOps>(
+    pub(crate) fn draw_rect<C: CpuOps>(
         &mut self,
         cpu: &mut C,
         bus: &mut MacMemoryBus,
@@ -648,7 +705,17 @@ impl super::TrapDispatcher {
             }
         }
         let (pen_h, pen_w) = self.pn_size;
-        self.draw_generic_shape(cpu, bus, r, op, true, |y, x| {
+        // A frame covers nothing inside the pen-inset rectangle: exactly the
+        // pixels the closure below rejects, with the same wrapping arithmetic.
+        let hollow = matches!(op, ShapeOp::Frame)
+            .then(|| Rect {
+                top: r.top.wrapping_add(pen_h),
+                left: r.left.wrapping_add(pen_w),
+                bottom: r.bottom.wrapping_sub(pen_h),
+                right: r.right.wrapping_sub(pen_w),
+            })
+            .filter(|h| h.top < h.bottom && h.left < h.right);
+        self.draw_hollow_shape_with_geometry(cpu, bus, r, op, true, None, None, hollow, |y, x| {
             if y < r.top || y >= r.bottom || x < r.left || x >= r.right {
                 return 0;
             }
@@ -1137,9 +1204,7 @@ impl super::TrapDispatcher {
     ) {
         let (pen_h, pen_w) = self.pn_size;
 
-        let width = r.right - r.left;
-        let height = r.bottom - r.top;
-        if width <= 0 || height <= 0 {
+        if r.right <= r.left || r.bottom <= r.top {
             return;
         }
 
@@ -1165,7 +1230,7 @@ impl super::TrapDispatcher {
             )
         });
         self.draw_generic_shape_with_geometry(cpu, bus, r, op, false, shape_rows, None, |y, x| {
-            let idx = (y - r.top) as usize;
+            let idx = (i32::from(y) - i32::from(r.top)) as usize;
             if idx >= spans.len() {
                 return 0;
             }
@@ -1175,7 +1240,7 @@ impl super::TrapDispatcher {
             }
 
             let inside = if let ShapeOp::Frame = op {
-                let idx_in = (y - r_inset.top) as usize;
+                let idx_in = (i32::from(y) - i32::from(r_inset.top)) as usize;
                 if idx_in >= spans_inset.len() || y < r_inset.top || y >= r_inset.bottom {
                     return 255;
                 }
@@ -1316,15 +1381,12 @@ impl super::TrapDispatcher {
         left: i16,
         start: i16,
         count: usize,
-        out: &mut Vec<u8>,
+        out: &mut [u8],
     ) {
-        out.clear();
-        let first = (start - left) as usize;
-        out.extend(
-            row[first..first + count]
-                .iter()
-                .map(|alpha| alpha.unwrap_or(0)),
-        );
+        let first = (i32::from(start) - i32::from(left)) as usize;
+        for (dst, alpha) in out[..count].iter_mut().zip(&row[first..first + count]) {
+            *dst = alpha.unwrap_or(0);
+        }
     }
 
     /// Draw a clipped, transfer-mode-aware shape. The `coverage_at`
@@ -1364,6 +1426,7 @@ impl super::TrapDispatcher {
         );
     }
 
+    #[inline(always)]
     fn draw_generic_shape_with_geometry<C: CpuOps, F>(
         &mut self,
         cpu: &mut C,
@@ -1373,6 +1436,56 @@ impl super::TrapDispatcher {
         full_rect_coverage: bool,
         shape_rows: Option<super::quickdraw::RegionMembershipCache>,
         polygon_edges: Option<Vec<[f32; 4]>>,
+        coverage_at: F,
+    ) where
+        F: Fn(i16, i16) -> u8,
+    {
+        self.draw_hollow_shape_with_geometry(
+            cpu,
+            bus,
+            r,
+            op,
+            full_rect_coverage,
+            shape_rows,
+            polygon_edges,
+            None,
+            coverage_at,
+        );
+    }
+
+    /// `draw_generic_shape_with_geometry` for a shape known to cover nothing
+    /// inside `hollow`: on the rows it spans, the per-pixel scan skips that
+    /// rectangle's columns before any clip or coverage test.
+    fn draw_hollow_shape_with_geometry<C: CpuOps, F>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        r: &Rect,
+        op: ShapeOp,
+        full_rect_coverage: bool,
+        shape_rows: Option<super::quickdraw::RegionMembershipCache>,
+        polygon_edges: Option<Vec<[f32; 4]>>,
+        hollow: Option<Rect>,
+        coverage_at: F,
+    ) where
+        F: Fn(i16, i16) -> u8,
+    {
+        self.draw_generic_shape_pixels(cpu, bus, r, op, full_rect_coverage, shape_rows, polygon_edges, hollow, coverage_at);
+        if let Some(mut p) = bus.presentation.as_mut() {
+            p.dimming_text = None;
+        }
+    }
+
+    fn draw_generic_shape_pixels<C: CpuOps, F>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        r: &Rect,
+        op: ShapeOp,
+        full_rect_coverage: bool,
+        shape_rows: Option<super::quickdraw::RegionMembershipCache>,
+        polygon_edges: Option<Vec<[f32; 4]>>,
+        hollow: Option<Rect>,
         coverage_at: F,
     ) where
         F: Fn(i16, i16) -> u8,
@@ -1397,7 +1510,11 @@ impl super::TrapDispatcher {
         }
         let a5 = cpu.read_reg(Register::A5);
         let global_ptr = bus.read_long(a5);
-        let port = bus.read_long(global_ptr);
+        // A code resource called from a PowerPC process has no QuickDraw A5 world.
+        let port = match bus.read_long(global_ptr) {
+            0 => *self.current_port,
+            port => port,
+        };
 
         if trace_dialog_text_enabled()
             && matches!(op, ShapeOp::Glyph(_))
@@ -1500,6 +1617,13 @@ impl super::TrapDispatcher {
         } else {
             None
         };
+        // FillC* calls with a MakeRGBPat pattern likewise fill with the
+        // pattern's requested color, not the port's resolved fgColor pixel.
+        let generated_fill_rgb = if is_color && matches!(op, ShapeOp::Fill(_)) {
+            self.generated_fill_rgb
+        } else {
+            None
+        };
         let effective_pn_pat = if generated_pen_rgb.is_some() {
             [0xFF; 8]
         } else {
@@ -1512,9 +1636,11 @@ impl super::TrapDispatcher {
         };
         let effective_fg_color = generated_pen_rgb
             .or(generated_back_rgb)
+            .or(generated_fill_rgb)
             .unwrap_or(self.fg_color);
         let effective_bg_color = generated_pen_rgb
             .or(generated_back_rgb)
+            .or(generated_fill_rgb)
             .unwrap_or(self.bg_color);
 
         if trace_menu_redraw_enabled()
@@ -1657,86 +1783,6 @@ impl super::TrapDispatcher {
         // SetEntries ($AA3F) and ActivatePalette.
         // Imaging With QuickDraw 1994, p. 4-82
         // Designing Cards and Drivers 3rd Ed. 1992, p. 245-248
-        let fg_idx;
-        let bg_idx;
-        let mut indexed_clut = None;
-        if matches!(pixel_size, 2 | 4 | 8) {
-            let is_screen_port = pix_base == self.screen_mode.0
-                && pix_row_bytes == self.screen_mode.1
-                && pixel_size == self.screen_mode.4;
-            let port_ctab_handle = if is_color {
-                let pix_map_handle = bus.read_long(port.wrapping_add(2));
-                if pix_map_handle != 0 {
-                    let pix_map_ptr = bus.read_long(pix_map_handle);
-                    if pix_map_ptr != 0 {
-                        bus.read_long(pix_map_ptr + 42)
-                    } else {
-                        0
-                    }
-                } else {
-                    0
-                }
-            } else {
-                0
-            };
-            // For screen-backed ports, use the live device CLUT. Low-level
-            // cscSetEntries updates the hardware palette immediately even when
-            // the Color Manager table is stale. Offscreen ports continue to
-            // use their own ColorTable.
-            let current_ctab_handle = if port == *self.current_port {
-                self.current_gdevice_ctab_handle(bus)
-            } else {
-                0
-            };
-            let use_raw_current_ctab =
-                current_ctab_handle != 0 && ctab_uses_noncanonical_black(bus, current_ctab_handle);
-            let ctab_handle = if use_raw_current_ctab {
-                current_ctab_handle
-            } else {
-                port_ctab_handle
-            };
-            let port_clut = if is_screen_port {
-                *self.device_clut
-            } else if use_raw_current_ctab {
-                self.read_ctab_handle_clut(bus, ctab_handle)
-            } else {
-                self.read_port_clut(bus, ctab_handle)
-            };
-            indexed_clut = Some(port_clut);
-            let resolved_color_fields = self
-                .resolved_port_color_fields
-                .get(&port)
-                .copied()
-                .unwrap_or(0);
-            // A CGrafPort stores the already-resolved destination pixel in
-            // fgColor/bkColor. Applications may edit those fields directly,
-            // while rgbFgColor/rgbBkColor retain the logical colors. Re-running
-            // the RGB inverse lookup here loses that distinction, especially
-            // while an indexed palette is being animated. Generated RGB pixel
-            // patterns are the exception because their color does not come
-            // from the port fields.
-            // Inside Macintosh Volume V, pp. V-48 and V-163
-            fg_idx = indexed_shape_color_index(
-                bus.read_long(port + 80),
-                effective_fg_color,
-                pixel_size,
-                &port_clut,
-                is_color && (resolved_color_fields & 0x01) != 0,
-                generated_pen_rgb.is_some(),
-            );
-            bg_idx = indexed_shape_color_index(
-                bus.read_long(port + 84),
-                effective_bg_color,
-                pixel_size,
-                &port_clut,
-                is_color && (resolved_color_fields & 0x02) != 0,
-                generated_back_rgb.is_some(),
-            );
-        } else {
-            fg_idx = 255;
-            bg_idx = 0;
-        }
-
         let installed_raw_pixpat = if pixel_size == 8 && is_color {
             let handle = match op {
                 ShapeOp::Paint | ShapeOp::Frame => bus.read_long(port.wrapping_add(58)),
@@ -1747,6 +1793,155 @@ impl super::TrapDispatcher {
         } else {
             None
         };
+        let fg_idx;
+        let bg_idx;
+        let mut indexed_clut = None;
+        let mut one_bit_inks = OneBitInks::BLACK_ON_WHITE;
+        if matches!(pixel_size, 2 | 4 | 8) || (pixel_size == 1 && is_color) {
+            let resolved_color_fields = self
+                .resolved_port_color_fields
+                .get(&port)
+                .copied()
+                .unwrap_or(0);
+            let fg_resolved = is_color && (resolved_color_fields & 0x01) != 0;
+            let bg_resolved = is_color && (resolved_color_fields & 0x02) != 0;
+            let fg_generated = generated_pen_rgb.is_some() || generated_fill_rgb.is_some();
+            let bg_generated = generated_back_rgb.is_some() || generated_fill_rgb.is_some();
+            let needs_clut = pixel_size == 1
+                || installed_raw_pixpat.is_some()
+                || fg_generated
+                || !fg_resolved
+                || bg_generated
+                || !bg_resolved;
+            if !needs_clut {
+                // Both fgColor and bkColor are already resolved destination
+                // pixel indices and no PixPat or 1bpp ink derivation needs the
+                // ColorTable. Read the port fields directly without decoding a
+                // 256-entry CLUT on every glyph or shape.
+                let mask = ((1u16 << pixel_size) - 1) as u8;
+                fg_idx = (bus.read_long(port + 80) as u8) & mask;
+                bg_idx = (bus.read_long(port + 84) as u8) & mask;
+            } else {
+                let is_screen_port = pix_base == self.screen_mode.0
+                    && pix_row_bytes == self.screen_mode.1
+                    && pixel_size == self.screen_mode.4;
+                // Screen palette matching is already resolved by the Color Manager.
+                // Inspect guest ColorTables only for offscreen ports.
+                let port_clut = if is_screen_port {
+                    self.screen_port_matching_clut()
+                } else {
+                    let current_ctab_handle = if port == *self.current_port {
+                        self.current_gdevice_ctab_handle(bus)
+                    } else {
+                        0
+                    };
+                    if current_ctab_handle != 0
+                        && ctab_uses_noncanonical_black(bus, current_ctab_handle)
+                    {
+                        self.read_ctab_handle_clut(bus, current_ctab_handle)
+                    } else {
+                        let port_ctab_handle = if is_color {
+                            let pix_map_handle = bus.read_long(port.wrapping_add(2));
+                            if pix_map_handle != 0 {
+                                let pix_map_ptr = bus.read_long(pix_map_handle);
+                                if pix_map_ptr != 0 {
+                                    bus.read_long(pix_map_ptr.wrapping_add(42))
+                                } else {
+                                    0
+                                }
+                            } else {
+                                0
+                            }
+                        } else {
+                            0
+                        };
+                        self.read_port_clut(bus, port_ctab_handle)
+                    }
+                };
+                indexed_clut = Some(port_clut);
+                // A CGrafPort stores the already-resolved destination pixel in
+                // fgColor/bkColor. Applications may edit those fields directly,
+                // while rgbFgColor/rgbBkColor retain the logical colors. Re-running
+                // the RGB inverse lookup here loses that distinction, especially
+                // while an indexed palette is being animated. Generated RGB pixel
+                // patterns are the exception because their color does not come
+                // from the port fields.
+                // Inside Macintosh Volume V, pp. V-48 and V-163
+                fg_idx = indexed_shape_color_index(
+                    bus.read_long(port + 80),
+                    effective_fg_color,
+                    pixel_size,
+                    &port_clut,
+                    fg_resolved,
+                    fg_generated,
+                );
+                bg_idx = indexed_shape_color_index(
+                    bus.read_long(port + 84),
+                    effective_bg_color,
+                    pixel_size,
+                    &port_clut,
+                    bg_resolved,
+                    bg_generated,
+                );
+                if pixel_size == 1 {
+                    one_bit_inks = OneBitInks::for_color_port(
+                        fg_idx,
+                        bg_idx,
+                        effective_fg_color,
+                        effective_bg_color,
+                        &port_clut,
+                    );
+                }
+            }
+        } else {
+            fg_idx = 255;
+            bg_idx = 0;
+            if pixel_size == 1 {
+                one_bit_inks = OneBitInks::for_basic_port(
+                    bus.read_word(port.wrapping_add(88)) as i16,
+                    self.fg_color,
+                    self.bg_color,
+                );
+            }
+        }
+
+        // A disabled pane is dimmed by painting it with a gray pattern in
+        // patBic, which clears the destination wherever the pattern has a
+        // bit (Inside Macintosh Volume I, I-157). The guest pixels follow
+        // that exactly. Presented text keeps its outline instead and is
+        // drawn at the strength the pattern leaves, so a stroke or a dot
+        // narrower than the pattern's cells does not vanish.
+        if pixel_size == 8
+            && pix_base == self.screen_mode.0
+            && matches!(op, ShapeOp::Paint)
+            && normalize_boolean_transfer_mode(self.pn_mode) == 3
+            && installed_raw_pixpat.is_none()
+            && generated_pen_rgb.is_none()
+        {
+            // The pattern is aligned to the port's local coordinates, and
+            // screen pixel (x, y) is local (x + left, y + top) of the port's
+            // bounds; record which screen pixels of each 8x8 tile it clears.
+            let mut cleared = 0u64;
+            for row in 0..8i16 {
+                for col in 0..8i16 {
+                    // Wrapping keeps the low three bits, all the alignment
+                    // needs, for bounds near the ends of the i16 range.
+                    let pattern_row =
+                        effective_pn_pat[row.wrapping_add(bounds_top).rem_euclid(8) as usize];
+                    if pattern_row & (1 << (7 - col.wrapping_add(bounds_left).rem_euclid(8))) != 0 {
+                        cleared |= 1 << (row * 8 + col);
+                    }
+                }
+            }
+            if (1..64).contains(&cleared.count_ones()) {
+                if let Some(mut p) = bus.presentation.as_mut() {
+                    p.dimming_text = Some(crate::memory::presentation::DimmingPaint {
+                        background: bg_idx,
+                        cleared,
+                    });
+                }
+            }
+        }
 
         if (bus.quickdraw_gpu_renderer.prefers_precomputed_raster() || polygon_edges.is_some())
             && (full_rect_coverage || shape_rows.is_some() || polygon_edges.is_some())
@@ -1793,7 +1988,12 @@ impl super::TrapDispatcher {
                             return (!old) & mask;
                         }
                         match pixel_size {
-                            1 => u32::from(apply_boolean_transfer_1(old != 0, mode, bit != 0)),
+                            1 => u32::from(apply_colorized_transfer_1(
+                                old != 0,
+                                mode,
+                                bit != 0,
+                                one_bit_inks,
+                            )),
                             2 | 4 | 8 => {
                                 u32::from(apply_boolean_transfer_8(
                                     old as u8,
@@ -1875,42 +2075,88 @@ impl super::TrapDispatcher {
             }
         }
 
-        if pixel_size == 8
-            && full_rect_coverage
-            && !has_complex_port_clip
-            && installed_raw_pixpat.is_none()
-        {
-            // Whole-row 8bpp paths: a solid srcCopy fill writes one prepared
-            // row per scanline; InvertRect maps each row through `255 - x`
-            // (exactly `invert_indexed_pixel`, applied per pixel below) --
-            // both instead of one bus round trip per pixel.
-            let solid_fill_idx = self.solid_src_copy_fill_index(
-                &op,
-                fg_idx,
-                bg_idx,
-                effective_pn_pat,
-                effective_bk_pat,
-            );
-            let invert_rows = matches!(op, ShapeOp::Invert);
-            if solid_fill_idx.is_some() || invert_rows {
-                let top = r.top.max(clip_top);
-                let left = r.left.max(clip_left);
-                let bottom = r.bottom.min(clip_bottom);
-                let right = r.right.min(clip_right);
-                if top < bottom && left < right {
+        // Whole-row 8-bpp rectangular paths (solid and monochrome-patterned
+        // Paint/Erase, solid Fill, and Invert). Monochrome draws route through
+        // the shared raster core; raw PixPats keep the per-row CLUT lookup
+        // until pixel-pattern decoding moves into the shared core. Patterns
+        // remain aligned to port coordinates. Inside Macintosh Volume I, I-149
+        // and I-157; Imaging With QuickDraw (1994), p. 4-82.
+        if pixel_size == 8 && full_rect_coverage && !has_complex_port_clip {
+            use crate::quickdraw::raster::paint::{
+                paint_rect, ClipRows, Depth, DrawOutcome, Ink, Surface, TransferMode,
+            };
+            let top = r.top.max(clip_top);
+            let left = r.left.max(clip_left);
+            let bottom = r.bottom.min(clip_bottom);
+            let right = r.right.min(clip_right);
+            let bounds = Rect {
+                top: bounds_top,
+                left: bounds_left,
+                bottom: bounds_bottom,
+                right: bounds_right,
+            };
+            let clip_rect = Rect {
+                top: clip_top,
+                left: clip_left,
+                bottom: clip_bottom,
+                right: clip_right,
+            };
+            if installed_raw_pixpat.is_none() {
+                let mono_ink = match op {
+                    ShapeOp::Paint => Some(Ink {
+                        fg: u32::from(fg_idx),
+                        bg: u32::from(bg_idx),
+                        pattern: effective_pn_pat,
+                        mode: TransferMode::from_quickdraw_mode(self.pn_mode),
+                        pat_origin: (0, 0),
+                    }),
+                    ShapeOp::Erase => Some(Ink {
+                        fg: u32::from(fg_idx),
+                        bg: u32::from(bg_idx),
+                        pattern: effective_bk_pat,
+                        mode: TransferMode::PatCopy,
+                        pat_origin: (0, 0),
+                    }),
+                    ShapeOp::Fill(pattern) if pattern == [0xFF; 8] || pattern == [0x00; 8] => {
+                        Some(Ink {
+                            fg: u32::from(fg_idx),
+                            bg: u32::from(bg_idx),
+                            pattern,
+                            mode: TransferMode::PatCopy,
+                            pat_origin: (0, 0),
+                        })
+                    }
+                    _ => None,
+                };
+                let invert_rows = matches!(op, ShapeOp::Invert);
+                if (mono_ink.is_some() || invert_rows) && top < bottom && left < right {
                     let dx = (left - bounds_left) as u32;
                     let width = (right - left) as u32;
                     if dx < pix_row_bytes && width <= pix_row_bytes.saturating_sub(dx) {
-                        let row = vec![solid_fill_idx.unwrap_or(0); width as usize];
-                        for y in top..bottom {
-                            let dy = (y - bounds_top) as u32;
-                            let addr = pix_base + dy * pix_row_bytes + dx;
-                            if invert_rows {
+                        if let Some(ink) = mono_ink {
+                            let surface = Surface {
+                                base: pix_base,
+                                row_bytes: pix_row_bytes,
+                                depth: Depth::D8,
+                                bounds,
+                            };
+                            let clip = ClipRows::rectangular(clip_rect);
+                            let outcome = paint_rect(
+                                bus,
+                                &surface,
+                                &clip,
+                                &ink,
+                                *r,
+                                &mut self.raster_scratch,
+                            );
+                            debug_assert!(matches!(outcome, DrawOutcome::Drawn { .. }));
+                        } else {
+                            for y in top..bottom {
+                                let dy = (y - bounds_top) as u32;
+                                let addr = pix_base + dy * pix_row_bytes + dx;
                                 for offset in 0..width {
                                     bus.invert_screen_byte(addr + offset);
                                 }
-                            } else {
-                                bus.write_bytes(addr, &row);
                             }
                         }
                         let screen_rect = (
@@ -1928,39 +2174,22 @@ impl super::TrapDispatcher {
                         return;
                     }
                 }
-            }
-        }
-
-        // A rectangular patterned draw has no per-pixel coverage or complex
-        // region test. Prepare each clipped row in memory, then commit it in
-        // one write so the destination and presentation plane observe the
-        // same transfer result without a bus round trip for every pixel.
-        // Patterns remain aligned to port coordinates. Inside Macintosh
-        // Volume I, I-149 and I-157; Imaging With QuickDraw (1994), p. 4-82.
-        if pixel_size == 8
-            && full_rect_coverage
-            && !has_complex_port_clip
-            && matches!(op, ShapeOp::Paint | ShapeOp::Erase)
-        {
-            let top = r.top.max(clip_top);
-            let left = r.left.max(clip_left);
-            let bottom = r.bottom.min(clip_bottom);
-            let right = r.right.min(clip_right);
-            if top < bottom && left < right {
+            } else if matches!(op, ShapeOp::Paint | ShapeOp::Erase) && top < bottom && left < right
+            {
                 let dx = (left - bounds_left) as u32;
                 let width = (right - left) as u32;
                 if dx < pix_row_bytes && width <= pix_row_bytes.saturating_sub(dx) {
-                    let mut raw_indices = [None; 256];
-                    for y in top..bottom {
-                        let dy = (y - bounds_top) as u32;
-                        let addr = pix_base + dy * pix_row_bytes + dx;
-                        let mut row = bus.read_bytes(addr, width as usize);
-                        let mut has_source = installed_raw_pixpat.is_none();
-                        for (offset, pixel) in row.iter_mut().enumerate() {
-                            let x = (i32::from(left) + offset as i32) as i16;
-                            if let (Some(pixpat), Some(dst_clut)) =
-                                (installed_raw_pixpat.as_ref(), indexed_clut.as_ref())
-                            {
+                    if let (Some(pixpat), Some(dst_clut)) =
+                        (installed_raw_pixpat.as_ref(), indexed_clut.as_ref())
+                    {
+                        let mut raw_indices = [None; 256];
+                        for y in top..bottom {
+                            let dy = (y - bounds_top) as u32;
+                            let addr = pix_base + dy * pix_row_bytes + dx;
+                            let mut row = bus.read_bytes(addr, width as usize);
+                            let mut has_source = false;
+                            for (offset, pixel) in row.iter_mut().enumerate() {
+                                let x = (i32::from(left) + offset as i32) as i16;
                                 if let Some(source_index) =
                                     Self::raw_pixpat_index_at(bus, pixpat, y, x)
                                 {
@@ -1975,32 +2204,10 @@ impl super::TrapDispatcher {
                                     *pixel = *destination_index;
                                     has_source = true;
                                 }
-                            } else if matches!(op, ShapeOp::Paint) {
-                                let source_is_black = effective_pn_pat[y.rem_euclid(8) as usize]
-                                    & (1 << (7 - x.rem_euclid(8)))
-                                    != 0;
-                                *pixel = apply_boolean_transfer_8(
-                                    *pixel,
-                                    self.pn_mode,
-                                    source_is_black,
-                                    fg_idx,
-                                    bg_idx,
-                                );
-                            } else {
-                                let source_is_black = effective_bk_pat[y.rem_euclid(8) as usize]
-                                    & (1 << (7 - x.rem_euclid(8)))
-                                    != 0;
-                                *pixel = apply_boolean_transfer_8(
-                                    *pixel,
-                                    0,
-                                    source_is_black,
-                                    fg_idx,
-                                    bg_idx,
-                                );
                             }
-                        }
-                        if has_source {
-                            bus.write_bytes(addr, &row);
+                            if has_source {
+                                bus.write_bytes(addr, &row);
+                            }
                         }
                     }
                     let screen_rect = (
@@ -2021,10 +2228,7 @@ impl super::TrapDispatcher {
         // "set", "clear" or "toggle" every bit of the clipped rect --
         // Erase with a solid pattern, srcCopy Paint/Fill with a solid
         // pattern, and Invert (mode 2 with a black source, i.e. `!old`) --
-        // become masked writes at the two edge bytes and one bulk write in
-        // between, exactly what `apply_boolean_transfer_1` yields per pixel.
-        // EV Override clears its 1-bit offscreen buffers at boot with an
-        // EraseRect + InvertRect pair over 8.3 M pixels each.
+        // route through the shared 1-bpp row kernel.
         if pixel_size == 1 && full_rect_coverage && !has_complex_port_clip {
             let bit_op = match op {
                 ShapeOp::Invert => Some(BitRowOp::Toggle),
@@ -2034,23 +2238,43 @@ impl super::TrapDispatcher {
                     solid_bit_row_op(self.pn_pat)
                 }
                 _ => None,
-            };
+            }
+            .map(|bit_op| one_bit_inks.solid_row_op(bit_op));
             if let Some(bit_op) = bit_op {
                 let top = r.top.max(clip_top);
                 let left = r.left.max(clip_left);
                 let bottom = r.bottom.min(clip_bottom);
                 let right = r.right.min(clip_right);
                 if top < bottom && left < right {
-                    let first_bit = (left - bounds_left) as u32;
-                    // Pixels past the row's last byte are skipped, as the
-                    // per-pixel arm does.
-                    let end_bit = ((right - bounds_left) as u32).min(pix_row_bytes * 8);
-                    if first_bit < end_bit {
-                        for y in top..bottom {
-                            let row_base = pix_base + (y - bounds_top) as u32 * pix_row_bytes;
-                            apply_bit_row_op(bus, row_base, first_bit, end_bit, bit_op);
-                        }
-                    }
+                    use crate::quickdraw::raster::paint::{
+                        paint_solid_1bpp_rect, ClipRows, Depth, DrawOutcome, Surface,
+                    };
+                    let surface = Surface {
+                        base: pix_base,
+                        row_bytes: pix_row_bytes,
+                        depth: Depth::D1,
+                        bounds: Rect {
+                            top: bounds_top,
+                            left: bounds_left,
+                            bottom: bounds_bottom,
+                            right: bounds_right,
+                        },
+                    };
+                    let clip = ClipRows::rectangular(Rect {
+                        top: clip_top,
+                        left: clip_left,
+                        bottom: clip_bottom,
+                        right: clip_right,
+                    });
+                    let outcome = paint_solid_1bpp_rect(
+                        bus,
+                        &surface,
+                        &clip,
+                        *r,
+                        bit_op,
+                        &mut self.raster_scratch,
+                    );
+                    debug_assert!(matches!(outcome, DrawOutcome::Drawn { .. }));
                     let screen_rect = (
                         top.saturating_sub(bounds_top),
                         left.saturating_sub(bounds_left),
@@ -2063,49 +2287,6 @@ impl super::TrapDispatcher {
                 return;
             }
         }
-
-        // Resolve the port's CLUT once. `glyph_clut` is currently unused
-        // (Bayer-dither path superseded the blend) but kept for a future
-        // smarter blend path.
-        #[allow(unused_variables)]
-        let glyph_clut =
-            if matches!(pixel_size, 2 | 4 | 8) && is_color && matches!(op, ShapeOp::Glyph(_)) {
-                let pix_map_handle = bus.read_long(port.wrapping_add(2));
-                let port_ctab_handle = if pix_map_handle != 0 {
-                    let pix_map_ptr = bus.read_long(pix_map_handle);
-                    if pix_map_ptr != 0 {
-                        bus.read_long(pix_map_ptr + 42)
-                    } else {
-                        0
-                    }
-                } else {
-                    0
-                };
-                let is_screen_port = pix_base == self.screen_mode.0
-                    && pix_row_bytes == self.screen_mode.1
-                    && pixel_size == self.screen_mode.4;
-                let current_ctab_handle = if port == *self.current_port {
-                    self.current_gdevice_ctab_handle(bus)
-                } else {
-                    0
-                };
-                let use_raw_current_ctab = current_ctab_handle != 0
-                    && ctab_uses_noncanonical_black(bus, current_ctab_handle);
-                let ctab_handle = if use_raw_current_ctab {
-                    current_ctab_handle
-                } else {
-                    port_ctab_handle
-                };
-                Some(if is_screen_port {
-                    *self.device_clut
-                } else if use_raw_current_ctab {
-                    self.read_ctab_handle_clut(bus, ctab_handle)
-                } else {
-                    self.read_port_clut(bus, ctab_handle)
-                })
-            } else {
-                None
-            };
 
         // Inside Macintosh I, "The GrafPort" (QuickDraw): portBits.bounds
         // establishes local coordinates; visRgn and clipRgn limit drawing.
@@ -2211,7 +2392,12 @@ impl super::TrapDispatcher {
                                 {
                                     0
                                 }
-                                1 => u32::from(apply_boolean_transfer_1(old != 0, mode, bit != 0)),
+                                1 => u32::from(apply_colorized_transfer_1(
+                                    old != 0,
+                                    mode,
+                                    bit != 0,
+                                    one_bit_inks,
+                                )),
                                 2 | 4 | 8 => {
                                     u32::from(apply_boolean_transfer_8(
                                         old as u8,
@@ -2327,16 +2513,154 @@ impl super::TrapDispatcher {
         // fixed for this draw, while tiny rectangles avoid 256 unused lookups.
         let mut raw_pixpat_destination_indices = [None; 256];
         // A glyph row's coverage, taken once for the presentation's runs and
-        // the row's stores: `None` for a pixel the clip excludes.
-        let mut row_coverage: Vec<Option<u8>> = Vec::new();
-        let mut run_coverage: Vec<u8> = Vec::new();
+        // the row's stores: `None` for a pixel the clip excludes. Use stack
+        // storage for typical glyph widths (<= 64 px) to avoid per-character
+        // heap allocations.
+        const STACK_GLYPH_WIDTH: usize = 64;
+        let shape_width = (i32::from(r.right) - i32::from(r.left)).max(0) as usize;
+        let mut row_cov_stack = [None; STACK_GLYPH_WIDTH];
+        let mut row_cov_heap = if glyph_detail && shape_width > STACK_GLYPH_WIDTH {
+            vec![None; shape_width]
+        } else {
+            Vec::new()
+        };
+        let row_coverage: &mut [Option<u8>] = if !glyph_detail {
+            &mut []
+        } else if shape_width <= STACK_GLYPH_WIDTH {
+            &mut row_cov_stack[..shape_width]
+        } else {
+            &mut row_cov_heap[..shape_width]
+        };
+        let mut run_cov_stack = [0u8; STACK_GLYPH_WIDTH];
+        let mut run_cov_heap = if glyph_detail && shape_width > STACK_GLYPH_WIDTH {
+            vec![0u8; shape_width]
+        } else {
+            Vec::new()
+        };
+        let run_coverage: &mut [u8] = if !glyph_detail {
+            &mut []
+        } else if shape_width <= STACK_GLYPH_WIDTH {
+            &mut run_cov_stack[..shape_width]
+        } else {
+            &mut run_cov_heap[..shape_width]
+        };
+        // Pre-resolve 8bpp glyph transfer semantics once outside the row loop
+        // (source_is_black is always `true` for ShapeOp::Glyph).
+        let glyph_8bpp_transfer: Option<(Option<u8>, bool)> =
+            if glyph_detail && pixel_size == 8 && installed_raw_pixpat.is_none() {
+                match op {
+                    ShapeOp::Glyph(mode) => {
+                        let norm = normalize_boolean_transfer_mode(mode);
+                        let src_black = (norm & 4) == 0;
+                        let transfer = match norm & 3 {
+                            0 => (Some(if src_black { fg_idx } else { bg_idx }), false),
+                            1 => (src_black.then_some(fg_idx), false),
+                            2 => (None, src_black),
+                            3 => (src_black.then_some(bg_idx), false),
+                            _ => (None, false),
+                        };
+                        Some(transfer)
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+        let simple_8bpp_glyph_run: Option<(i16, usize)> = if glyph_8bpp_transfer.is_some()
+            && !vis_region_complex
+            && !clip_region_complex
+        {
+            let run_left = i32::from(r.left).max(i32::from(clip_left)).max(i32::from(bounds_left));
+            let row_end = i64::from(bounds_left) + i64::from(pix_row_bytes);
+            let run_right = i64::from(r.right)
+                .min(i64::from(clip_right))
+                .min(row_end)
+                .min(i64::from(i16::MAX) + 1) as i32;
+            if run_left < run_right {
+                Some((run_left as i16, (run_right - run_left) as usize))
+            } else {
+                Some((r.left, 0))
+            }
+        } else {
+            None
+        };
         for y in r.top..r.bottom {
             if y < clip_top || y >= clip_bottom {
                 continue;
             }
             let dy = (y - bounds_top) as u32;
-            if glyph_detail {
-                row_coverage.clear();
+            if let (Some((constant_write, invert_write)), Some((run_left, count))) =
+                (glyph_8bpp_transfer, simple_8bpp_glyph_run)
+            {
+                if count == 0 {
+                    continue;
+                }
+                for i in 0..count {
+                    run_coverage[i] = coverage_at(y, run_left.wrapping_add(i as i16));
+                }
+                let dx = (run_left - bounds_left) as u32;
+                let row_addr = pix_base + dy * pix_row_bytes + dx;
+                if bus.try_outline_glyph_span_and_write_8bpp(
+                    row_addr,
+                    (run_left, y),
+                    glyph_foreground as u8,
+                    &run_coverage[..count],
+                    MONO_COVERAGE_THRESHOLD,
+                    constant_write,
+                    invert_write,
+                ) {
+                    continue;
+                }
+                // Fallback (on-screen, observed, or non-identity route): feed
+                // `outline_glyph_span` and let the pixel loop below run.
+                bus.outline_glyph_span(
+                    row_addr,
+                    (run_left, y),
+                    count,
+                    1,
+                    glyph_foreground,
+                    &run_coverage[..count],
+                );
+                row_coverage.fill(None);
+                let base = (i32::from(run_left) - i32::from(r.left)) as usize;
+                for i in 0..count {
+                    row_coverage[base + i] = Some(run_coverage[i]);
+                }
+            } else if glyph_detail {
+                let mut row_needs_pixel_loop = glyph_8bpp_transfer.is_none();
+                let mut flush_glyph_run = |bus: &mut MacMemoryBus,
+                                           row_coverage: &mut [Option<u8>],
+                                           run_coverage: &mut [u8],
+                                           start: i16,
+                                           count: usize| {
+                    Self::glyph_run_coverage(row_coverage, r.left, start, count, run_coverage);
+                    let dx = (start - bounds_left) as u32;
+                    let row_addr = pix_base + dy * pix_row_bytes + dx * glyph_lanes;
+                    if let Some((constant_write, invert_write)) = glyph_8bpp_transfer {
+                        if bus.try_outline_glyph_span_and_write_8bpp(
+                            row_addr,
+                            (start, y),
+                            glyph_foreground as u8,
+                            &run_coverage[..count],
+                            MONO_COVERAGE_THRESHOLD,
+                            constant_write,
+                            invert_write,
+                        ) {
+                            let base = (i32::from(start) - i32::from(r.left)) as usize;
+                            row_coverage[base..base + count].fill(None);
+                            return;
+                        }
+                        row_needs_pixel_loop = true;
+                    }
+                    bus.outline_glyph_span(
+                        row_addr,
+                        (start, y),
+                        count,
+                        glyph_lanes as usize,
+                        glyph_foreground,
+                        &run_coverage[..count],
+                    );
+                };
                 let mut run: Option<(i16, usize)> = None;
                 for x in r.left..r.right {
                     let clipped_in = x >= clip_left
@@ -2357,57 +2681,41 @@ impl super::TrapDispatcher {
                                 y,
                                 x,
                             ));
-                    row_coverage.push(clipped_in.then(|| coverage_at(y, x)));
+                    row_coverage[(i32::from(x) - i32::from(r.left)) as usize] =
+                        clipped_in.then(|| coverage_at(y, x));
                     let inside = clipped_in
                         && (((x - bounds_left) as u32) + 1) * glyph_lanes <= pix_row_bytes;
                     run = match (inside, run) {
                         (true, Some((start, count))) => Some((start, count + 1)),
                         (true, None) => Some((x, 1)),
                         (false, Some((start, count))) => {
-                            Self::glyph_run_coverage(
-                                &row_coverage,
-                                r.left,
-                                start,
-                                count,
-                                &mut run_coverage,
-                            );
-                            let dx = (start - bounds_left) as u32;
-                            bus.outline_glyph_span(
-                                pix_base + dy * pix_row_bytes + dx * glyph_lanes,
-                                (start, y),
-                                count,
-                                glyph_lanes as usize,
-                                glyph_foreground,
-                                &run_coverage,
-                            );
+                            flush_glyph_run(bus, row_coverage, run_coverage, start, count);
                             None
                         }
                         (false, None) => None,
                     };
                 }
                 if let Some((start, count)) = run {
-                    Self::glyph_run_coverage(
-                        &row_coverage,
-                        r.left,
-                        start,
-                        count,
-                        &mut run_coverage,
-                    );
-                    let dx = (start - bounds_left) as u32;
-                    bus.outline_glyph_span(
-                        pix_base + dy * pix_row_bytes + dx * glyph_lanes,
-                        (start, y),
-                        count,
-                        glyph_lanes as usize,
-                        glyph_foreground,
-                        &run_coverage,
-                    );
+                    flush_glyph_run(bus, row_coverage, run_coverage, start, count);
+                }
+                if !row_needs_pixel_loop {
+                    continue;
                 }
             }
+            // `hollow` has no coverage, so its columns are skipped before any
+            // clip or coverage test on the rows it spans.
+            let (skip_left, skip_right) = match hollow {
+                Some(h) if !glyph_detail && y >= h.top && y < h.bottom => (h.left, h.right),
+                _ => (r.right, r.right),
+            };
             for x in r.left..r.right {
+                if x >= skip_left && x < skip_right {
+                    continue;
+                }
                 let alpha = if glyph_detail {
                     // The clip and coverage as the runs above took them.
-                    let Some(alpha) = row_coverage[(x - r.left) as usize] else {
+                    let Some(alpha) = row_coverage[(i32::from(x) - i32::from(r.left)) as usize]
+                    else {
                         continue;
                     };
                     alpha
@@ -2663,7 +2971,7 @@ impl super::TrapDispatcher {
                     {
                         false
                     } else {
-                        apply_boolean_transfer_1(old, mode, source_is_black)
+                        apply_colorized_transfer_1(old, mode, source_is_black, one_bit_inks)
                     };
 
                     if val {
@@ -2699,41 +3007,246 @@ impl super::TrapDispatcher {
             }
         }
     }
-
-
-    #[inline]
-    fn solid_src_copy_fill_index(
-        &self,
-        op: &ShapeOp,
-        fg_idx: u8,
-        bg_idx: u8,
-        pn_pat: [u8; 8],
-        bk_pat: [u8; 8],
-    ) -> Option<u8> {
-        let pattern = match op {
-            ShapeOp::Paint if normalize_boolean_transfer_mode(self.pn_mode) == 0 => pn_pat,
-            ShapeOp::Erase => bk_pat,
-            ShapeOp::Fill(pattern) => *pattern,
-            _ => return None,
-        };
-        if pattern == [0xFF; 8] {
-            Some(fg_idx)
-        } else if pattern == [0x00; 8] {
-            Some(bg_idx)
-        } else {
-            None
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_boolean_transfer_1, apply_boolean_transfer_8, blend_rgb, ctab_rgb_for_value,
-        ctab_uses_noncanonical_black, fg_bg_low_contrast, indexed_shape_color_index,
-        lighten_stem_alpha, normalize_boolean_transfer_mode, shape_palette_index_for_rgb,
+        apply_boolean_transfer_1, apply_boolean_transfer_8, apply_colorized_transfer_1, blend_rgb,
+        ctab_rgb_for_value, ctab_uses_noncanonical_black, fg_bg_low_contrast,
+        indexed_shape_color_index, lighten_stem_alpha, normalize_boolean_transfer_mode,
+        shape_palette_index_for_rgb, OneBitInks,
     };
     use crate::memory::{MacMemoryBus, MemoryBus};
+
+    #[test]
+    fn frame_rect_skips_its_interior_yet_writes_what_a_full_scan_writes() {
+        use crate::trap::test_helpers::{on_8bpp_68k_port, setup_with_port, IndexedPortFixture};
+        use crate::trap::types::{Rect, ShapeOp};
+        const STOP: i16 = 0x7FFF;
+        // The frame closure, scanned over the whole rectangle with no hollow.
+        fn full_scan<C: crate::cpu::CpuOps>(
+            d: &mut crate::trap::TrapDispatcher,
+            cpu: &mut C,
+            bus: &mut MacMemoryBus,
+            r: Rect,
+        ) {
+            let (pen_h, pen_w) = d.pn_size;
+            d.draw_generic_shape(cpu, bus, &r, ShapeOp::Frame, true, |y, x| {
+                let inside = y >= r.top
+                    && y < r.bottom
+                    && x >= r.left
+                    && x < r.right
+                    && (y < r.top + pen_h
+                        || y >= r.bottom - pen_h
+                        || x < r.left + pen_w
+                        || x >= r.right - pen_w);
+                if inside {
+                    255
+                } else {
+                    0
+                }
+            });
+        }
+        let pixels: Vec<u8> = (0..50 * 12).map(|i| (i * 37 + 11) as u8).collect();
+        // visRgn notched at row 2, clipRgn with a hole at rows 1..4.
+        let fixture = IndexedPortFixture {
+            bounds: (-3, -5, 9, 19),
+            row_bytes: 50,
+            pixels: &pixels,
+            fg_index: 103,
+            bg_index: 42,
+            vis: (
+                (-1, -3, 7, 16),
+                &[
+                    -1, -3, 16, STOP, 2, 10, 12, STOP, 3, 10, 12, STOP, 7, -3, 16, STOP, STOP,
+                ],
+            ),
+            clip: (
+                (-2, -4, 8, 17),
+                &[
+                    -2, -4, 17, STOP, 1, 3, 8, STOP, 4, 3, 8, STOP, 8, -4, 17, STOP, STOP,
+                ],
+            ),
+        };
+        let rects = [
+            (-3, -5, 9, 19),
+            (-2, -4, 8, 17),
+            (0, 1, 5, 12),
+            (1, 2, 2, 3),
+        ];
+        let pens = [(1, 1), (2, 3), (0, 0), (-1, -2), (7, 9), (1, 30)];
+        for (top, left, bottom, right) in rects {
+            let r = Rect {
+                top,
+                left,
+                bottom,
+                right,
+            };
+            for pen in pens {
+                let skipped = on_8bpp_68k_port(&fixture, |d, cpu, bus| {
+                    d.pn_size = pen;
+                    d.draw_rect(cpu, bus, &r, ShapeOp::Frame);
+                });
+                let scanned = on_8bpp_68k_port(&fixture, |d, cpu, bus| {
+                    d.pn_size = pen;
+                    full_scan(d, cpu, bus, r);
+                });
+                assert_eq!(skipped, scanned, "8-bpp rect {r:?} pen {pen:?}");
+                if pen == (1, 1) && (top, left, bottom, right) == (0, 1, 5, 12) {
+                    assert_ne!(skipped, pixels, "8-bpp rect {r:?} draws a frame");
+                }
+            }
+        }
+        // The 1-bpp screen port takes the same per-pixel scan.
+        for pen in pens {
+            let r = Rect {
+                top: 10,
+                left: 13,
+                bottom: 40,
+                right: 61,
+            };
+            let mut screens = Vec::new();
+            for full in [false, true] {
+                let (mut d, mut cpu, mut bus) = setup_with_port();
+                let base = bus.read_long(0x0824);
+                bus.write_bytes(base, &vec![0x5A; 64 * 342]);
+                d.pn_size = pen;
+                if full {
+                    full_scan(&mut d, &mut cpu, &mut bus, r);
+                } else {
+                    d.draw_rect(&mut cpu, &mut bus, &r, ShapeOp::Frame);
+                }
+                screens.push(bus.read_bytes(base, 64 * 342));
+            }
+            assert_eq!(screens[0], screens[1], "1-bpp pen {pen:?}");
+        }
+    }
+
+    #[test]
+    fn frame_rect_tests_coverage_only_on_its_border() {
+        use crate::trap::test_helpers::setup_with_port;
+        use crate::trap::types::{Rect, ShapeOp};
+        // A 200x100 frame with a 1-pixel pen on the 512x342 1-bpp screen.
+        let r = Rect {
+            top: 20,
+            left: 30,
+            bottom: 120,
+            right: 230,
+        };
+        let hollow = Rect {
+            top: 21,
+            left: 31,
+            bottom: 119,
+            right: 229,
+        };
+        let mut counts = Vec::new();
+        for hollow in [None, Some(hollow)] {
+            let (mut d, mut cpu, mut bus) = setup_with_port();
+            let tested = std::cell::Cell::new(0u32);
+            d.draw_hollow_shape_with_geometry(
+                &mut cpu,
+                &mut bus,
+                &r,
+                ShapeOp::Frame,
+                true,
+                None,
+                None,
+                hollow,
+                |y, x| {
+                    tested.set(tested.get() + 1);
+                    let edge = y == r.top || y == r.bottom - 1 || x == r.left || x == r.right - 1;
+                    if edge {
+                        255
+                    } else {
+                        0
+                    }
+                },
+            );
+            counts.push(tested.get());
+        }
+        assert_eq!(counts, [200 * 100, 2 * 200 + 2 * 98]);
+    }
+
+    /// `cargo test --release --lib frame_rect_scan_time -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn frame_rect_scan_time() {
+        use crate::trap::test_helpers::setup_with_port;
+        use crate::trap::types::{Rect, ShapeOp};
+        let r = Rect {
+            top: 0,
+            left: 0,
+            bottom: 342,
+            right: 512,
+        };
+        for (name, hollow) in [
+            ("full scan", None),
+            (
+                "hollow",
+                Some(Rect {
+                    top: 1,
+                    left: 1,
+                    bottom: 341,
+                    right: 511,
+                }),
+            ),
+        ] {
+            let (mut d, mut cpu, mut bus) = setup_with_port();
+            let start = std::time::Instant::now();
+            for _ in 0..200 {
+                d.draw_hollow_shape_with_geometry(
+                    &mut cpu,
+                    &mut bus,
+                    &r,
+                    ShapeOp::Frame,
+                    true,
+                    None,
+                    None,
+                    hollow,
+                    |y, x| {
+                        let edge =
+                            y == r.top || y == r.bottom - 1 || x == r.left || x == r.right - 1;
+                        if edge {
+                            255
+                        } else {
+                            0
+                        }
+                    },
+                );
+            }
+            println!(
+                "512x342 FrameRect, {name}: {:?} per draw",
+                start.elapsed() / 200
+            );
+        }
+    }
+
+    #[test]
+    fn drawing_without_an_a5_port_uses_the_current_port() {
+        use crate::cpu::{CpuOps, Register};
+        let (mut d, mut cpu, mut bus) = crate::trap::test_helpers::setup_with_port();
+        let globals = bus.read_long(cpu.read_reg(Register::A5));
+        let port = bus.read_long(globals);
+        d.set_current_port_state(&mut bus, &mut cpu, port, None);
+        bus.write_long(globals, 0);
+        let base = bus.read_long(port + 2);
+        let row = (bus.read_word(port + 6) & 0x3FFF) as u32;
+        let rect = super::super::types::Rect {
+            top: 10,
+            left: 16,
+            bottom: 11,
+            right: 24,
+        };
+        bus.write_byte(base + 10 * row + 2, 0);
+        d.draw_rect(
+            &mut cpu,
+            &mut bus,
+            &rect,
+            super::super::types::ShapeOp::Fill([0xFF; 8]),
+        );
+        assert_eq!(bus.read_byte(base + 10 * row + 2), 0xFF);
+    }
 
     /// Write a ColorTable at `ctab` (handle at `handle`) with the given
     /// (value, rgb) ColorSpecs; `device` sets ctFlags' device bit.
@@ -2899,6 +3412,55 @@ mod tests {
     }
 
     #[test]
+    fn colorized_one_bit_transfer_writes_the_inks_each_mode_selects() {
+        let white_on_black = OneBitInks {
+            foreground: false,
+            background: true,
+        };
+        for old in [false, true] {
+            // Copy: foreground where the source is black, background elsewhere.
+            assert!(!apply_colorized_transfer_1(old, 8, true, white_on_black));
+            assert!(apply_colorized_transfer_1(old, 8, false, white_on_black));
+            // Or: foreground where the source is black, destination elsewhere.
+            assert!(!apply_colorized_transfer_1(old, 9, true, white_on_black));
+            assert_eq!(
+                apply_colorized_transfer_1(old, 9, false, white_on_black),
+                old
+            );
+            // Xor ignores colour.
+            assert_eq!(
+                apply_colorized_transfer_1(old, 10, true, white_on_black),
+                !old
+            );
+            // Bic: background where the source is black, destination elsewhere.
+            assert!(apply_colorized_transfer_1(old, 11, true, white_on_black));
+            assert_eq!(
+                apply_colorized_transfer_1(old, 11, false, white_on_black),
+                old
+            );
+        }
+    }
+
+    #[test]
+    fn one_bit_inks_separate_colours_that_resolve_to_the_same_pixel() {
+        let mut clut = [[0u16; 3]; 256];
+        clut[0] = [0xFFFF, 0xFFFF, 0xFFFF];
+        // Dark grey and black both resolve to black (pixel 1); QDUtil.a
+        // ColorMap then inks with the pixel of the inverted foreground.
+        let inks = OneBitInks::for_color_port(1, 1, (0x2000, 0x2000, 0x2000), (0, 0, 0), &clut);
+        assert_eq!(
+            inks,
+            OneBitInks {
+                foreground: false,
+                background: true
+            }
+        );
+        // Identical colours keep their shared pixel.
+        let inks = OneBitInks::for_color_port(1, 1, (0, 0, 0), (0, 0, 0), &clut);
+        assert!(inks.foreground && inks.background);
+    }
+
+    #[test]
     fn apply_boolean_transfer_1_src_xor_inverts_only_black_source_pixels() {
         assert!(!apply_boolean_transfer_1(true, 2, true));
         assert!(apply_boolean_transfer_1(true, 2, false));
@@ -3043,5 +3605,280 @@ mod tests {
         assert!((0x3F00..=0x4100).contains(&blended.0));
         assert!((0xBF00..=0xC100).contains(&blended.1));
         assert!((0x4F00..=0x5100).contains(&blended.2));
+    }
+
+    #[test]
+    fn resolved_8bpp_glyph_skips_clut_reads_and_handles_wide_runs() {
+        use crate::trap::test_helpers::{on_8bpp_68k_port, IndexedPortFixture};
+        use crate::trap::types::{Rect, ShapeOp};
+
+        let width = 80usize;
+        let height = 8usize;
+        let initial = vec![0x11u8; width * height];
+        let fixture = IndexedPortFixture {
+            bounds: (0, 0, height as i16, width as i16),
+            row_bytes: width as u16,
+            pixels: &initial,
+            fg_index: 0xC3,
+            bg_index: 0x24,
+            vis: ((0, 0, height as i16, width as i16), &[]),
+            clip: ((0, 0, height as i16, width as i16), &[]),
+        };
+        let pixels = on_8bpp_68k_port(&fixture, |disp, cpu, bus| {
+            let port = *disp.current_port;
+            let pm_handle = bus.read_long(port + 2);
+            let pm_ptr = bus.read_long(pm_handle);
+            let ctab_handle = bus.alloc(4);
+            let ctab_ptr = bus.alloc(8 + 256 * 8);
+            bus.write_long(ctab_handle, ctab_ptr);
+            bus.write_word(ctab_ptr + 6, 255);
+            bus.write_long(pm_ptr + 42, ctab_handle);
+            disp.resolved_port_color_fields.insert(port, 0x03);
+            let screen = bus.alloc(16 * 16);
+            bus.enable_outline_presentation((screen, 16, 16, 16, 8), [[0; 3]; 256], 2);
+
+            // Watch the ColorTable bytes: a resolved-color glyph must not decode
+            // the ColorTable at all.
+            bus.arm_access_watch(ctab_ptr, ctab_ptr + 8 + 256 * 8);
+            for r in [
+                Rect {
+                    top: 1,
+                    left: 2,
+                    bottom: 4,
+                    right: 14,
+                },
+                Rect {
+                    top: 4,
+                    left: 0,
+                    bottom: 7,
+                    right: 76,
+                },
+            ] {
+                disp.draw_generic_shape(cpu, bus, &r, ShapeOp::Glyph(1), true, |y, x| {
+                    if (x + y) % 2 == 0 { 255 } else { 0 }
+                });
+            }
+            // Also verify inverted and wideOpen-span guest rects do not
+            // overflow `i16` width arithmetic.
+            for r in [
+                Rect {
+                    top: 0,
+                    left: 100,
+                    bottom: 2,
+                    right: -32700,
+                },
+                Rect {
+                    top: 0,
+                    left: -32767,
+                    bottom: 1,
+                    right: 32767,
+                },
+            ] {
+                disp.draw_generic_shape(cpu, bus, &r, ShapeOp::Glyph(1), true, |_, _| 0);
+            }
+            let hits = bus.take_access_watch().expect("armed watch");
+            assert!(
+                hits.is_empty(),
+                "resolved-color glyph should not read ColorTable bytes: {hits:?}"
+            );
+        });
+
+        // Verify pixels written on both the narrow (stack) and wide (heap) rects.
+        for &(top, left, bottom, right) in &[(1, 2, 4, 14), (4, 0, 7, 76)] {
+            for y in top..bottom {
+                for x in left..right {
+                    let want = if (x + y) % 2 == 0 { 0xC3 } else { 0x11 };
+                    assert_eq!(
+                        pixels[y * width + x],
+                        want,
+                        "pixel ({x}, {y}) mismatch"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unresolved_8bpp_screen_shape_skips_guest_clut_and_gdevice_reads() {
+        use crate::trap::test_helpers::{on_8bpp_68k_port, IndexedPortFixture};
+        use crate::trap::types::{Rect, ShapeOp};
+
+        let width = 16usize;
+        let height = 8usize;
+        let initial = vec![0x00u8; width * height];
+        let fixture = IndexedPortFixture {
+            bounds: (0, 0, height as i16, width as i16),
+            row_bytes: width as u16,
+            pixels: &initial,
+            fg_index: 0x00,
+            bg_index: 0x00,
+            vis: ((0, 0, height as i16, width as i16), &[]),
+            clip: ((0, 0, height as i16, width as i16), &[]),
+        };
+        let pixels = on_8bpp_68k_port(&fixture, |disp, cpu, bus| {
+            let port = *disp.current_port;
+            let pm_handle = bus.read_long(port + 2);
+            let pm_ptr = bus.read_long(pm_handle);
+            let pix_base = bus.read_long(pm_ptr);
+            // Make the current port a screen-backed 8bpp port with a distinct
+            // Color Manager screen palette entry for pure red at index 0x5A.
+            disp.screen_mode = (pix_base, width as u32, width as u16, height as u16, 8);
+            disp.device_clut.replace([[0x0000, 0x0000, 0x0000]; 256]);
+            disp.device_clut.set_entry(0x5A, [0xFFFF, 0x0000, 0x0000]);
+            // Unresolved port foreground RGB (pure red), so `needs_clut` is true.
+            disp.fg_color = (0xFFFF, 0x0000, 0x0000);
+            disp.resolved_port_color_fields.remove(&port);
+
+            // Allocate a guest ColorTable and GDevice contiguously and attach
+            // them to both the port's PixMap and `current_gdevice`. A screen
+            // port must go straight to `screen_port_matching_clut()` without
+            // reading any of these guest structures.
+            let watch_start = bus.alloc(4);
+            let ctab_ptr = bus.alloc(8 + 256 * 8);
+            bus.write_long(watch_start, ctab_ptr);
+            bus.write_word(ctab_ptr + 6, 255);
+            bus.write_long(pm_ptr + 42, watch_start);
+
+            let gdev_handle = bus.alloc(4);
+            let gdev_ptr = bus.alloc(64);
+            bus.write_long(gdev_handle, gdev_ptr);
+            bus.write_long(gdev_ptr + 22, pm_handle);
+            let watch_end = gdev_ptr + 64;
+            disp.current_gdevice.with_mut(|g| *g = gdev_handle);
+
+            bus.arm_access_watch(watch_start, watch_end);
+            let r = Rect {
+                top: 1,
+                left: 2,
+                bottom: 5,
+                right: 10,
+            };
+            disp.draw_generic_shape(
+                cpu,
+                bus,
+                &r,
+                ShapeOp::Glyph(1),
+                true,
+                |_, _| 255,
+            );
+            let hits = bus.take_access_watch().expect("armed watch");
+            assert!(
+                hits.is_empty(),
+                "unresolved screen-port shape must not read guest GDevice/ColorTable bytes: {hits:?}"
+            );
+        });
+
+        for y in 1..5 {
+            for x in 2..10 {
+                assert_eq!(
+                    pixels[y * width + x],
+                    0x5A,
+                    "screen-port pixel ({x}, {y}) should match screen_port_matching_clut()"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn offscreen_8bpp_glyph_fused_path_matches_observed_fallback_across_modes() {
+        use crate::memory::presentation::OutlineGlyph;
+        use crate::trap::test_helpers::{on_8bpp_68k_port, IndexedPortFixture};
+        use crate::trap::types::{Rect, ShapeOp};
+
+        let width = 16usize;
+        let height = 8usize;
+        let initial: Vec<u8> = (0..width * height).map(|i| ((i * 7 + 3) & 0xFF) as u8).collect();
+        let palette = std::array::from_fn(|i| [i as u8; 3]);
+        let fixture = IndexedPortFixture {
+            bounds: (0, 0, height as i16, width as i16),
+            row_bytes: width as u16,
+            pixels: &initial,
+            fg_index: 0xC3,
+            bg_index: 0x22,
+            vis: ((0, 0, height as i16, width as i16), &[]),
+            clip: ((1, 2, 6, 13), &[]),
+        };
+        let glyph = OutlineGlyph {
+            pixels: (0..24 * 12)
+                .map(|i| match i % 5 {
+                    0 => 0,
+                    1 | 2 => 255,
+                    3 => 140,
+                    _ => 45,
+                })
+                .collect::<Vec<_>>()
+                .into(),
+            width: 24,
+            height: 12,
+            left: 0,
+            top: 0,
+        };
+        let r = Rect {
+            top: 1,
+            left: 1,
+            bottom: 6,
+            right: 14,
+        };
+
+        for mode in 0..=7i16 {
+            let mut fast_cells = Vec::new();
+            let mut slow_cells = Vec::new();
+            let mut probe_hits = 0usize;
+
+            let fast_pixels = on_8bpp_68k_port(&fixture, |disp, cpu, bus| {
+                let port = *disp.current_port;
+                let pm_ptr = bus.read_long(bus.read_long(port + 2));
+                let pix_base = bus.read_long(pm_ptr);
+                // Place screen far away from the offscreen port PixMap.
+                bus.enable_outline_presentation((0x0008_0000, 64, 64, 8, 8), palette, 4);
+                bus.presentation.begin_presentation_text_run(true);
+                bus.presentation.set_test_outline_glyph(Some((glyph.clone(), 2, 1)));
+                disp.draw_generic_shape(cpu, bus, &r, ShapeOp::Glyph(mode), true, |y, x| {
+                    if (x + y) % 3 == 0 {
+                        255
+                    } else if (x + y) % 3 == 1 {
+                        64
+                    } else {
+                        0
+                    }
+                });
+                bus.presentation.set_test_outline_glyph(None);
+                bus.presentation.end_presentation_text_run();
+                for off in 0..(width * height) as u32 {
+                    fast_cells.push(bus.test_detail_signature(pix_base + off));
+                }
+            });
+
+            let slow_pixels = on_8bpp_68k_port(&fixture, |disp, cpu, bus| {
+                let port = *disp.current_port;
+                let pm_ptr = bus.read_long(bus.read_long(port + 2));
+                let pix_base = bus.read_long(pm_ptr);
+                bus.enable_outline_presentation((0x0008_0000, 64, 64, 8, 8), palette, 4);
+                // Arming an access watch forces the unfused outline_glyph_span +
+                // scalar read_byte/write_byte fallback path.
+                bus.arm_access_watch(pix_base, pix_base + (width * height) as u32);
+                bus.presentation.begin_presentation_text_run(true);
+                bus.presentation.set_test_outline_glyph(Some((glyph.clone(), 2, 1)));
+                disp.draw_generic_shape(cpu, bus, &r, ShapeOp::Glyph(mode), true, |y, x| {
+                    if (x + y) % 3 == 0 {
+                        255
+                    } else if (x + y) % 3 == 1 {
+                        64
+                    } else {
+                        0
+                    }
+                });
+                bus.presentation.set_test_outline_glyph(None);
+                bus.presentation.end_presentation_text_run();
+                probe_hits = bus.take_access_watch().expect("armed watch").len();
+                for off in 0..(width * height) as u32 {
+                    slow_cells.push(bus.test_detail_signature(pix_base + off));
+                }
+            });
+
+            assert_eq!(fast_pixels, slow_pixels, "RAM mismatch for mode {mode}");
+            assert_eq!(fast_cells, slow_cells, "detail cell mismatch for mode {mode}");
+            assert!(probe_hits > 0, "fallback must still trigger access watch for mode {mode}");
+        }
     }
 }

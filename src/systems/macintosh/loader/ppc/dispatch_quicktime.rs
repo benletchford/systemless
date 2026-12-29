@@ -10,6 +10,7 @@ pub(super) struct PpcQuickTimeDispatchContext<'a> {
     pub(super) heap_cursor: &'a mut u32,
     pub(super) last_mem_error: &'a mut i16,
     pub(super) handles: &'a mut Vec<PpcHandleRecord>,
+    pub(super) vfs_volumes: &'a [PpcVfsVolumeRecord],
     pub(super) vfs_directories: &'a [PpcVfsDirectory],
     pub(super) vfs_files: &'a [PpcVfsFileRecord],
     pub(super) vfs_resource_files: &'a [PpcVfsResourceFileRecord],
@@ -17,32 +18,17 @@ pub(super) struct PpcQuickTimeDispatchContext<'a> {
     pub(super) current_resource_refnum: i16,
     pub(super) gworlds: &'a [PpcGWorldRecord],
     pub(super) current_gworld: u32,
+    pub(super) current_gdevice: u32,
     pub(super) quicktime: &'a mut PpcQuickTimeState,
     pub(super) sound: &'a mut PpcSoundState,
 }
 
-pub(super) fn dispatch_quicktime_import(
-    context: PpcQuickTimeDispatchContext<'_>,
+pub(super) fn resume_quicktime_delivery_continuation(
+    cpu: &mut PpcCpu,
+    memory: &mut PpcSectionMem,
+    quicktime: &mut PpcQuickTimeState,
+    sound: &mut PpcSoundState,
 ) -> Option<PpcImportAction> {
-    let PpcQuickTimeDispatchContext {
-        binding,
-        cpu,
-        memory,
-        process_memory_manager,
-        heap_cursor,
-        last_mem_error,
-        handles,
-        vfs_directories,
-        vfs_files,
-        vfs_resource_files,
-        vfs_resources,
-        current_resource_refnum,
-        gworlds,
-        current_gworld,
-        quicktime,
-        sound,
-    } = context;
-
     // Native continuations return to the import with LR equal to its PC.
     // A nested guest import has its ordinary caller LR and starts a new frame.
     if quicktime.callback_frames.last().is_some_and(|frame| {
@@ -58,6 +44,36 @@ pub(super) fn dispatch_quicktime_import(
         return Some(deliver_quicktime_callbacks(
             cpu, memory, quicktime, sound, frame,
         ));
+    }
+    None
+}
+
+pub(super) fn dispatch_quicktime_import(
+    context: PpcQuickTimeDispatchContext<'_>,
+) -> Option<PpcImportAction> {
+    let PpcQuickTimeDispatchContext {
+        binding,
+        cpu,
+        memory,
+        process_memory_manager,
+        heap_cursor,
+        last_mem_error,
+        handles,
+        vfs_volumes,
+        vfs_directories,
+        vfs_files,
+        vfs_resource_files,
+        vfs_resources,
+        current_resource_refnum,
+        gworlds,
+        current_gworld,
+        current_gdevice,
+        quicktime,
+        sound,
+    } = context;
+
+    if let Some(action) = resume_quicktime_delivery_continuation(cpu, memory, quicktime, sound) {
+        return Some(action);
     }
 
     match binding.dispatcher_target {
@@ -88,6 +104,7 @@ pub(super) fn dispatch_quicktime_import(
                 vfs_directories,
                 vfs_files,
                 quicktime,
+                vfs_volumes,
             );
             Some(PpcImportAction::Return(ppc_i16_result(
                 ppc_qt_record_error(quicktime, error),
@@ -238,7 +255,15 @@ pub(super) fn dispatch_quicktime_import(
             )))
         }
         PpcImportDispatcherTarget::QtOpenMovieFile => {
-            let error = ppc_qt_open_movie_file(cpu, memory, vfs_directories, vfs_files, quicktime);
+            let error = ppc_qt_open_movie_file(
+                cpu,
+                memory,
+                vfs_directories,
+                vfs_files,
+                vfs_resource_files,
+                quicktime,
+                vfs_volumes,
+            );
             Some(PpcImportAction::Return(ppc_i16_result(
                 ppc_qt_record_error(quicktime, error),
             )))
@@ -253,6 +278,10 @@ pub(super) fn dispatch_quicktime_import(
                 quicktime,
                 sound,
             );
+            if error == PPC_NO_ERR {
+                quicktime.movie_gworld = current_gworld;
+                quicktime.movie_gdevice = current_gdevice;
+            }
             Some(PpcImportAction::Return(ppc_i16_result(
                 ppc_qt_record_error(quicktime, error),
             )))
@@ -268,7 +297,7 @@ pub(super) fn dispatch_quicktime_import(
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::QtSetMovieGWorld => {
-            let error = ppc_qt_set_movie_gworld(cpu, quicktime);
+            let error = ppc_qt_set_movie_gworld(cpu, quicktime, current_gworld);
             Some(PpcImportAction::Return(ppc_i16_result(
                 ppc_qt_record_error(quicktime, error),
             )))
@@ -304,9 +333,10 @@ pub(super) fn dispatch_quicktime_import(
             let before = quicktime_callback_time(quicktime);
             let playing = quicktime.movie_started;
             let rate_before = quicktime_callback_rate(quicktime);
-            let error = ppc_qt_movies_task(cpu, memory, gworlds, current_gworld, quicktime, sound);
+            let (error, drew) =
+                ppc_qt_movies_task(cpu, memory, gworlds, current_gworld, quicktime, sound);
             if error == PPC_NO_ERR {
-                ppc_qt_mark_drawing_complete(quicktime, quicktime.movie_active);
+                ppc_qt_mark_drawing_complete(quicktime, drew);
             }
             if error == PPC_NO_ERR && playing {
                 let after = quicktime_callback_time(quicktime);
@@ -336,9 +366,13 @@ pub(super) fn dispatch_quicktime_import(
                     );
                 }
             }
-            Some(finish_quicktime_callbacks(
-                cpu, memory, quicktime, sound, error, false, false,
-            ))
+            let action =
+                finish_quicktime_callbacks(cpu, memory, quicktime, sound, error, false, false);
+            if drew || !matches!(action, PpcImportAction::Return(_)) {
+                quicktime.movies_task_work_epoch =
+                    quicktime.movies_task_work_epoch.wrapping_add(1);
+            }
+            Some(action)
         }
         PpcImportDispatcherTarget::QtDisposeMovie => {
             let error = if cpu.gpr[3] == PPC_QT_MOVIE {
@@ -518,6 +552,25 @@ fn finish_quicktime_callbacks(
     deliver_quicktime_callbacks(cpu, memory, quicktime, sound, frame)
 }
 
+/// Completes an import that returns `result`, first entering any QTCallBack
+/// procedures that became due (for application-created time bases).
+pub(super) fn deliver_ready_callbacks(
+    cpu: &mut PpcCpu,
+    memory: &mut PpcSectionMem,
+    quicktime: &mut PpcQuickTimeState,
+    sound: &mut PpcSoundState,
+    result: u32,
+) -> PpcImportAction {
+    let frame = quicktime::callbacks::DeliveryFrame {
+        import_pc: cpu.pc,
+        final_pc: cpu.lr,
+        restore_rtoc: cpu.gpr[2],
+        result,
+        dispose_movie: false,
+    };
+    deliver_quicktime_callbacks(cpu, memory, quicktime, sound, frame)
+}
+
 fn deliver_quicktime_callbacks(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
@@ -599,36 +652,11 @@ fn ppc_qt_align_screen_rect(cpu: &mut PpcCpu, memory: &mut PpcSectionMem) -> Ppc
     let Some((top, left, bottom, right)) = ppc_read_rect(memory, rect) else {
         return PpcImportAction::Halt;
     };
-    // There is one display in the current machine profile. Offscreen worlds
-    // are not screens; use the main device's live PixMap, not the current port.
-    if top < bottom
-        && left < right
-        && bottom > 0
-        && right > 0
-        && i32::from(top) < ppc_main_screen_height() as i32
-        && i32::from(left) < ppc_main_screen_width() as i32
-    {
-        let step: i32 = match memory.read_u16_be(PPC_MAIN_PIXMAP + 32) {
-            Some(1 | 2) => 16,
-            Some(4) => 8,
-            Some(8 | 32) => 4, // The PowerPC profile is of 68040-or-later class.
-            Some(16) => 2,
-            _ => return PpcImportAction::Halt,
-        };
-        let aligned = (i32::from(left) + step / 2) & !(step - 1);
-        let delta = (aligned - i32::from(left)) as i16;
-        if ppc_write_rect(
-            memory,
-            rect,
-            top,
-            aligned as i16,
-            bottom,
-            right.wrapping_add(delta),
-        )
-        .is_none()
-        {
-            return PpcImportAction::Halt;
-        }
+    let Some((top, left, bottom, right)) = standard_screen_alignment(memory, (top, left, bottom, right)) else {
+        return PpcImportAction::Halt;
+    };
+    if ppc_write_rect(memory, rect, top, left, bottom, right).is_none() {
+        return PpcImportAction::Halt;
     }
     let Some((callback, refcon)) = callback else {
         return PpcImportAction::ReturnPreserve;
@@ -653,4 +681,31 @@ fn ppc_qt_align_screen_rect(cpu: &mut PpcCpu, memory: &mut PpcSectionMem) -> Ppc
     )
     .into_ppc_import_action()
     .unwrap_or(PpcImportAction::Halt)
+}
+
+pub(super) fn standard_screen_alignment(
+    memory: &mut PpcSectionMem,
+    (top, left, bottom, right): (i16, i16, i16, i16),
+) -> Option<(i16, i16, i16, i16)> {
+    // There is one display in the current machine profile. Offscreen worlds
+    // are not screens; use the main device's live PixMap, not the current port.
+    if top < bottom
+        && left < right
+        && bottom > 0
+        && right > 0
+        && i32::from(top) < ppc_main_screen_height() as i32
+        && i32::from(left) < ppc_main_screen_width() as i32
+    {
+        let step: i32 = match memory.read_u16_be(PPC_MAIN_PIXMAP + 32) {
+            Some(1 | 2) => 16,
+            Some(4) => 8,
+            Some(8 | 32) => 4, // The PowerPC profile is of 68040-or-later class.
+            Some(16) => 2,
+            _ => return None,
+        };
+        let aligned = (i32::from(left) + step / 2) & !(step - 1);
+        let delta = (aligned - i32::from(left)) as i16;
+        return Some((top, aligned as i16, bottom, right.wrapping_add(delta)));
+    }
+    Some((top, left, bottom, right))
 }

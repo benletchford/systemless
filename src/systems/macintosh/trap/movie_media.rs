@@ -397,6 +397,31 @@ pub(crate) struct MusicNote {
     pub part: u16,
 }
 
+/// List each `trak` in a movie atom, in movie order, as its media handler
+/// subtype (`hdlr` component subtype: `vide`, `soun`, `musi`, ...) and the
+/// tkhd enabled flag. Inside Macintosh: QuickTime (1993), pp. 4-13 to 4-19:
+/// a track atom holds a `tkhd` (flag bit 0 = track enabled) and an `mdia`
+/// whose `hdlr` names the media type at payload offset 8.
+pub(crate) fn parse_track_kinds(moov: &[u8]) -> Vec<(u32, bool)> {
+    let inner = if moov.len() >= 8 && &moov[4..8] == b"moov" {
+        find_atom(moov, b"moov").unwrap_or(moov)
+    } else {
+        moov
+    };
+    let mut tracks = Vec::new();
+    for_each_atom(inner, |kind, trak| {
+        if kind != b"trak" {
+            return;
+        }
+        let enabled = find_atom(trak, b"tkhd").is_none_or(|tkhd| be32(tkhd, 0) & 1 != 0);
+        let media_type = find_atom(trak, b"mdia")
+            .and_then(|mdia| find_atom(mdia, b"hdlr"))
+            .map_or(0, |hdlr| be32(hdlr, 8));
+        tracks.push((media_type, enabled));
+    });
+    tracks
+}
+
 /// Decode the note events in a music track. Event bit layouts are specified
 /// by Apple's QuickTimeMusic.h (Universal Interfaces), Music Media Events.
 /// Samples use the media time scale; rest events advance the event cursor,

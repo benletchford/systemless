@@ -1,5 +1,6 @@
 //! Architecture-neutral List Manager records.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
 /// Canonical host-side state for one guest `ListRec`.
@@ -23,6 +24,12 @@ pub struct ProcessListRecord {
     pub(crate) selected: BTreeSet<(i16, i16)>,
     pub(crate) last_click: (i16, i16),
     pub(crate) last_click_tick: u32,
+    /// The application 'LDEF' resource ID drawing this list, or 0 for the
+    /// standard definition the host draws.
+    pub(crate) definition: i16,
+    /// Messages queued for the application LDEF: the message number and
+    /// the cell it is sent for.
+    pub(crate) definition_messages: RefCell<Vec<(u16, (i16, i16))>>,
 }
 
 impl ProcessListRecord {
@@ -123,6 +130,29 @@ impl ProcessListManagerState {
         self.records.contains_key(&handle)
     }
 
+    /// Take every message queued for application list definitions, as
+    /// (list handle, message, cell), in list handle order.
+    pub(crate) fn take_definition_messages(&self) -> Vec<(u32, u16, (i16, i16))> {
+        let mut handles: Vec<_> = self.records.keys().copied().collect();
+        handles.sort_unstable();
+        handles
+            .into_iter()
+            .flat_map(|handle| {
+                self.records[&handle]
+                    .definition_messages
+                    .take()
+                    .into_iter()
+                    .map(move |(message, cell)| (handle, message, cell))
+            })
+            .collect()
+    }
+
+    pub(crate) fn has_definition_messages(&self) -> bool {
+        self.records
+            .values()
+            .any(|record| !record.definition_messages.borrow().is_empty())
+    }
+
     pub(crate) fn records(&self) -> Vec<ProcessListRecord> {
         self.records.values().cloned().collect()
     }
@@ -163,6 +193,8 @@ mod tests {
             selected: BTreeSet::new(),
             last_click: (0, 0),
             last_click_tick: 0,
+            definition: 0,
+            definition_messages: Default::default(),
         };
         assert_eq!(list.scrollbar_limits(true), (0, 0, 4));
         list.set_visible_origin(4, 0);
@@ -200,6 +232,8 @@ mod tests {
             selected: BTreeSet::new(),
             last_click: (0, 0),
             last_click_tick: 0,
+            definition: 0,
+            definition_messages: Default::default(),
         };
         state.insert_record(0x1000, record.clone());
         assert!(!state.is_pristine());

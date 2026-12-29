@@ -2554,6 +2554,283 @@ fn writepartialresource_selector_2_zero_count_does_not_resize_resource() {
     assert_eq!(bus.read_bytes(live_ptr, 4), vec![0x11, 0x22, 0x33, 0x44]);
 }
 
+/// Get `res_type` `id` from the current file with SetResLoad(FALSE), as the
+/// partial-resource routines are meant to be used.
+fn get1_unloaded_resource(
+    disp: &mut super::super::TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    res_type: [u8; 4],
+    id: i16,
+) -> u32 {
+    bus.write_byte(crate::memory::globals::addr::RES_LOAD, 0);
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, id as u16);
+    bus.write_long(TEST_SP + 2, u32::from_be_bytes(res_type));
+    call(disp, true, 0x01F, cpu, bus).unwrap(); // Get1Resource
+    bus.write_byte(crate::memory::globals::addr::RES_LOAD, 1);
+    bus.read_long(TEST_SP + 6)
+}
+
+fn write_partial_resource_bytes(
+    disp: &mut super::super::TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    handle: u32,
+    offset: u32,
+    bytes: &[u8],
+) {
+    let buffer = bus.alloc(bytes.len() as u32);
+    bus.write_bytes(buffer, bytes);
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, bytes.len() as u32);
+    bus.write_long(TEST_SP + 4, buffer);
+    bus.write_long(TEST_SP + 8, offset);
+    bus.write_long(TEST_SP + 12, handle);
+    cpu.write_reg(Register::D0, 2);
+    call(disp, true, 0x022, cpu, bus).unwrap();
+}
+
+fn call_with_handle(
+    disp: &mut super::super::TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    trap: u16,
+    handle: u32,
+) {
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, handle);
+    call(disp, true, trap, cpu, bus).unwrap();
+    assert_eq!(bus.read_word(0x0A60), 0);
+}
+
+fn stored_resource_data(
+    disp: &super::super::TrapDispatcher,
+    path: &str,
+    res_type: [u8; 4],
+    id: i16,
+) -> Vec<u8> {
+    let bytes = disp.vfs_rsrc.get(path).expect("resource fork");
+    let fork = crate::managers::resource::ResourceFork::parse(bytes).expect("parses");
+    fork.resources()
+        .get(&(res_type, id))
+        .expect("resource is in the file")
+        .data
+        .clone()
+}
+
+#[test]
+fn partial_resource_writes_outlive_the_handle_and_reach_the_file() {
+    // More Macintosh Toolbox (1993), pp. 1-113 to 1-115: WritePartialResource
+    // and SetResourceSize change the resource on disk. The HyperCard 2.4.1
+    // Installer adds each resource empty, writes and detaches it, then gets
+    // it again unloaded, sizes it, fills it in parts and releases it.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs_rsrc.insert(
+        "Target".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Target", true);
+    let empty =
+        add_resource_for_writeback_test(&mut disp, &mut cpu, &mut bus, *b"CODE", 1, &[], b"");
+    call_with_handle(&mut disp, &mut cpu, &mut bus, 0x1B0, empty); // WriteResource
+    call_with_handle(&mut disp, &mut cpu, &mut bus, 0x192, empty); // DetachResource
+
+    let handle = get1_unloaded_resource(&mut disp, &mut cpu, &mut bus, *b"CODE", 1);
+    assert_ne!(handle, 0);
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, 6);
+    bus.write_long(TEST_SP + 4, handle);
+    cpu.write_reg(Register::D0, 3);
+    call(&mut disp, true, 0x022, &mut cpu, &mut bus).unwrap(); // SetResourceSize
+    write_partial_resource_bytes(&mut disp, &mut cpu, &mut bus, handle, 0, &[1, 2, 3, 4]);
+    write_partial_resource_bytes(&mut disp, &mut cpu, &mut bus, handle, 4, &[5, 6]);
+    call_with_handle(&mut disp, &mut cpu, &mut bus, 0x1A3, handle); // ReleaseResource
+
+    // A second pass finds the stored bytes and changes only its own part.
+    let handle = get1_unloaded_resource(&mut disp, &mut cpu, &mut bus, *b"CODE", 1);
+    write_partial_resource_bytes(&mut disp, &mut cpu, &mut bus, handle, 2, &[9]);
+    call_with_handle(&mut disp, &mut cpu, &mut bus, 0x1A3, handle); // ReleaseResource
+
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, refnum);
+    disp.dispatch_toolbox(true, 0x19A, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap(); // CloseResFile
+    assert_eq!(
+        stored_resource_data(&disp, "Target", *b"CODE", 1),
+        vec![1, 2, 9, 4, 5, 6]
+    );
+}
+
+#[test]
+fn setresourcesize_shortens_the_stored_resource() {
+    // More Macintosh Toolbox (1993), p. 1-115: a smaller size loses the data
+    // from the cutoff point to the end of the resource on disk.
+    // An unloaded resource can be cut to nothing as well, and the new size
+    // counts whether or not the handle is released before the update.
+    for (new_size, release) in [(2, true), (0, true), (2, false), (0, false)] {
+        check_setresourcesize_shortens_the_stored_resource(new_size, release);
+    }
+}
+
+fn check_setresourcesize_shortens_the_stored_resource(new_size: u32, release: bool) {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs_rsrc.insert(
+        "Target".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Target", true);
+    let handle = add_resource_for_writeback_test(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        *b"DATA",
+        128,
+        &[1, 2, 3, 4, 5],
+        b"",
+    );
+    call_with_handle(&mut disp, &mut cpu, &mut bus, 0x1B0, handle); // WriteResource
+    call_with_handle(&mut disp, &mut cpu, &mut bus, 0x1A3, handle); // ReleaseResource
+
+    let handle = get1_unloaded_resource(&mut disp, &mut cpu, &mut bus, *b"DATA", 128);
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, new_size);
+    bus.write_long(TEST_SP + 4, handle);
+    cpu.write_reg(Register::D0, 3);
+    call(&mut disp, true, 0x022, &mut cpu, &mut bus).unwrap(); // SetResourceSize
+    assert_eq!(bus.read_word(0x0A60), 0);
+    if release {
+        call_with_handle(&mut disp, &mut cpu, &mut bus, 0x1A3, handle); // ReleaseResource
+    }
+
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, refnum);
+    disp.dispatch_toolbox(true, 0x199, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap(); // UpdateResFile
+    assert_eq!(
+        stored_resource_data(&disp, "Target", *b"DATA", 128),
+        [1, 2][..new_size as usize]
+    );
+}
+
+#[test]
+fn partial_resource_writes_leave_a_protected_resource_unchanged() {
+    // Inside Macintosh Volume I (1985), p. I-125: the Resource Manager does
+    // not write the data of a resource whose resProtected attribute is set.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs_rsrc.insert(
+        "Target".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Target", true);
+    let handle = add_resource_for_writeback_test(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        *b"DATA",
+        128,
+        &[1, 2, 3],
+        b"",
+    );
+    call_with_handle(&mut disp, &mut cpu, &mut bus, 0x1B0, handle); // WriteResource
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, 0x0008); // resProtected
+    bus.write_long(TEST_SP + 2, handle);
+    disp.dispatch_toolbox(true, 0x1A7, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap(); // SetResAttrs
+    call_with_handle(&mut disp, &mut cpu, &mut bus, 0x1A3, handle); // ReleaseResource
+
+    let neighbour =
+        add_resource_for_writeback_test(&mut disp, &mut cpu, &mut bus, *b"DATA", 129, &[4], b"");
+    call_with_handle(&mut disp, &mut cpu, &mut bus, 0x1B0, neighbour); // WriteResource
+
+    // The protected resource stays as it was, loaded or not, when a change to
+    // another one has the file written.
+    let handle = get1_unloaded_resource(&mut disp, &mut cpu, &mut bus, *b"DATA", 128);
+    write_partial_resource_bytes(&mut disp, &mut cpu, &mut bus, handle, 0, &[9]);
+    assert_eq!(bus.read_word(0x0A60) as i16, -198); // resAttrErr
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, 1);
+    bus.write_long(TEST_SP + 4, handle);
+    cpu.write_reg(Register::D0, 3);
+    call(&mut disp, true, 0x022, &mut cpu, &mut bus).unwrap(); // SetResourceSize
+    assert_eq!(bus.read_word(0x0A60) as i16, -198); // resAttrErr
+    write_partial_resource_bytes(&mut disp, &mut cpu, &mut bus, neighbour, 0, &[5]);
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, refnum);
+    disp.dispatch_toolbox(true, 0x19A, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap(); // CloseResFile
+    assert_eq!(
+        stored_resource_data(&disp, "Target", *b"DATA", 128),
+        vec![1, 2, 3]
+    );
+    assert_eq!(
+        stored_resource_data(&disp, "Target", *b"DATA", 129),
+        vec![5]
+    );
+}
+
+#[test]
+fn partial_resource_writes_leave_a_read_only_file_unchanged() {
+    // Read-only by its access path, or by the attribute of its resource map.
+    check_partial_resource_writes_leave_a_read_only_file_unchanged(false);
+    check_partial_resource_writes_leave_a_read_only_file_unchanged(true);
+}
+
+fn check_partial_resource_writes_leave_a_read_only_file_unchanged(by_map_attribute: bool) {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs_rsrc.insert(
+        "Target".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Target", true);
+    add_resource_for_writeback_test(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        *b"DATA",
+        128,
+        &[1, 2, 3],
+        b"",
+    );
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, refnum);
+    disp.dispatch_toolbox(true, 0x19A, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap(); // CloseResFile
+
+    let refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Target", by_map_attribute);
+    if by_map_attribute {
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_word(TEST_SP, 0x0080); // mapReadOnly
+        bus.write_word(TEST_SP + 2, refnum);
+        call(&mut disp, true, 0x1F7, &mut cpu, &mut bus).unwrap(); // SetResFileAttrs
+    }
+    let handle = get1_unloaded_resource(&mut disp, &mut cpu, &mut bus, *b"DATA", 128);
+    write_partial_resource_bytes(&mut disp, &mut cpu, &mut bus, handle, 0, &[9]);
+    assert_eq!(bus.read_word(0x0A60) as i16, -61); // wrPermErr
+    call_with_handle(&mut disp, &mut cpu, &mut bus, 0x1A3, handle); // ReleaseResource
+    let handle = get1_unloaded_resource(&mut disp, &mut cpu, &mut bus, *b"DATA", 128);
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, handle);
+    call(&mut disp, true, 0x1A2, &mut cpu, &mut bus).unwrap(); // LoadResource
+    let ptr = bus.read_long(handle);
+    assert_eq!(bus.read_bytes(ptr, 3), vec![1, 2, 3]);
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, refnum);
+    disp.dispatch_toolbox(true, 0x19A, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap(); // CloseResFile
+    assert_eq!(
+        stored_resource_data(&disp, "Target", *b"DATA", 128),
+        vec![1, 2, 3]
+    );
+}
+
 #[test]
 fn setresourcesize_selector_3_updates_resource_size_visible_to_sizeresource() {
     // MMTB 1993 1-71: selector 3 updates resource size.
@@ -3256,6 +3533,83 @@ fn get_res_info_preserves_duplicate_resource_names_by_id() {
     }
 }
 
+/// Single-resource fork whose reference carries the raw Pascal `name` bytes.
+fn make_named_single_resource_fork_bytes(
+    res_type: [u8; 4],
+    res_id: i16,
+    name: &[u8],
+    data: &[u8],
+) -> Vec<u8> {
+    let mut bytes = make_single_resource_fork_bytes(res_type, res_id, data);
+    let map_offset = u32::from_be_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let name_list_offset = (bytes.len() - map_offset) as u16;
+    let map_length = u32::from(name_list_offset) + 1 + name.len() as u32;
+    for header in [0, map_offset] {
+        bytes[header + 12..header + 16].copy_from_slice(&map_length.to_be_bytes());
+    }
+    bytes[map_offset + 26..map_offset + 28].copy_from_slice(&name_list_offset.to_be_bytes());
+    let ref_list_start = map_offset + 40;
+    bytes[ref_list_start + 2..ref_list_start + 4].copy_from_slice(&0u16.to_be_bytes());
+    bytes.push(name.len() as u8);
+    bytes.extend_from_slice(name);
+    bytes
+}
+
+// More Macintosh Toolbox (1993), 1-75 and 1-81: resource names are Str255
+// byte strings. Armor Alley passes the name it gave GetNamedResource back to
+// GetResInfo as the VAR name buffer; "New Game\xC9" ("New Game…") is nine
+// Mac Roman bytes, so writing it back as UTF-8 overran the buffer into the
+// adjacent "Difficulty" string and the game quit with "A resource is missing".
+#[test]
+fn get_res_info_round_trips_mac_roman_resource_names_in_place() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let name = b"New Game\xC9";
+    let bytes = make_named_single_resource_fork_bytes(*b"DLOG", 133, name, &[0x5A; 4]);
+    let fork = crate::managers::resource::ResourceFork::parse(&bytes).unwrap();
+    disp.load_resources(&fork, &mut bus);
+
+    let name_ptr = 0x200000u32;
+    bus.write_pstring(name_ptr, name);
+    let next_ptr = name_ptr + 1 + name.len() as u32;
+    bus.write_pstring(next_ptr, b"Difficulty");
+
+    bus.write_long(TEST_SP, name_ptr);
+    bus.write_long(TEST_SP + 4, u32::from_be_bytes(*b"DLOG"));
+    bus.write_long(TEST_SP + 8, 0);
+    call_trap_word(&mut disp, 0xA9A1, &mut cpu, &mut bus).unwrap(); // GetNamedResource
+    let handle = bus.read_long(TEST_SP + 8);
+    assert_ne!(handle, 0, "GetNamedResource must match the Mac Roman name");
+
+    cpu.write_reg(Register::A7, TEST_SP);
+    let type_ptr = 0x200100u32;
+    let id_ptr = 0x200104u32;
+    bus.write_long(TEST_SP, name_ptr);
+    bus.write_long(TEST_SP + 4, type_ptr);
+    bus.write_long(TEST_SP + 8, id_ptr);
+    bus.write_long(TEST_SP + 12, handle);
+    call_trap_word(&mut disp, 0xA9A8, &mut cpu, &mut bus).unwrap(); // GetResInfo
+
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert_eq!(bus.read_word(id_ptr) as i16, 133);
+    assert_eq!(bus.read_long(type_ptr), u32::from_be_bytes(*b"DLOG"));
+    assert_eq!(bus.read_pstring(name_ptr), name);
+    assert_eq!(bus.read_pstring(next_ptr), b"Difficulty");
+
+    // Another high-bit byte ("New GameÈ") is a different name; a lossy
+    // UTF-8 decode folded both to U+FFFD and matched them.
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_pstring(next_ptr, b"New Game\xE9");
+    bus.write_long(TEST_SP, next_ptr);
+    bus.write_long(TEST_SP + 4, u32::from_be_bytes(*b"DLOG"));
+    bus.write_long(TEST_SP + 8, 0xFFFF_FFFF);
+    call_trap_word(&mut disp, 0xA820, &mut cpu, &mut bus).unwrap(); // Get1NamedResource
+    assert_eq!(
+        bus.read_long(TEST_SP + 8),
+        0,
+        "a different name must not match"
+    );
+}
+
 // ================================================================
 // 7c. GetResInfo (0x1A8) — unnamed resource clears stale Str255
 // ================================================================
@@ -3436,6 +3790,41 @@ fn setresinfo_protected_resource_is_noop_with_resattrerr() {
 // ================================================================
 // 7e. GetResFileAttrs (0x1F6) / SetResFileAttrs (0x1F7)
 // ================================================================
+#[test]
+fn application_resource_file_refnum_roundtrips_map_attributes() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    setup_resources(&mut disp, &mut bus, b"MASK", 3, &[0xCC]);
+    bus.write_word(addr::CUR_APREF_NUM, 2);
+    bus.write_word(TEST_SP, 0x0060);
+    bus.write_word(TEST_SP + 2, 2);
+    call_trap_word(&mut disp, 0xA9F7, &mut cpu, &mut bus).unwrap();
+
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, 2);
+    bus.write_word(TEST_SP + 2, 0xBEEF);
+    call_trap_word(&mut disp, 0xA9F6, &mut cpu, &mut bus).unwrap();
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert_eq!(bus.read_word(TEST_SP + 2), 0x0060);
+    disp.set_launched_app_path("Disk/Application");
+    disp.locked_files.insert("Disk/Application".to_owned());
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, 2);
+    call_trap_word(&mut disp, 0xA999, &mut cpu, &mut bus).unwrap();
+    assert_eq!(bus.read_word(0x0A60) as i16, -45);
+    assert!(!disp.vfs_rsrc.contains_key("Disk/Application"));
+    assert_eq!(disp.resources.as_ref().unwrap().files[&0].map_attrs, 0x0060);
+    disp.locked_files.remove("Disk/Application");
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, 2);
+    call_trap_word(&mut disp, 0xA999, &mut cpu, &mut bus).unwrap();
+    assert_eq!(bus.read_word(0x0A60), 0);
+    let fork = crate::managers::resource::ResourceFork::parse(
+        disp.vfs_rsrc.get("Disk/Application").unwrap(),
+    ).unwrap();
+    assert_eq!(fork.resources().get(&(*b"MASK", 3)).unwrap().data, vec![0xCC]);
+
+}
+
 // Inside Macintosh Volume I (1985), p. I-126: GetResFileAttrs returns
 // the file map attribute word for a valid resource-file refNum.
 #[test]
@@ -3608,6 +3997,418 @@ fn add_resource_for_writeback_test(
         0
     );
     handle
+}
+
+/// Walk the resource maps linked from TopMapHndl, as an application that
+/// bypasses the Resource Manager does, and return the handle and name held
+/// by the reference to `res_type`/`id` in the map of `refnum`.
+fn guest_map_reference(
+    bus: &crate::memory::MacMemoryBus,
+    refnum: u16,
+    res_type: [u8; 4],
+    id: i16,
+) -> Option<(u32, Vec<u8>)> {
+    let mut map_handle = bus.read_long(0x0A50);
+    while map_handle != 0 {
+        let map = bus.read_long(map_handle);
+        if bus.read_word(map + 20) == refnum {
+            let type_list = map + u32::from(bus.read_word(map + 24));
+            let name_list = map + u32::from(bus.read_word(map + 26));
+            for type_index in 0..u32::from(bus.read_word(type_list).wrapping_add(1)) {
+                let entry = type_list + 2 + type_index * 8;
+                if bus.read_long(entry) != u32::from_be_bytes(res_type) {
+                    continue;
+                }
+                let references = type_list + u32::from(bus.read_word(entry + 6));
+                for index in 0..u32::from(bus.read_word(entry + 4)) + 1 {
+                    let reference = references + index * 12;
+                    if bus.read_word(reference) as i16 != id {
+                        continue;
+                    }
+                    let name_offset = bus.read_word(reference + 2);
+                    let name = if name_offset == 0xFFFF {
+                        Vec::new()
+                    } else {
+                        let at = name_list + u32::from(name_offset);
+                        bus.read_bytes(at + 1, bus.read_byte(at) as usize)
+                    };
+                    return Some((bus.read_long(reference + 8), name));
+                }
+            }
+            return None;
+        }
+        map_handle = bus.read_long(map + 16);
+    }
+    None
+}
+
+// Inside Macintosh Volume I (1985), pp. I-126 to I-130: each open resource
+// file has a map in memory, linked from TopMapHndl, whose references hold
+// the resource handles. Applications that search the maps themselves must
+// see resources added to and removed from an open file.
+#[test]
+fn guest_resource_map_follows_added_and_removed_resources() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs_rsrc.insert(
+        "Target".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Target", true);
+    assert_eq!(guest_map_reference(&bus, refnum, *b"vers", 2), None);
+    let map_attrs = |bus: &crate::memory::MacMemoryBus| {
+        let mut map_handle = bus.read_long(0x0A50);
+        while bus.read_word(bus.read_long(map_handle) + 20) != refnum {
+            map_handle = bus.read_long(bus.read_long(map_handle) + 16);
+        }
+        bus.read_word(bus.read_long(map_handle) + 22)
+    };
+    // Map attributes recorded when the file was opened.
+    let opened_attrs = 0x0080; // mapReadOnly
+    let mut map_handle = bus.read_long(0x0A50);
+    while bus.read_word(bus.read_long(map_handle) + 20) != refnum {
+        map_handle = bus.read_long(bus.read_long(map_handle) + 16);
+    }
+    bus.write_word(bus.read_long(map_handle) + 22, opened_attrs);
+
+    let data_ptr = bus.alloc(4);
+    bus.write_bytes(data_ptr, &[1, 2, 3, 4]);
+    let handle = bus.alloc(4);
+    bus.write_long(handle, data_ptr);
+    let name_ptr = 0x25_0000u32;
+    write_pstring(&mut bus, name_ptr, b"Release");
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, name_ptr);
+    bus.write_word(TEST_SP + 4, 2);
+    bus.write_long(TEST_SP + 6, u32::from_be_bytes(*b"vers"));
+    bus.write_long(TEST_SP + 10, handle);
+    call_trap_word(&mut disp, 0xA9AB, &mut cpu, &mut bus).unwrap(); // AddResource
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert_eq!(
+        guest_map_reference(&bus, refnum, *b"vers", 2),
+        Some((handle, b"Release".to_vec()))
+    );
+
+    // DetachResource leaves a changed resource attached, so write it first.
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, handle);
+    call_trap_word(&mut disp, 0xA9B0, &mut cpu, &mut bus).unwrap(); // WriteResource
+    assert_eq!(bus.read_word(0x0A60), 0);
+    // The in-memory map's header records the fork as it was written.
+    let mut map_handle = bus.read_long(0x0A50);
+    while bus.read_word(bus.read_long(map_handle) + 20) != refnum {
+        map_handle = bus.read_long(bus.read_long(map_handle) + 16);
+    }
+    assert_eq!(
+        bus.read_bytes(bus.read_long(map_handle), 16),
+        disp.vfs_rsrc.get("Target").unwrap()[..16].to_vec()
+    );
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, handle);
+    call_trap_word(&mut disp, 0xA992, &mut cpu, &mut bus).unwrap(); // DetachResource
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert_eq!(
+        guest_map_reference(&bus, refnum, *b"vers", 2),
+        Some((0, b"Release".to_vec()))
+    );
+
+    bus.write_byte(crate::memory::globals::addr::RES_LOAD, 0);
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, 2);
+    bus.write_long(TEST_SP + 2, u32::from_be_bytes(*b"vers"));
+    call_trap_word(&mut disp, 0xA81F, &mut cpu, &mut bus).unwrap(); // Get1Resource
+    let reloaded = bus.read_long(TEST_SP + 6);
+    assert_ne!(reloaded, 0);
+    assert_eq!(
+        guest_map_reference(&bus, refnum, *b"vers", 2),
+        Some((reloaded, b"Release".to_vec()))
+    );
+
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, reloaded);
+    call_trap_word(&mut disp, 0xA9AD, &mut cpu, &mut bus).unwrap(); // RmveResource
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert_eq!(guest_map_reference(&bus, refnum, *b"vers", 2), None);
+    assert_eq!(map_attrs(&bus), opened_attrs);
+}
+
+#[test]
+fn guest_resource_map_rejects_references_outside_its_allocation() {
+    let (_, _, mut bus) = setup();
+    let map = bus.alloc(50);
+    let handle = bus.alloc(4);
+    bus.write_long(handle, map);
+    bus.write_long(addr::TOP_MAP_HNDL, handle);
+    bus.write_word(map + 20, 7);
+    bus.write_word(map + 24, 28);
+    bus.write_word(map + 26, 50);
+    bus.write_word(map + 28, 0);
+    bus.write_long(map + 30, u32::from_be_bytes(*b"vers"));
+    bus.write_word(map + 34, 0);
+    bus.write_word(map + 36, 10);
+    bus.write_word(map + 38, 1);
+    bus.write_word(map + 40, u16::MAX);
+    let lookup = |bus: &crate::memory::MacMemoryBus| {
+        super::guest_map::guest_reference_address(bus, 7, *b"vers", 1)
+    };
+    assert_eq!(lookup(&bus), Some((handle, map + 38)));
+    bus.write_word(map + 36, 12);
+    assert_eq!(lookup(&bus), None);
+    bus.write_word(map + 36, 10);
+    bus.write_word(map + 40, 0);
+    assert_eq!(lookup(&bus), None);
+    bus.write_long(handle, u32::MAX - 8);
+    assert_eq!(lookup(&bus), None);
+}
+
+// A jCheckLoad callback receives a reference record inside the map, so the
+// map must not move until the callback returns.
+#[test]
+fn guest_resource_map_stays_in_place_during_checkload_callback() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs_rsrc.insert(
+        "Target".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Target", true);
+    let map_handle = bus.read_long(0x0A50);
+    let map = bus.read_long(map_handle);
+    disp.resource_checkload_stack
+        .push(super::super::dispatch::ResourceCheckLoadState {
+            return_pc: 0,
+            result_sp: None,
+            reference: map + 28,
+            map_handle,
+            temporary_map: None,
+            res_load_before: None,
+            d_regs: [0; 8],
+            a_regs: [0; 8],
+        });
+
+    let data_ptr = bus.alloc(2);
+    let handle = bus.alloc(4);
+    bus.write_long(handle, data_ptr);
+    write_pstring(&mut bus, 0x25_0000, b"");
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, 0x25_0000);
+    bus.write_word(TEST_SP + 4, 2);
+    bus.write_long(TEST_SP + 6, u32::from_be_bytes(*b"vers"));
+    bus.write_long(TEST_SP + 10, handle);
+    call_trap_word(&mut disp, 0xA9AB, &mut cpu, &mut bus).unwrap(); // AddResource
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert_eq!(bus.read_long(map_handle), map);
+    assert_eq!(guest_map_reference(&bus, refnum, *b"vers", 2), None);
+
+    disp.resource_checkload_stack.clear();
+    disp.sync_stale_guest_resource_maps(&mut bus);
+    assert_eq!(
+        guest_map_reference(&bus, refnum, *b"vers", 2),
+        Some((handle, Vec::new()))
+    );
+}
+
+// Inside Macintosh: Promotional Edition (1985), "Modifying System
+// References": a reference added by AddReference names a system resource,
+// so its record holds that resource's handle.
+#[test]
+fn guest_resource_map_addreference_entry_holds_source_handle() {
+    let (mut disp, mut cpu, mut bus, source_handle, _source_ptr) = addreference_setup();
+    disp.vfs_rsrc.insert(
+        "Prefs".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let prefs_refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Prefs", true);
+    let name_ptr = bus.alloc(32);
+    write_pstring(&mut bus, name_ptr, b"PrefsCursor");
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, name_ptr);
+    bus.write_word(TEST_SP + 4, 210);
+    bus.write_long(TEST_SP + 6, source_handle);
+    call_trap_word(&mut disp, 0xA9AC, &mut cpu, &mut bus).unwrap(); // AddReference
+    assert_eq!(bus.read_word(0x0A60), 0);
+
+    assert_eq!(
+        guest_map_reference(&bus, prefs_refnum, *b"CURS", 210),
+        Some((source_handle, b"PrefsCursor".to_vec()))
+    );
+}
+
+// Applications that walk a map and those that call GetIndResource must see
+// a file's resources in the same order.
+#[test]
+fn guest_resource_map_lists_resources_in_getindresource_order() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs_rsrc.insert(
+        "Target".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Target", true);
+    write_pstring(&mut bus, 0x25_0000, b"");
+    for id in [5i16, 3] {
+        let data_ptr = bus.alloc(2);
+        let handle = bus.alloc(4);
+        bus.write_long(handle, data_ptr);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0x25_0000);
+        bus.write_word(TEST_SP + 4, id as u16);
+        bus.write_long(TEST_SP + 6, u32::from_be_bytes(*b"vers"));
+        bus.write_long(TEST_SP + 10, handle);
+        call_trap_word(&mut disp, 0xA9AB, &mut cpu, &mut bus).unwrap(); // AddResource
+        assert_eq!(bus.read_word(0x0A60), 0);
+    }
+
+    let mut map_handle = bus.read_long(0x0A50);
+    while bus.read_word(bus.read_long(map_handle) + 20) != refnum {
+        map_handle = bus.read_long(bus.read_long(map_handle) + 16);
+    }
+    let map = bus.read_long(map_handle);
+    let type_list = map + u32::from(bus.read_word(map + 24));
+    let references = type_list + u32::from(bus.read_word(type_list + 8));
+    let map_ids: Vec<i16> = (0..u32::from(bus.read_word(type_list + 6)) + 1)
+        .map(|index| bus.read_word(references + index * 12) as i16)
+        .collect();
+    assert_eq!(map_ids, vec![5, 3]);
+
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, 1);
+    bus.write_long(TEST_SP + 2, u32::from_be_bytes(*b"vers"));
+    call_trap_word(&mut disp, 0xA80E, &mut cpu, &mut bus).unwrap(); // Get1IndResource
+    let first = bus.read_long(TEST_SP + 6);
+    assert_eq!(bus.read_long(references + 8), first);
+}
+
+// With SetResLoad(FALSE) a resource's handle can exist before its data is
+// in memory; a system reference to it still holds that handle.
+#[test]
+fn guest_resource_map_addreference_entry_holds_unloaded_source_handle() {
+    let (mut disp, mut cpu, mut bus, source_handle, source_ptr) = addreference_setup();
+    disp.untrack_handle_ptr(source_ptr);
+    bus.write_long(source_handle, 0);
+    disp.vfs_rsrc.insert(
+        "Prefs".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let prefs_refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Prefs", true);
+    let name_ptr = bus.alloc(2);
+    write_pstring(&mut bus, name_ptr, b"");
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, name_ptr);
+    bus.write_word(TEST_SP + 4, 210);
+    bus.write_long(TEST_SP + 6, source_handle);
+    call_trap_word(&mut disp, 0xA9AC, &mut cpu, &mut bus).unwrap(); // AddReference
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert_eq!(
+        guest_map_reference(&bus, prefs_refnum, *b"CURS", 210),
+        Some((source_handle, Vec::new()))
+    );
+}
+
+// DetachResource ends the source resource's association with its handle,
+// so a system reference to it must not keep publishing that handle.
+#[test]
+fn guest_resource_map_addreference_entry_drops_detached_source_handle() {
+    let (mut disp, mut cpu, mut bus, source_handle, _source_ptr) = addreference_setup();
+    disp.vfs_rsrc.insert(
+        "Prefs".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let prefs_refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Prefs", true);
+    let name_ptr = bus.alloc(2);
+    write_pstring(&mut bus, name_ptr, b"");
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, name_ptr);
+    bus.write_word(TEST_SP + 4, 210);
+    bus.write_long(TEST_SP + 6, source_handle);
+    call_trap_word(&mut disp, 0xA9AC, &mut cpu, &mut bus).unwrap(); // AddReference
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert_eq!(
+        guest_map_reference(&bus, prefs_refnum, *b"CURS", 210),
+        Some((source_handle, Vec::new()))
+    );
+
+    // While Prefs is current the source handle resolves to its changed
+    // system reference, which DetachResource leaves alone.
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, 0);
+    call_trap_word(&mut disp, 0xA998, &mut cpu, &mut bus).unwrap(); // UseResFile
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, source_handle);
+    call_trap_word(&mut disp, 0xA992, &mut cpu, &mut bus).unwrap(); // DetachResource
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert_eq!(
+        guest_map_reference(&bus, prefs_refnum, *b"CURS", 210),
+        Some((0, Vec::new()))
+    );
+}
+
+// The application's map records CurApRefNum once its resource fork has an
+// access path, while the Resource Manager keeps the file as reference 0.
+#[test]
+fn guest_resource_map_follows_application_map_under_curaprefnum() {
+    let (mut disp, _cpu, mut bus) = setup();
+    let data_ptr = setup_resources(&mut disp, &mut bus, b"MSZ2", 7, &[0x10, 0x20]);
+    let map = bus.alloc(30);
+    bus.write_word(map + 20, 2); // CurApRefNum
+    bus.write_word(map + 24, 28); // type list offset
+    bus.write_word(map + 26, 30); // name list offset
+    bus.write_word(map + 28, 0xFFFF); // no types
+    let map_handle = bus.alloc(4);
+    bus.write_long(map_handle, map);
+    bus.write_long(0x0A50, map_handle); // TopMapHndl
+    bus.write_word(addr::CUR_APREF_NUM, 2);
+
+    let handle = disp.get_or_create_resource_handle(&mut bus, *b"MSZ2", 7, data_ptr);
+    disp.sync_stale_guest_resource_maps(&mut bus);
+
+    assert_eq!(bus.read_long(0x0A50), map_handle);
+    assert_eq!(
+        guest_map_reference(&bus, 2, *b"MSZ2", 7),
+        Some((handle, Vec::new()))
+    );
+}
+
+// Inside Macintosh Volume I (1985), p. I-122: SetResInfo changes a
+// resource's ID in the map in memory; its data stays where it is.
+#[test]
+fn guest_resource_map_keeps_data_offset_when_setresinfo_changes_id() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs_rsrc.insert(
+        "Target".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Target", true);
+    add_resource_for_writeback_test(&mut disp, &mut cpu, &mut bus, *b"vers", 1, &[1; 8], b"");
+    let handle =
+        add_resource_for_writeback_test(&mut disp, &mut cpu, &mut bus, *b"vers", 2, &[2; 4], b"");
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, refnum);
+    call_trap_word(&mut disp, 0xA999, &mut cpu, &mut bus).unwrap(); // UpdateResFile
+    assert_eq!(bus.read_word(0x0A60), 0);
+
+    let data_offset = |bus: &crate::memory::MacMemoryBus, id: i16| {
+        let mut map_handle = bus.read_long(0x0A50);
+        while bus.read_word(bus.read_long(map_handle) + 20) != refnum {
+            map_handle = bus.read_long(bus.read_long(map_handle) + 16);
+        }
+        let map = bus.read_long(map_handle);
+        let type_list = map + u32::from(bus.read_word(map + 24));
+        let references = type_list + u32::from(bus.read_word(type_list + 8));
+        (0..u32::from(bus.read_word(type_list + 6)) + 1)
+            .map(|index| references + index * 12)
+            .find(|&reference| bus.read_word(reference) as i16 == id)
+            .map(|reference| bus.read_long(reference + 4) & 0x00FF_FFFF)
+    };
+    let written = data_offset(&bus, 2).unwrap();
+    assert_ne!(written, 0, "vers 2 follows vers 1 in the data section");
+
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, 0); // name unchanged
+    bus.write_word(TEST_SP + 4, 5);
+    bus.write_long(TEST_SP + 6, handle);
+    call_trap_word(&mut disp, 0xA9A9, &mut cpu, &mut bus).unwrap(); // SetResInfo
+    assert_eq!(bus.read_word(0x0A60), 0);
+
+    assert_eq!(data_offset(&bus, 2), None);
+    assert_eq!(data_offset(&bus, 5), Some(written));
 }
 
 // Inside Macintosh Volume I (1985), p. I-125: WriteResource clears
@@ -4500,6 +5301,64 @@ fn loadseg_does_not_adopt_heap_backed_code_as_reserved_image() {
 }
 
 #[test]
+fn loadseg_keeps_a_locked_code_resource_the_guest_already_loaded() {
+    // The Journeyman Project's Director projector calls GetResource('CODE',
+    // 11513), locks it and caches the data pointer for its XCMD glue before
+    // the segment is first loaded. LoadSeg must not repoint that handle at
+    // the direct-loaded image and free the guest's block, or the next
+    // resource load reuses the memory under the cached pointer.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let code = [0, 0, 0, 1, 0x4E, 0x75];
+    let resource_ptr = setup_resources(&mut disp, &mut bus, b"CODE", 19, &code);
+    bus.write_byte(addr::RES_LOAD, 1);
+    let handle = disp.get_or_create_resource_handle_in_file(&mut bus, *b"CODE", 19, resource_ptr, 0);
+    assert_eq!(bus.read_long(handle), resource_ptr);
+    disp.update_handle_state_bits(handle, |state| Some(state.unwrap_or(0) | 0x80));
+
+    let image = 0x230000;
+    bus.reserve_heap_range(image, image + 0x100);
+    bus.write_bytes(image, &code);
+    assert!(bus.can_adopt_reserved_image_allocation(image, code.len() as u32));
+    disp.register_segments(HashMap::from([(19, image)]));
+    let island = 0x240000;
+    bus.write_word(island, 0);
+    bus.write_word(island + 2, 0x3F3C);
+    bus.write_word(island + 4, 19);
+    bus.write_word(island + 6, 0xA9F0);
+    bus.write_word(TEST_SP, 19);
+    cpu.write_reg(Register::A5, island);
+    cpu.write_reg(Register::PC, island + 8);
+    call(&mut disp, true, 0x1F0, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(bus.read_word(island + 2), 0x4EF9);
+    assert_eq!(bus.read_long(island + 4), image + 4);
+    assert_eq!(bus.read_long(handle), resource_ptr);
+    assert_eq!(bus.get_alloc_size(resource_ptr), Some(code.len() as u32));
+}
+
+#[test]
+fn launch_binding_repoints_a_preloaded_locked_code_resource_at_the_image() {
+    // TaskMaker's CODE 1 is preloaded and locked through its resource
+    // attributes. Before any guest code runs, the launch binding must point
+    // that handle at the image the application executes; TaskMaker's
+    // integrity check reports "TaskMaker is damaged" otherwise.
+    let (mut disp, _cpu, mut bus) = setup();
+    let code = [0, 0, 0, 1, 0x4E, 0x75];
+    let resource_ptr = setup_resources(&mut disp, &mut bus, b"CODE", 1, &code);
+    let handle = disp.get_or_create_resource_handle_in_file(&mut bus, *b"CODE", 1, resource_ptr, 0);
+    disp.update_handle_state_bits(handle, |state| Some(state.unwrap_or(0) | 0x80));
+
+    let image = 0x230000;
+    bus.reserve_heap_range(image, image + 0x100);
+    bus.write_bytes(image, &code);
+    disp.register_segments(HashMap::from([(1, image)]));
+    disp.bind_application_code_handles(&mut bus, &[1]);
+
+    assert_eq!(bus.read_long(handle), image);
+    assert_eq!(bus.get_alloc_size(resource_ptr), None);
+}
+
+#[test]
 fn reserved_image_guard_rejects_overlapping_live_allocation() {
     let (_, _, mut bus) = setup();
     bus.reserve_heap_range(0x230000, 0x230100);
@@ -5033,22 +5892,30 @@ fn high_level_fs_generated_routes_preserve_exact_moveq_values() {
 fn high_level_fs_dispatch_records_nonterminal_and_rejects_stale_high_word() {
     let (mut disp, mut cpu, mut bus) = setup();
     disp.current_trap_word = 0xAA52;
+    // FSpRename on an FSSpec with an empty name: a deterministic bdNamErr.
+    let spec_ptr = 0x300000u32;
+    write_fsspec(&mut bus, spec_ptr, 0, 2, b"");
+    bus.write_long(TEST_SP, 0);
+    bus.write_long(TEST_SP + 4, spec_ptr);
 
+    cpu.write_reg(Register::A7, TEST_SP);
     cpu.write_reg(Register::D0, 11);
     let result = disp
         .dispatch_resource(true, 0x252, &mut cpu, &mut bus)
         .expect("HighLevelFSDispatch arm");
-    assert!(matches!(result, Err(crate::Error::Halted)));
+    assert!(result.is_ok());
+    assert_eq!(bus.read_word(TEST_SP + 8) as i16, -37);
     assert_eq!(
         disp.current_selector_operation,
         Some(super::HIGH_LEVEL_FS_DISPATCH_OPERATION_ROUTES[10].operation_id)
     );
 
+    cpu.write_reg(Register::A7, TEST_SP);
     cpu.write_reg(Register::D0, 0x0001_000B);
     let result = disp
         .dispatch_resource(true, 0x252, &mut cpu, &mut bus)
         .expect("HighLevelFSDispatch arm");
-    assert!(matches!(result, Err(crate::Error::Halted)));
+    assert!(result.is_ok());
     assert_eq!(disp.current_selector_operation, None);
 }
 
@@ -5162,8 +6029,10 @@ fn fsmakefsspec_decomposes_partial_pathname_to_parent_dir_and_basename() {
     let sp = TEST_SP;
     bus.write_long(sp, spec_ptr);
     bus.write_long(sp + 4, name_ptr);
+    // A partial pathname is relative to the volume and directory given;
+    // vRefNum 0 would mean the default directory, the application's folder.
     bus.write_long(sp + 8, 0);
-    bus.write_word(sp + 12, 0);
+    bus.write_word(sp + 12, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
     cpu.write_reg(Register::D0, 1);
 
     call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
@@ -5206,8 +6075,10 @@ fn fsmakefsspec_pathname_missing_target_does_not_match_same_basename_elsewhere()
     let sp = TEST_SP;
     bus.write_long(sp, spec_ptr);
     bus.write_long(sp + 4, name_ptr);
+    // A partial pathname is relative to the volume and directory given;
+    // vRefNum 0 would mean the default directory, the application's folder.
     bus.write_long(sp + 8, 0);
-    bus.write_word(sp + 12, 0);
+    bus.write_word(sp + 12, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
     cpu.write_reg(Register::D0, 1);
 
     call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
@@ -5435,8 +6306,39 @@ fn hlfs_dispatch_fspopenrf_opens_resource_fork_access_path() {
     );
     assert_eq!(
         disp.vfs.get("__rsrc__OpenMe.rsrc"),
-        Some(&vec![0x52, 0x53, 0x52, 0x43])
+        Some(&vec![0x52, 0x53, 0x52, 0x43][..])
     );
+}
+
+#[test]
+fn hlfs_dispatch_fspopenrf_opens_the_empty_resource_fork_of_a_data_only_file() {
+    // Inside Macintosh Volume I, p. I-105: either fork may be empty.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs.insert("Data Only".to_string(), vec![1, 2, 3]);
+    let spec_ptr = 0x300000u32;
+    write_fsspec(
+        &mut bus,
+        spec_ptr,
+        super::super::dispatch::BOOT_VOLUME_REF_NUM as u16,
+        2,
+        b"Data Only",
+    );
+    let ref_num_ptr = 0x300200u32;
+    bus.write_long(TEST_SP, ref_num_ptr);
+    bus.write_word(TEST_SP + 4, 1); // fsRdPerm
+    bus.write_long(TEST_SP + 6, spec_ptr);
+    cpu.write_reg(Register::D0, 3); // FSpOpenRF
+
+    call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 10);
+    assert_eq!(bus.read_word(TEST_SP + 10), 0);
+    let refnum = bus.read_word(ref_num_ptr);
+    assert_eq!(
+        disp.open_files.get(&refnum).map(String::as_str),
+        Some("__rsrc__Data Only")
+    );
+    assert_eq!(disp.vfs.get("__rsrc__Data Only"), Some(&[][..]));
 }
 
 #[test]
@@ -5878,14 +6780,12 @@ fn hlfs_dispatch_fspcreateresfile_honors_parent_dir_id() {
 }
 
 #[test]
-fn hlfs_dispatch_fspopenresfile_dedup_keeps_current_resource_file() {
-    // More Macintosh Toolbox 1993, p. 1-63: reopening an already-open
-    // resource fork returns the existing refnum without making that file
-    // current. This regression catches the dedup path mutating CurResFile.
+fn hlfs_dispatch_fspopenresfile_read_reopen_selects_new_current_resource_file() {
+    // TN1120 supersedes the old manual: read reopens create a current map.
     let (mut disp, mut cpu, mut bus) = setup();
 
-    disp.vfs_rsrc.insert("First".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Second".to_string(), vec![]);
+    disp.vfs_rsrc.insert("First".to_string(), super::super::TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Second".to_string(), super::super::TrapDispatcher::empty_resource_fork_bytes());
 
     let first_spec = 0x300080u32;
     let second_spec = 0x3000A0u32;
@@ -5920,19 +6820,19 @@ fn hlfs_dispatch_fspopenresfile_dedup_keeps_current_resource_file() {
     cpu.write_reg(Register::A7, sp);
     cpu.write_reg(Register::D0, 13);
     call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
-    assert_eq!(bus.read_word(TEST_SP + 6), first_ref);
+    let reopened = bus.read_word(TEST_SP + 6);
+    assert_ne!(reopened, first_ref);
     assert_eq!(bus.read_word(0x0A60), 0);
-    assert_eq!(bus.read_word(0x0A5A), second_ref);
+    assert_eq!(bus.read_word(0x0A5A), reopened);
 }
 
 #[test]
-fn openresfile_dedup_keeps_current_resource_file() {
-    // IM:Volume I p. I-115: OpenResFile reuses an already-open resource
-    // fork without switching the current resource file.
+fn openresfile_read_reopen_selects_new_current_resource_file() {
+    // TN1120: OpenResFile uses fsCurPerm and creates a new current read map.
     let (mut disp, mut cpu, mut bus) = setup();
 
-    disp.vfs_rsrc.insert("First".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Second".to_string(), vec![]);
+    disp.vfs_rsrc.insert("First".to_string(), super::super::TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Second".to_string(), super::super::TrapDispatcher::empty_resource_fork_bytes());
 
     let first_name = 0x3000C0u32;
     let second_name = 0x3000E0u32;
@@ -5964,10 +6864,11 @@ fn openresfile_dedup_keeps_current_resource_file() {
     bus.write_word(sp + 4, 0xBEEF);
     cpu.write_reg(Register::A7, sp);
     call_trap_word(&mut disp, 0xA997, &mut cpu, &mut bus).unwrap();
-    assert_eq!(bus.read_word(TEST_SP + 4), first_ref);
+    let reopened = bus.read_word(TEST_SP + 4);
+    assert_ne!(reopened, first_ref);
     assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 4);
     assert_eq!(bus.read_word(0x0A60), 0);
-    assert_eq!(bus.read_word(0x0A5A), second_ref);
+    assert_eq!(bus.read_word(0x0A5A), reopened);
 }
 
 #[test]
@@ -6939,9 +7840,10 @@ fn pb_open_reads_logical_data_instead_of_internal_resource_backing() {
             disp.vfs
                 .insert(format!("{prefix}{logical}"), b"RSRC".to_vec());
 
+            assert_eq!(disp.find_vfs_file("Installer").as_deref(), Some(logical));
             let pb = 0x300000;
             let buffer = 0x310000;
-            setup_param_block(&mut bus, &mut cpu, pb, b"Installer");
+            setup_param_block(&mut bus, &mut cpu, pb, b":games:Installer");
             bus.write_byte(pb + 27, 1); // fsRdPerm
             call_trap_word(&mut disp, 0xA000, &mut cpu, &mut bus).unwrap();
             assert_eq!(bus.read_word(pb + 16), 0);
@@ -6982,8 +7884,9 @@ fn pb_open_does_not_expose_internal_resource_backing_without_a_logical_file() {
         disp.vfs
             .insert(format!("{prefix}games/Installer"), b"RSRC".to_vec());
 
+        assert_eq!(disp.find_vfs_file("Installer"), None);
         let pb = 0x300000;
-        setup_param_block(&mut bus, &mut cpu, pb, b"Installer");
+        setup_param_block(&mut bus, &mut cpu, pb, b":games:Installer");
         call_trap_word(&mut disp, 0xA000, &mut cpu, &mut bus).unwrap();
 
         assert_eq!(bus.read_word(pb + 16) as i16, -43);
@@ -7217,6 +8120,31 @@ fn pb_read_async_queues_completion_and_leaves_ioresult_in_progress() {
             result: 0,
         })
     );
+}
+
+#[test]
+fn pb_read_async_to_empty_driver_unit_fails_without_completion() {
+    // DeviceMgr.a IORWCS: MapUnit rejects an empty unit with badUnitErr in
+    // D0 and ioResult before queueing, so the completion routine never runs.
+    // Command HQ polls refnum -1 with async reads; a completion per call made
+    // it treat every failed read as a received serial byte.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let pb = 0x300000u32;
+    let completion_addr = 0x320000u32;
+
+    cpu.write_reg(Register::A0, pb);
+    bus.write_long(pb + 12, completion_addr);
+    bus.write_word(pb + 16, 0x7777);
+    bus.write_word(pb + 24, 0xFFFF); // refnum -1, unit 0
+    bus.write_long(pb + 32, 0x310000);
+    bus.write_long(pb + 36, 1);
+
+    call_trap_word(&mut disp, 0xA402, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(cpu.read_reg(Register::D0), (-21i32) as u32); // badUnitErr
+    assert_eq!(bus.read_word(pb + 16) as i16, -21);
+    assert_eq!(bus.read_long(pb + 12), completion_addr);
+    assert!(disp.pending_file_completions.is_empty());
 }
 
 #[test]
@@ -8253,6 +9181,34 @@ fn pb_create_uses_working_directory_refnum_and_ignores_hfs_dirid_bytes() {
 }
 
 #[test]
+fn pbh_create_in_a_missing_directory_is_dir_nf_err_and_creates_nothing() {
+    // PBHCreate returns dirNFErr for a directory that isn't there (Inside
+    // Macintosh: Files (1992), pp. 2-186--2-187): a missing folder in the
+    // pathname, or an ioDirID no directory has. Neither is retried in
+    // another directory.
+    for (name, dir_id) in [(&b":Absent:New"[..], 0u32), (b"New", 0x7fff_ffff)] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let saves_dir_id = disp.ensure_vfs_directory("Saves");
+        let wd_ref = disp
+            .open_working_directory(super::super::dispatch::BOOT_VOLUME_REF_NUM, saves_dir_id, 0)
+            .expect("working directory");
+        let before: Vec<String> = disp.vfs.keys().cloned().collect();
+
+        let pb = 0x300000u32;
+        setup_param_block(&mut bus, &mut cpu, pb, name);
+        bus.write_word(pb + 22, wd_ref as u16);
+        bus.write_long(pb + 48, dir_id);
+        call_trap_word(&mut disp, 0xA208, &mut cpu, &mut bus).unwrap();
+
+        let case = String::from_utf8_lossy(name);
+        assert_eq!(cpu.read_reg(Register::D0) as i32, -120, "{case}");
+        assert_eq!(bus.read_word(pb + 16) as i16, -120, "{case}");
+        let after: Vec<String> = disp.vfs.keys().cloned().collect();
+        assert_eq!(after.len(), before.len(), "{case}: {after:?}");
+    }
+}
+
+#[test]
 fn open_df_hfs_bit_alone_selects_the_parameter_block_layout() {
     // Inside Macintosh Volume IV, IV-120: hfsBit (bit 9) tells the File
     // Manager that the parameter block contains the HFS-only ioDirID
@@ -8630,8 +9586,8 @@ fn fsdispatch_pbgetcatinfo_prefers_exact_directory_over_file_fallback() {
         0x10,
         "PBGetCatInfo returned a directory"
     );
-    assert_eq!(bus.read_long(pb + 32), u32::from_be_bytes(*b"fold"));
-    assert_eq!(bus.read_long(pb + 36), u32::from_be_bytes(*b"TEST"));
+    assert_eq!(bus.read_long(pb + 32), 0);
+    assert_eq!(bus.read_long(pb + 36), 0);
     assert_eq!(bus.read_word(pb + 40), 0x0400);
     assert_eq!(bus.read_long(pb + 48), pilots_dir_id);
     assert_eq!(
@@ -8640,6 +9596,111 @@ fn fsdispatch_pbgetcatinfo_prefers_exact_directory_over_file_fallback() {
         "ioDrNmFls counts the Ben file in the Pilots directory"
     );
     assert_eq!(bus.read_long(pb + 100), app_dir_id);
+}
+
+#[test]
+fn fsdispatch_pbgetcatinfo_indexed_lookup_stops_at_selected_directory() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let selected = disp.ensure_vfs_directory("Selected");
+    disp.ensure_vfs_directory("Selected/Only");
+    let working = disp.ensure_vfs_directory("Working");
+    disp.ensure_vfs_directory("Working/First");
+    disp.ensure_vfs_directory("Working/Second");
+    let wd = disp
+        .open_working_directory(super::super::dispatch::BOOT_VOLUME_REF_NUM, working, 0)
+        .unwrap();
+
+    let pb = 0x300000;
+    for (dir, index, result, name) in [
+        (selected, 1, 0, "Only"),
+        (selected, 2, -43, ""),
+        (0, 2, 0, "Second"),
+    ] {
+        let name_ptr = setup_param_block(&mut bus, &mut cpu, pb, b"");
+        bus.write_word(pb + 22, wd as u16);
+        bus.write_word(pb + 28, index);
+        bus.write_long(pb + 48, dir);
+        cpu.write_reg(Register::D0, 9);
+        call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+        assert_eq!(bus.read_word(pb + 16) as i16, result);
+        assert_eq!(cpu.read_reg(Register::D0) as i32, i32::from(result));
+        if result == 0 {
+            assert_eq!(bus.read_pstring(name_ptr), name.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn fsdispatch_pbgetcatinfo_directory_walk_stops_at_root_parent() {
+    // The Journeyman Project builds a full pathname by asking for each
+    // directory by ID (ioFDirIndex = -1) and following ioDrParID until the
+    // call fails. ROM GetCatInfo (TFSDIR3.a retDirInfo) fails with fnfErr
+    // for FSRtParID and for unknown directory IDs instead of falling back to
+    // the working directory, which would restart the walk forever.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let working = disp.ensure_vfs_directory("Working");
+    let wd = disp
+        .open_working_directory(super::super::dispatch::BOOT_VOLUME_REF_NUM, working, 0)
+        .unwrap();
+
+    let pb = 0x300000;
+    let mut walked = Vec::new();
+    let mut dir_id = 0;
+    let result = loop {
+        let name_ptr = setup_param_block(&mut bus, &mut cpu, pb, b"");
+        bus.write_word(pb + 22, wd as u16);
+        bus.write_word(pb + 28, (-1i16) as u16);
+        bus.write_long(pb + 48, dir_id);
+        cpu.write_reg(Register::D0, 9);
+        call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+        let result = bus.read_word(pb + 16) as i16;
+        assert_eq!(cpu.read_reg(Register::D0) as i32, i32::from(result));
+        if result != 0 || walked.len() > 4 {
+            break result;
+        }
+        walked.push((bus.read_long(pb + 48), bus.read_pstring(name_ptr)));
+        dir_id = bus.read_long(pb + 100);
+    };
+
+    assert_eq!(result, -43, "fnfErr ends the walk at the root's parent");
+    assert_eq!(walked.len(), 2, "walk visited {walked:?}");
+    assert_eq!(walked[0], (working, b"Working".to_vec()));
+    assert_eq!(walked[1].0, 2, "second step is the volume root");
+
+    for unknown in [1, 0x7FFF_0000] {
+        setup_param_block(&mut bus, &mut cpu, pb, b"");
+        bus.write_word(pb + 22, wd as u16);
+        bus.write_word(pb + 28, (-1i16) as u16);
+        bus.write_long(pb + 48, unknown);
+        cpu.write_reg(Register::D0, 9);
+        call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+        assert_eq!(bus.read_word(pb + 16) as i16, -43, "dirID {unknown}");
+    }
+}
+
+#[test]
+fn fsdispatch_pbgetcatinfo_indexed_metadata_only_file_is_not_found() {
+    // Step On It! walks the System Folder by index. A catalog entry that has
+    // metadata but no fork data used to answer noErr without filling the
+    // record, so the previous call's directory fields (System Folder itself)
+    // survived and the walk recursed into the same folder until it crashed.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let folder_id = disp.ensure_vfs_directory("Walk");
+    disp.ensure_vfs_file_metadata("Walk/Ghost");
+
+    let pb = 0x300000u32;
+    let name_ptr = setup_param_block(&mut bus, &mut cpu, pb, b"");
+    bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
+    bus.write_word(pb + 28, 1); // ioFDirIndex
+    bus.write_byte(pb + 30, 0x10); // stale directory attribute
+    bus.write_long(pb + 48, folder_id);
+    cpu.write_reg(Register::D0, 9); // HFSDispatch selector: PBGetCatInfo
+
+    call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(bus.read_word(pb + 16) as i16, -43, "fnfErr ends the walk");
+    assert_eq!(cpu.read_reg(Register::D0) as i32, -43);
+    assert_ne!(bus.read_pstring(name_ptr), b"Ghost".to_vec());
 }
 
 #[test]
@@ -8657,7 +9718,11 @@ fn fsdispatch_pbgetcatinfo_single_colon_names_selected_directory() {
 
     assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
     assert_eq!(bus.read_word(pb + 16) as i16, 0);
-    assert_eq!(bus.read_pstring(name_ptr), b"Game Folder".to_vec());
+    assert_eq!(
+        bus.read_pstring(name_ptr),
+        b":".to_vec(),
+        "the caller's name is left as is"
+    );
     assert_eq!(bus.read_byte(pb + 30), 0x10);
     assert_eq!(bus.read_long(pb + 48), app_dir_id);
 }
@@ -8687,7 +9752,11 @@ fn fsdispatch_pbgetcatinfo_resolves_full_boot_volume_directory_path() {
 
     assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
     assert_eq!(bus.read_word(pb + 16) as i16, 0);
-    assert_eq!(bus.read_pstring(name_ptr), b"Sierra");
+    // A zero ioFDirIndex leaves the caller's pathname in place.
+    assert_eq!(
+        bus.read_pstring(name_ptr),
+        b"macintoshhd:System Folder:Preferences:Sierra"
+    );
     assert_eq!(bus.read_byte(pb + 30), 0x10);
     assert_eq!(bus.read_long(pb + 48), sierra_dir_id);
     assert_eq!(bus.read_long(pb + 100), parent_dir_id);
@@ -8714,14 +9783,18 @@ fn fsdispatch_pbgetcatinfo_empty_name_returns_directory_itself() {
 
     assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
     assert_eq!(bus.read_word(pb + 16) as i16, 0);
-    assert_eq!(bus.read_pstring(name_ptr), b"Game Folder".to_vec());
+    assert_eq!(
+        bus.read_pstring(name_ptr),
+        Vec::<u8>::new(),
+        "the empty name is left as is"
+    );
     assert_eq!(
         bus.read_byte(pb + 30),
         0x10,
         "PBGetCatInfo returned a directory"
     );
-    assert_eq!(bus.read_long(pb + 32), u32::from_be_bytes(*b"fold"));
-    assert_eq!(bus.read_long(pb + 36), u32::from_be_bytes(*b"MACS"));
+    assert_eq!(bus.read_long(pb + 32), 0);
+    assert_eq!(bus.read_long(pb + 36), 0);
     assert_eq!(bus.read_long(pb + 48), app_dir_id);
     assert_eq!(bus.read_long(pb + 100), 2);
 }
@@ -8836,6 +9909,7 @@ fn fsdispatch_pbsetcatinfo_updates_file_finder_info_and_dates() {
     bus.write_long(pb + 48, dir_id);
     bus.write_long(pb + 32, u32::from_be_bytes(*b"APPL"));
     bus.write_long(pb + 36, u32::from_be_bytes(*b"GAME"));
+    bus.write_bytes(pb + 42, &[0xff, 0xf0, 0, 11, 0, 4]);
     bus.write_word(pb + 40, 0x0040);
     bus.write_long(pb + 72, 0x12345678);
     bus.write_long(pb + 76, 0x23456789);
@@ -8851,6 +9925,11 @@ fn fsdispatch_pbsetcatinfo_updates_file_finder_info_and_dates() {
     assert_eq!(metadata.finder_flags, 0x0040);
     assert_eq!(metadata.created_date, 0x12345678);
     assert_eq!(metadata.modified_date, 0x23456789);
+    bus.fill_zeros(pb + 42, 6);
+    cpu.write_reg(Register::D0, 9);
+    call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
+    assert_eq!(bus.read_bytes(pb + 42, 6), [0xff, 0xf0, 0, 11, 0, 4]);
 }
 
 #[test]
@@ -8861,9 +9940,12 @@ fn fsdispatch_pbsetcatinfo_updates_directory_finder_info() {
     setup_param_block(&mut bus, &mut cpu, pb, b"");
     bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
     bus.write_long(pb + 48, dir_id);
-    bus.write_long(pb + 32, u32::from_be_bytes(*b"fold"));
-    bus.write_long(pb + 36, u32::from_be_bytes(*b"TEST"));
+    bus.write_long(pb + 32, 0x0064_0078);
+    bus.write_long(pb + 36, 0x012c_01a4);
     bus.write_word(pb + 40, 0x0400);
+    bus.write_bytes(pb + 42, &[0xff, 0xf0, 0, 11, 0, 4]);
+    let extended = [0x1b; 16];
+    bus.write_bytes(pb + 84, &extended);
     cpu.write_reg(Register::D0, 10);
 
     call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
@@ -8871,8 +9953,17 @@ fn fsdispatch_pbsetcatinfo_updates_directory_finder_info() {
     assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
     let directory = disp.directory_entry_for_id(dir_id).unwrap();
     assert_eq!(directory.file_type, u32::from_be_bytes(*b"fold"));
-    assert_eq!(directory.creator, u32::from_be_bytes(*b"TEST"));
+    assert_eq!(directory.creator, u32::from_be_bytes(*b"MACS"));
     assert_eq!(directory.finder_flags, 0x0400);
+    bus.fill_zeros(pb + 32, 16);
+    bus.fill_zeros(pb + 84, 16);
+    cpu.write_reg(Register::D0, 9);
+    call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
+    assert_eq!(bus.read_long(pb + 32), 0x0064_0078);
+    assert_eq!(bus.read_long(pb + 36), 0x012c_01a4);
+    assert_eq!(bus.read_bytes(pb + 42, 6), [0xff, 0xf0, 0, 11, 0, 4]);
+    assert_eq!(bus.read_bytes(pb + 84, 16), extended);
 }
 
 #[test]
@@ -8931,6 +10022,87 @@ fn pb_delete() {
     assert_eq!(cpu.read_reg(Register::D0), 0);
     assert_eq!(bus.read_word(pb + 16), 0);
     assert!(!disp.vfs.contains_key("Pilot 1"));
+}
+
+#[test]
+fn pb_delete_accepts_partial_and_full_pathnames() {
+    // A pathname names the item in its last component; the guard against
+    // deleting a similarly named file elsewhere compares that leaf.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.ensure_vfs_directory("Folder");
+    disp.vfs.insert("Folder/Partial".to_string(), vec![1]);
+    disp.vfs.insert("Folder/Full".to_string(), vec![2]);
+    let full = format!(
+        "{}:Folder:Full",
+        super::super::TrapDispatcher::boot_volume_name()
+    );
+    for (name, key) in [
+        (&b":Folder:Partial"[..], "Folder/Partial"),
+        (full.as_bytes(), "Folder/Full"),
+    ] {
+        let pb = 0x300000u32;
+        setup_param_block(&mut bus, &mut cpu, pb, name);
+        call(&mut disp, false, 0x09, &mut cpu, &mut bus).unwrap();
+        assert_eq!(cpu.read_reg(Register::D0), 0, "{key}");
+        assert_eq!(bus.read_word(pb + 16), 0);
+        assert!(!disp.vfs.contains_key(key));
+    }
+}
+
+#[test]
+fn pbhdelete_does_not_remove_a_flattened_sibling() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let parent = disp.ensure_vfs_directory("Parent");
+    disp.vfs.insert("Parent/Save".to_owned(), vec![42]);
+    let pb = 0x300000;
+    setup_param_block(&mut bus, &mut cpu, pb, b":Missing:Save");
+    bus.write_long(pb + 48, parent);
+    call_trap_word(&mut disp, 0xA209, &mut cpu, &mut bus).unwrap();
+    assert_eq!(bus.read_word(pb + 16) as i16, -43);
+    assert_eq!(disp.vfs.get("Parent/Save"), Some(&[42][..]));
+}
+
+#[test]
+fn pbhdelete_removes_empty_directory_and_refuses_busy_one() {
+    // PBHDelete deletes an empty directory and returns fBsyErr for one that
+    // still holds entries. Inside Macintosh: Files (1992), 2-189.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let parent = disp.ensure_vfs_directory("Temp");
+    disp.ensure_vfs_directory("Temp/Empty");
+    disp.ensure_vfs_directory("Temp/Busy");
+    disp.vfs.insert("Temp/Busy/Data".to_string(), vec![1]);
+    disp.current_trap_word = 0xA209;
+
+    for (name, expected) in [(&b"Busy"[..], -47i16), (&b"Empty"[..], 0), (&b"Empty"[..], -43)] {
+        let pb = 0x300000u32;
+        setup_param_block(&mut bus, &mut cpu, pb, name);
+        bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
+        bus.write_long(pb + 48, parent);
+        call(&mut disp, false, 0x09, &mut cpu, &mut bus).unwrap();
+        assert_eq!(cpu.read_reg(Register::D0) as i32, i32::from(expected));
+        assert_eq!(bus.read_word(pb + 16) as i16, expected);
+    }
+    assert!(disp.vfs.contains_key("Temp/Busy/Data"));
+    assert!(disp.vfs_directories.iter().all(|dir| dir.path != "Temp/Empty"));
+}
+
+#[test]
+fn pb_delete_discards_the_open_resource_fork_backing() {
+    // A file deleted and created again under the same name must not reopen
+    // with the old resource fork's bytes (Files 1992, 2-102).
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs.insert("Saved Game".to_string(), vec![1, 2, 3]);
+    disp.vfs_rsrc.insert("Saved Game".to_string(), vec![0xAA; 500]);
+    disp.vfs
+        .insert("__rsrc__Saved Game".to_string(), vec![0xAA; 500]);
+    let pb = 0x300000u32;
+    setup_param_block(&mut bus, &mut cpu, pb, b"Saved Game");
+
+    call(&mut disp, false, 0x09, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+    assert!(!disp.vfs.contains_key("Saved Game"));
+    assert!(!disp.vfs.contains_key("__rsrc__Saved Game"));
 }
 
 #[test]
@@ -9749,7 +10921,7 @@ fn pbsetvol_volume_name_selects_named_volume_root() {
 #[test]
 fn pbhgetvol_reports_the_selected_mounted_volume_and_root() {
     let (mut disp, mut cpu, mut bus) = setup();
-    let (volume_ref, root_dir_id) = mount_read_only_test_volume(&mut disp, "Selected Disk");
+    let (volume_ref, _) = mount_read_only_test_volume(&mut disp, "Selected Disk");
     let pb = 0x300000u32;
     let name_buf = 0x300100u32;
     cpu.write_reg(Register::A0, pb);
@@ -9764,7 +10936,9 @@ fn pbhgetvol_reports_the_selected_mounted_volume_and_root() {
     assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
     assert_eq!(bus.read_pstring(name_buf), b"Selected Disk");
     assert_eq!(bus.read_word(pb + 32), volume_ref as u16, "ioWDVRefNum");
-    assert_eq!(bus.read_long(pb + 48), root_dir_id, "ioWDDirID");
+    // The mounted volume's root is fsRtDirID on that volume.
+    // Inside Macintosh: Files (1992), pp. 1-27 and 2-85.
+    assert_eq!(bus.read_long(pb + 48), 2, "ioWDDirID");
 }
 
 #[test]
@@ -9852,35 +11026,213 @@ fn pbhopendf_resolves_a_file_from_a_mounted_volume_root() {
         disp.open_files.get(&ref_num).map(String::as_str),
         Some("Lookup Disk/Data File")
     );
-    assert!(disp.write_refnums.contains(&ref_num));
+    // fsCurPerm asks only for what is allowed: read-only on a locked volume.
+    assert!(!disp.write_refnums.contains(&ref_num));
 }
 
 #[test]
-fn extracted_volume_rejects_write_open_and_fswrite() {
-    let (mut disp, mut cpu, mut bus) = setup();
-    let volume_ref =
-        disp.mount_vfs_volume("Legend CD", 0x0080, 1, 1024, 512, 512, 900, 0, 0, 0, 0, 0, 0);
-    let file_name = "Legend CD/Legend";
-    disp.vfs.insert(file_name.to_string(), vec![1, 2, 3]);
+fn extracted_volume_fsspec_paths_open_for_writing_read_and_refuse_writes() {
+    // FSpOpenDF and FSpOpenRF follow PBOpen: a path opens for writing on a
+    // locked volume and the write fails, with wPrErr for a hardware lock and
+    // vLckdErr for a software lock (Inside Macintosh Volume II (1985),
+    // pp. II-108, II-110 and II-126).
+    for (attributes, lock_error) in [(0x0080u16, -44i16), (0x8000, -46)] {
+        for (selector, fork) in [(2u32, &b"data"[..]), (3, &b"rsrc"[..])] {
+            let case = format!("selector {selector} attributes {attributes:#x}");
+            let (mut disp, mut cpu, mut bus) = setup();
+            let volume_ref = disp.mount_vfs_volume(
+                "Legend CD", attributes, 1, 1024, 512, 512, 900, 0, 0, 0, 0, 0, 0,
+            );
+            let root_dir_id = disp.vfs_volume_for_ref_num(volume_ref).unwrap().root_dir_id;
+            let file_name = "Legend CD/Legend";
+            disp.vfs.insert(file_name.to_string(), b"data".to_vec());
+            disp.vfs_rsrc.insert(file_name.to_string(), b"rsrc".to_vec());
 
-    let pb = 0x300000u32;
-    setup_param_block(&mut bus, &mut cpu, pb, b"Legend CD/Legend");
-    bus.write_word(pb + 22, volume_ref as u16);
-    bus.write_byte(pb + 27, 3); // fsRdWrPerm
-    call(&mut disp, false, 0x00, &mut cpu, &mut bus).unwrap();
-    assert_eq!(cpu.read_reg(Register::D0) as i32, -44, "wPrErr");
+            let spec_ptr = 0x300000u32;
+            let ref_num_ptr = 0x300200u32;
+            write_fsspec(&mut bus, spec_ptr, volume_ref as u16, root_dir_id, b"Legend");
+            bus.write_long(TEST_SP, ref_num_ptr);
+            bus.write_word(TEST_SP + 4, 3); // fsRdWrPerm
+            bus.write_long(TEST_SP + 6, spec_ptr);
+            cpu.write_reg(Register::D0, selector);
+            call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+            assert_eq!(bus.read_word(TEST_SP + 10), 0, "{case} open");
+            let ref_num = bus.read_word(ref_num_ptr);
+            assert!(disp.write_refnums.contains(&ref_num), "{case} writable");
 
-    bus.write_byte(pb + 27, 1); // fsRdPerm
-    call(&mut disp, false, 0x00, &mut cpu, &mut bus).unwrap();
-    assert_eq!(cpu.read_reg(Register::D0), 0);
-    let ref_num = bus.read_word(pb + 24);
-    bus.write_word(pb + 24, ref_num);
-    bus.write_long(pb + 32, 0x310000);
-    bus.write_long(pb + 36, 1);
-    bus.write_byte(0x310000, 9);
-    call(&mut disp, false, 0x03, &mut cpu, &mut bus).unwrap();
-    assert_eq!(cpu.read_reg(Register::D0) as i32, -44, "wPrErr");
-    assert_eq!(disp.vfs.get(file_name), Some(&vec![1, 2, 3]));
+            // Reading works.
+            let pb = 0x300400u32;
+            bus.fill_bytes(pb, 0x80, 0);
+            bus.write_word(pb + 24, ref_num);
+            bus.write_long(pb + 32, 0x310000);
+            bus.write_long(pb + 36, 2);
+            bus.write_word(pb + 44, 1); // fsFromStart
+            cpu.write_reg(Register::A0, pb);
+            call(&mut disp, false, 0x02, &mut cpu, &mut bus).unwrap();
+            assert_eq!(cpu.read_reg(Register::D0), 0, "{case} read");
+            assert_eq!(bus.read_byte(0x310000), fork[0], "{case}");
+
+            // Writing reports the lock and writes nothing.
+            bus.write_word(pb + 24, ref_num);
+            bus.write_long(pb + 32, 0x310100);
+            bus.write_long(pb + 36, 2);
+            bus.write_word(pb + 44, 1);
+            bus.write_long(pb + 46, 0);
+            bus.write_byte(0x310100, b'X');
+            bus.write_byte(0x310101, b'X');
+            cpu.write_reg(Register::A0, pb);
+            call(&mut disp, false, 0x03, &mut cpu, &mut bus).unwrap();
+            assert_eq!(cpu.read_reg(Register::D0) as i16, lock_error, "{case} write");
+            assert_eq!(bus.read_long(pb + 40), 0, "{case} ioActCount");
+            assert_eq!(disp.vfs.get(file_name), Some(&b"data"[..]), "{case}");
+            assert_eq!(disp.vfs_rsrc.get(file_name), Some(&b"rsrc"[..]), "{case}");
+        }
+    }
+}
+
+#[test]
+fn locked_volume_deletes_and_current_permission_opens_report_the_lock_type() {
+    // FSpDelete reports wPrErr for a hardware lock and vLckdErr for a software
+    // lock and leaves the file; FSDispatch PBHOpenDF with fsCurPerm opens
+    // read-only on locked media (Volume II, pp. II-108 and II-126).
+    for (attributes, lock_error) in [(0x0080u16, -44i16), (0x8000, -46)] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let volume_ref =
+            disp.mount_vfs_volume("Locked", attributes, 1, 1024, 512, 512, 900, 0, 0, 0, 0, 0, 0);
+        let root_dir_id = disp.vfs_volume_for_ref_num(volume_ref).unwrap().root_dir_id;
+        disp.vfs.insert("Locked/Cache".to_string(), vec![1, 2, 3]);
+
+        let spec_ptr = 0x300000u32;
+        write_fsspec(&mut bus, spec_ptr, volume_ref as u16, root_dir_id, b"Cache");
+        bus.write_long(TEST_SP, spec_ptr);
+        cpu.write_reg(Register::D0, 6); // FSpDelete
+        call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+        assert_eq!(bus.read_word(TEST_SP + 4) as i16, lock_error, "FSpDelete {attributes:#x}");
+        assert!(disp.vfs.contains_key("Locked/Cache"));
+
+        let pb = 0x300400u32;
+        cpu.write_reg(Register::A7, TEST_SP);
+        setup_param_block(&mut bus, &mut cpu, pb, b"Cache");
+        bus.write_word(pb + 22, volume_ref as u16);
+        bus.write_byte(pb + 27, 0); // fsCurPerm
+        bus.write_long(pb + 48, root_dir_id);
+        cpu.write_reg(Register::D0, 26); // PBHOpenDF
+        call_trap_word(&mut disp, 0xA260, &mut cpu, &mut bus).unwrap();
+        assert_eq!(cpu.read_reg(Register::D0), 0, "PBHOpenDF {attributes:#x}");
+        let ref_num = bus.read_word(pb + 24);
+        assert!(!disp.write_refnums.contains(&ref_num), "PBHOpenDF {attributes:#x}");
+    }
+}
+
+#[test]
+fn fsspec_current_permission_writes_only_without_another_access_path() {
+    // fsCurPerm grants read/write access when no other access path to the
+    // file is open, and read-only access otherwise (Inside Macintosh: Files
+    // (1992), pp. 1-10--1-11).
+    for selector in [2u32, 3] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        disp.vfs.insert("Prefs".to_string(), b"data".to_vec());
+        disp.vfs_rsrc.insert("Prefs".to_string(), b"rsrc".to_vec());
+        let spec_ptr = 0x300000u32;
+        let ref_num_ptr = 0x300200u32;
+        write_fsspec(&mut bus, spec_ptr, (-1i16) as u16, 2, b"Prefs");
+        let mut open = |disp: &mut super::super::TrapDispatcher| {
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, ref_num_ptr);
+            bus.write_word(TEST_SP + 4, 0); // fsCurPerm
+            bus.write_long(TEST_SP + 6, spec_ptr);
+            cpu.write_reg(Register::D0, selector);
+            call(disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+            assert_eq!(bus.read_word(TEST_SP + 10), 0, "selector {selector}");
+            bus.read_word(ref_num_ptr)
+        };
+        let first = open(&mut disp);
+        let second = open(&mut disp);
+        assert!(disp.write_refnums.contains(&first), "selector {selector}");
+        assert!(!disp.write_refnums.contains(&second), "selector {selector}");
+    }
+}
+
+#[test]
+fn extracted_volume_paths_open_for_writing_read_and_refuse_every_mutation() {
+    // A path can be opened for writing on a locked volume; the error waits
+    // for PBWrite, PBSetEOF or PBAllocate: wPrErr for a hardware lock (vcbAtrb
+    // bit 7), vLckdErr for a software lock (bit 15). Inside Macintosh Volume
+    // II (1985), pp. II-108--II-113 and II-126. Data and resource fork access
+    // paths behave alike.
+    for (attributes, lock_error) in [(0x0080u16, -44i32), (0x8000, -46)] {
+        for (open_trap, fork) in [(0xA000u16, &b"data"[..]), (0xA00A, &b"rsrc"[..])] {
+            let case = format!("open ${open_trap:04X} attributes {attributes:#x}");
+            let (mut disp, mut cpu, mut bus) = setup();
+            let volume_ref = disp.mount_vfs_volume(
+                "Legend CD",
+                attributes,
+                1,
+                1024,
+                512,
+                512,
+                900,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            );
+            let file_name = "Legend CD/Legend";
+            disp.vfs.insert(file_name.to_string(), b"data".to_vec());
+            disp.vfs_rsrc.insert(file_name.to_string(), b"rsrc".to_vec());
+
+            let pb = 0x300000u32;
+            // An HFS name relative to the volume ioVRefNum names.
+            setup_param_block(&mut bus, &mut cpu, pb, b"Legend");
+            bus.write_word(pb + 22, volume_ref as u16);
+            bus.write_byte(pb + 27, 3); // fsRdWrPerm
+            call_trap_word(&mut disp, open_trap, &mut cpu, &mut bus).unwrap();
+            assert_eq!(cpu.read_reg(Register::D0), 0, "{case} open");
+            let ref_num = bus.read_word(pb + 24);
+
+            // Reading works.
+            bus.write_long(pb + 32, 0x310000);
+            bus.write_long(pb + 36, 2);
+            bus.write_word(pb + 44, 1); // fsFromStart
+            bus.write_long(pb + 46, 0);
+            call(&mut disp, false, 0x02, &mut cpu, &mut bus).unwrap();
+            assert_eq!(cpu.read_reg(Register::D0), 0, "{case} read");
+            assert_eq!(bus.read_byte(0x310000), fork[0], "{case}");
+
+            // Writing reports the lock and writes nothing.
+            bus.write_word(pb + 24, ref_num);
+            bus.write_long(pb + 32, 0x310100);
+            bus.write_long(pb + 36, 2);
+            bus.write_word(pb + 44, 1);
+            bus.write_long(pb + 46, 0);
+            bus.write_byte(0x310100, b'X');
+            bus.write_byte(0x310101, b'X');
+            call(&mut disp, false, 0x03, &mut cpu, &mut bus).unwrap();
+            assert_eq!(cpu.read_reg(Register::D0) as i32, lock_error, "{case} write");
+            assert_eq!(bus.read_word(pb + 16) as i16 as i32, lock_error, "{case}");
+            assert_eq!(bus.read_long(pb + 40), 0, "{case} ioActCount");
+
+            // PBSetEOF and PBAllocate report the lock too.
+            bus.write_word(pb + 24, ref_num);
+            bus.write_long(pb + 28, 0);
+            call(&mut disp, false, 0x12, &mut cpu, &mut bus).unwrap();
+            assert_eq!(cpu.read_reg(Register::D0) as i32, lock_error, "{case} SetEOF");
+            bus.write_word(pb + 24, ref_num);
+            bus.write_long(pb + 36, 512);
+            call(&mut disp, false, 0x10, &mut cpu, &mut bus).unwrap();
+            assert_eq!(cpu.read_reg(Register::D0) as i32, lock_error, "{case} Allocate");
+            assert_eq!(bus.read_long(pb + 40), 0, "{case} allocated");
+
+            // Both forks' bytes and lengths are unchanged.
+            assert_eq!(disp.vfs.get(file_name), Some(&b"data"[..]), "{case}");
+            assert_eq!(disp.vfs_rsrc.get(file_name), Some(&b"rsrc"[..]), "{case}");
+            if let Some(stream) = disp.open_files.get(&ref_num) {
+                assert_eq!(disp.vfs.get(stream).map(<[u8]>::len), Some(4), "{case}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -9919,7 +11271,7 @@ fn extracted_volume_rejects_file_and_directory_mutations() {
 
     call_trap_word(&mut disp, 0xA209, &mut cpu, &mut bus).unwrap();
     assert_eq!(cpu.read_reg(Register::D0) as i32, -44, "PBHDelete");
-    assert_eq!(disp.vfs.get(file_name), Some(&vec![1, 2, 3]));
+    assert_eq!(disp.vfs.get(file_name), Some(&vec![1, 2, 3][..]));
 
     bus.write_byte(pb + 27, 1); // fsRdPerm
     call_trap_word(&mut disp, 0xA200, &mut cpu, &mut bus).unwrap();
@@ -9927,7 +11279,7 @@ fn extracted_volume_rejects_file_and_directory_mutations() {
     bus.write_long(pb + 28, 1);
     call(&mut disp, false, 0x12, &mut cpu, &mut bus).unwrap();
     assert_eq!(cpu.read_reg(Register::D0) as i32, -44, "PBSetEOF");
-    assert_eq!(disp.vfs.get(file_name), Some(&vec![1, 2, 3]));
+    assert_eq!(disp.vfs.get(file_name), Some(&vec![1, 2, 3][..]));
 }
 
 #[test]
@@ -10178,6 +11530,37 @@ fn fs_dispatch_pbgetfcbinfo_refnum_zero_ignores_stale_name_output() {
 }
 
 #[test]
+fn fs_dispatch_pbgetfcbinfo_indexed_enumerates_open_forks_then_fnopnerr() {
+    let (mut disp, mut cpu, mut bus) = setup();
+
+    for name in ["Game/A", "Game/B"] {
+        disp.vfs.insert(name.to_string(), vec![0; 4]);
+        disp.set_vfs_entry_metadata(name, *b"DATA", *b"TST!", 0);
+    }
+    disp.open_files.insert(130, "Game/B".to_string());
+    disp.open_files.insert(120, "Game/A".to_string());
+
+    let pb = 0x300000u32;
+    let mut seen = Vec::new();
+    for index in 1..=3u16 {
+        let name_ptr = setup_param_block(&mut bus, &mut cpu, pb, b"stale");
+        bus.write_word(pb + 22, 0); // all volumes
+        bus.write_word(pb + 24, 0x7777); // ignored when indexing
+        bus.write_word(pb + 28, index);
+        cpu.write_reg(Register::D0, 8);
+        call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+        if index == 3 {
+            assert_eq!(cpu.read_reg(Register::D0), (-38i32) as u32);
+            assert_eq!(bus.read_word(pb + 16), (-38i16) as u16);
+        } else {
+            assert_eq!(cpu.read_reg(Register::D0), 0);
+            seen.push((bus.read_word(pb + 24), bus.read_pstring(name_ptr)));
+        }
+    }
+    assert_eq!(seen, vec![(120, b"A".to_vec()), (130, b"B".to_vec())]);
+}
+
+#[test]
 fn fs_dispatch_pbgetfcbinfo_data_fork_reports_size_position_and_flags() {
     let (mut disp, mut cpu, mut bus) = setup();
 
@@ -10325,7 +11708,60 @@ fn pb_rename_existing_file_succeeds() {
         !disp.vfs.contains_key("OldName.dat"),
         "old key must be gone"
     );
-    assert_eq!(disp.vfs.get("NewName.dat"), Some(&vec![0xAA, 0xBBu8]));
+    assert_eq!(disp.vfs.get("NewName.dat"), Some(&vec![0xAA, 0xBBu8][..]));
+}
+
+#[test]
+fn pbhrename_renames_the_file_in_its_directory_not_a_namesake_elsewhere() {
+    // PBHRename names the file with ioVRefNum, ioDirID and ioNamePtr
+    // (Inside Macintosh: Files (1992), pp. 2-198--2-199). With two files of
+    // that name, only the one in ioDirID is renamed.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.ensure_vfs_directory("Alpha");
+    let beta = disp.ensure_vfs_directory("Beta");
+    disp.vfs.insert("Alpha/Prefs".to_string(), vec![1]);
+    disp.vfs.insert("Beta/Prefs".to_string(), vec![2]);
+
+    let pb = 0x271400u32;
+    let old_name_addr = pb + 0x100;
+    let new_name_addr = pb + 0x200;
+    write_pstring(&mut bus, old_name_addr, b"Prefs");
+    write_pstring(&mut bus, new_name_addr, b"Prefs Old");
+    for i in 0u32..64 {
+        bus.write_byte(pb + i, 0);
+    }
+    bus.write_long(pb + 18, old_name_addr);
+    bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
+    bus.write_long(pb + 28, new_name_addr);
+    bus.write_long(pb + 48, beta);
+    cpu.write_reg(Register::A0, pb);
+    call_trap_word(&mut disp, 0xA20B, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
+    assert_eq!(disp.vfs.get("Alpha/Prefs"), Some(&vec![1u8][..]));
+    assert_eq!(disp.vfs.get("Beta/Prefs Old"), Some(&vec![2u8][..]));
+    assert!(!disp.vfs.contains_key("Beta/Prefs"));
+}
+
+#[test]
+fn pbhrename_walks_to_a_sibling_via_the_parent_directory() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let title = disp.ensure_vfs_directory("Games/Title");
+    disp.vfs.insert("Games/Prefs".to_string(), vec![1]);
+    disp.vfs.insert("Games/Title/Prefs".to_string(), vec![2]);
+
+    let pb = 0x271400u32;
+    write_pstring(&mut bus, pb + 0x100, b"::Prefs");
+    write_pstring(&mut bus, pb + 0x200, b"Old");
+    bus.write_long(pb + 18, pb + 0x100);
+    bus.write_word(pb + 22, 0);
+    bus.write_long(pb + 28, pb + 0x200);
+    bus.write_long(pb + 48, title);
+    cpu.write_reg(Register::A0, pb);
+    call_trap_word(&mut disp, 0xA20B, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+    assert_eq!(disp.vfs.get("Games/Old"), Some(&[1][..]));
+    assert_eq!(disp.vfs.get("Games/Title/Prefs"), Some(&[2][..]));
 }
 
 #[test]
@@ -10351,7 +11787,9 @@ fn pbhrename_path_new_name_stays_in_source_directory() {
     bus.write_long(pb + 18, old_name_addr);
     bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
     bus.write_long(pb + 28, new_name_addr);
-    bus.write_long(pb + 48, dir_id);
+    // Both partial pathnames start at the root directory, so they name
+    // App Folder's file (Inside Macintosh: Files (1992), p. 2-29).
+    bus.write_long(pb + 48, 2); // fsRtDirID
 
     cpu.write_reg(Register::A0, pb);
     call_trap_word(&mut disp, 0xA20B, &mut cpu, &mut bus).unwrap();
@@ -10361,11 +11799,11 @@ fn pbhrename_path_new_name_stays_in_source_directory() {
     assert!(!disp.vfs.contains_key("App Folder/Prefs File__TEMP"));
     assert_eq!(
         disp.vfs.get("App Folder/Prefs File"),
-        Some(&vec![0xAA, 0xBB])
+        Some(&vec![0xAA, 0xBB][..])
     );
     assert_eq!(
         disp.vfs_rsrc.get("App Folder/Prefs File"),
-        Some(&vec![0xCC])
+        Some(&vec![0xCC][..])
     );
     assert!(
         !disp.vfs.contains_key("App Folder/App Folder/Prefs File"),
@@ -10854,6 +12292,177 @@ fn fsdispatch_pbhopendf_explicit_parent_does_not_open_same_basename_elsewhere() 
     assert_eq!(bus.read_word(pb + 24), 0);
 }
 
+/// Runs a File ID call ($A260) on a cleared FIDParam block at `pb`.
+fn call_file_id(
+    disp: &mut super::super::TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    selector: u32,
+    (vref, dir_id): (i16, u32),
+    name: &[u8],
+    file_id: u32,
+) -> i16 {
+    let pb = 0x300000u32;
+    bus.write_bytes(pb, &[0; 80]);
+    setup_param_block(bus, cpu, pb, name);
+    bus.write_word(pb + 22, vref as u16);
+    bus.write_long(pb + 48, dir_id);
+    bus.write_long(pb + 54, file_id);
+    cpu.write_reg(Register::D0, selector);
+    call_trap_word(disp, 0xA260, cpu, bus).unwrap();
+    let result = cpu.read_reg(Register::D0) as i16;
+    assert_eq!(bus.read_word(pb + 16) as i16, result);
+    result
+}
+
+#[test]
+fn file_id_references_follow_a_renamed_file_until_deleted() {
+    // PBCreateFileIDRef ($0014), PBDeleteFileIDRef ($0015) and
+    // PBResolveFileIDRef ($0016): Inside Macintosh: Files (1992), "File IDs".
+    let (mut disp, mut cpu, mut bus) = setup();
+    let pb = 0x300000u32;
+    let boot = super::super::dispatch::BOOT_VOLUME_REF_NUM;
+    let docs = disp.ensure_vfs_directory("Docs");
+    disp.vfs.insert("Docs/Notes".to_string(), vec![1]);
+    let file_id = disp.vfs_file_metadata("Docs/Notes").unwrap().file_id;
+
+    // An ID resolves only once a reference exists.
+    let resolved = call_file_id(&mut disp, &mut cpu, &mut bus, 0x16, (boot, 0), b"", file_id);
+    assert_eq!(resolved, -1300);
+    let created = call_file_id(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        0x14,
+        (boot, docs),
+        b"Notes",
+        0,
+    );
+    assert_eq!((created, bus.read_long(pb + 54)), (0, file_id));
+    let repeated = call_file_id(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        0x14,
+        (boot, docs),
+        b"Notes",
+        0,
+    );
+    assert_eq!((repeated, bus.read_long(pb + 54)), (-1301, file_id));
+
+    bus.write_bytes(pb, &[0; 80]);
+    setup_param_block(&mut bus, &mut cpu, pb, b"Notes");
+    write_pstring(&mut bus, pb + 0x200, b"Renamed");
+    bus.write_long(pb + 28, pb + 0x200);
+    bus.write_long(pb + 48, docs);
+    call_trap_word(&mut disp, 0xA20B, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+
+    let resolved = call_file_id(&mut disp, &mut cpu, &mut bus, 0x16, (boot, 0), b"", file_id);
+    assert_eq!((resolved, bus.read_long(pb + 48)), (0, docs));
+    assert_eq!(bus.read_pstring(pb + 0x100), b"Renamed");
+
+    // A NIL ioNamePtr still returns the parent directory.
+    bus.write_long(pb + 18, 0);
+    bus.write_long(pb + 48, 0);
+    cpu.write_reg(Register::D0, 0x16);
+    call_trap_word(&mut disp, 0xA260, &mut cpu, &mut bus).unwrap();
+    assert_eq!(
+        (cpu.read_reg(Register::D0), bus.read_long(pb + 48)),
+        (0, docs)
+    );
+
+    for result in [0, -1300] {
+        let deleted = call_file_id(&mut disp, &mut cpu, &mut bus, 0x15, (boot, 0), b"", file_id);
+        assert_eq!(deleted, result);
+    }
+    let resolved = call_file_id(&mut disp, &mut cpu, &mut bus, 0x16, (boot, 0), b"", file_id);
+    assert_eq!(resolved, -1300);
+
+    call_file_id(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        0x14,
+        (boot, docs),
+        b"Renamed",
+        0,
+    );
+    assert!(disp.remove_vfs_path("Docs/Renamed"));
+    let resolved = call_file_id(&mut disp, &mut cpu, &mut bus, 0x16, (boot, 0), b"", file_id);
+    assert_eq!(resolved, -1300);
+}
+
+#[test]
+fn file_id_creation_reports_missing_files_directories_and_locked_volumes() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let boot = super::super::dispatch::BOOT_VOLUME_REF_NUM;
+    let docs = disp.ensure_vfs_directory("Docs");
+    disp.ensure_vfs_directory("Docs/Folder");
+    let hardware_locked =
+        disp.mount_vfs_volume("Disc", 0x0080, 1, 1024, 512, 512, 900, 0, 0, 0, 0, 0, 0);
+    disp.vfs.insert("Disc/Game".to_string(), vec![1]);
+    let software_locked =
+        disp.mount_vfs_volume("Locked", 0x8000, 1, 1024, 512, 512, 900, 0, 0, 0, 0, 0, 0);
+    disp.vfs.insert("Locked/Game".to_string(), vec![1]);
+
+    for (vref, dir_id, name, result) in [
+        (boot, docs, &b"Absent"[..], -43i16),
+        (boot, docs, b"Folder", -1302),
+        (0x7fff, docs, b"Absent", -35),
+        (hardware_locked, 2, b"Game", -44),
+        (software_locked, 2, b"Game", -46),
+    ] {
+        let created = call_file_id(
+            &mut disp,
+            &mut cpu,
+            &mut bus,
+            0x14,
+            (vref, dir_id),
+            name,
+            0x1234,
+        );
+        assert_eq!(created, result, "{vref} {name:?}");
+        assert_eq!(bus.read_long(0x300000 + 54), 0x1234, "{vref} {name:?}");
+    }
+}
+
+// PBHGetVolParms ($A260 selector $30): Inside Macintosh: Files (1992),
+// pp. 2-147 and following.
+#[test]
+fn pbhgetvolparms_copies_the_shared_attributes_buffer() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let pb = 0x300000u32;
+    let buffer = 0x300200u32;
+    let info = crate::systems::macintosh::file_manager::vol_parms_info();
+    for (vref, req_count, result, copied, destination) in [
+        (0i16, 64u32, 0i16, 20usize, buffer),
+        (super::super::dispatch::BOOT_VOLUME_REF_NUM, 6, 0, 6, buffer),
+        (0x7fff, 64, -35, 0, buffer),
+        (0, u32::MAX, -50, 0, buffer),
+        (0, 6, -50, 0, 0),
+        (0, 0, 0, 0, 0),
+    ] {
+        bus.write_bytes(buffer, &[0xEE; 32]);
+        setup_param_block(&mut bus, &mut cpu, pb, b"");
+        bus.write_long(pb + 18, 0);
+        bus.write_word(pb + 22, vref as u16);
+        bus.write_long(pb + 32, destination);
+        bus.write_long(pb + 36, req_count);
+        bus.write_long(pb + 40, 0xDEAD_BEEF);
+        cpu.write_reg(Register::D0, 0x30);
+        call_trap_word(&mut disp, 0xA260, &mut cpu, &mut bus).unwrap();
+        assert_eq!(cpu.read_reg(Register::D0) as i16, result);
+        assert_eq!(bus.read_word(pb + 16) as i16, result);
+        let bytes = bus.read_bytes(buffer, 32);
+        assert_eq!(&bytes[..copied], &info[..copied]);
+        assert!(bytes[copied..].iter().all(|&byte| byte == 0xEE));
+        if result == 0 {
+            assert_eq!(bus.read_long(pb + 40), copied as u32);
+        }
+    }
+}
+
 // OSDispatch ($A88F) selector contracts.
 #[test]
 fn osdispatch_private_process_service_reports_unavailable_with_pascal_frame() {
@@ -10864,6 +12473,67 @@ fn osdispatch_private_process_service_reports_unavailable_with_pascal_frame() {
     call(&mut disp, true, 0x08F, &mut cpu, &mut bus).unwrap();
     assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 10);
     assert_eq!(bus.read_word(TEST_SP + 10) as i16, -4);
+}
+
+// GetActiveTaskInfo, the private Process Manager selector $0001, counts the
+// running processes and fills up to maxSlot 10-byte records: process ID,
+// signature and 'VERS' 0 version (boot3 ProcessMgr Puppet.h and Puppet.c).
+#[test]
+fn osdispatch_get_active_task_info_reports_the_one_running_application() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs.insert("Disk/Installer".to_string(), vec![]);
+    disp.set_vfs_entry_finfo(
+        "Disk/Installer",
+        u32::from_be_bytes(*b"APPL"),
+        u32::from_be_bytes(*b"bbkr"),
+        0,
+    );
+    disp.set_launched_app_path("Disk/Installer");
+    let table = bus.alloc(20);
+
+    // Without a 'VERS' 0 resource the version is 0; maxSlot 0 only counts.
+    for (max_slot, version) in [(2i16, None), (1, Some(0x0303_8000u32)), (0, None)] {
+        if let Some(version) = version {
+            let data = bus.alloc(4);
+            bus.write_long(data, version);
+            let other_data = bus.alloc(4);
+            bus.write_long(other_data, 0xDEAD_BEEF);
+            let version_file = |ptr| ResourceFileMap {
+                loaded: HashMap::from([((*b"VERS", 0i16), ptr)]),
+                named: HashMap::new(),
+                names_by_id: HashMap::new(),
+                attrs: HashMap::new(),
+                map_attrs: 0,
+            };
+            disp.set_loaded_resources_for_test(LoadedResources {
+                files: HashMap::from([(0, version_file(data)), (7, version_file(other_data))]),
+                names: HashMap::new(),
+                search_order: vec![0, 7],
+                current_file: 7,
+            });
+        }
+        bus.write_bytes(table, &[0xEE; 20]);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_word(TEST_SP, 0x0001);
+        bus.write_word(TEST_SP + 2, max_slot as u16);
+        bus.write_long(TEST_SP + 4, table);
+        bus.write_word(TEST_SP + 8, 0xDEAD);
+        call(&mut disp, true, 0x08F, &mut cpu, &mut bus).unwrap();
+
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
+        assert_eq!(bus.read_word(TEST_SP + 8), 1, "one active process");
+        if max_slot == 0 {
+            assert_eq!(bus.read_long(table), 0xEEEE_EEEE, "maxSlot 0 fills nothing");
+            continue;
+        }
+        assert_eq!(
+            bus.read_word(table) as i16,
+            crate::process_manager::ProcessSerialNumber::CURRENT.low as i16
+        );
+        assert_eq!(bus.read_long(table + 2), u32::from_be_bytes(*b"bbkr"));
+        assert_eq!(bus.read_long(table + 6), version.unwrap_or(0));
+        assert_eq!(bus.read_word(table + 10), 0xEEEE, "only one record");
+    }
 }
 
 // Temporary Memory: Inside Macintosh Volume VI, 28-38 and 28-45.
@@ -12078,4 +13748,981 @@ fn classic_resource_materialization_applies_changed_attributes_when_loading() {
     );
     assert_ne!(bus.read_long(handle), 0);
     assert_eq!(disp.handle_state_bits(handle), Some(0x60));
+}
+
+// Apple TN1120 (1998) explicitly corrects Inside Macintosh's reopen contract.
+// Exercise the public Pascal frames rather than calling the policy helper.
+fn tn1120_open(
+    disp: &mut super::super::TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    api: u8,
+    permission: u8,
+    name: &[u8],
+) -> u16 {
+    let name_ptr = 0x3000C0;
+    let spec_ptr = 0x300080;
+    write_pstring(bus, name_ptr, name);
+    write_fsspec(bus, spec_ptr, 0, 2, name);
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, u16::from(permission) << 8);
+    let (trap, result_offset) = match api {
+        0 => {
+            bus.write_long(TEST_SP, name_ptr);
+            (0xA997, 4)
+        }
+        1 => {
+            bus.write_word(TEST_SP + 2, 0);
+            bus.write_long(TEST_SP + 4, name_ptr);
+            (0xA9C4, 8)
+        }
+        2 => {
+            bus.write_long(TEST_SP + 2, name_ptr);
+            bus.write_long(TEST_SP + 6, 2);
+            bus.write_word(TEST_SP + 10, 0);
+            (0xA81A, 12)
+        }
+        3 => {
+            bus.write_long(TEST_SP + 2, spec_ptr);
+            cpu.write_reg(Register::D0, 13);
+            (0xAA52, 6)
+        }
+        _ => unreachable!(),
+    };
+    bus.write_word(TEST_SP + result_offset, 0xBEEF);
+    call_trap_word(disp, trap, cpu, bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP + result_offset);
+    bus.read_word(TEST_SP + result_offset)
+}
+
+fn tn1120_named_fork() -> Vec<u8> {
+    let mut bytes = make_single_resource_fork_bytes(*b"TEST", 7, b"sound bytes");
+    let map = u32::from_be_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let length = (bytes.len() - map + 8) as u32;
+    bytes[12..16].copy_from_slice(&length.to_be_bytes());
+    bytes[map + 12..map + 16].copy_from_slice(&length.to_be_bytes());
+    bytes[map + 26..map + 28].copy_from_slice(&52u16.to_be_bytes());
+    bytes[map + 42..map + 44].copy_from_slice(&0u16.to_be_bytes());
+    bytes.extend_from_slice(b"\x07Opening");
+    bytes
+}
+
+#[test]
+fn resource_open_tn1120_permission_matrix_and_named_lookup() {
+    for api in 0..4 {
+        for first_permission in 0..4 {
+            for second_permission in 0..4 {
+                if api == 0 && (first_permission != 0 || second_permission != 0) {
+                    continue;
+                }
+                let (mut disp, mut cpu, mut bus) = setup();
+                disp.vfs_rsrc.insert("Sounds".into(), tn1120_named_fork());
+                disp.vfs_rsrc.insert("Other".into(), super::super::TrapDispatcher::empty_resource_fork_bytes());
+                let first = tn1120_open(
+                    &mut disp,
+                    &mut cpu,
+                    &mut bus,
+                    api,
+                    first_permission,
+                    b"Sounds",
+                );
+                assert_ne!(first, u16::MAX);
+                let first_writable = first_permission != 1;
+                assert_eq!(disp.write_refnums.contains(&first), first_writable);
+                let other = tn1120_open(&mut disp, &mut cpu, &mut bus, api, 1, b"Other");
+                assert_eq!(disp.current_resource_refnum(), other);
+                let previous_top = bus.read_long(0x0A50);
+                let reopened = tn1120_open(
+                    &mut disp,
+                    &mut cpu,
+                    &mut bus,
+                    api,
+                    second_permission,
+                    b"Sounds",
+                );
+                assert_ne!(reopened, u16::MAX);
+                let reused = matches!(second_permission, 2 | 3);
+                assert_eq!(
+                    reopened == first,
+                    reused,
+                    "API {api}, {first_permission}->{second_permission}"
+                );
+                assert_eq!(bus.read_long(0x0A50) == previous_top, reused);
+                assert_eq!(disp.current_resource_refnum(), reopened);
+                assert_eq!(bus.read_word(0x0A5A), reopened);
+                assert_eq!(bus.read_word(0x0A60), 0);
+                assert_eq!(
+                    disp.write_refnums.contains(&reopened),
+                    reused && first_writable
+                );
+                // Reopening after another map was current must restore lookup,
+                // including a fresh lazy-loaded copy for read-only requests.
+                let name_ptr = 0x300100;
+                write_pstring(&mut bus, name_ptr, b"Opening");
+                cpu.write_reg(Register::A7, TEST_SP);
+                bus.write_long(TEST_SP, name_ptr);
+                bus.write_long(TEST_SP + 4, u32::from_be_bytes(*b"TEST"));
+                call_trap_word(&mut disp, 0xA9A1, &mut cpu, &mut bus).unwrap();
+                let handle = bus.read_long(TEST_SP + 8);
+                assert_ne!(
+                    handle, 0,
+                    "API {api}, {first_permission}->{second_permission}"
+                );
+                assert_eq!(bus.read_bytes(bus.read_long(handle), 11), b"sound bytes");
+            }
+        }
+    }
+}
+
+#[test]
+fn resource_open_tn1120_top_map_distinguishes_new_map_and_reuse() {
+    for api in 1..4 {
+        let (mut disp, mut cpu, mut bus) = setup();
+        disp.vfs_rsrc.insert("Sounds".into(), tn1120_named_fork());
+        let first = tn1120_open(&mut disp, &mut cpu, &mut bus, api, 3, b"Sounds");
+        let first_top = bus.read_long(0x0A50);
+        assert_ne!(first_top, 0);
+        let reused = tn1120_open(&mut disp, &mut cpu, &mut bus, api, 3, b"Sounds");
+        assert_eq!(reused, first);
+        assert_eq!(bus.read_long(0x0A50), first_top);
+        let fresh = tn1120_open(&mut disp, &mut cpu, &mut bus, api, 1, b"Sounds");
+        let fresh_top = bus.read_long(0x0A50);
+        assert_ne!(fresh, first);
+        assert_ne!(fresh_top, first_top);
+        assert_eq!(bus.read_long(bus.read_long(fresh_top) + 16), first_top);
+        assert_eq!(bus.read_word(bus.read_long(fresh_top) + 20), fresh);
+        assert!(disp.close_resource_file_refnum(&mut bus, fresh));
+        assert_eq!(bus.read_long(0x0A50), first_top);
+        assert!(disp.close_resource_file_refnum(&mut bus, first));
+        assert_eq!(bus.read_long(0x0A50), 0);
+    }
+}
+
+#[test]
+fn resource_open_tn1120_failures_preserve_current_map_and_permissions() {
+    for api in 0..4 {
+        let (mut disp, mut cpu, mut bus) = setup();
+        disp.vfs_rsrc.insert("Other".into(), tn1120_named_fork());
+        disp.vfs_rsrc.insert("Locked".into(), tn1120_named_fork());
+        disp.locked_files.insert("Locked".into());
+        let other = tn1120_open(&mut disp, &mut cpu, &mut bus, api, 0, b"Other");
+        let old_top = bus.read_long(0x0A50);
+        let missing = tn1120_open(&mut disp, &mut cpu, &mut bus, api, 0, b"Missing");
+        assert_eq!(missing, u16::MAX);
+        assert_eq!(bus.read_word(0x0A60) as i16, -43);
+        assert_eq!(disp.current_resource_refnum(), other);
+        assert_eq!(bus.read_long(0x0A50), old_top);
+        if api != 0 {
+            let failed = tn1120_open(&mut disp, &mut cpu, &mut bus, api, 3, b"Locked");
+            assert_eq!(failed, u16::MAX);
+            assert_eq!(bus.read_word(0x0A60) as i16, -45);
+            assert_eq!(disp.current_resource_refnum(), other);
+            assert_eq!(bus.read_long(0x0A50), old_top);
+        }
+        let read = tn1120_open(&mut disp, &mut cpu, &mut bus, api, 0, b"Locked");
+        assert_ne!(read, u16::MAX);
+        assert!(!disp.write_refnums.contains(&read));
+        assert_eq!(disp.current_resource_refnum(), read);
+        if api != 0 {
+            let reused = tn1120_open(&mut disp, &mut cpu, &mut bus, api, 3, b"Locked");
+            assert_eq!(reused, read);
+            assert!(!disp.write_refnums.contains(&reused));
+        }
+    }
+}
+
+#[test]
+fn pbhgetfinfo_does_not_find_a_file_in_an_unrelated_directory() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let wanted_dir = disp.ensure_vfs_directory("Requested");
+    disp.ensure_vfs_directory("Unrelated");
+    disp.vfs.insert("Unrelated/Shared Data".into(), vec![1, 2, 3]);
+
+    let pb = 0x300000u32;
+    setup_param_block(&mut bus, &mut cpu, pb, b"Shared Data");
+    bus.write_word(pb + 22, (-1i16) as u16);
+    bus.write_long(pb + 48, wanted_dir);
+    call_trap_word(&mut disp, 0xA20C, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0) as i32, -43);
+    assert_eq!(bus.read_word(pb + 16) as i16, -43);
+
+    // The same file remains discoverable when its actual directory is supplied.
+    let actual_dir = disp.ensure_vfs_directory("Unrelated");
+    setup_param_block(&mut bus, &mut cpu, pb, b"Shared Data");
+    bus.write_word(pb + 22, (-1i16) as u16);
+    bus.write_long(pb + 48, actual_dir);
+    call_trap_word(&mut disp, 0xA20C, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+    assert_eq!(bus.read_long(pb + 54), 3);
+}
+
+fn mount_spare_volume_with_titanic(disp: &mut super::super::TrapDispatcher) -> (i16, u32, u32) {
+    let volume_ref = disp.mount_vfs_volume("Spare", 0, 2, 1024, 512, 512, 900, 0, 0, 0, 0, 0, 0);
+    let root_dir_id = disp
+        .vfs_volume_for_ref_num(volume_ref)
+        .expect("mounted volume")
+        .root_dir_id;
+    let game_dir_id = disp.ensure_vfs_directory("Spare/Titanic");
+    disp.vfs.insert("Spare/Titanic/Titanic".to_string(), vec![]);
+    disp.vfs
+        .insert("Spare/Titanic/BOOTFILE".to_string(), vec![1, 2, 3]);
+    (volume_ref, root_dir_id, game_dir_id)
+}
+
+fn pbgetcatinfo_by_dir_id(
+    disp: &mut super::super::TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    vref: i16,
+    dir_id: u32,
+) -> (Vec<u8>, i16, u32, u32) {
+    let pb = 0x300000u32;
+    let name_ptr = setup_param_block(bus, cpu, pb, b"poison");
+    bus.write_word(pb + 22, vref as u16);
+    bus.write_word(pb + 28, (-1i16) as u16);
+    bus.write_long(pb + 48, dir_id);
+    bus.write_long(pb + 100, 0xDEAD_BEEF);
+    cpu.write_reg(Register::D0, 9);
+    call(disp, false, 0x60, cpu, bus).unwrap();
+    assert_eq!(
+        cpu.read_reg(Register::D0) as i32,
+        0,
+        "PBGetCatInfo dir {dir_id}"
+    );
+    assert_eq!(
+        bus.read_byte(pb + 30) & 0x10,
+        0x10,
+        "dir {dir_id} is a folder"
+    );
+    (
+        bus.read_pstring(name_ptr),
+        bus.read_word(pb + 22) as i16,
+        bus.read_long(pb + 48),
+        bus.read_long(pb + 100),
+    )
+}
+
+#[test]
+fn pbgetcatinfo_walks_from_a_mounted_folder_to_its_volume_root() {
+    // Inside Macintosh: Files (1992), pp. 1-27 and 2-85: every volume's root
+    // directory has dirID 2 (fsRtDirID), parent dirID 1 (fsRtParID) and the
+    // volume's name. A folder at a mounted volume's root therefore has parent
+    // dirID 2 on that volume, and walking up names the volume only once.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let (volume_ref, _, game_dir_id) = mount_spare_volume_with_titanic(&mut disp);
+    disp.set_launched_app_path("Spare/Titanic/Titanic");
+
+    let (name, vref, dir_id, parent_dir_id) =
+        pbgetcatinfo_by_dir_id(&mut disp, &mut cpu, &mut bus, volume_ref, game_dir_id);
+    assert_eq!(name, b"Titanic");
+    assert_eq!(vref, volume_ref);
+    assert_eq!(dir_id, game_dir_id);
+    assert_eq!(
+        parent_dir_id, 2,
+        "a root-level folder's parent is fsRtDirID"
+    );
+
+    let (name, vref, dir_id, parent_dir_id) =
+        pbgetcatinfo_by_dir_id(&mut disp, &mut cpu, &mut bus, vref, parent_dir_id);
+    assert_eq!(name, b"Spare");
+    assert_eq!(vref, volume_ref);
+    assert_eq!(dir_id, 2, "the mounted root is fsRtDirID");
+    assert_eq!(parent_dir_id, 1, "the mounted root's parent is fsRtParID");
+
+    // The boot volume's root is unchanged.
+    let (name, vref, dir_id, parent_dir_id) = pbgetcatinfo_by_dir_id(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        super::super::dispatch::BOOT_VOLUME_REF_NUM,
+        2,
+    );
+    assert_eq!(name, super::super::dispatch::BOOT_VOLUME_NAME.as_bytes());
+    assert_eq!(vref, super::super::dispatch::BOOT_VOLUME_REF_NUM);
+    assert_eq!((dir_id, parent_dir_id), (2, 1));
+}
+
+#[test]
+fn mounted_volume_root_dir_id_two_selects_that_volume() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let (volume_ref, _, game_dir_id) = mount_spare_volume_with_titanic(&mut disp);
+    let boot_dir_id = disp.ensure_vfs_directory("Boot Folder");
+
+    // PBGetCatInfo by name relative to the mounted root, dirID 2.
+    let pb = 0x300000u32;
+    setup_param_block(&mut bus, &mut cpu, pb, b"Titanic");
+    bus.write_word(pb + 22, volume_ref as u16);
+    bus.write_word(pb + 28, 0);
+    bus.write_long(pb + 48, 2);
+    cpu.write_reg(Register::D0, 9);
+    call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
+    assert_eq!(bus.read_long(pb + 48), game_dir_id);
+    assert_eq!(bus.read_long(pb + 100), 2);
+    assert_eq!(bus.read_word(pb + 22) as i16, volume_ref);
+
+    // The same request on the boot volume still searches the boot root.
+    setup_param_block(&mut bus, &mut cpu, pb, b"Boot Folder");
+    bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
+    bus.write_word(pb + 28, 0);
+    bus.write_long(pb + 48, 2);
+    cpu.write_reg(Register::D0, 9);
+    call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
+    assert_eq!(bus.read_long(pb + 48), boot_dir_id);
+    assert_eq!(bus.read_long(pb + 100), 2);
+
+    // FSMakeFSSpec reports a root-level folder in fsRtDirID of its volume,
+    // and an empty name keeps the directory selected by dirID 2.
+    let spec_ptr = 0x300200u32;
+    let name_ptr = 0x300300u32;
+    for (name, expected_dir_id, expected_name) in [
+        (b"Titanic".as_slice(), 2, "Titanic"),
+        (b"".as_slice(), 2, ""),
+    ] {
+        write_pstring(&mut bus, name_ptr, name);
+        let sp = TEST_SP;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, spec_ptr);
+        bus.write_long(sp + 4, name_ptr);
+        bus.write_long(sp + 8, 2);
+        bus.write_word(sp + 12, volume_ref as u16);
+        cpu.write_reg(Register::D0, 1);
+        call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+        let new_sp = cpu.read_reg(Register::A7);
+        assert_eq!(
+            bus.read_word(new_sp) as i16,
+            0,
+            "FSMakeFSSpec {expected_name}"
+        );
+        assert_eq!(bus.read_word(spec_ptr) as i16, volume_ref);
+        assert_eq!(bus.read_long(spec_ptr + 2), expected_dir_id);
+        assert_eq!(
+            crate::trap::types::read_fsspec_name(&bus, spec_ptr),
+            expected_name
+        );
+    }
+}
+
+#[test]
+fn mounted_volume_full_pathname_resolves_once_named() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let (volume_ref, _, game_dir_id) = mount_spare_volume_with_titanic(&mut disp);
+
+    let pb = 0x300000u32;
+    setup_param_block(&mut bus, &mut cpu, pb, b"Spare:Titanic:bootfile");
+    bus.write_word(pb + 22, 0);
+    bus.write_word(pb + 28, 0);
+    bus.write_long(pb + 48, 0);
+    cpu.write_reg(Register::D0, 9);
+    call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
+    assert_eq!(bus.read_byte(pb + 30) & 0x10, 0, "bootfile is a file");
+    assert_eq!(bus.read_long(pb + 100), game_dir_id);
+    assert_eq!(bus.read_word(pb + 22) as i16, volume_ref);
+
+    // The root-level folder's FSSpec reports the volume root as fsRtDirID.
+    let spec_ptr = 0x300200u32;
+    let name_ptr = 0x300300u32;
+    write_pstring(&mut bus, name_ptr, b"Spare:Titanic");
+    let sp = TEST_SP;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, spec_ptr);
+    bus.write_long(sp + 4, name_ptr);
+    bus.write_long(sp + 8, 0);
+    bus.write_word(sp + 12, 0);
+    cpu.write_reg(Register::D0, 1);
+    call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+    let new_sp = cpu.read_reg(Register::A7);
+    assert_eq!(bus.read_word(new_sp) as i16, 0);
+    assert_eq!(bus.read_word(spec_ptr) as i16, volume_ref);
+    assert_eq!(bus.read_long(spec_ptr + 2), 2);
+    assert_eq!(
+        crate::trap::types::read_fsspec_name(&bus, spec_ptr),
+        "Titanic"
+    );
+}
+
+#[test]
+fn an_app_on_a_mounted_volume_reports_its_folder_on_that_volume() {
+    // PBHGetVol and processAppSpec name the application's volume and report
+    // a mounted volume's root as fsRtDirID. Inside Macintosh: Files (1992),
+    // pp. 1-27, 2-85 and 2-160; Processes (1994), pp. 2-23 to 2-25.
+    for (app_path, game_folder) in [("Spare/Titanic/Titanic", true), ("Spare/Launcher", false)] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let (volume_ref, _, game_dir_id) = mount_spare_volume_with_titanic(&mut disp);
+        disp.vfs.insert(app_path.to_string(), vec![]);
+        disp.set_vfs_entry_metadata(app_path, *b"APPL", *b"GAME", 0);
+        disp.set_launched_app_path(app_path);
+        let expected_dir_id = if game_folder { game_dir_id } else { 2 };
+
+        let pb = 0x300000u32;
+        cpu.write_reg(Register::A0, pb);
+        bus.write_long(pb + 18, 0);
+        call(&mut disp, false, 0x14, &mut cpu, &mut bus).unwrap();
+        assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
+        assert_eq!(
+            bus.read_word(pb + 32) as i16,
+            volume_ref,
+            "{app_path} ioWDVRefNum"
+        );
+        assert_eq!(
+            bus.read_long(pb + 48),
+            expected_dir_id,
+            "{app_path} ioWDDirID"
+        );
+
+        let info_ptr = 0x2A0900u32;
+        let psn_ptr = 0x2A0A00u32;
+        let app_spec_ptr = 0x2A0C00u32;
+        bus.write_long(psn_ptr, 0);
+        bus.write_long(psn_ptr + 4, 2);
+        bus.write_word(info_ptr, 60);
+        bus.write_long(info_ptr + 4, 0);
+        bus.write_long(info_ptr + 56, app_spec_ptr);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_word(TEST_SP, 0x003A);
+        bus.write_long(TEST_SP + 2, info_ptr);
+        bus.write_long(TEST_SP + 6, psn_ptr);
+        call(&mut disp, true, 0x08F, &mut cpu, &mut bus).unwrap();
+        assert_eq!(bus.read_word(TEST_SP + 10), 0, "{app_path} noErr");
+        assert_eq!(bus.read_word(app_spec_ptr) as i16, volume_ref, "{app_path}");
+        assert_eq!(
+            bus.read_long(app_spec_ptr + 2),
+            expected_dir_id,
+            "{app_path}"
+        );
+    }
+}
+
+// ================================================================
+// HighLevelFSDispatch (0x252) selectors 11/12 — FSpRename, FSpCatMove
+// ================================================================
+fn call_fsp_two_pointer_selector(
+    disp: &mut super::super::TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    selector: u32,
+    first: u32,
+    second: u32,
+) -> i16 {
+    // Pascal pushes the result slot, then the first and second arguments,
+    // leaving the second (rightmost) argument on top of the stack.
+    bus.write_long(TEST_SP, second);
+    bus.write_long(TEST_SP + 4, first);
+    bus.write_word(TEST_SP + 8, 0xBEEF);
+    cpu.write_reg(Register::A7, TEST_SP);
+    cpu.write_reg(Register::D0, selector);
+    call(disp, true, 0x252, cpu, bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8, "selector {selector} pops both pointers");
+    bus.read_word(TEST_SP + 8) as i16
+}
+
+#[test]
+fn hlfs_dispatch_fspcatmove_missing_source_returns_fnferr() {
+    // Files 1992, 2-162: FSpCatMove reports fnfErr when the source is
+    // missing. Rebel Assault II's bundled ChoiceStick tool probes for an old
+    // preferences file this way and halted when the selector was absent.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.ensure_vfs_directory("Prefs");
+    let source = 0x300000u32;
+    let dest = 0x300100u32;
+    write_fsspec(&mut bus, source, 0, 2, b"Old Prefs");
+    write_fsspec(&mut bus, dest, 0, 2, b"Prefs");
+
+    let result = call_fsp_two_pointer_selector(&mut disp, &mut cpu, &mut bus, 12, source, dest);
+
+    assert_eq!(result, -43);
+}
+
+#[test]
+fn fspcatmove_updates_indexed_catalog_without_changing_file_identity() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let source = disp.ensure_vfs_directory("Source");
+    let target = disp.ensure_vfs_directory("Target");
+    disp.vfs.insert("Source/Factory".to_string(), vec![42]);
+    disp.set_vfs_entry_finfo("Source/Factory", u32::from_be_bytes(*b"TEXT"), 0, 0);
+    let file_id = disp.vfs_metadata.get("Source/Factory").unwrap().file_id;
+    let from = 0x300000;
+    let to = 0x300100;
+    write_fsspec(&mut bus, from, 0, source, b"Factory");
+    write_fsspec(&mut bus, to, 0, 2, b"Target");
+    assert_eq!(call_fsp_two_pointer_selector(&mut disp, &mut cpu, &mut bus, 12, from, to), 0);
+
+    // PBGetCatInfo uses index zero for a named lookup and one for the first entry.
+    let pb = 0x300200;
+    for (dir, index, expected) in [
+        (source, 0, -43), (target, 0, 0), (source, 1, -43), (target, 1, 0),
+    ] {
+        let name: &[u8] = if index == 0 { b"Factory" } else { b"" };
+        let name_ptr = setup_param_block(&mut bus, &mut cpu, pb, name);
+        bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
+        bus.write_word(pb + 28, index);
+        bus.write_long(pb + 48, dir);
+        cpu.write_reg(Register::D0, 9);
+        call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+        assert_eq!(bus.read_word(pb + 16) as i16, expected, "dir={dir} index={index}");
+        if expected == 0 {
+            assert_eq!(bus.read_pstring(name_ptr), b"Factory");
+            assert_eq!(bus.read_long(pb + 48), file_id);
+            assert_eq!(bus.read_long(pb + 32), u32::from_be_bytes(*b"TEXT"));
+        }
+    }
+}
+
+#[test]
+fn hlfs_dispatch_fspcatmove_moves_both_forks_and_finder_info_into_directory() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let prefs_dir_id = disp.ensure_vfs_directory("Prefs");
+    disp.vfs.insert("Settings".to_string(), vec![1, 2]);
+    disp.vfs_rsrc.insert("Settings".to_string(), vec![3, 4]);
+    disp.set_vfs_entry_finfo(
+        "Settings",
+        u32::from_be_bytes(*b"pref"),
+        u32::from_be_bytes(*b"GAME"),
+        0,
+    );
+    let source = 0x300000u32;
+    let dest = 0x300100u32;
+    write_fsspec(&mut bus, source, 0, 2, b"Settings");
+    write_fsspec(&mut bus, dest, 0, 2, b"Prefs");
+
+    let result = call_fsp_two_pointer_selector(&mut disp, &mut cpu, &mut bus, 12, source, dest);
+
+    assert_eq!(result, 0);
+    assert!(!disp.vfs.contains_key("Settings"));
+    assert!(!disp.vfs_rsrc.contains_key("Settings"));
+    assert_eq!(disp.vfs.get("Prefs/Settings"), Some(&[1, 2][..]));
+    assert_eq!(disp.vfs_rsrc.get("Prefs/Settings"), Some(&[3, 4][..]));
+    assert_eq!(
+        disp.vfs_metadata.get("Prefs/Settings").map(|metadata| metadata.file_type),
+        Some(u32::from_be_bytes(*b"pref"))
+    );
+
+    // An FSSpec with an empty name names the directory dirID itself.
+    write_fsspec(&mut bus, source, 0, prefs_dir_id, b"Settings");
+    write_fsspec(&mut bus, dest, 0, 2, b"");
+    let result = call_fsp_two_pointer_selector(&mut disp, &mut cpu, &mut bus, 12, source, dest);
+    assert_eq!(result, 0);
+    assert!(disp.vfs.contains_key("Settings"));
+    assert!(!disp.vfs.contains_key("Prefs/Settings"));
+}
+
+#[test]
+fn hlfs_dispatch_fspcatmove_reports_duplicate_missing_destination_and_offspring_moves() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.ensure_vfs_directory("Prefs");
+    disp.ensure_vfs_directory("Data/Inner");
+    disp.vfs.insert("Settings".to_string(), vec![1]);
+    disp.vfs.insert("Prefs/Settings".to_string(), vec![2]);
+    let source = 0x300000u32;
+    let dest = 0x300100u32;
+
+    write_fsspec(&mut bus, source, 0, 2, b"Settings");
+    write_fsspec(&mut bus, dest, 0, 2, b"Prefs");
+    assert_eq!(
+        call_fsp_two_pointer_selector(&mut disp, &mut cpu, &mut bus, 12, source, dest),
+        -48,
+        "dupFNErr when the destination already holds that name"
+    );
+    assert_eq!(disp.vfs.get("Settings"), Some(&[1][..]));
+
+    write_fsspec(&mut bus, dest, 0, 2, b"Nowhere");
+    assert_eq!(
+        call_fsp_two_pointer_selector(&mut disp, &mut cpu, &mut bus, 12, source, dest),
+        -120,
+        "dirNFErr when the destination directory is missing"
+    );
+
+    write_fsspec(&mut bus, source, 0, 2, b"Data");
+    let inner_dir_id = disp.ensure_vfs_directory("Data/Inner");
+    write_fsspec(&mut bus, dest, 0, inner_dir_id, b"");
+    assert_eq!(
+        call_fsp_two_pointer_selector(&mut disp, &mut cpu, &mut bus, 12, source, dest),
+        -122,
+        "badMovErr when a directory would move into its own offspring"
+    );
+}
+
+#[test]
+fn hlfs_dispatch_fspcatmove_moves_directory_with_contents_keeping_its_id() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let data_dir_id = disp.ensure_vfs_directory("Data");
+    disp.ensure_vfs_directory("Archive");
+    disp.vfs.insert("Data/Level 1".to_string(), vec![9]);
+    disp.ensure_vfs_file_metadata("Data/Level 1");
+    let source = 0x300000u32;
+    let dest = 0x300100u32;
+    write_fsspec(&mut bus, source, 0, 2, b"Data");
+    write_fsspec(&mut bus, dest, 0, 2, b"Archive");
+
+    let result = call_fsp_two_pointer_selector(&mut disp, &mut cpu, &mut bus, 12, source, dest);
+
+    assert_eq!(result, 0);
+    assert_eq!(disp.vfs.get("Archive/Data/Level 1"), Some(&[9][..]));
+    assert_eq!(disp.vfs_metadata.get("Archive/Data/Level 1").unwrap().parent_dir_id, data_dir_id);
+    assert_eq!(disp.directory_path_for_id(data_dir_id), Some("Archive/Data"));
+}
+
+#[test]
+fn hlfs_dispatch_fsprename_renames_file_in_place() {
+    // Files 1992, 2-161: FSpRename changes only the name; dupFNErr when the
+    // new name is already in use in that directory.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.ensure_vfs_directory("Prefs");
+    disp.vfs.insert("Prefs/Old".to_string(), vec![1]);
+    disp.vfs_rsrc.insert("Prefs/Old".to_string(), vec![2]);
+    disp.vfs.insert("Prefs/Taken".to_string(), vec![3]);
+    disp.ensure_vfs_file_metadata("Prefs/Old");
+    let prefs_dir_id = disp.ensure_vfs_directory("Prefs");
+    let spec = 0x300000u32;
+    let new_name = 0x300100u32;
+    write_fsspec(&mut bus, spec, 0, prefs_dir_id, b"Old");
+
+    bus.write_byte(new_name, 5);
+    bus.write_bytes(new_name + 1, b"Taken");
+    assert_eq!(
+        call_fsp_two_pointer_selector(&mut disp, &mut cpu, &mut bus, 11, spec, new_name),
+        -48
+    );
+
+    bus.write_byte(new_name, 3);
+    bus.write_bytes(new_name + 1, b"New");
+    assert_eq!(
+        call_fsp_two_pointer_selector(&mut disp, &mut cpu, &mut bus, 11, spec, new_name),
+        0
+    );
+    assert!(!disp.vfs.contains_key("Prefs/Old"));
+    assert_eq!(disp.vfs.get("Prefs/New"), Some(&[1][..]));
+    assert_eq!(disp.vfs_metadata.get("Prefs/New").unwrap().parent_dir_id, prefs_dir_id);
+    assert_eq!(disp.vfs_rsrc.get("Prefs/New"), Some(&[2][..]));
+
+    write_fsspec(&mut bus, spec, 0, prefs_dir_id, b"Missing");
+    assert_eq!(
+        call_fsp_two_pointer_selector(&mut disp, &mut cpu, &mut bus, 11, spec, new_name),
+        -43
+    );
+}
+
+#[test]
+fn gestalt_value_dispatch_adds_answers_and_deletes_selectors() {
+    // NewGestaltValue ($0401) adds a selector that Gestalt then answers;
+    // DeleteGestaltValue ($0203) removes it, and a second delete is
+    // gestaltUndefSelectorErr. Mac OS 8.1.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let selector = u32::from_be_bytes(*b"MTvT");
+    let sp = TEST_SP;
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 0x0401);
+    bus.write_long(sp, 0x1234_5678);
+    bus.write_long(sp + 4, selector);
+    call(&mut disp, true, 0x3F1, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), sp + 8);
+    assert_eq!(bus.read_word(sp + 8), 0);
+
+    cpu.write_reg(Register::D0, selector);
+    call(&mut disp, false, 0xAD, &mut cpu, &mut bus).unwrap();
+    assert_eq!((cpu.read_reg(Register::D0), cpu.read_reg(Register::A0)), (0, 0x1234_5678));
+
+    for expected in [0i16, -5551] {
+        cpu.write_reg(Register::A7, sp);
+        cpu.write_reg(Register::D0, 0x0203);
+        bus.write_long(sp, selector);
+        call(&mut disp, true, 0x3F1, &mut cpu, &mut bus).unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), sp + 4);
+        assert_eq!(bus.read_word(sp + 4) as i16, expected);
+    }
+}
+
+#[test]
+fn setresattrs_attributes_are_written_when_the_file_closes() {
+    // Mac OS 8.1 keeps attributes set with SetResAttrs in the file once
+    // CloseResFile writes the map, even without ChangedResource.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let fork = crate::managers::resource::serialize_resource_fork(&[
+        crate::managers::resource::ResourceForkEntry {
+            res_type: *b"MTvT",
+            id: 128,
+            name: Vec::new(),
+            data: vec![1, 2, 3],
+            attrs: 0,
+        },
+    ])
+    .unwrap();
+    disp.vfs.insert("Prefs".to_string(), Vec::new());
+    disp.vfs_rsrc.insert("Prefs".to_string(), fork);
+    let refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Prefs", true);
+    // UseResFile(refnum)
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, refnum);
+    disp.dispatch_toolbox(true, 0x198, &mut cpu, &mut bus).unwrap().unwrap();
+
+    // Get1Resource('MTvT', 128)
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, 128);
+    bus.write_long(TEST_SP + 2, u32::from_be_bytes(*b"MTvT"));
+    call(&mut disp, true, 0x01F, &mut cpu, &mut bus).unwrap();
+    let handle = bus.read_long(cpu.read_reg(Register::A7));
+    assert_ne!(handle, 0);
+
+    // SetResAttrs(handle, resPurgeable + resPreload)
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, 0x24);
+    bus.write_long(TEST_SP + 2, handle);
+    disp.dispatch_toolbox(true, 0x1A7, &mut cpu, &mut bus).unwrap().unwrap();
+
+    // CloseResFile(refnum)
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, refnum);
+    disp.dispatch_toolbox(true, 0x19A, &mut cpu, &mut bus).unwrap().unwrap();
+
+    let saved = crate::managers::resource::ResourceFork::parse(disp.vfs_rsrc.get("Prefs").unwrap())
+        .expect("resource fork after CloseResFile");
+    let resource = saved.resources().get(&(*b"MTvT", 128)).expect("resource kept");
+    assert_eq!(resource.attrs & 0x24, 0x24);
+    assert_eq!(resource.data, vec![1, 2, 3]);
+}
+
+#[test]
+fn createresfile_creates_a_new_file_in_the_default_directory() {
+    // CreateResFile names a file relative to the default directory, which
+    // HSetVol selects (Files 1992, 2-151..2-153). Mac OS 8.1 creates it there.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let folder = disp.ensure_vfs_directory("Game/Saves");
+    disp.default_dir_id.with_mut(|dir| *dir = folder);
+    let name_ptr = 0x300400u32;
+    write_pstring(&mut bus, name_ptr, b"Slot 1");
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, name_ptr);
+    call(&mut disp, true, 0x1B1, &mut cpu, &mut bus).unwrap();
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert!(disp.vfs_rsrc.contains_key("Game/Saves/Slot 1"));
+    assert!(!disp.vfs_rsrc.contains_key("Slot 1"));
+}
+
+#[test]
+fn file_calls_by_name_act_on_the_default_directory_file_not_a_namesake() {
+    // A name without colons is relative to ioVRefNum, and vRefNum 0 is the
+    // default directory (Inside Macintosh: Files (1992), pp. 2-28--2-29).
+    // With a file of the same name in another folder, each call acts on the
+    // default directory's file.
+    #[derive(Debug, Clone, Copy)]
+    enum Call {
+        GetFInfo,
+        SetFInfo,
+        SetFLock,
+        Delete,
+        OpenRF,
+    }
+    for call in [
+        Call::GetFInfo,
+        Call::SetFInfo,
+        Call::SetFLock,
+        Call::Delete,
+        Call::OpenRF,
+    ] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let alpha = disp.ensure_vfs_directory("Alpha");
+        let beta = disp.ensure_vfs_directory("Beta");
+        disp.vfs.insert("Alpha/Prefs".to_string(), vec![1]);
+        disp.vfs.insert("Beta/Prefs".to_string(), vec![2]);
+        disp.set_vfs_entry_metadata("Alpha/Prefs", *b"ALFA", *b"TEST", 0);
+        disp.set_vfs_entry_metadata("Beta/Prefs", *b"BETA", *b"TEST", 0);
+        disp.default_dir_id.with_mut(|dir_id| *dir_id = beta);
+
+        let pb = 0x300000u32;
+        setup_param_block(&mut bus, &mut cpu, pb, b"Prefs");
+        bus.write_word(pb + 22, 0);
+        // These are the basic calls: their ParamBlockRec has no ioDirID, and
+        // byte 48 is ioFlNum. Another folder's ID there must not be read.
+        bus.write_long(pb + 48, alpha);
+        let trap = match call {
+            Call::GetFInfo => 0xA00C,
+            Call::SetFInfo => {
+                bus.write_bytes(pb + 32, b"NEW TEST");
+                0xA00D
+            }
+            Call::SetFLock => 0xA041,
+            Call::Delete => 0xA009,
+            Call::OpenRF => 0xA00A,
+        };
+        call_trap_word(&mut disp, trap, &mut cpu, &mut bus).unwrap();
+        assert_eq!(cpu.read_reg(Register::D0), 0, "{call:?}");
+        match call {
+            Call::GetFInfo => assert_eq!(bus.read_bytes(pb + 32, 4), b"BETA", "{call:?}"),
+            Call::SetFInfo => {
+                assert_eq!(
+                    disp.vfs_file_metadata("Beta/Prefs").unwrap().file_type,
+                    u32::from_be_bytes(*b"NEW ")
+                );
+                assert_eq!(
+                    disp.vfs_file_metadata("Alpha/Prefs").unwrap().file_type,
+                    u32::from_be_bytes(*b"ALFA")
+                );
+            }
+            Call::SetFLock => {
+                assert!(disp.locked_files.contains("Beta/Prefs"), "{call:?}");
+                assert!(!disp.locked_files.contains("Alpha/Prefs"), "{call:?}");
+            }
+            Call::Delete => {
+                assert!(!disp.vfs.contains_key("Beta/Prefs"), "{call:?}");
+                assert!(disp.vfs.contains_key("Alpha/Prefs"), "{call:?}");
+            }
+            Call::OpenRF => {
+                let ref_num = bus.read_word(pb + 24);
+                assert!(
+                    disp.open_files
+                        .get(&ref_num)
+                        .is_some_and(|path| path.ends_with("Beta/Prefs")),
+                    "{call:?}: {:?}",
+                    disp.open_files.get(&ref_num)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn create_res_file_searches_like_pbopenrf_and_creates_in_the_default_directory() {
+    // CreateResFile creates the file in the default directory, but first
+    // looks for an existing one as PBOpenRF does: in the default directory,
+    // the boot volume's root, then the System Folder (Inside Macintosh: More
+    // Macintosh Toolbox (1993), p. 1-57). A file of that name in some other
+    // folder is not on that path.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.ensure_vfs_directory("Alpha");
+    let beta = disp.ensure_vfs_directory("Beta");
+    disp.ensure_vfs_directory("System Folder");
+    disp.vfs.insert("Alpha/Prefs".to_string(), vec![1]);
+    disp.vfs
+        .insert("System Folder/Shared".to_string(), Vec::new());
+    disp.vfs_rsrc.insert(
+        "System Folder/Shared".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    disp.default_dir_id.with_mut(|dir_id| *dir_id = beta);
+
+    let name = 0x300100u32;
+    let sp = cpu.read_reg(Register::A7);
+    for (file, expected) in [(&b"Prefs"[..], 0i16), (b"Shared", -48)] {
+        write_pstring(&mut bus, name, file);
+        bus.write_long(sp, name);
+        cpu.write_reg(Register::A7, sp);
+        call(&mut disp, true, 0x1B1, &mut cpu, &mut bus).unwrap();
+        assert_eq!(
+            bus.read_word(0x0A60) as i16,
+            expected,
+            "{}",
+            String::from_utf8_lossy(file)
+        );
+    }
+    assert!(
+        disp.vfs_rsrc.contains_key("Beta/Prefs"),
+        "new file in the default directory"
+    );
+    assert!(
+        !disp.vfs_rsrc.contains_key("Alpha/Prefs"),
+        "the other folder's file is untouched"
+    );
+    assert!(
+        !disp.vfs.contains_key("Beta/Shared"),
+        "the System Folder's file was found"
+    );
+}
+
+#[test]
+fn create_res_file_preserves_the_existing_host_data_fork() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("Player");
+    std::fs::write(&path, b"saved game").unwrap();
+    disp.output_dir = Some(directory.path().to_owned());
+    disp.vfs.insert("Player".to_string(), b"saved game".to_vec());
+
+    let name = 0x300100;
+    write_pstring(&mut bus, name, b"Player");
+    bus.write_long(cpu.read_reg(Register::A7), name);
+    call(&mut disp, true, 0x1B1, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert!(disp.vfs_rsrc.contains_key("Player"));
+    assert_eq!(std::fs::read(path).unwrap(), b"saved game");
+}
+
+#[test]
+fn fsp_delete_of_a_missing_file_leaves_a_namesake_elsewhere() {
+    // FSpDelete deletes the file its FSSpec names (Inside Macintosh: Files
+    // (1992), p. 2-159). When that file isn't there, the result is fnfErr and
+    // a file of the same name in another folder is untouched.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.ensure_vfs_directory("Alpha");
+    let beta = disp.ensure_vfs_directory("Beta");
+    disp.vfs.insert("Alpha/Gone".to_string(), vec![1]);
+    let spec_ptr = 0x300000u32;
+    write_fsspec(
+        &mut bus,
+        spec_ptr,
+        super::super::dispatch::BOOT_VOLUME_REF_NUM as u16,
+        beta,
+        b"Gone",
+    );
+    let sp = cpu.read_reg(Register::A7);
+    bus.write_long(sp, spec_ptr);
+    cpu.write_reg(Register::D0, 6); // FSpDelete
+    call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+    assert_eq!(bus.read_word(sp + 4) as i16, -43);
+    assert!(disp.vfs.contains_key("Alpha/Gone"));
+}
+
+#[test]
+fn stale_fsspec_delete_preserves_the_default_directory_file() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let saves = disp.ensure_vfs_directory("Saves");
+    disp.default_dir_id.with_mut(|dir_id| *dir_id = saves);
+    disp.vfs.insert("Saves/Player".to_string(), vec![42]);
+
+    let spec = 0x300000;
+    write_fsspec(&mut bus, spec, 0, 0x7fff, b"Player");
+    let sp = cpu.read_reg(Register::A7);
+    bus.write_long(sp, spec);
+    cpu.write_reg(Register::D0, 6);
+    call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+    assert_eq!(bus.read_word(sp + 4) as i16, -120);
+    assert_eq!(disp.vfs.get("Saves/Player"), Some(&[42][..]));
+}
+
+#[test]
+fn pbhrename_renames_a_folder_with_everything_in_it() {
+    // PBHRename renames a file or a directory (Inside Macintosh: Files
+    // (1992), pp. 2-198--2-199). A renamed folder keeps its directory ID,
+    // and its files, their forks and open access paths move with it.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let saves = disp.ensure_vfs_directory("Saves");
+    disp.vfs.insert("Saves/Game 1".to_string(), vec![1, 2]);
+    disp.vfs_rsrc.insert("Saves/Game 1".to_string(), vec![3]);
+    let refnum = disp.allocate_data_file_fcb(&mut bus, "Saves/Game 1", false).unwrap();
+    disp.open_files.insert(refnum, "Saves/Game 1".to_string());
+
+    let pb = 0x271400u32;
+    let old_name_addr = pb + 0x100;
+    let new_name_addr = pb + 0x200;
+    write_pstring(&mut bus, old_name_addr, b"Saves");
+    write_pstring(&mut bus, new_name_addr, b"Old Saves");
+    for i in 0u32..64 {
+        bus.write_byte(pb + i, 0);
+    }
+    bus.write_long(pb + 18, old_name_addr);
+    bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
+    bus.write_long(pb + 28, new_name_addr);
+    bus.write_long(pb + 48, 2); // fsRtDirID
+    cpu.write_reg(Register::A0, pb);
+    call_trap_word(&mut disp, 0xA20B, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
+    assert_eq!(disp.vfs.get("Old Saves/Game 1"), Some(&vec![1u8, 2][..]));
+    assert_eq!(disp.vfs_rsrc.get("Old Saves/Game 1"), Some(&vec![3u8][..]));
+    assert!(!disp.vfs.contains_key("Saves/Game 1"));
+    assert_eq!(disp.directory_id_for_vfs_path("Old Saves"), Some(saves));
+    assert_eq!(disp.directory_id_for_vfs_path("Saves"), None);
+    assert_eq!(disp.open_files.get(&refnum), Some(&"Old Saves/Game 1".to_string()));
 }

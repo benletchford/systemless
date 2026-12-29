@@ -2567,6 +2567,79 @@ fn nested_native_menu_select_preserves_outer_tracking_and_return() {
 }
 
 #[test]
+fn custom_mdef_at_menu_bottom_follows_the_full_menu_height() {
+    // A menu taller than the screen still scrolls: AtMenuBottom follows
+    // menuHeight, not the clipped on-screen height.
+    let pef = synthetic_pef_with_import(b"MenuSelect");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let menu = install_test_menu(
+        &mut loaded,
+        PPC_DATA_BASE + 0x1000,
+        131,
+        b"Custom",
+        b"Opaque definition data",
+    );
+    let menu_ptr = loaded.memory.read_u32_be(menu).unwrap();
+    loaded.memory.write_u16_be(menu_ptr + 2, 80).unwrap();
+    loaded.memory.write_u16_be(menu_ptr + 4, 2000).unwrap();
+    let mdef_handle = PPC_DATA_BASE + 0x7000;
+    let descriptor = PPC_DATA_BASE + 0x7100;
+    let tvector = PPC_DATA_BASE + 0x7180;
+    let callback_entry = PPC_CODE_BASE + 0x4000;
+    loaded.memory.add_region(mdef_handle, vec![0; 4]);
+    install_test_powerpc_callback(
+        &mut loaded,
+        descriptor,
+        tvector,
+        callback_entry,
+        PPC_DATA_BASE + 0x7300,
+        test_stack_proc_info(
+            PPC_PROCINFO_SIZE_NONE,
+            &[
+                PPC_PROCINFO_SIZE_TWO,
+                PPC_PROCINFO_SIZE_FOUR,
+                PPC_PROCINFO_SIZE_FOUR,
+                PPC_PROCINFO_SIZE_FOUR,
+                PPC_PROCINFO_SIZE_FOUR,
+            ],
+        ),
+        &[d_form_u(14, 8, 0, 2), d_form_u(44, 8, 7, 0), BLR],
+    );
+    loaded.memory.write_u32_be(mdef_handle, descriptor).unwrap();
+    loaded
+        .memory
+        .write_u32_be(menu_ptr + 6, mdef_handle)
+        .unwrap();
+
+    loaded
+        .current_gworld
+        .with_mut(|current_gworld| *current_gworld = 0x1234_0000);
+    loaded
+        .current_gdevice
+        .with_mut(|current_gdevice| *current_gdevice = 0x1234_1000);
+    loaded.cpu.gpr[3] = (10u32 << 16) | 12;
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_button: true,
+        mouse_v: 28,
+        mouse_h: 20,
+        ..PpcInputSnapshot::default()
+    });
+
+    let tick = loaded.current_tick().wrapping_add(1);
+    loaded.set_tick_count(tick);
+    loaded.run_with_hle_imports(256);
+    let tracking = loaded.toolbox_startup.execution.menu().snapshot().unwrap();
+    assert!(tracking.popup_height < 2000);
+    assert_eq!(
+        loaded
+            .memory
+            .read_u16_be(crate::memory::globals::addr::AT_MENU_BOTTOM)
+            .map(|value| value as i16),
+        Some(tracking.content_top + 2000),
+    );
+}
+
+#[test]
 fn native_menu_select_retains_custom_mdef_draw_and_choose_until_release() {
     let pef = synthetic_pef_with_import(b"MenuSelect");
     let mut loaded = load_pef_application(&pef).unwrap();
@@ -2647,6 +2720,20 @@ fn native_menu_select_retains_custom_mdef_draw_and_choose_until_release() {
         Some(before.clone())
     );
     let tracking = loaded.toolbox_startup.execution.menu().snapshot().unwrap();
+    assert_eq!(
+        loaded
+            .memory
+            .read_u16_be(crate::memory::globals::addr::TOP_MENU_ITEM)
+            .map(|value| value as i16),
+        Some(tracking.content_top),
+    );
+    assert_eq!(
+        loaded
+            .memory
+            .read_u16_be(crate::memory::globals::addr::AT_MENU_BOTTOM)
+            .map(|value| value as i16),
+        Some(tracking.content_top + tracking.popup_height),
+    );
 
     loaded.set_input_snapshot(PpcInputSnapshot {
         mouse_button: false,
@@ -4143,6 +4230,78 @@ fn menu_tracking_selects_nested_submenus_and_restores_every_depth() {
     run_test_import(&mut loaded, PpcImportDispatcherTarget::MenuSelect);
     assert_eq!(loaded.cpu.gpr[3], (202 << 16) | 2);
     assert_eq!(loaded.memory.read_u16_be(PPC_THE_MENU_ADDR), Some(202));
+}
+
+#[test]
+fn icon_suite_menu_title_draws_the_small_icon_instead_of_handle_bytes() {
+    // Meteor Storm patches its "Volume" title in place to `$01` + an icon
+    // suite handle (leaving the old length byte), and the menu bar shows
+    // the suite's small icon. Drawing the bytes as text showed "¶Âe".
+    const SUITE: u32 = PPC_DATA_BASE + 0x3000;
+    let pef = synthetic_pef_with_import(b"DrawMenuBar");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+    loaded.cpu.gpr[4] = 8;
+    loaded.cpu.gpr[5] = 1;
+    loaded.cpu.gpr[6] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetDepth);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+
+    // Suite handle at SUITE, members' master pointers next to it.
+    let mut region = vec![0u8; 0x800];
+    let put = |region: &mut Vec<u8>, at: u32, bytes: &[u8]| {
+        let at = (at - SUITE) as usize;
+        region[at..at + bytes.len()].copy_from_slice(bytes);
+    };
+    put(&mut region, SUITE, &(SUITE + 0x10).to_be_bytes());
+    put(&mut region, SUITE + 4, &(SUITE + 0x100).to_be_bytes()); // ics# handle
+    put(&mut region, SUITE + 8, &(SUITE + 0x200).to_be_bytes()); // ics8 handle
+    let mut suite = b"ISUT\0\0\0\0\0\x02".to_vec();
+    suite.extend_from_slice(b"ics#");
+    suite.extend_from_slice(&(SUITE + 4).to_be_bytes());
+    suite.extend_from_slice(b"ics8");
+    suite.extend_from_slice(&(SUITE + 8).to_be_bytes());
+    put(&mut region, SUITE + 0x10, &suite);
+    // Image plane all set, mask plane all set: a solid 16 x 16 square.
+    put(&mut region, SUITE + 0x100, &[0xFF; 64]);
+    put(&mut region, SUITE + 0x200, &[5; 256]);
+    loaded.memory.add_region(SUITE, region);
+
+    let [a, b, c, d] = SUITE.to_be_bytes();
+    install_test_menu(&mut loaded, PPC_DATA_BASE + 0x1000, 150, &[1, a, b, c, d, b'e'], b"");
+    assert!(draw_current_test_menu_bar(&mut loaded));
+
+    let front =
+        ppc_live_front_buffer_for_gworld(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+            .unwrap();
+    let clut = crate::trap::TrapDispatcher::standard_mac_indexed_clut(8).unwrap().0;
+    let icon = ppc_physical_screen_color_pixel(
+        front,
+        PpcRgbColor {
+            red: clut[5][0],
+            green: clut[5][1],
+            blue: clut[5][2],
+        },
+        &loaded.screen_clut,
+    )
+    .unwrap();
+    let left = i32::from(STANDARD_MENU_BAR_FIRST_TITLE_LEFT + STANDARD_MENU_BAR_TITLE_ORIGIN_INSET);
+    for (x, y) in [(0, 2), (15, 2), (0, 17), (15, 17), (8, 9)] {
+        assert_eq!(
+            ppc_quickdraw_read_pixel(&mut loaded.memory, front, (left + x, y)),
+            Some(icon),
+            "icon pixel ({x}, {y})",
+        );
+    }
+    assert_ne!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (left + 16, 9)),
+        Some(icon),
+        "icon title wider than 16 pixels",
+    );
+    assert_eq!(
+        standard_menu_title_advance(&[1, a, b, c, d, b'e']),
+        crate::menu_manager::ICON_SUITE_MENU_TITLE_ADVANCE
+    );
 }
 
 #[test]
@@ -7340,6 +7499,20 @@ fn hle_import_runner_popup_menu_select_tracks_oversized_content_from_shared_layo
         Some(black),
         "the hidden upper content must replace the first visible row with an indicator"
     );
+    let white =
+        ppc_physical_screen_color_pixel(front, PPC_RGB_WHITE, &loaded.screen_clut).unwrap();
+    assert_eq!(
+        ppc_quickdraw_read_pixel(
+            &mut loaded.memory,
+            front,
+            (
+                i32::from(tracking.popup_left + 4),
+                i32::from(tracking.popup_top + 4),
+            ),
+        ),
+        Some(white),
+        "the indicator row must be erased to the menu background around the arrow"
+    );
     assert_eq!(
         ppc_menu_tracking_item(
             &mut loaded.memory,
@@ -8546,7 +8719,7 @@ fn import_bindings_classify_menu_item_insertion_and_deletion_imports() {
         );
         assert_eq!(
             dispatcher_target_for_import(lib, "appendmenu"),
-            PpcImportDispatcherTarget::AppendMenu
+            PpcImportDispatcherTarget::AppendMenuCString
         );
         assert_eq!(
             dispatcher_target_for_import(lib, "InsertMenu"),
@@ -9787,12 +9960,7 @@ fn menu_item_command_ids_bind_and_round_trip_without_changing_shortcuts() {
         b"AppearanceLib".as_slice(),
         b"CarbonLib".as_slice(),
     ] {
-        let pef = synthetic_pef_with_loader(synthetic_loader_with_symbol_class(
-            library,
-            b"SetMenuItemCommandID",
-            0,
-            &[sm_index_reloc(0x30, 0)],
-        ));
+        let pef = synthetic_pef_with_library_import(library, b"SetMenuItemCommandID");
         let mut loaded = load_pef_application(&pef).unwrap();
         assert_eq!(
             loaded.imports[0].dispatcher_target,
@@ -9913,12 +10081,7 @@ fn menu_item_reference_constants_bind_and_round_trip_without_changing_shortcuts(
         b"AppearanceLib".as_slice(),
         b"CarbonLib".as_slice(),
     ] {
-        let pef = synthetic_pef_with_loader(synthetic_loader_with_symbol_class(
-            library,
-            b"SetMenuItemRefCon",
-            0,
-            &[sm_index_reloc(0x30, 0)],
-        ));
+        let pef = synthetic_pef_with_library_import(library, b"SetMenuItemRefCon");
         let mut loaded = load_pef_application(&pef).unwrap();
         assert_eq!(
             loaded.imports[0].dispatcher_target,
@@ -10352,5 +10515,199 @@ fn menu_id_setter_import_updates_live_lookup_and_preserves_menu_contents() {
                 assert_eq!(loaded.memory.read_u16_be(record), Some(0xffff));
             }
         }
+    }
+}
+
+#[test]
+fn lm_get_menu_hook_observes_setter_and_direct_low_memory_updates() {
+    let getter = PpcImportDispatcherTarget::LowMemoryAccessor(PpcLowMemoryAccessor::GetMenuHook);
+    for symbol in ["LMGetMenuHook", "lmgetmenuhook"] {
+        assert_eq!(dispatcher_target_for_import("InterfaceLib", symbol), getter);
+    }
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"LMGetMenuHook")).unwrap();
+    run_test_import(&mut loaded, getter.clone());
+    assert_eq!(loaded.cpu.gpr[3], 0);
+
+    // A client saves the old hook, installs a temporary one and restores it.
+    // Preserve all 32 pointer bits, and read current state on every call.
+    loaded.memory.write_u32_be(0x0a30, 0x8123_4568).unwrap();
+    run_test_import(&mut loaded, getter.clone());
+    let saved = loaded.cpu.gpr[3];
+    assert_eq!(saved, 0x8123_4568);
+    for callback in [0x0123_4568, saved, 0] {
+        loaded.cpu.gpr[3] = callback;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::LMSetMenuHook);
+        run_test_import(&mut loaded, getter.clone());
+        assert_eq!(loaded.cpu.gpr[3], callback);
+        assert_eq!(loaded.memory.read_u32_be(0x0a30), Some(callback));
+    }
+}
+
+#[test]
+fn lm_get_mbar_hook_observes_setter_without_changing_menu_hook() {
+    let getter = PpcImportDispatcherTarget::LowMemoryAccessor(PpcLowMemoryAccessor::GetMBarHook);
+    let setter = PpcImportDispatcherTarget::LowMemoryAccessor(PpcLowMemoryAccessor::SetMBarHook);
+    for symbol in ["LMGetMBarHook", "lmgetmbarhook"] {
+        assert_eq!(dispatcher_target_for_import("InterfaceLib", symbol), getter);
+    }
+    for symbol in ["LMSetMBarHook", "lmsetmbarhook"] {
+        assert_eq!(dispatcher_target_for_import("InterfaceLib", symbol), setter);
+    }
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"LMGetMBarHook")).unwrap();
+    run_test_import(&mut loaded, getter.clone());
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    loaded.memory.write_u32_be(0x0a30, 0x8765_4321).unwrap();
+    loaded.memory.write_u32_be(0x0a2c, 0x8123_4568).unwrap();
+    run_test_import(&mut loaded, getter.clone());
+    let saved = loaded.cpu.gpr[3];
+    assert_eq!(saved, 0x8123_4568);
+    for callback in [0x0123_4568, saved, 0] {
+        loaded.cpu.gpr[3] = callback;
+        run_test_import(&mut loaded, setter.clone());
+        run_test_import(&mut loaded, getter.clone());
+        assert_eq!(loaded.cpu.gpr[3], callback);
+        assert_eq!(loaded.memory.read_u32_be(0x0a2c), Some(callback));
+        assert_eq!(loaded.memory.read_u32_be(0x0a30), Some(0x8765_4321));
+    }
+}
+
+#[test]
+fn ppc_open_menu_panes_are_retained_host_overlays_during_tracking() {
+    // Par Pyramid (8-bit screen): host composition restored the desktop
+    // outside every window after each PPC framebuffer sync, painting over the
+    // pulled-down menu. Open native panes must be reported as retained
+    // overlays so the desktop restore and window recomposition skip them.
+    let surface = MenuTrackingSurface {
+        base_addr: 0x0200_0000,
+        row_bytes: 816,
+        width: 800,
+        height: 600,
+        depth: 8,
+    };
+    let mut startup = PpcToolboxStartupState::default();
+    assert!(startup.retained_host_overlay_rects().is_empty());
+
+    let mut tracking = crate::menu_manager::test_process_menu_tracking(0x0012_3456);
+    tracking.front_buffer = Some(surface);
+    tracking.submenus.push(crate::menu_manager::TrackedMenuPane {
+        parent_item: 1,
+        menu_handle: 0x0012_4000,
+        popup_left: 106,
+        popup_top: 24,
+        content_top: 24,
+        scroll_direction: None,
+        popup_width: 60,
+        popup_height: 30,
+        highlighted_item: 0,
+        definition: None,
+        saved_width: 61,
+        saved_height: 31,
+        front_buffer: Some(surface),
+        saved_pixels: Default::default(),
+        item_appearances: Vec::new(),
+    });
+    startup.execution.set_menu_state(Some(tracking));
+    // (top, left, bottom, right) of each saved pane, shadow included.
+    assert_eq!(
+        startup.retained_host_overlay_rects(),
+        vec![(20, 10, 61, 111), (24, 106, 55, 167)]
+    );
+
+    // The classic adapter draws its own panes straight to the host screen.
+    let mut classic = crate::menu_manager::test_process_menu_tracking(0x0012_3456);
+    classic.front_buffer = None;
+    startup.execution.set_menu_state(Some(classic));
+    assert!(startup.retained_host_overlay_rects().is_empty());
+
+    startup.execution.set_menu_state(None);
+    assert!(startup.retained_host_overlay_rects().is_empty());
+}
+
+#[test]
+fn popup_use_window_font_menu_rows_follow_the_window_font() {
+    // A popupUseWFont control opens its menu in the window font: Mac OS 8.1
+    // draws the showcase's Geneva 9 Theme popup with 12-pixel rows
+    // (reference/sheepshaver-ppc/36-popup-lists-scrolled.png). PPC kept
+    // Chicago 12 and 16-pixel rows for every open menu.
+    let pef = synthetic_pef_with_import(b"NewMenu");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let menu = install_test_menu(
+        &mut loaded,
+        PPC_DATA_BASE + 0x1000,
+        128,
+        b"Theme",
+        b"Classic;Deep Field Archive;-;Night",
+    );
+    let menu_ptr = loaded.memory.read_u32_be(menu).unwrap();
+
+    ppc_calc_menu_size(&mut loaded.memory, menu);
+    let system_height = loaded.memory.read_u16_be(menu_ptr + 4).unwrap();
+    let system_width = loaded.memory.read_u16_be(menu_ptr + 2).unwrap();
+    assert_eq!(system_height, 16 * 3 + STANDARD_MENU_SEPARATOR_HEIGHT as u16);
+    assert_eq!(ppc_menu_item_font(), (PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM));
+
+    let geneva = (3, 9);
+    let metrics = get_font_metrics(geneva.0, geneva.1);
+    let row = metrics.ascent + metrics.descent + metrics.leading;
+    assert!(row < 16);
+    with_ppc_popup_menu_font(Some(geneva), || {
+        assert_eq!(ppc_menu_item_font(), geneva);
+        ppc_calc_menu_size(&mut loaded.memory, menu);
+    });
+    assert_eq!(
+        loaded.memory.read_u16_be(menu_ptr + 4),
+        Some((row * 3 + STANDARD_MENU_SEPARATOR_HEIGHT) as u16),
+    );
+    let geneva_width = ppc_text_bytes_advance_for_font(b"Deep Field Archive", 3, 9) + 32;
+    assert_eq!(loaded.memory.read_u16_be(menu_ptr + 2), Some(geneva_width as u16));
+    assert!((geneva_width as u16) < system_width);
+    assert_eq!(
+        ppc_menu_item_font(),
+        (PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM),
+        "the substitution ends with the popup call"
+    );
+}
+
+#[test]
+fn native_menuselect_uses_release_before_subsequent_motion() {
+    for inside in [true, false] {
+        let pef = synthetic_pef_with_import(b"MenuSelect");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        install_test_menu(&mut loaded, PPC_DATA_BASE + 0x1000, 128, b"File", b"Open/O");
+        assert!(draw_current_test_menu_bar(&mut loaded));
+        loaded
+            .memory
+            .write_u16_be(crate::memory::globals::addr::MENU_FLASH, 0)
+            .unwrap();
+        let h = STANDARD_MENU_BAR_FIRST_TITLE_LEFT + 2;
+        loaded.cpu.gpr[3] = (10 << 16) | u32::from(h as u16);
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: true,
+            mouse_v: 10,
+            mouse_h: h,
+            ..PpcInputSnapshot::default()
+        });
+        loaded.run_with_hle_imports(64);
+        let menu = loaded.toolbox_startup.execution.menu().snapshot().unwrap();
+        let row = menu.popup_top + 6;
+        let x = menu.popup_left + 4;
+        loaded.set_event_queue([PpcQueuedEvent {
+            what: 2,
+            message: 0,
+            when: 77,
+            where_v: row,
+            where_h: if inside { x } else { 300 },
+            modifiers: 0,
+        }]);
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_v: row,
+            mouse_h: if inside { 300 } else { x },
+            ..PpcInputSnapshot::default()
+        });
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+        let expected = if inside { menu_choice_value(128, 1) } else { 0 };
+        assert_eq!(loaded.cpu.gpr[3], expected);
+        assert!(!loaded.event_queue().iter().any(|event| event.what == 2));
     }
 }

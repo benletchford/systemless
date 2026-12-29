@@ -15,6 +15,33 @@ use crate::sound::{
 use crate::trap::test_helpers::{setup, TEST_SP};
 
 #[test]
+fn get_sound_output_info_writes_the_requested_scalar_and_pops_arguments() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let info = 0x500;
+    for (selector, device, ptr, expected_error, expected_value) in [
+        (*b"srat", 0, info, 0, crate::sound::OUTPUT_RATE << 16),
+        (*b"ssiz", 0, info, 0, 0x0008_CDEF),
+        (*b"xxxx", 0, info, -231, 0x89AB_CDEF),
+        (*b"srat", 0, 0, -50, 0x89AB_CDEF),
+        (*b"ssiz", 1, info, -50, 0x89AB_CDEF),
+    ] {
+        bus.write_long(info, 0x89AB_CDEF);
+        bus.write_long(TEST_SP, ptr);
+        bus.write_long(TEST_SP + 4, u32::from_be_bytes(selector));
+        bus.write_long(TEST_SP + 8, device);
+        bus.write_word(TEST_SP + 12, 123);
+        cpu.write_reg(Register::A7, TEST_SP);
+        cpu.write_reg(Register::D0, 0x0644_0018);
+
+        disp.dispatch(0xA800, &mut cpu, &mut bus).unwrap();
+
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 12);
+        assert_eq!(bus.read_word(TEST_SP + 12) as i16, expected_error);
+        assert_eq!(bus.read_long(info), expected_value);
+    }
+}
+
+#[test]
 fn sound_dispatch_generated_routes_preserve_exact_long_values() {
     assert_eq!(super::SOUND_DISPATCH_OPERATION_ROUTES.len(), 54);
     assert!(super::SOUND_DISPATCH_OPERATION_ROUTES
@@ -2247,6 +2274,136 @@ fn decode_mace6_mono_expands_packet_to_unsigned_samples() {
 }
 
 #[test]
+fn sound_dispatch_mace_expansion_consumes_arguments_without_a_result_slot() {
+    // Exp1to3/Exp1to6 are procedures with seven LongInt/pointer arguments.
+    // Their routine bytes collide with file-play/status selectors, and their
+    // selector's high byte does not encode the argument size.
+    for selector in [0x0008_0010, 0x0010_0010] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let input = 0x260000;
+        let output = 0x261000;
+        bus.write_bytes(input, &[0, 0]);
+        bus.fill_bytes(output, 8, 0x55);
+        for (i, value) in [1, 1, 0, 0, 1, output, input].into_iter().enumerate() {
+            bus.write_long(TEST_SP + i as u32 * 4, value);
+        }
+        bus.write_long(TEST_SP + 28, 0xDEAD_BEEF); // caller's saved register
+        cpu.write_reg(Register::D7, 0x1234_5678);
+        cpu.write_reg(Register::D0, selector);
+        disp.dispatch_sound(true, 0x000, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 28);
+        assert_eq!(bus.read_long(TEST_SP + 28), 0xDEAD_BEEF);
+        assert_eq!(cpu.read_reg(Register::D7), 0x1234_5678);
+        assert_eq!(
+            bus.ram_slice(output, 8),
+            &[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x55, 0x55]
+        );
+    }
+}
+
+#[test]
+fn mace_expansion_selects_packets_and_continues_from_copied_or_in_place_state() {
+    use super::{expand_mace_guest, MaceCompression, MaceExpansion};
+    for compression in [MaceCompression::ThreeToOne, MaceCompression::SixToOne] {
+        let (_, _, mut bus) = setup();
+        let input = 0x260000;
+        let output = 0x261000;
+        let state = 0x262000;
+        let copy = 0x263000;
+        // Three channels, distinct packets. Select the middle channel.
+        let (compressed, mono): (&[u8], &[u8]) = match compression {
+            MaceCompression::ThreeToOne => (
+                &[0, 0, 0x27, 0xD3, 0, 0, 0, 0, 0x95, 0x4C, 0, 0],
+                &[0x27, 0xD3, 0x95, 0x4C],
+            ),
+            MaceCompression::SixToOne => (&[0, 0x27, 0, 0, 0xD3, 0], &[0x27, 0xD3]),
+        };
+        let expected = match compression {
+            MaceCompression::ThreeToOne => decode_mace3_mono_to_u8(mono),
+            MaceCompression::SixToOne => decode_mace6_mono_to_u8(mono),
+        };
+        assert!(expected.iter().any(|sample| *sample != 128));
+        bus.write_bytes(input, compressed);
+        bus.fill_bytes(output, 14, 0x55);
+        bus.fill_bytes(state - 1, 130, 0x55);
+        bus.fill_bytes(state, 128, 0);
+        expand_mace_guest(
+            &mut bus,
+            compression,
+            MaceExpansion {
+                input,
+                output,
+                packets: 1,
+                input_state: state,
+                output_state: state,
+                channels: 3,
+                channel: 2,
+            },
+        );
+        let state_bytes = bus.ram_slice(state, 128).to_vec();
+        bus.write_bytes(copy, &state_bytes);
+        bus.fill_bytes(state, 128, 0);
+        expand_mace_guest(
+            &mut bus,
+            compression,
+            MaceExpansion {
+                input: input + compressed.len() as u32 / 2,
+                output: output + 6,
+                packets: 1,
+                input_state: copy,
+                output_state: state,
+                channels: 3,
+                channel: 2,
+            },
+        );
+        assert_eq!(bus.ram_slice(output, 12), expected);
+        assert_eq!(bus.ram_slice(output + 12, 2), &[0x55; 2]);
+        assert_eq!(bus.read_byte(state - 1), 0x55);
+        assert_eq!(bus.read_byte(state + 128), 0x55);
+        assert_eq!(bus.ram_slice(copy, 128), state_bytes);
+    }
+}
+
+#[test]
+fn mace_expansion_rejects_invalid_ranges_without_writing_guest_memory() {
+    use super::{expand_mace_guest, MaceCompression, MaceExpansion};
+    for (packets, channels, channel, input, output, state) in [
+        (0, 1, 1, 0x260000, 0x261000, 0),
+        (1, 0, 1, 0x260000, 0x261000, 0),
+        (1, 1, 0, 0x260000, 0x261000, 0),
+        (1, 1, 2, 0x260000, 0x261000, 0),
+        (u32::MAX, 1, 1, 0x260000, 0x261000, 0),
+        (1, u32::MAX, 1, 0x260000, 0x261000, 0),
+        (1, 1, 1, u32::MAX, 0x261000, 0),
+        (1, 1, 1, 0, 0x261000, 0),
+        (1, 1, 1, 0x3FFFFF, 0x261000, 0),
+        (1, 1, 1, 0x260000, 0x3FFFFF, 0),
+        (1, 1, 1, 0x260000, 0x261000, 0x3FFFFF),
+    ] {
+        let (_, _, mut bus) = setup();
+        bus.fill_bytes(0x261000, 12, 0x55);
+        bus.write_byte(0x3FFFFF, 0x55);
+        expand_mace_guest(
+            &mut bus,
+            MaceCompression::ThreeToOne,
+            MaceExpansion {
+                input,
+                output,
+                packets,
+                input_state: state,
+                output_state: state,
+                channels,
+                channel,
+            },
+        );
+        assert_eq!(bus.ram_slice(0x261000, 12), &[0x55; 12]);
+        assert_eq!(bus.read_byte(0x3FFFFF), 0x55);
+    }
+}
+
+#[test]
 fn buffercmd_cmpsh_mace3_starts_buffer_playback() {
     let (mut disp, _cpu, mut bus) = setup();
     let chan_ptr = 0x250000;
@@ -2651,4 +2808,73 @@ fn snd_channel_status_reports_paused_file_playback() {
     assert!(disp.dispatch_sound(true, 0x000, &mut cpu, &mut bus).unwrap().is_ok());
     assert_eq!(bus.read_word(sp + 10), 0);
     assert_eq!(bus.read_byte(status_ptr + 14), 1);
+}
+
+#[test]
+fn sound_manager_pascal_traps_leave_oserr_in_d0() {
+    // MacAttack's CODE 9 sound helper ends straight after `_SndDoCommand`
+    // without loading D0, so its caller sees whatever D0.W the trap left.
+    // On hardware that is the OSErr the Sound Manager just stored (noErr);
+    // a stale D0 (the sound index, 12) made the game report "sound error
+    // Err#12" on the first level.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let create_sp = TEST_SP;
+    let chan_ptr_ptr = 0x220300;
+    bus.write_long(chan_ptr_ptr, 0);
+    bus.write_long(create_sp, 0);
+    bus.write_long(create_sp + 4, 0);
+    bus.write_word(create_sp + 8, 5);
+    bus.write_long(create_sp + 10, chan_ptr_ptr);
+    cpu.write_reg(Register::D0, 0x003E_000C);
+    assert!(disp
+        .dispatch_sound(true, 0x007, &mut cpu, &mut bus)
+        .unwrap()
+        .is_ok());
+    assert_eq!(bus.read_word(create_sp + 14), 0);
+    assert_eq!(cpu.read_reg(Register::D0), 0, "SndNewChannel noErr in D0");
+    let chan_ptr = bus.read_long(chan_ptr_ptr);
+
+    let cmd_ptr = 0x230000;
+    bus.write_word(cmd_ptr, cmd::NULL);
+    bus.write_word(cmd_ptr + 2, 0);
+    bus.write_long(cmd_ptr + 4, 0);
+
+    let sp = TEST_SP + 0x40;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_word(sp, 0x0100); // noWait = TRUE (Pascal Boolean high byte)
+    bus.write_long(sp + 2, cmd_ptr);
+    bus.write_long(sp + 6, chan_ptr);
+    bus.write_word(sp + 10, 0xFFFF);
+    cpu.write_reg(Register::D0, 0x003E_000C);
+    assert!(disp
+        .dispatch_sound(true, 0x003, &mut cpu, &mut bus)
+        .unwrap()
+        .is_ok());
+    assert_eq!(bus.read_word(sp + 10), 0);
+    assert_eq!(cpu.read_reg(Register::D0), 0, "SndDoCommand noErr in D0");
+
+    // An error result is mirrored too (sign-extended), e.g. badChannel.
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp + 6, 0); // NIL channel
+    bus.write_word(sp + 10, 0);
+    cpu.write_reg(Register::D0, 0x003E_000C);
+    assert!(disp
+        .dispatch_sound(true, 0x003, &mut cpu, &mut bus)
+        .unwrap()
+        .is_ok());
+    assert_eq!(bus.read_word(sp + 10) as i16, -205);
+    assert_eq!(cpu.read_reg(Register::D0), (-205i32) as u32);
+
+    // SndDoImmediate follows the same convention.
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, cmd_ptr);
+    bus.write_long(sp + 4, chan_ptr);
+    bus.write_word(sp + 8, 0xFFFF);
+    cpu.write_reg(Register::D0, 0x003E_000C);
+    assert!(disp
+        .dispatch_sound(true, 0x004, &mut cpu, &mut bus)
+        .unwrap()
+        .is_ok());
+    assert_eq!(bus.read_word(sp + 8), 0);
+    assert_eq!(cpu.read_reg(Register::D0), 0, "SndDoImmediate noErr in D0");
 }

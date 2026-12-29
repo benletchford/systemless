@@ -15,12 +15,17 @@ pub(super) struct RuntimeConfig {
     #[cfg(target_os = "macos")]
     pub native_preflight: bool,
     pub game_path: PathBuf,
+    pub mounts: Vec<PathBuf>,
+    pub settled_frame_presentation: bool,
+    pub fit_game_window: bool,
     pub arrows_as_numpad: bool,
     pub native_integrations: bool,
     pub addressing_24_bit: bool,
     pub screen_depth: Option<u16>,
     pub ui_theme: systemless::systems::macintosh::ui_theme::UiThemeId,
     pub debug_socket: Option<PathBuf>,
+    /// `--guest-date`: guest clock at launch, in seconds since 1904.
+    pub guest_start_time: Option<u32>,
 }
 
 pub(super) struct RuntimeOwner {
@@ -76,6 +81,10 @@ impl RuntimeOwner {
                     config.ui_theme,
                 );
                 driver.gpu = config.gpu;
+                driver.mounts = config.mounts;
+                driver.settled_frame_presentation = config.settled_frame_presentation;
+                driver.fit_game_window = config.fit_game_window;
+                driver.guest_start_time = config.guest_start_time;
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                     || -> Result<(), String> {
                         #[cfg(target_os = "macos")]
@@ -248,10 +257,7 @@ fn run(driver: &mut GuiDriver, mailbox: &RuntimeMailbox, native_integrations: bo
         }
         driver.flush_ready_mouse_release();
         if driver.guest_requested_exit() {
-            if !driver.guest_exit_reported {
-                driver.sync_save_files(true);
-                driver.guest_exit_reported = true;
-            }
+            driver.finish_guest_exit();
             if driver.debug_server.is_none() {
                 break;
             }
@@ -300,12 +306,16 @@ mod tests {
             #[cfg(target_os = "macos")]
             native_preflight: false,
             game_path: "owner-test".into(),
+            mounts: Vec::new(),
+            settled_frame_presentation: false,
+            fit_game_window: false,
             arrows_as_numpad: false,
             native_integrations: false,
             addressing_24_bit: false,
             screen_depth: Some(8),
             ui_theme: systemless::systems::macintosh::ui_theme::UiThemeId::ClassicSystem7,
             debug_socket: None,
+            guest_start_time: None,
         }
     }
 

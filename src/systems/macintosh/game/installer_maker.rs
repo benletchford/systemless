@@ -2,7 +2,7 @@
 //!
 //! InstallerMaker 4.x self-extracting applications store the install payload
 //! in the application data fork. Gridz 1.2 uses `ST46`, while Sigma Chess
-//! 5.1.3 uses `ST65`. Earlier installers use `STi3`. All contain
+//! 5.1.3 uses `ST65`. Earlier installers use `STi2` and `STi3`. All contain
 //! classic StuffIt-style 112-byte file headers followed by compressed
 //! resource and data fork streams.
 
@@ -10,6 +10,7 @@ use crate::trap::types::decode_mac_roman;
 
 const ST46_MAGIC: &[u8; 4] = b"ST46";
 const ST65_MAGIC: &[u8; 4] = b"ST65";
+const STI2_MAGIC: &[u8; 4] = b"STi2";
 const STI3_MAGIC: &[u8; 4] = b"STi3";
 const ST65_HEADER_LEN: usize = 22;
 const ST46_ENTRY_COUNT_OFFSET: usize = 0x44;
@@ -44,6 +45,8 @@ pub struct InstallerMakerEntry<'a> {
     pub file_type: [u8; 4],
     pub creator: [u8; 4],
     pub finder_flags: u16,
+    pub rsrc_crc16: u16,
+    pub data_crc16: u16,
     pub rsrc_method: u8,
     pub data_method: u8,
     pub rsrc_packed_offset: usize,
@@ -61,13 +64,183 @@ pub fn parse_installer_maker_st46(data: &[u8]) -> Option<InstallerMakerContainer
 }
 
 pub fn parse_installer_maker(data: &[u8]) -> Option<InstallerMakerContainer<'_>> {
-    if data.starts_with(STI3_MAGIC) {
-        parse_installer_maker_short_result(data, STI3_MAGIC, "STi3").ok()
+    if data.starts_with(STI2_MAGIC) {
+        parse_installer_maker_short_result(data, STI2_MAGIC, "STi2")
+            .or_else(|_| parse_marked_result(data, STI2_MAGIC, "STi2"))
+            .ok()
+    } else if data.starts_with(STI3_MAGIC) {
+        parse_installer_maker_short_result(data, STI3_MAGIC, "STi3")
+            .or_else(|_| parse_marked_result(data, STI3_MAGIC, "STi3"))
+            .ok()
     } else if data.starts_with(ST65_MAGIC) {
         parse_installer_maker_st65_result(data).ok()
     } else {
         parse_installer_maker_st46(data)
     }
+}
+
+// Some STi2/STi3 installers retain stale aggregate folder lengths. Their
+// markers delimit a checksummed sequence, with the header counting root files.
+// Keep this fallback separate from the extent-based parser. End labels may
+// name a parent (or be empty); depth and bounds remain authoritative. Some
+// STi3 headers overcount root files, so a mismatched STi3 count is accepted
+// only once every fork decodes to its recorded CRC16.
+fn parse_marked_result<'a>(
+    data: &'a [u8],
+    magic: &[u8; 4],
+    kind: &str,
+) -> Result<InstallerMakerContainer<'a>, String> {
+    let header = get_range(data, 0, ST65_HEADER_LEN, &format!("{kind} header"))?;
+    if !header.starts_with(magic) || &header[10..14] != b"rLau" {
+        return Err("missing STi3 archive signature".to_string());
+    }
+    let expected_roots = usize::from(read_u16_be(header, 4, "STi3 root file count")?);
+    let end = read_u32_be(header, 6, "STi3 archive length")? as usize;
+    if end < ST65_HEADER_LEN || end > data.len() || expected_roots == 0 {
+        return Err("invalid STi3 archive bounds or file count".to_string());
+    }
+    let mut offset = ST65_HEADER_LEN;
+    let mut folders: Vec<String> = Vec::new();
+    let mut entries = Vec::new();
+    let mut roots = 0usize;
+    while offset < end {
+        if offset
+            .checked_add(ST46_ENTRY_HEADER_LEN)
+            .is_none_or(|next| next > end)
+        {
+            return Err("STi3 header exceeds archive bounds".to_string());
+        }
+        let record = get_range(data, offset, ST46_ENTRY_HEADER_LEN, "STi3 entry")?;
+        if installer_crc16(&record[..110]) != read_u16_be(record, 110, "STi3 header CRC")? {
+            return Err("invalid STi3 entry header CRC".to_string());
+        }
+        let rsrc_method = record[ST46_RSRC_METHOD_OFFSET];
+        let data_method = record[ST46_DATA_METHOD_OFFSET];
+        let unnamed_end = rsrc_method == ST46_FOLDER_END && data_method == ST46_FOLDER_END;
+        let name_len = usize::from(record[ST46_NAME_LEN_OFFSET]);
+        if (name_len == 0 && !unnamed_end) || name_len > 31 {
+            return Err(format!("invalid {kind} entry name length"));
+        }
+        let local_name = decode_mac_roman(&record[3..3 + name_len]);
+        offset += ST46_ENTRY_HEADER_LEN;
+        if rsrc_method == ST46_FOLDER_START && data_method == ST46_FOLDER_START {
+            if folders.len() >= ST46_MAX_FOLDER_DEPTH {
+                return Err("STi3 folder depth exceeded".to_string());
+            }
+            folders.push(local_name);
+            continue;
+        }
+        if rsrc_method == ST46_FOLDER_END && data_method == ST46_FOLDER_END {
+            let Some(open) = folders.pop() else {
+                return Err(format!("unmatched {kind} folder end marker"));
+            };
+            if magic != STI2_MAGIC
+                && !local_name.is_empty()
+                && open != local_name
+                && !folders.contains(&local_name)
+            {
+                return Err(format!("unmatched {kind} folder end marker"));
+            }
+            continue;
+        }
+        if [rsrc_method, data_method]
+            .iter()
+            .any(|method| *method == ST46_FOLDER_START || *method == ST46_FOLDER_END)
+        {
+            return Err("inconsistent STi3 folder methods".to_string());
+        }
+        if entries.len() >= ST46_MAX_FILES {
+            return Err("STi3 file count limit exceeded".to_string());
+        }
+        let rsrc_packed_len = read_u32_be(
+            record,
+            ST46_RSRC_PACKED_LEN_OFFSET,
+            "resource packed length",
+        )? as usize;
+        let data_packed_len =
+            read_u32_be(record, ST46_DATA_PACKED_LEN_OFFSET, "data packed length")? as usize;
+        let data_offset = offset
+            .checked_add(rsrc_packed_len)
+            .ok_or_else(|| "STi3 fork offset overflow".to_string())?;
+        let next = data_offset
+            .checked_add(data_packed_len)
+            .ok_or_else(|| "STi3 fork offset overflow".to_string())?;
+        if next > end {
+            return Err("STi3 file exceeds archive bounds".to_string());
+        }
+        let name = if folders.is_empty() {
+            roots += 1;
+            local_name
+        } else {
+            format!("{}/{}", folders.join("/"), local_name)
+        };
+        let mut file_type = [0u8; 4];
+        file_type.copy_from_slice(&record[66..70]);
+        let mut creator = [0u8; 4];
+        creator.copy_from_slice(&record[70..74]);
+        entries.push(InstallerMakerEntry {
+            name,
+            header_offset: offset - ST46_ENTRY_HEADER_LEN,
+            file_type,
+            creator,
+            finder_flags: read_u16_be(record, ST46_FINDER_FLAGS_OFFSET, "finder flags")?,
+            rsrc_crc16: read_u16_be(record, 100, "resource CRC")?,
+            data_crc16: read_u16_be(record, 102, "data CRC")?,
+            rsrc_method,
+            data_method,
+            rsrc_packed_offset: offset,
+            data_packed_offset: data_offset,
+            rsrc_packed_len,
+            data_packed_len,
+            rsrc_unpacked_len: read_u32_be(
+                record,
+                ST46_RSRC_UNPACKED_LEN_OFFSET,
+                "resource length",
+            )? as usize,
+            data_unpacked_len: read_u32_be(record, ST46_DATA_UNPACKED_LEN_OFFSET, "data length")?
+                as usize,
+            rsrc_packed: &data[offset..data_offset],
+            data_packed: &data[data_offset..next],
+        });
+        offset = next;
+    }
+    if !folders.is_empty() {
+        return Err(format!("unbalanced {kind} folder markers"));
+    }
+    if roots != expected_roots {
+        if magic != STI3_MAGIC {
+            return Err(format!("{kind} root file count mismatch"));
+        }
+        verify_marked_fork_crcs(&entries)
+            .map_err(|error| format!("STi3 root file count mismatch: {error}"))?;
+    }
+    Ok(InstallerMakerContainer { entries })
+}
+
+fn verify_marked_fork_crcs(entries: &[InstallerMakerEntry<'_>]) -> Result<(), String> {
+    for entry in entries {
+        for (fork, method, packed, unpacked_len, expected) in [
+            (
+                "resource",
+                entry.rsrc_method,
+                entry.rsrc_packed,
+                entry.rsrc_unpacked_len,
+                entry.rsrc_crc16,
+            ),
+            (
+                "data",
+                entry.data_method,
+                entry.data_packed,
+                entry.data_unpacked_len,
+                entry.data_crc16,
+            ),
+        ] {
+            decode_installer_fork(method, packed, unpacked_len)
+                .and_then(|bytes| validate_installer_fork_crc(&bytes, expected))
+                .map_err(|error| format!("{}/{fork} fork: {error}", entry.name))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn parse_installer_maker_st65_result(
@@ -161,6 +334,10 @@ fn parse_st46_entries<'a>(
             ST46_ENTRY_HEADER_LEN,
             &format!("entry {index} header"),
         )?;
+        if data.starts_with(STI2_MAGIC) {
+            validate_installer_fork_crc(&header[..110], read_u16_be(header, 110, "header CRC")?)
+                .map_err(|error| format!("STi2 entry {index} header: {error}"))?;
+        }
         let name_len = usize::from(header[ST46_NAME_LEN_OFFSET]).min(ST46_NAME_FIELD_LEN);
         let local_name = decode_mac_roman(get_range(
             header,
@@ -267,6 +444,8 @@ fn parse_st46_entries<'a>(
             file_type,
             creator,
             finder_flags: read_u16_be(header, ST46_FINDER_FLAGS_OFFSET, "finder flags")?,
+            rsrc_crc16: read_u16_be(header, 100, "resource CRC")?,
+            data_crc16: read_u16_be(header, 102, "data CRC")?,
             rsrc_method,
             data_method,
             rsrc_packed_offset,
@@ -283,6 +462,69 @@ fn parse_st46_entries<'a>(
         index += 1;
     }
     Ok(header_offset)
+}
+
+pub(super) fn installer_crc16(data: &[u8]) -> u16 {
+    let mut crc = 0u16;
+    for byte in data {
+        crc ^= u16::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ if crc & 1 != 0 { 0xa001 } else { 0 };
+        }
+    }
+    crc
+}
+
+/// Decode one fork of an STi2/STi3/ST65 entry to its original bytes.
+pub(super) fn decode_installer_fork(
+    method: u8,
+    packed: &[u8],
+    unpacked_len: usize,
+) -> Result<std::borrow::Cow<'_, [u8]>, String> {
+    match method {
+        0 if packed.len() == unpacked_len => Ok(std::borrow::Cow::Borrowed(packed)),
+        0 => Err(format!(
+            "stored length {} != declared {unpacked_len}",
+            packed.len()
+        )),
+        13 => decode_installer_method13(packed, unpacked_len).map(Into::into),
+        14 => decode_installer_method14(packed, unpacked_len).map(Into::into),
+        other => Err(format!("unsupported method {other}")),
+    }
+}
+
+pub(super) fn validate_installer_fork_crc(data: &[u8], expected: u16) -> Result<(), String> {
+    let actual = installer_crc16(data);
+    if actual != expected {
+        return Err(format!("CRC16 mismatch: {actual:04x} != {expected:04x}"));
+    }
+    Ok(())
+}
+
+pub fn decode_installer_method13(data: &[u8], expected_len: usize) -> Result<Vec<u8>, String> {
+    let expected_len_u32 = u32::try_from(expected_len)
+        .map_err(|_| "method 13 fork length exceeds archive format".to_string())?;
+    if data.is_empty() && expected_len != 0 {
+        return Err("empty method 13 stream for nonempty fork".to_string());
+    }
+    let entry = stuffit::SitEntry {
+        data_fork: data.to_vec(),
+        data_method: 13,
+        data_ulen: expected_len_u32,
+        is_compressed: true,
+        format: stuffit::ArchiveFormat::Classic,
+        ..Default::default()
+    };
+    let (decoded, _) = std::panic::catch_unwind(|| entry.decompressed_forks())
+        .map_err(|_| "invalid method 13 stream".to_string())?
+        .map_err(|error| format!("method 13 decompression failed: {error:?}"))?;
+    if decoded.len() != expected_len {
+        return Err(format!(
+            "method 13 length {} does not match declared {expected_len}",
+            decoded.len()
+        ));
+    }
+    Ok(decoded)
 }
 
 pub fn decode_installer_method14(data: &[u8], expected_len: usize) -> Result<Vec<u8>, String> {
@@ -779,6 +1021,426 @@ mod tests {
         data
     }
 
+    fn sti2_root_file_and_folder(folder_last: bool) -> Vec<u8> {
+        let mut nested = st65_nested_archive();
+        for offset in [
+            ST65_HEADER_LEN,
+            ST65_HEADER_LEN + 112,
+            ST65_HEADER_LEN + 229,
+        ] {
+            let crc = installer_crc16(&nested[offset..offset + 110]);
+            nested[offset + 110..offset + 112].copy_from_slice(&crc.to_be_bytes());
+        }
+        let mut file = vec![0u8; ST46_ENTRY_HEADER_LEN];
+        file[2] = 6;
+        file[3..9].copy_from_slice(b"Readme");
+        file[88..92].copy_from_slice(&3u32.to_be_bytes());
+        file[96..100].copy_from_slice(&3u32.to_be_bytes());
+        let crc = installer_crc16(&file[..110]);
+        file[110..112].copy_from_slice(&crc.to_be_bytes());
+        file.extend_from_slice(b"doc");
+        let mut data = nested[..ST65_HEADER_LEN].to_vec();
+        data[..4].copy_from_slice(STI2_MAGIC);
+        // STi2 counts root files, not folders or files nested inside them.
+        data[4..6].copy_from_slice(&1u16.to_be_bytes());
+        if folder_last {
+            data.extend_from_slice(&file);
+            data.extend_from_slice(&nested[ST65_HEADER_LEN..]);
+        } else {
+            data.extend_from_slice(&nested[ST65_HEADER_LEN..]);
+            data.extend_from_slice(&file);
+        }
+        let len = data.len() as u32;
+        data[6..10].copy_from_slice(&len.to_be_bytes());
+        data
+    }
+
+    #[test]
+    fn sti2_root_file_counts_allow_leading_and_trailing_folders() {
+        for folder_last in [false, true] {
+            let data = sti2_root_file_and_folder(folder_last);
+            let parsed = parse_installer_maker(&data).expect("complete STi2 root file set");
+            assert_eq!(parsed.entries.len(), 2);
+            let readme = parsed.entries.iter().find(|e| e.name == "Readme").unwrap();
+            assert_eq!(readme.data_packed, b"doc");
+            let game = parsed
+                .entries
+                .iter()
+                .find(|e| e.name == "Folder/Game")
+                .unwrap();
+            assert_eq!(game.rsrc_packed, b"rs");
+            assert_eq!(game.data_packed, b"dat");
+            assert_eq!(game.file_type, *b"APPL");
+        }
+    }
+
+    #[test]
+    fn sti2_nested_root_counts_preserve_crc_extent_and_eof_checks() {
+        let original = sti2_root_file_and_folder(true);
+        for count in [0u16, 3] {
+            let mut bad = original.clone();
+            bad[4..6].copy_from_slice(&count.to_be_bytes());
+            assert!(parse_installer_maker(&bad).is_none());
+        }
+        for len in 0..original.len() {
+            assert!(parse_installer_maker(&original[..len]).is_none());
+        }
+        let folder = ST65_HEADER_LEN + ST46_ENTRY_HEADER_LEN + 3;
+        let mut bad = original.clone();
+        bad[folder + 3] ^= 1;
+        assert!(parse_installer_maker(&bad).is_none());
+        let mut bad = original;
+        let file = folder + ST46_ENTRY_HEADER_LEN;
+        bad[file + 96..file + 100].copy_from_slice(&u32::MAX.to_be_bytes());
+        let crc = installer_crc16(&bad[file..file + 110]);
+        bad[file + 110..file + 112].copy_from_slice(&crc.to_be_bytes());
+        assert!(parse_installer_maker(&bad).is_none());
+    }
+
+    #[test]
+    fn sti2_markers_allow_stale_folder_extents_but_require_balanced_depth() {
+        let mut data = sti2_root_file_and_folder(true);
+        let folder = ST65_HEADER_LEN + ST46_ENTRY_HEADER_LEN + 3;
+        data[folder + 96..folder + 100].copy_from_slice(&u32::MAX.to_be_bytes());
+        let crc = installer_crc16(&data[folder..folder + 110]);
+        data[folder + 110..folder + 112].copy_from_slice(&crc.to_be_bytes());
+        let end = data.len() - ST46_ENTRY_HEADER_LEN;
+        data[end + 2] = 6;
+        data[end + 3..end + 9].copy_from_slice(b"Parent");
+        let crc = installer_crc16(&data[end..end + 110]);
+        data[end + 110..end + 112].copy_from_slice(&crc.to_be_bytes());
+        let parsed = parse_installer_maker(&data).expect("checked STi2 folder markers");
+        assert_eq!(parsed.entries.len(), 2);
+        assert_eq!(parsed.entries[1].name, "Folder/Game");
+        // Removing a CRC-valid closing marker cannot make a complete archive.
+        data.truncate(data.len() - ST46_ENTRY_HEADER_LEN);
+        let len = data.len() as u32;
+        data[6..10].copy_from_slice(&len.to_be_bytes());
+        assert!(parse_installer_maker(&data).is_none());
+    }
+    #[test]
+    fn installer_method13_decodes_generated_data_and_checks_fork_crc() {
+        let original = b"original installer fork without commercial fixture bytes".repeat(8);
+        let mut archive = stuffit::SitArchive::new();
+        archive.add_entry(stuffit::SitEntry {
+            name: "Component".into(),
+            data_fork: original.clone(),
+            ..Default::default()
+        });
+        let compressed = archive.serialize_compressed().unwrap();
+        let parsed = stuffit::SitArchive::parse(&compressed).unwrap();
+        let entry = &parsed.entries[0];
+        assert!(entry.is_compressed);
+        assert_eq!(entry.data_method, 13);
+        assert_eq!(
+            decode_installer_method13(&entry.data_fork, original.len()).unwrap(),
+            original
+        );
+        assert!(decode_installer_method13(&[], 1).is_err());
+        let truncated = decode_installer_method13(&entry.data_fork[..1], original.len())
+            .and_then(|bytes| validate_installer_fork_crc(&bytes, installer_crc16(&original)));
+        assert!(truncated.is_err());
+        assert_eq!(installer_crc16(b"123456789"), 0xbb3d);
+        assert_eq!(decode_installer_method13(&[], 0).unwrap(), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn parses_sti2_nested_original_forks_and_metadata() {
+        let mut data = st65_nested_archive();
+        data[..4].copy_from_slice(b"STi2");
+        let end = data.len() - ST46_ENTRY_HEADER_LEN;
+        data[end + 96..end + 100].copy_from_slice(&117u32.to_be_bytes());
+        let file = ST65_HEADER_LEN + ST46_ENTRY_HEADER_LEN;
+        data[file + 100..file + 102].copy_from_slice(&installer_crc16(b"rs").to_be_bytes());
+        data[file + 102..file + 104].copy_from_slice(&installer_crc16(b"dat").to_be_bytes());
+        for offset in [
+            ST65_HEADER_LEN,
+            ST65_HEADER_LEN + 112,
+            ST65_HEADER_LEN + 229,
+        ] {
+            let crc = installer_crc16(&data[offset..offset + 110]);
+            data[offset + 110..offset + 112].copy_from_slice(&crc.to_be_bytes());
+        }
+        let parsed = parse_installer_maker(&data).expect("original STi2 payload should parse");
+        assert_eq!(parsed.entries.len(), 1);
+        let entry = &parsed.entries[0];
+        assert_eq!(entry.name, "Folder/Game");
+        assert_eq!(entry.file_type, *b"APPL");
+        assert_eq!(entry.creator, *b"TEST");
+        assert_eq!(entry.rsrc_packed, b"rs");
+        assert_eq!(entry.data_packed, b"dat");
+        for len in 0..data.len() {
+            assert!(parse_installer_maker(&data[..len]).is_none());
+        }
+    }
+
+    #[test]
+    fn sti2_parser_retains_repeated_component_names_and_forks() {
+        let mut data = vec![0u8; ST65_HEADER_LEN];
+        data[..4].copy_from_slice(b"STi2");
+        data[4..6].copy_from_slice(&2u16.to_be_bytes());
+        data[10..14].copy_from_slice(b"rLau");
+        for payload in [b"one", b"two"] {
+            let mut header = [0u8; ST46_ENTRY_HEADER_LEN];
+            header[2] = 9;
+            header[3..12].copy_from_slice(b"Component");
+            header[66..70].copy_from_slice(b"INIT");
+            header[70..74].copy_from_slice(b"TEST");
+            header[88..92].copy_from_slice(&3u32.to_be_bytes());
+            header[96..100].copy_from_slice(&3u32.to_be_bytes());
+            header[102..104].copy_from_slice(&installer_crc16(payload).to_be_bytes());
+            let crc = installer_crc16(&header[..110]);
+            header[110..112].copy_from_slice(&crc.to_be_bytes());
+            data.extend_from_slice(&header);
+            data.extend_from_slice(payload);
+        }
+        let len = data.len() as u32;
+        data[6..10].copy_from_slice(&len.to_be_bytes());
+        let parsed =
+            parse_installer_maker(&data).expect("both original components must survive parsing");
+        assert_eq!(parsed.entries.len(), 2);
+        assert_eq!(parsed.entries[0].name, "Component");
+        assert_eq!(parsed.entries[1].name, "Component");
+        assert_eq!(parsed.entries[0].data_packed, b"one");
+        assert_eq!(parsed.entries[1].data_packed, b"two");
+        assert_ne!(
+            parsed.entries[0].header_offset,
+            parsed.entries[1].header_offset
+        );
+        let mut bad_header = data.clone();
+        bad_header[ST65_HEADER_LEN + 3] ^= 1;
+        assert!(parse_installer_maker(&bad_header).is_none());
+        for count in [0u16, 1, 3] {
+            let mut bad = data.clone();
+            bad[4..6].copy_from_slice(&count.to_be_bytes());
+            assert!(parse_installer_maker(&bad).is_none());
+        }
+    }
+
+    fn marked_sti3_archive() -> Vec<u8> {
+        fn record(name: &[u8], method: u8, payload: &[u8]) -> Vec<u8> {
+            let mut h = vec![0u8; ST46_ENTRY_HEADER_LEN];
+            h[0] = method;
+            h[1] = method;
+            h[2] = name.len() as u8;
+            h[3..3 + name.len()].copy_from_slice(name);
+            h[66..70].copy_from_slice(b"APPL");
+            h[70..74].copy_from_slice(b"TEST");
+            let size = if method == 0 {
+                payload.len() as u32
+            } else {
+                u32::MAX
+            };
+            h[88..92].copy_from_slice(&size.to_be_bytes());
+            h[96..100].copy_from_slice(&size.to_be_bytes());
+            let crc = installer_crc16(&h[..110]);
+            h[110..112].copy_from_slice(&crc.to_be_bytes());
+            h.extend_from_slice(payload);
+            h
+        }
+        let mut data = vec![0u8; ST65_HEADER_LEN];
+        data[..4].copy_from_slice(STI3_MAGIC);
+        data[4..6].copy_from_slice(&2u16.to_be_bytes());
+        data[10..14].copy_from_slice(b"rLau");
+        data.extend(record(b"Folder", ST46_FOLDER_START, b""));
+        data.extend(record(b"Game", 0, b"abc"));
+        data.extend(record(b"Folder", ST46_FOLDER_END, b""));
+        data.extend(record(b"Prefs", 0, b"first"));
+        data.extend(record(b"Prefs", 0, b"second"));
+        let len = data.len() as u32;
+        data[6..10].copy_from_slice(&len.to_be_bytes());
+        data
+    }
+
+    #[test]
+    fn parses_checksummed_sti3_markers_with_stale_folder_lengths() {
+        let data = marked_sti3_archive();
+        let parsed = parse_installer_maker(&data).expect("valid marked STi3 archive");
+        assert_eq!(parsed.entries.len(), 3);
+        assert_eq!(parsed.entries[0].name, "Folder/Game");
+        assert_eq!(parsed.entries[0].data_packed, b"abc");
+        assert_eq!(parsed.entries[0].file_type, *b"APPL");
+        assert_eq!(parsed.entries[0].creator, *b"TEST");
+        assert_eq!(parsed.entries[1].name, "Prefs");
+        assert_eq!(parsed.entries[2].name, "Prefs");
+        assert_eq!(parsed.entries[1].data_packed, b"first");
+        assert_eq!(parsed.entries[2].data_packed, b"second");
+        let mut other_format = data;
+        other_format[..4].copy_from_slice(ST65_MAGIC);
+        assert!(parse_installer_maker(&other_format).is_none());
+    }
+
+    #[test]
+    fn rejects_marked_sti3_corruption_truncation_and_wrong_root_counts() {
+        let original = marked_sti3_archive();
+        for len in 0..original.len() {
+            assert!(parse_installer_maker(&original[..len]).is_none());
+        }
+        for count in [0u16, 1, 3] {
+            let mut bad = original.clone();
+            bad[4..6].copy_from_slice(&count.to_be_bytes());
+            assert!(parse_installer_maker(&bad).is_none());
+        }
+        let mut bad = original.clone();
+        bad[ST65_HEADER_LEN + 3] ^= 1;
+        assert!(parse_installer_maker(&bad).is_none());
+        // A valid checksum cannot make a mismatched end marker acceptable.
+        let mut bad = original.clone();
+        let end = ST65_HEADER_LEN + ST46_ENTRY_HEADER_LEN * 2 + 3;
+        bad[end + 3] = b'X';
+        let crc = installer_crc16(&bad[end..end + 110]);
+        bad[end + 110..end + 112].copy_from_slice(&crc.to_be_bytes());
+        assert!(parse_installer_maker(&bad).is_none());
+        // Nor can it make a file's packed stream extend past archive EOF.
+        let mut bad = original;
+        let file = ST65_HEADER_LEN + ST46_ENTRY_HEADER_LEN;
+        bad[file + 96..file + 100].copy_from_slice(&u32::MAX.to_be_bytes());
+        let crc = installer_crc16(&bad[file..file + 110]);
+        bad[file + 110..file + 112].copy_from_slice(&crc.to_be_bytes());
+        assert!(parse_installer_maker(&bad).is_none());
+    }
+
+    // Mirrors Mega Math Blaster's installer: the inner folder's end marker
+    // names its parent, and the header counts one more root file than it has.
+    fn parent_labelled_sti3_archive(root_count: u16) -> Vec<u8> {
+        fn record(name: &[u8], method: u8, rsrc: &[u8], data: &[u8], packed: &[u8]) -> Vec<u8> {
+            let mut h = vec![0u8; ST46_ENTRY_HEADER_LEN];
+            h[0] = if method == 13 { 0 } else { method };
+            h[1] = method;
+            h[2] = name.len() as u8;
+            h[3..3 + name.len()].copy_from_slice(name);
+            h[66..70].copy_from_slice(b"APPL");
+            h[70..74].copy_from_slice(b"TEST");
+            if method == ST46_FOLDER_START || method == ST46_FOLDER_END {
+                h[96..100].copy_from_slice(&u32::MAX.to_be_bytes());
+            } else {
+                h[84..88].copy_from_slice(&(rsrc.len() as u32).to_be_bytes());
+                h[88..92].copy_from_slice(&(data.len() as u32).to_be_bytes());
+                h[92..96].copy_from_slice(&(rsrc.len() as u32).to_be_bytes());
+                h[96..100].copy_from_slice(&(packed.len() as u32).to_be_bytes());
+                h[100..102].copy_from_slice(&installer_crc16(rsrc).to_be_bytes());
+                h[102..104].copy_from_slice(&installer_crc16(data).to_be_bytes());
+            }
+            let crc = installer_crc16(&h[..110]);
+            h[110..112].copy_from_slice(&crc.to_be_bytes());
+            h.extend_from_slice(rsrc);
+            h.extend_from_slice(packed);
+            h
+        }
+        let prefs = b"player preferences ".repeat(8);
+        let mut archive = stuffit::SitArchive::new();
+        archive.add_entry(stuffit::SitEntry {
+            name: "DEFAULT.MB1".into(),
+            data_fork: prefs.clone(),
+            ..Default::default()
+        });
+        let serialized = archive.serialize_compressed().unwrap();
+        let parsed = stuffit::SitArchive::parse(&serialized).unwrap();
+        let compressed = &parsed.entries[0].data_fork;
+        let mut data = vec![0u8; ST65_HEADER_LEN];
+        data[..4].copy_from_slice(STI3_MAGIC);
+        data[4..6].copy_from_slice(&root_count.to_be_bytes());
+        data[10..14].copy_from_slice(b"rLau");
+        data.extend(record(b"Game", 0, b"rs", b"game", b"game"));
+        data.extend(record(b"Davidson", ST46_FOLDER_START, b"", b"", b""));
+        data.extend(record(
+            b"Mega Math Blaster",
+            ST46_FOLDER_START,
+            b"",
+            b"",
+            b"",
+        ));
+        data.extend(record(b"DEFAULT.MB1", 13, b"", &prefs, compressed));
+        data.extend(record(b"Davidson", ST46_FOLDER_END, b"", b"", b""));
+        data.extend(record(b"Davidson", ST46_FOLDER_END, b"", b"", b""));
+        let len = data.len() as u32;
+        data[6..10].copy_from_slice(&len.to_be_bytes());
+        data
+    }
+
+    fn relabel_sti3_end(data: &mut [u8], end: usize, label: &[u8]) {
+        let record = &mut data[end..end + ST46_ENTRY_HEADER_LEN];
+        record[2..35].fill(0);
+        record[2] = label.len() as u8;
+        record[3..3 + label.len()].copy_from_slice(label);
+        let crc = installer_crc16(&record[..110]);
+        record[110..112].copy_from_slice(&crc.to_be_bytes());
+    }
+
+    #[test]
+    fn sti3_markers_accept_parent_named_and_empty_end_labels() {
+        let data = parent_labelled_sti3_archive(1);
+        let parsed = parse_installer_maker(&data).expect("parent-named STi3 end label");
+        assert_eq!(parsed.entries.len(), 2);
+        assert_eq!(parsed.entries[0].name, "Game");
+        assert_eq!(
+            parsed.entries[1].name,
+            "Davidson/Mega Math Blaster/DEFAULT.MB1"
+        );
+        let first_end = data.len() - ST46_ENTRY_HEADER_LEN * 2;
+        let mut empty = data.clone();
+        relabel_sti3_end(&mut empty, first_end, b"");
+        assert!(parse_installer_maker(&empty).is_some());
+        // Labels that name neither the folder nor an ancestor stay rejected.
+        for label in [b"Elsewhere".as_slice(), b"DEFAULT.MB1"] {
+            let mut bad = data.clone();
+            relabel_sti3_end(&mut bad, first_end, label);
+            assert!(parse_installer_maker(&bad).is_none());
+        }
+        // The outer end cannot name the inner folder, which is already closed.
+        let mut bad = data;
+        relabel_sti3_end(
+            &mut bad,
+            first_end + ST46_ENTRY_HEADER_LEN,
+            b"Mega Math Blaster",
+        );
+        assert!(parse_installer_maker(&bad).is_none());
+    }
+
+    #[test]
+    fn sti3_root_count_is_advisory_once_every_fork_crc_verifies() {
+        let exact_data = parent_labelled_sti3_archive(1);
+        let exact = parse_installer_maker(&exact_data).unwrap();
+        let data = parent_labelled_sti3_archive(2);
+        let parsed = parse_installer_maker(&data).expect("all STi3 fork CRCs verify");
+        assert_eq!(parsed.entries.len(), exact.entries.len());
+        for (entry, original) in parsed.entries.iter().zip(&exact.entries) {
+            assert_eq!(entry.name, original.name);
+            assert_eq!(entry.rsrc_packed, original.rsrc_packed);
+            assert_eq!(entry.data_packed, original.data_packed);
+        }
+        // Unbalanced markers and short payloads are not rescued by fork CRCs.
+        for len in 0..data.len() {
+            assert!(parse_installer_maker(&data[..len]).is_none());
+        }
+        let mut bad = data;
+        bad[4..6].copy_from_slice(&0u16.to_be_bytes());
+        assert!(parse_installer_maker(&bad).is_none());
+    }
+
+    #[test]
+    fn sti3_advisory_root_count_rejects_any_fork_crc_mismatch() {
+        let original = parent_labelled_sti3_archive(2);
+        let game = ST65_HEADER_LEN + ST46_ENTRY_HEADER_LEN;
+        let prefs = game + 6 + ST46_ENTRY_HEADER_LEN * 2;
+        let compressed_mid = prefs
+            + ST46_ENTRY_HEADER_LEN
+            + read_u32_be(&original, prefs + 96, "test packed length").unwrap() as usize / 2;
+        // Stored resource and data forks, then the method 13 data fork.
+        for byte in [game, game + 2, compressed_mid] {
+            let mut bad = original.clone();
+            bad[byte] ^= 1;
+            assert!(parse_installer_maker(&bad).is_none(), "byte {byte}");
+        }
+        // A header CRC that matches a corrupted fork CRC field is still caught.
+        let mut bad = original;
+        let header = ST65_HEADER_LEN;
+        bad[header + 103] ^= 1;
+        let crc = installer_crc16(&bad[header..header + 110]);
+        bad[header + 110..header + 112].copy_from_slice(&crc.to_be_bytes());
+        assert!(parse_installer_maker(&bad).is_none());
+    }
+
     #[test]
     fn parses_st65_nested_original_forks_and_metadata() {
         let data = st65_nested_archive();
@@ -803,7 +1465,7 @@ mod tests {
         let mut bad = original.clone();
         bad[10] = 0;
         assert!(parse_installer_maker_st65_result(&bad).is_err());
-        for count in [0u16, 2] {
+        for count in [0u16, 3] {
             let mut bad = original.clone();
             bad[4..6].copy_from_slice(&count.to_be_bytes());
             assert!(parse_installer_maker_st65_result(&bad).is_err());
@@ -854,7 +1516,7 @@ mod tests {
             bad[offset] = 0;
             assert!(parse_installer_maker(&bad).is_none());
         }
-        for count in [0u16, 2] {
+        for count in [0u16, 3] {
             let mut bad = original.clone();
             bad[4..6].copy_from_slice(&count.to_be_bytes());
             assert!(parse_installer_maker(&bad).is_none());

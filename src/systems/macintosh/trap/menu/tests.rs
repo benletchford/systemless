@@ -3775,6 +3775,84 @@ fn menukey_duplicate_shortcuts_prefer_rightmost_menu() {
     );
 }
 
+fn menu_event_result_and_stack(
+    disp: &mut super::super::TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    what: u16,
+    key: u8,
+    modifiers: u16,
+) -> (u32, u32) {
+    // EventRecord: what (2), message (4), when (4), where (4), modifiers (2).
+    const EVENT: u32 = 0x306E00;
+    bus.write_word(EVENT, what);
+    bus.write_long(EVENT + 2, 0x0000_2D00 | u32::from(key));
+    bus.write_long(EVENT + 6, 0);
+    bus.write_long(EVENT + 10, 0);
+    bus.write_word(EVENT + 14, modifiers);
+    cpu.write_reg(Register::A7, TEST_SP);
+    cpu.write_reg(Register::D0, 0x020C);
+    bus.write_long(TEST_SP, EVENT);
+    bus.write_long(TEST_SP + 4, 0xDEAD_BEEF);
+    assert!(
+        disp.dispatch_menu(true, 0x025, cpu, bus).unwrap().is_ok(),
+        "MenuEvent should succeed"
+    );
+    (bus.read_long(TEST_SP + 4), cpu.read_reg(Register::A7))
+}
+
+// Menus.h: MenuEvent is _MenuDispatch ($A825) selector $020C. Mac OS 8
+// apps such as Turtle Dice route Command-key events through it once
+// Gestalt reports the Appearance Manager; it must resolve like MenuKey.
+#[test]
+fn menu_event_resolves_command_key_down_like_menu_key() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let menu = new_menu_with_title(&mut disp, &mut cpu, &mut bus, 220, 0x306700, "File");
+    append_menu_data(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        menu,
+        0x306800,
+        "New/N;Open/O",
+    );
+    insert_menu(&mut disp, &mut cpu, &mut bus, menu);
+
+    let (result, sp) = menu_event_result_and_stack(&mut disp, &mut cpu, &mut bus, 3, b'O', 0x0100);
+    assert_eq!(
+        result,
+        (220u32 << 16) | 2,
+        "Cmd-O keyDown selects File/Open"
+    );
+    assert_eq!(sp, TEST_SP + 4, "MenuEvent pops only the event pointer");
+    assert_eq!(
+        bus.read_word(crate::memory::globals::addr::THE_MENU),
+        220,
+        "title highlight like MenuKey"
+    );
+
+    let (result, _) = menu_event_result_and_stack(&mut disp, &mut cpu, &mut bus, 5, b'N', 0x0100);
+    assert_eq!(
+        result,
+        (220u32 << 16) | 1,
+        "autoKey with cmdKey also resolves"
+    );
+}
+
+#[test]
+fn menu_event_ignores_events_without_command_key() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let menu = new_menu_with_title(&mut disp, &mut cpu, &mut bus, 221, 0x306900, "File");
+    append_menu_data(&mut disp, &mut cpu, &mut bus, menu, 0x306A00, "New/N");
+    insert_menu(&mut disp, &mut cpu, &mut bus, menu);
+
+    let (result, sp) = menu_event_result_and_stack(&mut disp, &mut cpu, &mut bus, 3, b'N', 0);
+    assert_eq!(result, 0, "plain keyDown is not a menu equivalent");
+    assert_eq!(sp, TEST_SP + 4);
+    let (result, _) = menu_event_result_and_stack(&mut disp, &mut cpu, &mut bus, 1, b'N', 0x0100);
+    assert_eq!(result, 0, "mouseDown is never a menu equivalent");
+}
+
 // IM:I I-355: only enabled items in the current menu list are eligible.
 #[test]
 fn menukey_ignores_uninserted_menu_items() {
@@ -4564,6 +4642,52 @@ fn test_setitem_syncs_guest_memory_text() {
     assert_eq!(bus.read_byte(menu_ptr + 20), b'N');
     assert_eq!(bus.read_byte(menu_ptr + 21), b'e');
     assert_eq!(bus.read_byte(menu_ptr + 22), b'w');
+}
+
+// IM:I I-358: GetItem returns the item text as the Str255 the menu holds.
+// Item text is stored one char per Mac Roman byte, so "Save As\xC9"
+// ("Save As…") must come back as eight bytes, not UTF-8 ("\xC3\x89").
+#[test]
+fn getitem_returns_mac_roman_item_bytes() {
+    let (mut disp, mut cpu, mut bus) = setup();
+
+    let title_ptr = 0x304000u32;
+    bus.write_pstring(title_ptr, b"File");
+    bus.write_long(TEST_SP, title_ptr);
+    bus.write_word(TEST_SP + 4, 129);
+    assert!(disp
+        .dispatch_menu(true, 0x131, &mut cpu, &mut bus)
+        .unwrap()
+        .is_ok()); // NewMenu
+    let handle = bus.read_long(cpu.read_reg(Register::A7));
+
+    let data_ptr = 0x304100u32;
+    bus.write_pstring(data_ptr, b"Save As\xC9");
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, data_ptr);
+    bus.write_long(TEST_SP + 4, handle);
+    assert!(disp
+        .dispatch_menu(true, 0x133, &mut cpu, &mut bus)
+        .unwrap()
+        .is_ok()); // AppendMenu
+
+    let out_ptr = 0x304200u32;
+    bus.write_bytes(out_ptr, &[0xEE; 16]);
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, out_ptr);
+    bus.write_word(TEST_SP + 4, 1);
+    bus.write_long(TEST_SP + 6, handle);
+    assert!(disp
+        .dispatch_menu(true, 0x146, &mut cpu, &mut bus)
+        .unwrap()
+        .is_ok()); // GetItem
+
+    assert_eq!(bus.read_pstring(out_ptr), b"Save As\xC9");
+    assert_eq!(
+        bus.read_byte(out_ptr + 9),
+        0xEE,
+        "GetItem must not overrun the item text"
+    );
 }
 
 // DeleteMenuItem must sync the guest-memory MENU record so CountMItems
@@ -6296,6 +6420,44 @@ fn draw_menu_dropdown_systemless_theme_routes_item_states_through_provider() {
         screen_pixel_is_set(&themed_bus, themed_base, themed_row_bytes, 29, 79),
         "systemless-default provider should own separator menu-item row chrome"
     );
+}
+
+#[test]
+fn dialog_popup_checkmark_follows_control_value_without_changing_menu() {
+    let (mut disp, mut cpu, mut bus) = setup_with_port();
+    let base = bus.alloc(64 * 342);
+    disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+    clear_1bpp_screen(&mut bus, base, 64, 342);
+    let menu = new_menu_with_title(&mut disp, &mut cpu, &mut bus, 618, 0x302B00, "Type");
+    append_menu_data(&mut disp, &mut cpu, &mut bus, menu, 0x302B40, "First;Second");
+    disp.menus[0].items[0].mark = 0x12;
+    let ctrl_ptr = bus.alloc(256);
+    let rect = (20, 20, 52, 140);
+    disp.dialog_tracking = Some(super::super::dispatch::DialogTrackingState {
+        active_popup: Some(super::super::dispatch::DialogPopupTrackingState {
+            item_no: 1,
+            ctrl_handle: 0,
+            ctrl_ptr,
+            active_menu: 0,
+            highlighted_item: 0,
+            saved_pixels: Default::default(),
+            dropdown_rect: rect,
+        }),
+        ..Default::default()
+    });
+
+    for value in [1, 2, 1] {
+        bus.write_word(ctrl_ptr + 18, value);
+        disp.draw_menu_dropdown(&mut bus, 0, rect);
+        let marked = |top: i16| {
+            (top + 2..top + 14).any(|y| {
+                (23..34).any(|x| screen_pixel_is_set(&bus, base, 64, x, y))
+            })
+        };
+        assert_eq!((marked(20), marked(36)), (value == 1, value == 2));
+        assert_eq!(disp.menus[0].items[0].mark, 0x12);
+        assert_eq!(disp.menus[0].items[1].mark, 0);
+    }
 }
 
 #[test]
@@ -9697,6 +9859,64 @@ fn menuselect_title_hit_enters_tracking_without_immediate_stack_pop() {
     assert!(trace.contains("tracking=menu:active"));
 }
 
+// MenuMgr.a MSLoop: a startPt outside every title leaves no menu down,
+// but MenuSelect keeps polling GetMouse while the button is held. Mahjong
+// passes (0,0) for a click on its File title; the held pointer must open it.
+#[test]
+fn menuselect_off_title_start_point_tracks_held_pointer_in_menu_bar() {
+    let (mut disp, mut cpu, mut bus) = setup_with_port();
+    disp.enable_input_trace_capture();
+    disp.menu_bar_hidden = false;
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    let handle = new_menu_with_title(&mut disp, &mut cpu, &mut bus, 521, 0x30B900, "File");
+    append_menu_data(&mut disp, &mut cpu, &mut bus, handle, 0x30B940, "Open/O");
+    insert_menu(&mut disp, &mut cpu, &mut bus, handle);
+    cpu.write_reg(Register::A7, TEST_SP);
+    assert!(disp
+        .dispatch_menu(true, 0x137, &mut cpu, &mut bus)
+        .unwrap()
+        .is_ok());
+    let regions = disp.menu_title_regions();
+    let title_mid_h = (regions[0].0 + regions[0].1) / 2;
+    assert!(regions[0].0 > 0, "(0,0) must lie outside the File title");
+
+    // Held below the menu bar: still no title, so MenuSelect returns 0.
+    disp.input_state
+        .set_mouse_position_for_test((40, title_mid_h));
+    disp.input_state.set_mouse_button_for_test(true);
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, 0);
+    bus.write_long(TEST_SP + 4, 0xA5A5_A5A5);
+    assert!(disp
+        .step_menu_fixture(true, 0x13D, &mut cpu, &mut bus)
+        .unwrap()
+        .is_ok());
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 4);
+    assert_eq!(bus.read_long(TEST_SP + 4), 0);
+    assert!(disp.menu_tracking.is_none());
+
+    // Held on the title: tracking opens File even though startPt missed.
+    disp.input_state
+        .set_mouse_position_for_test((10, title_mid_h));
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, 0);
+    bus.write_long(TEST_SP + 4, 0xA5A5_A5A5);
+    assert!(disp
+        .step_menu_fixture(true, 0x13D, &mut cpu, &mut bus)
+        .unwrap()
+        .is_ok());
+    assert_eq!(
+        cpu.read_reg(Register::A7),
+        TEST_SP,
+        "MenuSelect keeps tracking instead of returning"
+    );
+    assert!(
+        disp.menu_tracking.is_some(),
+        "the held pointer's title opens"
+    );
+    assert!(disp.input_trace_text().contains("outcome=open_tracking"));
+}
+
 // IM:I I-355: MenuSelect tracks until mouse-up, then returns the
 // selected enabled menu item as menuID in the high word and item number
 // in the low word after the menu flash completes.
@@ -10020,6 +10240,27 @@ fn menuselect_disabled_menu_opens_without_selecting_an_item() {
 
 #[test]
 fn setmenuflash_zero_returns_release_selection_without_blinking() {
+    check_menu_release(None, 17, false, 0x0209_0002);
+}
+
+#[test]
+fn menuselect_uses_queued_release_before_later_motion() {
+    check_menu_release(Some(17), 5, false, 0x0209_0002);
+    check_menu_release(Some(60), 17, false, 0);
+}
+
+#[test]
+fn menuselect_finishes_on_release_before_another_press() {
+    check_menu_release(Some(17), 5, true, 0x0209_0002);
+    check_menu_release(Some(60), 17, true, 0);
+}
+
+fn check_menu_release(
+    release_offset: Option<i16>,
+    pointer_offset: i16,
+    press_again: bool,
+    expected: u32,
+) {
     let (mut disp, mut cpu, mut bus) = setup_with_port();
     disp.menu_bar_hidden = false;
     bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
@@ -10053,14 +10294,21 @@ fn setmenuflash_zero_returns_release_selection_without_blinking() {
         .unwrap();
 
     let (top, left, _, _) = disp.menu_tracking.as_ref().unwrap().dropdown_rect();
+    if let Some(offset) = release_offset {
+        disp.push_mouse_up(top + offset, left + 8);
+    }
     disp.input_state
-        .set_mouse_position_for_test((top + 17, left + 8));
+        .set_mouse_position_for_test((top + pointer_offset, left + 8));
     cpu.write_reg(Register::A7, TEST_SP);
     bus.write_word(TEST_SP, 0);
     disp.dispatch_menu(true, 0x14A, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
-    disp.input_state.set_mouse_button_for_test(false);
+    if press_again {
+        disp.push_mouse_down(top + pointer_offset, left + 8);
+    } else {
+        disp.input_state.set_mouse_button_for_test(false);
+    }
     cpu.write_reg(Register::A7, TEST_SP);
     disp.step_menu_fixture(true, 0x13D, &mut cpu, &mut bus)
         .unwrap()
@@ -10068,7 +10316,11 @@ fn setmenuflash_zero_returns_release_selection_without_blinking() {
 
     assert_eq!(disp.menu_tracking, None);
     assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 4);
-    assert_eq!(bus.read_long(TEST_SP + 4), 0x0209_0002);
+    assert_eq!(bus.read_long(TEST_SP + 4), expected);
+    if press_again {
+        assert!(disp.event_queue.iter().any(|event| event.what == 1));
+        assert!(!disp.event_queue.iter().any(|event| event.what == 2));
+    }
 }
 
 struct MenuKeyThemeSnapshot {
@@ -11637,4 +11889,34 @@ fn hilitemenu_already_clear_preserves_pixels_and_registers() {
     assert_ne!(bus.read_bytes(base, (row_bytes * 64) as usize), before);
     disp.open_menu_dropdown(&mut bus, 0);
     assert!(!disp.hilite_menu_clear_is_noop(&bus, 0));
+}
+
+#[test]
+fn menu_dispatch_stores_command_ids_and_rejects_items_outside_the_menu() {
+    // SetMenuItemCommandID ($0502) then GetMenuItemCommandID ($0503) round
+    // trips; an item past the end is paramErr. Both pop 10 bytes. Mac OS 8.1.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let menu = new_menu_with_title(&mut disp, &mut cpu, &mut bus, 128, 0x310000, "File");
+    append_menu_data(&mut disp, &mut cpu, &mut bus, menu, 0x310100, "Open;Close");
+
+    let dispatch = |disp: &mut super::super::TrapDispatcher,
+                    cpu: &mut MockCpu,
+                    bus: &mut crate::memory::MacMemoryBus,
+                    routine: u32,
+                    item: u16,
+                    value: u32| {
+        cpu.write_reg(Register::A7, TEST_SP);
+        cpu.write_reg(Register::D0, routine);
+        bus.write_long(TEST_SP, value);
+        bus.write_word(TEST_SP + 4, item);
+        bus.write_long(TEST_SP + 6, menu);
+        disp.dispatch_menu(true, 0x025, cpu, bus).unwrap().unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 10);
+        bus.read_word(TEST_SP + 10) as i16
+    };
+    let out = 0x310200u32;
+    assert_eq!(dispatch(&mut disp, &mut cpu, &mut bus, 0x0502, 2, 0x6F70656E), 0);
+    assert_eq!(dispatch(&mut disp, &mut cpu, &mut bus, 0x0503, 2, out), 0);
+    assert_eq!(bus.read_long(out), 0x6F70656E);
+    assert_eq!(dispatch(&mut disp, &mut cpu, &mut bus, 0x0503, 3, out), -50);
 }

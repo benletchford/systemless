@@ -18,6 +18,14 @@ pub(crate) const DEFAULT_SYS_EVT_MASK: u16 = 0xFFEF;
 pub(crate) const DEFAULT_AUTO_KEY_THRESHOLD_TICKS: u16 = 16;
 pub(crate) const DEFAULT_AUTO_KEY_RATE_TICKS: u16 = 4;
 
+/// System font defaults: Chicago (family 0) at 12 points, the values the
+/// PowerPC `LMGetSysFontFam`/`LMGetSysFontSize` accessors have always reported.
+pub(crate) const DEFAULT_SYS_FONT_FAM: u16 = 0;
+pub(crate) const DEFAULT_SYS_FONT_SIZE: u16 = 12;
+
+/// Application font default: Geneva (family 3), the value GetAppFont reports.
+pub(crate) const DEFAULT_AP_FONT_ID: u16 = 3;
+
 /// Unit-table size for Systemless's Mac OS 8.1 machine profile. Inside
 /// Macintosh Volume V (1986), p. V-215 documents a 64-entry table that grows
 /// in 16-entry increments up to 128 entries; 96 preserves that documented
@@ -26,14 +34,40 @@ pub(crate) const DEFAULT_UNIT_TABLE_ENTRY_COUNT: u16 = 96;
 
 /// Low-memory global variable addresses
 pub mod addr {
+    /// FinderName, the startup shell's Pascal string (up to 15 Mac Roman bytes).
+    pub const FINDER_NAME: u32 = 0x02E0;
     // System globals
     /// ScreenRow: rowBytes of the active screen (word).
     /// MPW Interfaces/AIncludes/LowMemEqu.a defines `ScreenRow` at $0106.
     pub const SCREEN_ROW: u32 = 0x0106;
+    /// ChunkyDepth: pixel depth of the main screen (word).
+    /// MPW Interfaces/AIncludes/SysEqu.a defines `ChunkyDepth` at $0D60
+    /// ("depth of the pixels"); Color QuickDraw keeps it in step with the
+    /// main device's pixel size.
+    pub const CHUNKY_DEPTH: u32 = 0x0D60;
     pub const MEM_TOP: u32 = 0x0108; // Top of memory (ptr)
     pub const BUF_PTR: u32 = 0x010C; // Sound/disk buffer (ptr)
     pub const HEAP_END: u32 = 0x0114; // End of heap zone (ptr)
+    pub const SCR_V_RES: u32 = 0x0102; // Screen vertical pixels per inch (word)
+    pub const SCR_H_RES: u32 = 0x0104; // Screen horizontal pixels per inch (word)
     pub const THE_ZONE: u32 = 0x0118; // Current heap zone (ptr)
+    pub const SYS_MAP: u32 = 0x0A58; // System resource-file FCB reference
+    pub const TOP_MAP_HNDL: u32 = 0x0A50; // Resource map list head (handle)
+    pub const FSCALE_DISABLE: u32 = 0x0A63; // Font scaling disabled (byte)
+    pub const LAST_SP_EXTRA: u32 = 0x0B4C; // Most recent font manager space extra (long)
+    /// SysFontFam and SysFontSize: family and point size the Font Manager
+    /// substitutes for the system font (font 0, size 0) (words).
+    /// Inside Macintosh: Text (1993), Font Manager chapter; MPW SysEqu.a
+    /// (`SysFontFam` $BA6, `SysFontSize` $BA8) and Universal Interfaces 3.4
+    /// LowMem.h (`LMGetSysFontFam`/`LMSetSysFontFam`,
+    /// `LMGetSysFontSize`/`LMSetSysFontSize`).
+    pub const SYS_FONT_FAM: u32 = 0x0BA6;
+    /// ApFontID: font family of the application font (word).
+    /// MPW SysEqu.a (`ApFontID` $984) and Universal Interfaces 3.4 LowMem.h
+    /// (`LMGetApFontID`/`LMSetApFontID`).
+    pub const AP_FONT_ID: u32 = 0x0984;
+    pub const SYS_FONT_SIZE: u32 = 0x0BA8;
+    pub const FRACT_ENABLE: u32 = 0x0BF4; // Fractional character widths enabled (byte)
     /// UTableBase: pointer to the first Device Manager unit-table entry.
     /// Inside Macintosh: Devices (1994), pp. 1-8--1-9; Universal Interfaces
     /// 3.4 LowMem.h lines 246--264.
@@ -65,6 +99,7 @@ pub mod addr {
     /// VIA: the VIA's base address (`vBase`), for code that addresses the
     /// VIA registers through this global. Inside Macintosh III-39.
     pub const VIA_BASE: u32 = 0x01D4;
+    pub const SYS_PARAM: u32 = 0x01F8; // 20-byte SysParmType record
     pub const TIME: u32 = 0x020C; // Current date/time in seconds since 1904-01-01 (long)
     /// BootDrive: reference number of the startup volume (word).
     /// Universal Interfaces 3.4.1, LowMem.h: LMGetBootDrive reads SInt16 at $0210.
@@ -111,6 +146,9 @@ pub mod addr {
     /// HLE Sound Driver Write path scales its output by this level, the
     /// SetSoundVol paths write it, and it boots equal to the compatibility
     /// VIA's volume (`LEGACY_SPEAKER_VOLUME`).
+    /// This level applies to the legacy speaker path. Sound Manager PCM uses
+    /// its own output and channel volumes. Frontends can apply a separate gain
+    /// to the completed mix when they provide a host master-volume control.
     pub const SD_VOLUME: u32 = 0x0260;
 
     /// SoundBase: pointer to the free-form synthesizer's main sound buffer.
@@ -122,6 +160,9 @@ pub mod addr {
     /// SoundLevel: amplitude in the Sound Driver's 740-byte buffer (1 byte).
     /// Inside Macintosh Volume II, II-234; Volume III, III-166.
     pub const SOUND_LEVEL: u32 = 0x027F;
+
+    /// MinusOne: all-ones longword seeded by the Macintosh ROM at boot.
+    pub const MINUS_ONE: u32 = 0x0A06;
 
     // Menu Manager globals
     /// TopMenuItem: global vertical coordinate of the first item in the
@@ -138,6 +179,8 @@ pub mod addr {
     /// Inside Macintosh Volume III (1985), low-memory globals table;
     /// Inside Macintosh Volume V (1986), pp. V-228–V-230.
     pub const MENU_LIST: u32 = 0x0A1C;
+    pub const DESK_PATTERN: u32 = 0x0A3C; // Window Manager binary pattern
+    pub const DESK_C_PAT: u32 = 0x0CD8; // PixPatHandle
     pub const MBAR_HEIGHT: u32 = 0x0BAA; // Menu bar height in pixels (word) - Inside Macintosh V, V-245
     /// MenuFlash: number of times a selected menu item blinks.
     /// Macintosh Toolbox Essentials (1992), p. 3-142.
@@ -197,7 +240,12 @@ pub mod addr {
     pub const HILITE_RGB: u32 = 0x0DA0;
 
     // QuickDraw globals
-    pub const THE_PORT: u32 = 0x09DA; // Current GrafPort (ptr)
+    /// Legacy key for the standalone LowMemGlobals map. On the guest bus this
+    /// address holds SaveUpdate, followed by PaintWhite. The guest's current
+    /// port lives in its A5-relative QuickDraw globals.
+    pub const THE_PORT: u32 = 0x09DA;
+    pub const SAVE_UPDATE: u32 = 0x09DA;
+    pub const PAINT_WHITE: u32 = 0x09DC;
     pub const SCRN_BASE: u32 = 0x0824; // Screen base address (ptr) - Inside Macintosh II, II-19
 
     /// GhostWindow: pointer to a window that FrontWindow must not consider

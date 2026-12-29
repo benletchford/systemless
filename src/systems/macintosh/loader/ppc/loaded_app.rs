@@ -63,6 +63,7 @@ pub struct PpcLoadedApp {
     pub q3_error_state: PpcQ3ErrorState,
     pub q3_lifecycle: PpcQ3LifecycleState,
     pub q3_memory_storages: Vec<PpcQ3MemoryStorageRecord>,
+    pub q3_gpu_texture_cache: PpcQ3GpuTextureCache,
     pub q3_files: Vec<PpcQ3FileRecord>,
     pub q3_group_memberships: Vec<PpcQ3GroupMembershipRecord>,
     pub q3_file_groups: Vec<PpcQ3FileGroupRecord>,
@@ -90,6 +91,8 @@ pub struct PpcLoadedApp {
     pub q3_styles: Vec<PpcQ3StyleRecord>,
     pub q3_cameras: Vec<PpcQ3CameraRecord>,
     pub q3_lights: Vec<PpcQ3LightRecord>,
+    /// Retrace pacing of QuickDraw 3D window presents.
+    pub q3_present_pacing: PpcQ3PresentPacingState,
     pub input_sprocket: PpcInputSprocketState,
     pub input_sprocket_virtual_elements: Vec<PpcInputSprocketVirtualElementRecord>,
     pub toolbox_startup: PpcToolboxStartupState,
@@ -126,6 +129,7 @@ pub struct PpcLoadedApp {
     pub import_trap_base: u32,
     pub import_count: u32,
     pub imports: Vec<PpcImportBinding>,
+    pub(crate) import_indices_cache: PpcImportIndexCache,
     pub section_bases: Vec<Option<u32>>,
     pub input: PpcInputSnapshot,
     pub(crate) process_input: SharedProcessInputState,
@@ -141,6 +145,45 @@ pub struct PpcLoadedApp {
     pub(crate) rave: PpcRaveState,
     pub(crate) glm_page_free_all_queue: VecDeque<u32>,
     pub(crate) glm_error: u32,
+    #[cfg(feature = "ppc-jit-wasm")]
+    pub(crate) wasm_jit: wasm_jit::PpcWasmJitState,
+}
+
+#[cfg(feature = "ppc-jit-wasm")]
+impl PpcLoadedApp {
+    pub fn set_ppc_wasm_jit_enabled(&mut self, enabled: bool) {
+        self.wasm_jit.set_enabled(enabled);
+    }
+
+    pub fn ppc_wasm_jit_enabled(&self) -> bool {
+        self.wasm_jit.is_enabled()
+    }
+
+    pub fn take_ppc_wasm_jit_compiles(&mut self) -> Vec<ppc::jit_wasm::WasmCompileJob> {
+        self.wasm_jit.take_pending_compiles()
+    }
+
+    pub fn complete_ppc_wasm_jit_compile(
+        &mut self,
+        job_id: u64,
+        handle: u32,
+    ) -> ppc::jit_wasm::WasmInstallOutcome {
+        let emulate_data = self.cpu.alignment_policy == ppc::PpcAlignmentPolicy::EmulateData;
+        self.wasm_jit
+            .complete_compile(job_id, handle, &mut self.memory, emulate_data)
+    }
+
+    pub fn cancel_ppc_wasm_jit_compile(&mut self, job_id: u64) -> bool {
+        self.wasm_jit.cancel_compile(job_id)
+    }
+
+    pub fn take_ppc_wasm_jit_retired(&mut self) -> Vec<u32> {
+        self.wasm_jit.take_retired_handles()
+    }
+
+    pub fn ppc_wasm_jit_stats(&self) -> ppc::jit_wasm::WasmJitStats {
+        self.wasm_jit.stats()
+    }
 }
 
 /// Work a callback runner does right after an asynchronous callback returns,

@@ -2,20 +2,12 @@
 
 use super::*;
 
-pub(crate) fn ppc_window_palette_handle(
-    memory: &mut PpcSectionMem,
-    startup: &PpcToolboxStartupState,
-    window: u32,
-) -> u32 {
-    if memory.read_u16_be(window.wrapping_add(PPC_CWINDOW_WINDOW_KIND_OFFSET))
-        == Some(crate::dialog_manager::DIALOG_WINDOW_KIND)
-    {
-        startup.dialog_palettes.get(&window).map_or(0, |entry| entry.0)
-    } else {
-        memory
-            .read_u32_be(window.wrapping_add(PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET))
-            .unwrap_or(0)
-    }
+// Palettes live outside guest memory: a CWindowRecord ends at 156 bytes and
+// applications embed windows in larger structures.
+pub(crate) fn ppc_window_palette_handle(startup: &PpcToolboxStartupState, window: u32) -> u32 {
+    // A palette set on either Window Manager port belongs to the screen.
+    let window = ppc_screen_record_port(window);
+    startup.port_palettes.get(&window).map_or(0, |entry| entry.0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -576,6 +568,58 @@ pub(crate) fn ppc_apply_palette(
     let mut allocation_blocked = unavailable;
     allocation_blocked[0] = true;
     allocation_blocked[255] = true;
+    // Apple's Palette Manager (PaletteMgr.a AnalyzeDev/Correlate) gives a
+    // tolerant entry with no in-tolerance match the index its Color2Index
+    // match names when this activation has not already taken it, and
+    // otherwise the next index from a fixed list. The list walks the table
+    // from its highest index down, nibble-swapped on an 8-bit device so
+    // replacements spread across the table, offering cells no tolerant
+    // entry has yanked before cells already holding yanked colors. Once a
+    // palette with 33 or more tolerant entries has missed, entries whose
+    // tolerance is at most $400 take list indices without matching.
+    let tolerant_entries = entries
+        .iter()
+        .filter(|(_, usage, _)| usage & PM_TOLERANT != 0)
+        .count();
+    let device_entries = ppc_gdevice_ctable_handle(memory, gdevice)
+        .and_then(|handle| memory.read_u32_be(handle))
+        .filter(|table| *table != 0)
+        .and_then(|table| memory.read_u16_be(table + 6))
+        .map_or(256, |size| (usize::from(size) + 1).clamp(2, 256));
+    let tolerant_yanked: Vec<u8> = toolbox_startup
+        .palette_allocations
+        .iter()
+        .filter(|allocation| allocation.gdevice == gdevice)
+        .flat_map(|allocation| allocation.entry_mappings.iter())
+        .filter_map(|mapping| match mapping {
+            PpcPaletteEntryMapping::TolerantInstalled(index) => Some(*index),
+            _ => None,
+        })
+        .collect();
+    let explicit_entries: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, usage, _))| usage & PM_EXPLICIT != 0)
+        .map(|(entry, _)| entry % device_entries)
+        .collect();
+    let walk = (0..device_entries).rev().map(|index| {
+        if device_entries == 256 {
+            usize::from((index as u8).rotate_right(4))
+        } else {
+            index
+        }
+    });
+    let mut tolerant_index_list: Vec<usize> = walk
+        .clone()
+        .filter(|index| !tolerant_yanked.contains(&(*index as u8)))
+        .chain(walk.filter(|index| tolerant_yanked.contains(&(*index as u8))))
+        .filter(|index| {
+            *index != 0 && *index != device_entries - 1 && !explicit_entries.contains(index)
+        })
+        .collect();
+    tolerant_index_list.reverse();
+    let mut tolerant_missed = false;
+    let mut tolerant_matched = [false; 256];
     // Inside Macintosh Volume VI (1991), pp. 20-6, 20-8--20-12: combined
     // animated/explicit and tolerant/explicit entries have priority, then
     // animated and tolerant entries; courteous colors only match.
@@ -733,27 +777,48 @@ pub(crate) fn ppc_apply_palette(
                 }
                 continue;
             }
-            let closest = ppc_closest_available_clut_index(
-                rgb[0],
-                rgb[1],
-                rgb[2],
-                screen_clut,
-                &unavailable,
-                &claimed,
-            );
             if tolerant {
-                let candidate = screen_clut[usize::from(closest)];
-                let difference = (0..3)
-                    .map(|channel| rgb[channel].abs_diff(candidate[channel]))
-                    .max()
-                    .unwrap_or(0);
-                if difference <= tolerance {
-                    entry_mappings[entry] = PpcPaletteEntryMapping::MatchOnly(closest);
-                    continue;
+                let closest = ppc_closest_available_clut_index(
+                    rgb[0],
+                    rgb[1],
+                    rgb[2],
+                    screen_clut,
+                    &unavailable,
+                    &[false; 256],
+                );
+                let usable = |slot: usize, claimed: &[bool; 256]| {
+                    !device_protected[slot]
+                        && !allocation_blocked[slot]
+                        && !claimed[slot]
+                        && !tolerant_matched[slot]
+                };
+                let skip_match =
+                    tolerant_entries >= 33 && tolerant_missed && tolerance <= 0x0400;
+                let mut yank = None;
+                if !skip_match {
+                    let candidate = screen_clut[usize::from(closest)];
+                    let difference = (0..3)
+                        .map(|channel| rgb[channel].abs_diff(candidate[channel]))
+                        .max()
+                        .unwrap_or(0);
+                    if difference <= tolerance {
+                        entry_mappings[entry] = PpcPaletteEntryMapping::MatchOnly(closest);
+                        tolerant_matched[usize::from(closest)] = true;
+                        continue;
+                    }
+                    if usable(usize::from(closest), &claimed) {
+                        yank = Some(usize::from(closest));
+                    }
                 }
-                if let Some((slot, stolen)) = (0..256)
-                    .find(|slot| {
-                        !device_protected[*slot] && !allocation_blocked[*slot] && !claimed[*slot]
+                tolerant_missed = true;
+                if let Some((slot, stolen)) = yank
+                    .or_else(|| {
+                        while let Some(slot) = tolerant_index_list.pop() {
+                            if usable(slot, &claimed) {
+                                return Some(slot);
+                            }
+                        }
+                        None
                     })
                     .map(|slot| (slot, None))
                     .or_else(|| {
@@ -789,7 +854,15 @@ pub(crate) fn ppc_apply_palette(
                     entry_mappings[entry] = PpcPaletteEntryMapping::MatchOnly(closest);
                 }
             } else {
-                entry_mappings[entry] = PpcPaletteEntryMapping::MatchOnly(closest);
+                entry_mappings[entry] =
+                    PpcPaletteEntryMapping::MatchOnly(ppc_closest_available_clut_index(
+                        rgb[0],
+                        rgb[1],
+                        rgb[2],
+                        screen_clut,
+                        &unavailable,
+                        &claimed,
+                    ));
             }
         }
     }
@@ -837,7 +910,7 @@ pub(crate) fn ppc_activate_window_palette(
             .and_then(|handle| ppc_read_ctable_clut(memory, handle, &defaults))
             .unwrap_or(defaults)
     };
-    let assigned_palette = ppc_window_palette_handle(memory, toolbox_startup, window);
+    let assigned_palette = ppc_window_palette_handle(toolbox_startup, window);
     // Inside Macintosh Volume VI (1991), pp. 20-16, 20-19: a window with no
     // assigned palette uses the application's default palette.
     let palette_handle = if assigned_palette != 0 {
@@ -876,6 +949,20 @@ pub(crate) fn ppc_activate_window_palette(
         ppc_write_device_color_table(memory, gdevice, &device_clut, toolbox_startup);
         return true;
     }
+    if gdevice == current_gdevice {
+        // The Palette Manager matches and assigns palette colors against the
+        // device's ColorTable (gdPMap^^.pmTable) and changes the hardware
+        // CLUT through SetEntries only for the cells it reassigns. A game may
+        // write that table directly without SetEntries (HeartQuest restores
+        // its saved colors there while the screen stays faded), so the table,
+        // not the displayed CLUT, is the activation's starting point.
+        // Inside Macintosh Volume VI (1991), pp. 20-15--20-16, 20-20.
+        if let Some(table_clut) = ppc_gdevice_ctable_handle(memory, gdevice)
+            .and_then(|handle| ppc_read_ctable_clut(memory, handle, screen_clut))
+        {
+            device_clut = table_clut;
+        }
+    }
     let previous_device_clut = device_clut;
     let applied_to_device = ppc_apply_palette(
         memory,
@@ -891,9 +978,9 @@ pub(crate) fn ppc_activate_window_palette(
         .active_device_palettes
         .insert(gdevice, palette_handle);
     if gdevice == current_gdevice {
-        *screen_clut = device_clut;
         for index in 0..256 {
             if device_clut[index] != previous_device_clut[index] {
+                screen_clut[index] = device_clut[index];
                 color_manager_clut[index] = device_clut[index];
             }
         }
@@ -906,17 +993,18 @@ pub(crate) fn ppc_activate_window_palette(
 pub(crate) fn ppc_activate_front_window_palette(
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
+    window_list: &SharedProcessWindowList,
     fallback_gdevice: u32,
     screen_clut: &mut [[u16; 3]; 256],
     color_manager_clut: &mut [[u16; 3]; 256],
     toolbox_startup: &mut PpcToolboxStartupState,
 ) -> Option<u32> {
-    let front = ppc_front_visible_window(memory, gworlds);
+    let front = ppc_front_visible_window(memory, gworlds, window_list);
     let window = front.unwrap_or(PPC_MAIN_GWORLD);
     let gdevice = front.map_or(PPC_MAIN_GDEVICE, |front| {
         ppc_gworld_device(gworlds, front).unwrap_or(fallback_gdevice)
     });
-    let assigned_palette = ppc_window_palette_handle(memory, toolbox_startup, window);
+    let assigned_palette = ppc_window_palette_handle(toolbox_startup, window);
     if assigned_palette == 0
         && toolbox_startup.application_palette == 0
         && !toolbox_startup
@@ -1120,6 +1208,22 @@ pub(crate) fn ppc_gdevice_ctable_handle_with_provenance(
     }
 }
 
+/// The PixMap of `current_gdevice` and its pixel size.
+fn ppc_gdevice_pixmap_depth(
+    memory: &mut PpcSectionMem,
+    current_gdevice: u32,
+) -> (Option<u32>, u16) {
+    let pixmap = ppc_current_gdevice_record(memory, current_gdevice)
+        .and_then(|gdevice| memory.read_u32_be(gdevice.checked_add(22)?))
+        .filter(|handle| *handle != 0)
+        .and_then(|handle| memory.read_u32_be(handle))
+        .filter(|pixmap| *pixmap != 0);
+    let depth = pixmap
+        .and_then(|pixmap| memory.read_u16_be(pixmap.checked_add(32)?))
+        .unwrap_or(PPC_MAIN_PIXEL_DEPTH as u16);
+    (pixmap, depth)
+}
+
 pub(crate) fn ppc_index_to_color(
     memory: &mut PpcSectionMem,
     current_gdevice: u32,
@@ -1128,7 +1232,20 @@ pub(crate) fn ppc_index_to_color(
 ) -> PpcRgbColor {
     // Inside Macintosh Volume V (1986), p. V-141: Index2Color reads the
     // requested pixel value from the active GDevice's color table. ColorSpec
-    // records are stored in pixel-value order in indexed device tables.
+    // records are stored in pixel-value order in indexed device tables. A
+    // direct device's pixel value holds the color itself.
+    let [_, red, green, blue] = index.to_be_bytes();
+    match ppc_gdevice_pixmap_depth(memory, current_gdevice).1 {
+        16 => {
+            let [red, green, blue] = ppc_rgb555_to_rgb16(index as u16);
+            return PpcRgbColor { red, green, blue };
+        }
+        32 => {
+            let [red, green, blue] = [red, green, blue].map(|value| u16::from(value) * 0x101);
+            return PpcRgbColor { red, green, blue };
+        }
+        _ => {}
+    }
     let device_color = ppc_gdevice_ctable_handle(memory, current_gdevice).and_then(|handle| {
         let table = memory.read_u32_be(handle).filter(|table| *table != 0)?;
         let last_index = u32::from(memory.read_u16_be(table.checked_add(6)?)?);
@@ -1157,14 +1274,11 @@ pub(crate) fn ppc_color_to_index(
     logical_screen_clut: &[[u16; 3]; 256],
     color: PpcRgbColor,
 ) -> u32 {
-    let pixmap = ppc_current_gdevice_record(memory, current_gdevice)
-        .and_then(|gdevice| memory.read_u32_be(gdevice.checked_add(22)?))
-        .filter(|handle| *handle != 0)
-        .and_then(|handle| memory.read_u32_be(handle))
-        .filter(|pixmap| *pixmap != 0);
-    let depth = pixmap
-        .and_then(|pixmap| memory.read_u16_be(pixmap.checked_add(32)?))
-        .unwrap_or(PPC_MAIN_PIXEL_DEPTH as u16);
+    let (pixmap, depth) = ppc_gdevice_pixmap_depth(memory, current_gdevice);
+    if depth == 32 {
+        let [red, green, blue] = [color.red, color.green, color.blue].map(|c| (c >> 8) as u8);
+        return u32::from_be_bytes([0, red, green, blue]);
+    }
     if depth > 8 {
         return u32::from(ppc_rgb_color_to_rgb555(color));
     }
@@ -1186,27 +1300,63 @@ pub(crate) fn ppc_color_to_index(
         .filter(|handle| *handle != 0)
         .and_then(|handle| ppc_read_ctable_clut(memory, handle, &fallback))
         .unwrap_or(fallback);
-    let wanted = [color.red, color.green, color.blue];
-    if let Some(index) = clut[..entry_count]
-        .iter()
-        .position(|entry| *entry == wanted)
-    {
-        return index as u32;
-    }
+    u32::from(crate::quickdraw::color::inverse_table_index(
+        &clut[..entry_count],
+        [color.red, color.green, color.blue],
+    ))
+}
 
-    let mut best_index = 0usize;
-    let mut best_distance = u64::MAX;
-    for (index, entry) in clut[..entry_count].iter().enumerate() {
-        let red = i64::from(entry[0]) - i64::from(color.red);
-        let green = i64::from(entry[1]) - i64::from(color.green);
-        let blue = i64::from(entry[2]) - i64::from(color.blue);
-        let distance = (red * red + green * green + blue * blue) as u64;
-        if distance < best_distance {
-            best_index = index;
-            best_distance = distance;
-        }
+fn ppc_pixel_map_layout(
+    memory: &mut PpcSectionMem,
+    pixmap: u32,
+) -> Option<crate::quickdraw::color::PixelMapLayout> {
+    Some(crate::quickdraw::color::PixelMapLayout {
+        base: memory.read_u32_be(pixmap)?,
+        row_bytes: u32::from(memory.read_u16_be(pixmap.checked_add(4)?)? & 0x3fff),
+        pixel_size: memory.read_u16_be(pixmap.checked_add(32)?)?,
+    })
+}
+
+/// The pixel value `color` resolves to in the indexed colour port `port`,
+/// through the table the shared rule picks: the screen's inverse table or
+/// colour table for a port on the screen, the port's own colour table for an
+/// offscreen one. `None` for a basic port or a direct-colour pixel map.
+pub(crate) fn ppc_port_color_index(
+    memory: &mut PpcSectionMem,
+    port: u32,
+    logical_screen_clut: &[[u16; 3]; 256],
+    color: PpcRgbColor,
+) -> Option<u8> {
+    use crate::quickdraw::color::{nearest_color_index, port_color_table, PortColorTable};
+    if port == 0 || memory.read_u16_be(port.checked_add(6)?)? & 0xc000 != 0xc000 {
+        return None;
     }
-    best_index as u32
+    let pixmap = memory
+        .read_u32_be(port.checked_add(2)?)
+        .filter(|handle| *handle != 0)
+        .and_then(|handle| memory.read_u32_be(handle))
+        .filter(|pixmap| *pixmap != 0)?;
+    let layout = ppc_pixel_map_layout(memory, pixmap)?;
+    if !(1..=8).contains(&layout.pixel_size) {
+        return None;
+    }
+    let screen = ppc_pixel_map_layout(memory, PPC_MAIN_PIXMAP)?;
+    let rgb = [color.red, color.green, color.blue];
+    let entry_count = 1usize << usize::from(layout.pixel_size);
+    Some(match port_color_table(layout, screen) {
+        PortColorTable::ScreenInverseTable => {
+            TrapDispatcher::screen_itable_index(logical_screen_clut, rgb)
+        }
+        PortColorTable::Screen => nearest_color_index(logical_screen_clut, rgb, entry_count),
+        PortColorTable::Own => {
+            let clut = memory
+                .read_u32_be(pixmap.checked_add(42)?)
+                .filter(|handle| *handle != 0)
+                .and_then(|handle| ppc_read_ctable_clut(memory, handle, logical_screen_clut))
+                .unwrap_or(*logical_screen_clut);
+            nearest_color_index(&clut, rgb, entry_count)
+        }
+    })
 }
 
 pub(crate) fn ppc_read_itable_ctable(
@@ -1229,16 +1379,44 @@ pub(crate) fn ppc_read_itable_ctable(
     let ctable = memory
         .read_u32_be(ctable_handle)
         .filter(|ctable| *ctable != 0)?;
-    let seed = memory.read_u32_be(ctable)?;
-    let last_index = memory.read_u16_be(ctable.checked_add(6)?)? as i16;
+    let mut header = [0u8; 8];
+    memory.read_bytes_into(ctable, &mut header)?;
+    let seed = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+    let last_index = i16::from_be_bytes([header[6], header[7]]);
     let entry_count = if last_index < 0 {
         0
     } else {
-        usize::from(last_index as u16).saturating_add(1).min(256)
+        crate::quickdraw::color::color_table_entry_count(last_index as u16)
     };
     let mut colors = Vec::with_capacity(entry_count);
+    let entries_addr = ctable.checked_add(8)?;
+    let byte_count = entry_count * 8;
+    let mut entries = [0u8; 256 * 8];
+    if memory
+        .read_bytes_into(entries_addr, &mut entries[..byte_count])
+        .is_some()
+    {
+        for entry in entries[..byte_count].chunks_exact(8) {
+            let value = u16::from_be_bytes([entry[0], entry[1]]);
+            let Ok(index) = u8::try_from(value) else {
+                continue;
+            };
+            if reserved[usize::from(index)] {
+                continue;
+            }
+            colors.push((
+                index,
+                [
+                    u16::from_be_bytes([entry[2], entry[3]]),
+                    u16::from_be_bytes([entry[4], entry[5]]),
+                    u16::from_be_bytes([entry[6], entry[7]]),
+                ],
+            ));
+        }
+        return Some((seed, colors));
+    }
     for slot in 0..entry_count {
-        let entry = ctable.checked_add(8 + slot as u32 * 8)?;
+        let entry = entries_addr.checked_add(slot as u32 * 8)?;
         let value = memory.read_u16_be(entry)?;
         let Ok(index) = u8::try_from(value) else {
             continue;
@@ -1258,67 +1436,6 @@ pub(crate) fn ppc_read_itable_ctable(
     Some((seed, colors))
 }
 
-pub(crate) fn ppc_inverse_table_bytes(colors: &[(u8, [u16; 3])], resolution: u16) -> Vec<u8> {
-    let no_reserved_standard_indices = colors
-        .iter()
-        .enumerate()
-        .all(|(slot, (index, _))| usize::from(*index) == slot);
-    if resolution == 4 && no_reserved_standard_indices && colors.len() == 256 {
-        let standard = TrapDispatcher::standard_mac_8bpp_clut();
-        if colors
-            .iter()
-            .zip(standard.iter())
-            .all(|((_, actual), expected)| actual == expected)
-        {
-            return TrapDispatcher::standard_mac_8bpp_itable().to_vec();
-        }
-    }
-    if resolution == 4 && no_reserved_standard_indices && colors.len() == 16 {
-        let standard = TrapDispatcher::standard_mac_4bpp_gworld_clut();
-        if colors
-            .iter()
-            .zip(standard.iter())
-            .all(|((_, actual), expected)| actual == expected)
-        {
-            return TrapDispatcher::standard_mac_4bpp_gworld_itable().to_vec();
-        }
-    }
-
-    let entry_count = 1usize << (usize::from(resolution) * 3);
-    let mut table = vec![0; entry_count];
-    if colors.is_empty() {
-        return table;
-    }
-    let component_mask = (1u32 << resolution) - 1;
-    let component_shift = 16 - u32::from(resolution);
-    let cell_center = 1u32 << (15 - u32::from(resolution));
-    for (cell, destination) in table.iter_mut().enumerate() {
-        let cell = cell as u32;
-        let quantized_blue = cell & component_mask;
-        let quantized_green = (cell >> resolution) & component_mask;
-        let quantized_red = (cell >> (resolution * 2)) & component_mask;
-        let target = [
-            (quantized_red << component_shift) | cell_center,
-            (quantized_green << component_shift) | cell_center,
-            (quantized_blue << component_shift) | cell_center,
-        ];
-        let mut best_index = colors[0].0;
-        let mut best_distance = u64::MAX;
-        for &(index, rgb) in colors {
-            let red = i64::from(target[0]) - i64::from(rgb[0]);
-            let green = i64::from(target[1]) - i64::from(rgb[1]);
-            let blue = i64::from(target[2]) - i64::from(rgb[2]);
-            let distance = (red * red + green * green + blue * blue) as u64;
-            if distance < best_distance {
-                best_index = index;
-                best_distance = distance;
-            }
-        }
-        *destination = best_index;
-    }
-    table
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ppc_make_itable(
     cpu: &PpcCpu,
@@ -1329,7 +1446,7 @@ pub(crate) fn ppc_make_itable(
     last_mem_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
     current_gdevice: u32,
-    screen_clut: &[[u16; 3]; 256],
+    color_manager_clut: &mut [[u16; 3]; 256],
     toolbox_startup: &mut PpcToolboxStartupState,
 ) {
     // Inside Macintosh Volume V (1986), p. V-142: MakeITable accepts only
@@ -1358,13 +1475,13 @@ pub(crate) fn ppc_make_itable(
     let Some((seed, colors)) = ppc_read_itable_ctable(
         memory,
         ctable_handle,
-        screen_clut,
+        color_manager_clut,
         &ppc_device_clut_reserved(toolbox_startup, current_gdevice),
     ) else {
         toolbox_startup.last_quickdraw_error.set(PPC_PARAM_ERR);
         return;
     };
-    let table = ppc_inverse_table_bytes(&colors, resolution);
+    let table = crate::quickdraw::color::build_inverse_table_bytes(&colors, resolution);
     let Some(record_size) = u32::try_from(table.len())
         .ok()
         .and_then(|size| size.checked_add(6))
@@ -1429,6 +1546,24 @@ pub(crate) fn ppc_make_itable(
         PPC_PARAM_ERR
     };
     toolbox_startup.last_quickdraw_error.set(quickdraw_error);
+    // Rebuilding the main screen device's own inverse table from its own
+    // ColorTable makes that table what the Color Manager matches against
+    // (ColorMgr.a: MakeITable seeds the table, ITabMatch uses it); the
+    // hardware CLUT plays no part. Antibody fades the screen with
+    // SetEntries, copies its real palette back into the device ColorTable,
+    // calls MakeITable(NIL, NIL, 0) and draws its red banner before fading
+    // back in: matching against the faded entries drew it white.
+    let device_ctable_handle = ppc_gdevice_ctable_handle(memory, current_gdevice);
+    if wrote_record
+        && current_gdevice == PPC_MAIN_GDEVICE
+        && explicit_itable_handle == 0
+        && ctable_handle != 0
+        && Some(ctable_handle) == device_ctable_handle
+    {
+        if let Some(updated) = ppc_read_ctable_clut(memory, ctable_handle, color_manager_clut) {
+            *color_manager_clut = updated;
+        }
+    }
 }
 
 pub(crate) fn ppc_set_entries(
@@ -1602,18 +1737,34 @@ pub(crate) fn ppc_apply_set_entries(
     // last index. A nonnegative start selects consecutive entries; -1 uses
     // each ColorSpec.value as its destination index. Validate every entry
     // before changing the device table so an invalid request is atomic.
-    let mut updates = Vec::with_capacity(count as usize + 1);
-    for offset in 0..=count as u32 {
-        let Some(entry) = table.checked_add(offset.saturating_mul(8)) else {
-            return false;
-        };
-        let Some(value) = memory.read_u16_be(entry) else {
-            return false;
-        };
+    let entry_count = count as usize + 1;
+    let table_bytes = entry_count * 8;
+    // Preserve exact address-overflow rejection from the per-entry walk:
+    // the last entry starts at `table + count * 8` and reads through `+ 6`.
+    if table
+        .checked_add((count as u32).saturating_mul(8))
+        .and_then(|last_entry| last_entry.checked_add(6))
+        .is_none()
+    {
+        return false;
+    }
+    let mut raw_entries = [0u8; 256 * 8];
+    if memory
+        .read_bytes_into(table, &mut raw_entries[..table_bytes])
+        .is_none()
+    {
+        return false;
+    }
+
+    let mut updates = [(0usize, [0u16; 3]); 256];
+    let mut update_len = 0usize;
+    for offset in 0..entry_count {
+        let raw = &raw_entries[offset * 8..offset * 8 + 8];
+        let value = u16::from_be_bytes([raw[0], raw[1]]);
         let index = if start == -1 {
             usize::from(value)
         } else if start >= 0 {
-            let Some(index) = (start as usize).checked_add(offset as usize) else {
+            let Some(index) = (start as usize).checked_add(offset) else {
                 return false;
             };
             index
@@ -1623,28 +1774,23 @@ pub(crate) fn ppc_apply_set_entries(
         if index >= screen_clut.len() {
             return false;
         }
-        let (Some(mut red), Some(mut green), Some(mut blue)) = (
-            entry
-                .checked_add(2)
-                .and_then(|addr| memory.read_u16_be(addr)),
-            entry
-                .checked_add(4)
-                .and_then(|addr| memory.read_u16_be(addr)),
-            entry
-                .checked_add(6)
-                .and_then(|addr| memory.read_u16_be(addr)),
-        ) else {
-            return false;
+        let [red, green, blue] = if let Some(replacement_clut) = replacement_clut {
+            replacement_clut[index]
+        } else {
+            [
+                u16::from_be_bytes([raw[2], raw[3]]),
+                u16::from_be_bytes([raw[4], raw[5]]),
+                u16::from_be_bytes([raw[6], raw[7]]),
+            ]
         };
-        if let Some(replacement_clut) = replacement_clut {
-            [red, green, blue] = replacement_clut[index];
-        }
         if !clut_protected[index] {
-            updates.push((index, [red, green, blue]));
+            updates[update_len] = (index, [red, green, blue]);
+            update_len += 1;
         }
     }
 
-    for &(index, color) in &updates {
+    let updates = &updates[..update_len];
+    for &(index, color) in updates {
         screen_clut[index] = color;
     }
 
@@ -1656,28 +1802,86 @@ pub(crate) fn ppc_apply_set_entries(
         })
         .flatten();
     if let Some(color_table) = color_table {
-        for &(index, [red, green, blue]) in &updates {
-            let Some(entry) = color_table.checked_add(8 + index as u32 * 8) else {
+        let mut out_buf = [0u8; 256 * 8];
+        let mut cursor = 0usize;
+        while cursor < updates.len() {
+            let first_index = updates[cursor].0;
+            let Some(run_start) = color_table.checked_add(8 + first_index as u32 * 8) else {
                 return false;
             };
-            let Some(red_addr) = entry.checked_add(2) else {
-                return false;
-            };
-            let Some(green_addr) = entry.checked_add(4) else {
-                return false;
-            };
-            let Some(blue_addr) = entry.checked_add(6) else {
-                return false;
-            };
-            let _ = memory.write_u16_be(entry, index as u16);
-            let _ = memory.write_u16_be(red_addr, red);
-            let _ = memory.write_u16_be(green_addr, green);
-            let _ = memory.write_u16_be(blue_addr, blue);
+            let mut run_len = 0usize;
+            while cursor + run_len < updates.len() {
+                let (index, [red, green, blue]) = updates[cursor + run_len];
+                if run_len > 0 && index != first_index + run_len {
+                    break;
+                }
+                let Some(entry) = color_table.checked_add(8 + index as u32 * 8) else {
+                    // Commit any earlier validated entries in this run before
+                    // returning false, matching per-entry overflow behavior.
+                    if run_len > 0 {
+                        ppc_write_ctable_entries(
+                            memory,
+                            run_start,
+                            &out_buf[..run_len * 8],
+                            &updates[cursor..cursor + run_len],
+                            color_table,
+                        );
+                    }
+                    return false;
+                };
+                if entry.checked_add(6).is_none() {
+                    if run_len > 0 {
+                        ppc_write_ctable_entries(
+                            memory,
+                            run_start,
+                            &out_buf[..run_len * 8],
+                            &updates[cursor..cursor + run_len],
+                            color_table,
+                        );
+                    }
+                    return false;
+                }
+                let dst = &mut out_buf[run_len * 8..run_len * 8 + 8];
+                dst[0..2].copy_from_slice(&(index as u16).to_be_bytes());
+                dst[2..4].copy_from_slice(&red.to_be_bytes());
+                dst[4..6].copy_from_slice(&green.to_be_bytes());
+                dst[6..8].copy_from_slice(&blue.to_be_bytes());
+                run_len += 1;
+            }
+            ppc_write_ctable_entries(
+                memory,
+                run_start,
+                &out_buf[..run_len * 8],
+                &updates[cursor..cursor + run_len],
+                color_table,
+            );
+            cursor += run_len;
         }
         let seed = ppc_next_ct_seed(toolbox_startup);
         let _ = memory.write_u32_be(color_table, seed);
     }
     true
+}
+
+fn ppc_write_ctable_entries(
+    memory: &mut PpcSectionMem,
+    run_start: u32,
+    bytes: &[u8],
+    entries: &[(usize, [u16; 3])],
+    color_table: u32,
+) {
+    if memory.write_bytes(run_start, bytes).is_some() {
+        return;
+    }
+    // Preserve partial-write behavior if part of the target range is unmapped
+    // or read-only.
+    for &(index, [red, green, blue]) in entries {
+        let entry = color_table + 8 + index as u32 * 8;
+        let _ = memory.write_u16_be(entry, index as u16);
+        let _ = memory.write_u16_be(entry + 2, red);
+        let _ = memory.write_u16_be(entry + 4, green);
+        let _ = memory.write_u16_be(entry + 6, blue);
+    }
 }
 
 pub(crate) fn ppc_restore_device_clut(
@@ -2079,21 +2283,43 @@ pub(crate) fn ppc_read_ctable_clut(
     ctable_handle: u32,
     base_clut: &[[u16; 3]; 256],
 ) -> Option<[[u16; 3]; 256]> {
+    use crate::quickdraw::color::{
+        color_table_entry_count, decode_color_table_clut, OutOfRangeColorIndex,
+    };
+
     let ctable = memory
         .read_u32_be(ctable_handle)
         .filter(|ctable| *ctable != 0)?;
-    let flags = memory.read_u16_be(ctable.checked_add(4)?)?;
-    let last_entry = usize::from(memory.read_u16_be(ctable.checked_add(6)?)?);
-    let entry_count = last_entry.saturating_add(1).min(256);
+    let mut header = [0u8; 4];
+    memory.read_bytes_into(ctable.checked_add(4)?, &mut header)?;
+    let flags = u16::from_be_bytes([header[0], header[1]]);
+    let last_entry = u16::from_be_bytes([header[2], header[3]]);
+    let entry_count = color_table_entry_count(last_entry);
+    let byte_count = entry_count * 8;
+    let entries_addr = ctable.checked_add(8)?;
+    let mut entries = [0u8; 256 * 8];
+    if memory
+        .read_bytes_into(entries_addr, &mut entries[..byte_count])
+        .is_some()
+    {
+        return Some(decode_color_table_clut(
+            flags,
+            &entries[..byte_count],
+            base_clut,
+            OutOfRangeColorIndex::Skip,
+        ));
+    }
+    if flags & 0x8000 != 0 {
+        return None;
+    }
     let mut clut = *base_clut;
     for slot in 0..entry_count {
-        let entry = ctable.checked_add(8 + slot as u32 * 8)?;
+        let entry = entries_addr.checked_add(slot as u32 * 8)?;
         let value = usize::from(memory.read_u16_be(entry)?);
-        let index = if flags & 0x8000 != 0 { slot } else { value };
-        if index >= clut.len() {
+        if value >= clut.len() {
             continue;
         }
-        clut[index] = [
+        clut[value] = [
             memory.read_u16_be(entry.checked_add(2)?)?,
             memory.read_u16_be(entry.checked_add(4)?)?,
             memory.read_u16_be(entry.checked_add(6)?)?,

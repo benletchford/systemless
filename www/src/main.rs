@@ -13,11 +13,13 @@ mod gpu_proxy;
 mod gpu_wire;
 mod host_cursor;
 mod indexed_frame;
+mod m68k_wasm_jit;
 mod paths;
+mod popularity;
+mod ppc_wasm_jit;
 mod presentation;
 mod renderer_bridge;
 mod save_store;
-#[cfg(target_arch = "wasm32")]
 mod wgpu_presenter;
 mod worker_runtime;
 

@@ -17,6 +17,9 @@ impl super::TrapDispatcher {
     const MOUSE_MOVED_MESSAGE: u32 = 0xFA00_0000;
     const EVT_NOT_ENB: u32 = 1;
     const EVQEL_QTYPE: u16 = 4; // ORD(evType)
+    /// Low-memory `EventQueue` QHdr (Inside Macintosh Volume I, I-261).
+    const EVENT_QUEUE_HEADER: u32 = 0x014A;
+    const EVENT_QUEUE_MIRROR_LIMIT: usize = 64;
     const EVQEL_WHAT_OFFSET: u32 = 6;
     const EVQEL_MESSAGE_OFFSET: u32 = 8;
     const EVQEL_WHEN_OFFSET: u32 = 12;
@@ -60,7 +63,7 @@ impl super::TrapDispatcher {
             if dce == 0 {
                 return Self::MEM_FULL_ERR;
             }
-            handle = bus.alloc(4);
+            handle = bus.alloc_master_pointer();
             if handle == 0 {
                 bus.free(dce);
                 return Self::MEM_FULL_ERR;
@@ -153,14 +156,28 @@ impl super::TrapDispatcher {
     }
 
     fn matching_toolbox_event_index(&self, event_mask: u16) -> Option<usize> {
-        self.event_queue
+        self.matching_toolbox_event(event_mask).map(|(index, _)| index)
+    }
+
+    /// The queued event to deliver and the priority it is delivered at: an
+    /// autoKey moved ahead of its key's keyUp takes the keyUp's place, so
+    /// it competes with a pending menu click as the keyUp would have.
+    fn matching_toolbox_event(&self, event_mask: u16) -> Option<(usize, u8)> {
+        let (index, priority) = self
+            .event_queue
             .iter()
             .enumerate()
             .filter(|(_, event)| {
                 event.what != 6 && Self::event_matches_mask(event_mask, event.what)
             })
-            .min_by_key(|(index, event)| (Self::toolbox_event_priority(event.what), *index))
-            .map(|(index, _)| index)
+            .map(|(index, event)| (index, Self::toolbox_event_priority(event.what)))
+            .min_by_key(|&(index, priority)| (priority, index))?;
+        let index = crate::event_queue::autokey_before_its_keyup(
+            self.event_queue.iter(),
+            index,
+            |what| Self::event_matches_mask(event_mask, what),
+        );
+        Some((index, priority))
     }
 
     fn preferred_marked_update_event(
@@ -302,17 +319,25 @@ impl super::TrapDispatcher {
         }
     }
 
-    fn alloc_evqel_snapshot(
-        &self,
-        bus: &mut MacMemoryBus,
-        event: &super::dispatch::QueuedEvent,
-    ) -> u32 {
-        let ptr = bus.alloc(22);
-        if ptr == 0 {
-            return 0;
-        }
+    /// Events that live in the Operating System event queue, as opposed to
+    /// update and activate events the Toolbox generates and high-level events
+    /// in the per-process queue (Inside Macintosh Volume I, I-246).
+    fn is_os_queue_event(what: u16) -> bool {
+        !matches!(what, 0 | 6 | 8 | Self::K_HIGH_LEVEL_EVENT)
+    }
 
-        bus.write_long(ptr + crate::queue_utilities::Q_LINK_OFFSET, 0);
+    fn read_evqel(bus: &MacMemoryBus, ptr: u32) -> super::dispatch::QueuedEvent {
+        super::dispatch::QueuedEvent {
+            what: bus.read_word(ptr + Self::EVQEL_WHAT_OFFSET),
+            message: bus.read_long(ptr + Self::EVQEL_MESSAGE_OFFSET),
+            when: bus.read_long(ptr + Self::EVQEL_WHEN_OFFSET),
+            where_v: bus.read_word(ptr + Self::EVQEL_WHERE_V_OFFSET) as i16,
+            where_h: bus.read_word(ptr + Self::EVQEL_WHERE_H_OFFSET) as i16,
+            modifiers: bus.read_word(ptr + Self::EVQEL_MODIFIERS_OFFSET),
+        }
+    }
+
+    fn write_evqel(bus: &mut MacMemoryBus, ptr: u32, event: &super::dispatch::QueuedEvent) {
         bus.write_word(ptr + 4, Self::EVQEL_QTYPE);
         bus.write_word(ptr + Self::EVQEL_WHAT_OFFSET, event.what);
         bus.write_long(ptr + Self::EVQEL_MESSAGE_OFFSET, event.message);
@@ -320,6 +345,255 @@ impl super::TrapDispatcher {
         bus.write_word(ptr + Self::EVQEL_WHERE_V_OFFSET, event.where_v as u16);
         bus.write_word(ptr + Self::EVQEL_WHERE_H_OFFSET, event.where_h as u16);
         bus.write_word(ptr + Self::EVQEL_MODIFIERS_OFFSET, event.modifiers);
+    }
+
+    #[inline]
+    fn encode_evqel_node(next: u32, event: &super::dispatch::QueuedEvent) -> [u8; 22] {
+        let mut raw = [0u8; 22];
+        raw[0..4].copy_from_slice(&next.to_be_bytes());
+        raw[4..6].copy_from_slice(&Self::EVQEL_QTYPE.to_be_bytes());
+        raw[6..8].copy_from_slice(&event.what.to_be_bytes());
+        raw[8..12].copy_from_slice(&event.message.to_be_bytes());
+        raw[12..16].copy_from_slice(&event.when.to_be_bytes());
+        raw[16..18].copy_from_slice(&(event.where_v as u16).to_be_bytes());
+        raw[18..20].copy_from_slice(&(event.where_h as u16).to_be_bytes());
+        raw[20..22].copy_from_slice(&event.modifiers.to_be_bytes());
+        raw
+    }
+
+    /// Read `(qLink, QueuedEvent)` from a 22-byte guest `EvQEl` if its `qType`
+    /// matches `EVQEL_QTYPE`. Only used when individual reads are unobserved.
+    #[inline]
+    fn read_evqel_node(bus: &MacMemoryBus, ptr: u32) -> Option<(u32, super::dispatch::QueuedEvent)> {
+        let mut raw = [0u8; 22];
+        bus.read_bytes_into(ptr, &mut raw);
+        let qtype = u16::from_be_bytes([raw[4], raw[5]]);
+        if qtype != Self::EVQEL_QTYPE {
+            return None;
+        }
+        let next = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        let event = super::dispatch::QueuedEvent {
+            what: u16::from_be_bytes([raw[6], raw[7]]),
+            message: u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]),
+            when: u32::from_be_bytes([raw[12], raw[13], raw[14], raw[15]]),
+            where_v: i16::from_be_bytes([raw[16], raw[17]]),
+            where_h: i16::from_be_bytes([raw[18], raw[19]]),
+            modifiers: u16::from_be_bytes([raw[20], raw[21]]),
+        };
+        Some((next, event))
+    }
+
+    #[inline]
+    fn os_event_queue_unchanged(&self, bus: &MacMemoryBus, head: u32) -> bool {
+        if self.os_event_queue_nodes.is_empty() && head == 0 {
+            return !self
+                .event_queue
+                .with_ref(|queue| queue.iter().any(|event| Self::is_os_queue_event(event.what)));
+        }
+        let host_matches = self.event_queue.with_ref(|queue| {
+            let mut host_iter = queue
+                .iter()
+                .filter(|event| Self::is_os_queue_event(event.what));
+            for (_, expected) in &self.os_event_queue_nodes {
+                if host_iter.next() != Some(expected) {
+                    return false;
+                }
+            }
+            host_iter.next().is_none()
+        });
+        if !host_matches {
+            return false;
+        }
+        let mut node = head;
+        for &(expected_ptr, expected_event) in &self.os_event_queue_nodes {
+            if node != expected_ptr || node == 0 || node & 1 != 0 {
+                return false;
+            }
+            let Some((next, event)) = Self::read_evqel_node(bus, node) else {
+                return false;
+            };
+            if event != expected_event {
+                return false;
+            }
+            node = next;
+        }
+        self.os_event_queue_nodes.len() >= Self::EVENT_QUEUE_MIRROR_LIMIT
+            || node == 0
+            || node & 1 != 0
+            || bus.read_word(node + 4) != Self::EVQEL_QTYPE
+    }
+
+    #[inline]
+    pub(super) fn os_event_queue_flat_ram_unchanged(
+        &self,
+        bus: &MacMemoryBus,
+        host_version: u64,
+    ) -> bool {
+        if self.os_event_queue_host_version != Some(host_version) {
+            return false;
+        }
+        let Some(ram) = bus.flat_identity_ram_for_unwatched_read() else {
+            return false;
+        };
+        let head_offset = (Self::EVENT_QUEUE_HEADER + 2) as usize;
+        ram.get(head_offset..head_offset + 4) == Some(self.os_event_queue_head_bytes.as_slice())
+            && self.os_event_queue_raw.iter().all(|(ptr, expected)| {
+                let start = *ptr as usize;
+                ram.get(start..start + 22) == Some(expected.as_slice())
+            })
+    }
+
+    /// Keep the low-memory `EventQueue` header ($014A) and its EvQEl chain in
+    /// step with the queued OS events. Applications read the queue through
+    /// `GetEvQHdr`, edit elements returned by `PPostEvent`, and move elements
+    /// with `Enqueue`/`Dequeue` (Inside Macintosh Volume II, II-69 to II-71;
+    /// Volume I, I-261). Called at every trap boundary and vertical retrace:
+    /// a guest-side change since the last call is adopted first, then the
+    /// chain is rewritten to match the queue.
+    #[inline]
+    pub(crate) fn reconcile_os_event_queue(&mut self, bus: &mut MacMemoryBus) {
+        if !self.os_event_queue_published {
+            self.init_os_event_queue_header(bus);
+        }
+        let host_version = self.event_queue.events_version();
+        if self.os_event_queue_flat_ram_unchanged(bus, host_version) {
+            return;
+        }
+        self.reconcile_os_event_queue_fallback(bus, host_version);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn reconcile_os_event_queue_fallback(&mut self, bus: &mut MacMemoryBus, host_version: u64) {
+        let head = bus.read_long(Self::EVENT_QUEUE_HEADER + 2);
+        // A failed comparison would read the changed node twice. Observers
+        // need one scalar traversal, including the early stop at a bad qType.
+        if !bus.observes_individual_reads() && self.os_event_queue_unchanged(bus, head) {
+            self.os_event_queue_host_version = Some(host_version);
+            return;
+        }
+        self.reconcile_os_event_queue_slow(bus, head);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn init_os_event_queue_header(&mut self, bus: &mut MacMemoryBus) {
+        // Nothing has published the header yet; do not mistake whatever
+        // low memory held for a queue.
+        for offset in 0..10 {
+            bus.write_byte(Self::EVENT_QUEUE_HEADER + offset, 0);
+        }
+        self.os_event_queue_published = true;
+        self.os_event_queue_raw.clear();
+        self.os_event_queue_head_bytes = [0; 4];
+        self.os_event_queue_host_version = None;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn reconcile_os_event_queue_slow(&mut self, bus: &mut MacMemoryBus, head: u32) {
+        let mut guest = Vec::new();
+        let mut node = head;
+        while node != 0
+            && node & 1 == 0
+            && guest.len() < Self::EVENT_QUEUE_MIRROR_LIMIT
+            && bus.read_word(node + 4) == Self::EVQEL_QTYPE
+        {
+            guest.push((node, Self::read_evqel(bus, node)));
+            node = bus.read_long(node);
+        }
+        let host: Vec<_> = self.event_queue.with_ref(|queue| {
+            queue
+                .iter()
+                .filter(|event| Self::is_os_queue_event(event.what))
+                .copied()
+                .collect()
+        });
+        let previous = std::mem::take(&mut self.os_event_queue_nodes);
+        let previous_events: Vec<_> = previous.iter().map(|(_, event)| *event).collect();
+        let guest_changed = guest != previous;
+        // Only the first EVENT_QUEUE_MIRROR_LIMIT events are mirrored, so
+        // compare just those: a longer backlog would otherwise count as a
+        // change at every trap boundary and rewrite the whole chain.
+        let mirrored = host.len().min(Self::EVENT_QUEUE_MIRROR_LIMIT);
+        let host_changed = host[..mirrored] != previous_events[..];
+        if !guest_changed && !host_changed {
+            self.os_event_queue_nodes = previous;
+            self.os_event_queue_host_version = Some(self.event_queue.events_version());
+            return;
+        }
+
+        let mut nodes = Vec::with_capacity(host.len().max(guest.len()));
+        if guest_changed {
+            nodes.extend(guest.iter().copied());
+            // Events the host posted since the last boundary follow the
+            // guest's chain.
+            let mut known = previous_events.clone();
+            for event in &host {
+                if let Some(index) = known.iter().position(|known| known == event) {
+                    known.remove(index);
+                } else {
+                    nodes.push((self.allocate_os_event_queue_node(bus), *event));
+                }
+            }
+            let others: Vec<_> = self.event_queue.with_ref(|queue| {
+                queue
+                    .iter()
+                    .filter(|event| !Self::is_os_queue_event(event.what))
+                    .copied()
+                    .collect()
+            });
+            let rebuilt = nodes
+                .iter()
+                .map(|(_, event)| *event)
+                .chain(others)
+                .collect::<std::collections::VecDeque<_>>();
+            self.event_queue.replace_events(rebuilt);
+        } else {
+            let mut reusable = previous.clone();
+            for event in host.iter().take(Self::EVENT_QUEUE_MIRROR_LIMIT) {
+                let ptr = match reusable.iter().position(|(_, known)| known == event) {
+                    Some(index) => reusable.remove(index).0,
+                    None => self.allocate_os_event_queue_node(bus),
+                };
+                nodes.push((ptr, *event));
+            }
+        }
+        nodes.retain(|(ptr, _)| *ptr != 0);
+
+        for (ptr, _) in &previous {
+            if self.os_event_queue_owned_nodes.contains(ptr)
+                && !nodes.iter().any(|(live, _)| live == ptr)
+                && !self.os_event_queue_free_nodes.contains(ptr)
+            {
+                self.os_event_queue_free_nodes.push(*ptr);
+            }
+        }
+        self.os_event_queue_raw.clear();
+        self.os_event_queue_raw.reserve(nodes.len());
+        for (index, (ptr, event)) in nodes.iter().enumerate() {
+            let next = nodes.get(index + 1).map_or(0, |(next, _)| *next);
+            bus.write_long(*ptr, next);
+            Self::write_evqel(bus, *ptr, event);
+            self.os_event_queue_raw
+                .push((*ptr, Self::encode_evqel_node(next, event)));
+        }
+        let new_head = nodes.first().map_or(0, |(ptr, _)| *ptr);
+        bus.write_long(Self::EVENT_QUEUE_HEADER + 2, new_head);
+        bus.write_long(Self::EVENT_QUEUE_HEADER + 6, nodes.last().map_or(0, |(ptr, _)| *ptr));
+        self.os_event_queue_head_bytes = new_head.to_be_bytes();
+        self.os_event_queue_nodes = nodes;
+        self.os_event_queue_host_version = Some(self.event_queue.events_version());
+    }
+
+    fn allocate_os_event_queue_node(&mut self, bus: &mut MacMemoryBus) -> u32 {
+        if let Some(ptr) = self.os_event_queue_free_nodes.pop() {
+            return ptr;
+        }
+        let ptr = bus.alloc(22);
+        if ptr != 0 {
+            self.os_event_queue_owned_nodes.push(ptr);
+        }
         ptr
     }
 
@@ -332,21 +606,41 @@ impl super::TrapDispatcher {
         }
 
         let event = self.make_posted_event(what, message);
-        let qel_ptr = if (self.current_trap_word & 0x0100) != 0 {
-            self.alloc_evqel_snapshot(bus, &event)
-        } else {
-            0
-        };
         self.event_queue.push_back(event);
+        if (self.current_trap_word & 0x0100) == 0 {
+            self.last_posted_os_event = Some(event);
+            return (0, 0);
+        }
+        // PPostEvent returns the element now holding the event, which the
+        // caller may change before it is retrieved (IM:II II-69).
+        self.reconcile_os_event_queue(bus);
+        let qel_ptr = self
+            .os_event_queue_nodes
+            .iter()
+            .rev()
+            .find(|(_, queued)| *queued == event)
+            .map_or(0, |(ptr, _)| *ptr);
         (0, qel_ptr)
     }
 
     fn flush_events_with_masks(&mut self, event_mask: u16, stop_mask: u16) -> u32 {
+        if self.event_queue.is_empty() {
+            return 0;
+        }
         let mut result = 0;
         let mut stopped = false;
         let mut remaining = std::collections::VecDeque::with_capacity(self.event_queue.len());
 
         while let Some(event) = self.event_queue.pop_front() {
+            // FlushEvents works on the Operating System event queue only.
+            // High-level events wait in a separate per-process queue, so an
+            // application that flushes at startup still receives the
+            // Finder's Open Application event (Macintosh Toolbox Essentials
+            // 1992, pp. 2-30--2-31; FlushEvents only names the OS queue).
+            if event.what == Self::K_HIGH_LEVEL_EVENT {
+                remaining.push_back(event);
+                continue;
+            }
             if !stopped && stop_mask != 0 && Self::event_matches_mask(stop_mask, event.what) {
                 result = event.what as u32;
                 stopped = true;
@@ -438,6 +732,19 @@ impl super::TrapDispatcher {
         let tick = self.current_tick();
         self.input_state
             .advance_key_repeat(tick.wrapping_add(u32::from(rate_ticks)));
+        // The Event Manager reports an auto-key event only when no higher
+        // priority event is available and the key is still held, so repeats
+        // never accumulate while an application is busy. Inside Macintosh
+        // Volume I (1985), pp. I-245--I-246. An undelivered repeat already
+        // stands for this one; queueing more would hold that key's later
+        // keyUp behind every repeat that fell due between two polls.
+        if self
+            .event_queue
+            .iter()
+            .any(|event| event.what == Self::AUTO_KEY_EVENT)
+        {
+            return;
+        }
 
         let message = repeat.message();
         let modifiers = self.current_event_modifiers();
@@ -513,17 +820,15 @@ impl super::TrapDispatcher {
         );
         let pending_menu = self.peek_pending_native_menu_event(event_mask);
         let queued = self
-            .matching_toolbox_event_index(event_mask)
-            .and_then(|index| self.event_queue.get(index));
+            .matching_toolbox_event(event_mask)
+            .and_then(|(index, priority)| Some((self.event_queue.get(index)?, priority)));
         let update = self
             .preferred_marked_update_event(bus, event_mask)
             .map(|(event, _)| event);
         let queued_or_menu = match (pending_menu, queued) {
-            (Some(pending), Some(queued)) => Some(
-                if Self::toolbox_event_priority(pending.what)
-                    < Self::toolbox_event_priority(queued.what)
-                    || (Self::toolbox_event_priority(pending.what)
-                        == Self::toolbox_event_priority(queued.what)
+            (Some(pending), Some((queued, queued_priority))) => Some(
+                if Self::toolbox_event_priority(pending.what) < queued_priority
+                    || (Self::toolbox_event_priority(pending.what) == queued_priority
                         && self.pending_native_menu_wins_fifo_tie())
                 {
                     pending
@@ -531,7 +836,7 @@ impl super::TrapDispatcher {
                     queued
                 },
             ),
-            (pending, queued) => pending.or(queued),
+            (pending, queued) => pending.or(queued.map(|(queued, _)| queued)),
         };
         match (queued_or_menu, update) {
             (Some(queued), Some(update)) => Some(
@@ -559,7 +864,7 @@ impl super::TrapDispatcher {
         );
         let pending = self.peek_pending_native_menu_event(event_mask);
         let queued = self.event_queue.iter().find(|event| {
-            Self::is_low_level_os_event(event.what)
+            Self::is_os_queue_event(event.what)
                 && Self::event_matches_mask(event_mask, event.what)
         });
         match (pending, queued) {
@@ -580,24 +885,19 @@ impl super::TrapDispatcher {
             event_mask,
             bus.read_word(crate::memory::globals::addr::KEY_REP_THRESH),
         );
-        if Self::event_matches_mask(event_mask, 6) {
-            self.service_window_picture_updates(cpu, bus);
-        }
+        self.service_window_picture_updates(cpu, bus, Self::event_matches_mask(event_mask, 6));
         let pending_menu = self.peek_pending_native_menu_event(event_mask);
-        let first_idx = self.matching_toolbox_event_index(event_mask);
+        let first = self.matching_toolbox_event(event_mask);
+        let first_idx = first.map(|(index, _)| index);
         let preferred_update = self
             .preferred_marked_update_event(bus, event_mask)
             .map(|(event, _)| event);
         let pending_has_priority = pending_menu.as_ref().is_some_and(|pending| {
-            let precedes_queued = first_idx
-                .and_then(|index| self.event_queue.get(index))
-                .is_none_or(|queued| {
-                    Self::toolbox_event_priority(pending.what)
-                        < Self::toolbox_event_priority(queued.what)
-                        || (Self::toolbox_event_priority(pending.what)
-                            == Self::toolbox_event_priority(queued.what)
-                            && self.pending_native_menu_wins_fifo_tie())
-                });
+            let precedes_queued = first.is_none_or(|(_, queued_priority)| {
+                Self::toolbox_event_priority(pending.what) < queued_priority
+                    || (Self::toolbox_event_priority(pending.what) == queued_priority
+                        && self.pending_native_menu_wins_fifo_tie())
+            });
             let precedes_update = preferred_update.as_ref().is_none_or(|update| {
                 Self::toolbox_event_priority(pending.what)
                     <= Self::toolbox_event_priority(update.what)
@@ -651,7 +951,9 @@ impl super::TrapDispatcher {
                 // A consumed event can highlight or close a retained dialog even
                 // though GetNextEvent returns a null event to the guest.
                 self.event_poll_requires_yield = true;
-                self.event_queue.remove(idx);
+                self.event_queue.with_mut(|queue| {
+                    crate::event_queue::remove_event_and_retire_earlier_autokeys(queue, idx);
+                });
                 self.acknowledge_window_activation_event(bus, &event);
                 if trace_input_enabled() || super::dispatch::trace_delivered_events_enabled() {
                     eprintln!(
@@ -669,7 +971,13 @@ impl super::TrapDispatcher {
                     false,
                 );
             }
-            let event = self.event_queue.remove(idx).unwrap();
+            let event = self
+                .event_queue
+                .with_mut(|queue| {
+                    crate::event_queue::remove_event_and_retire_earlier_autokeys(queue, idx)
+                })
+                .unwrap();
+            self.last_dequeued_os_event = Some(event);
             self.acknowledge_window_activation_event(bus, &event);
             if event.what == Self::K_HIGH_LEVEL_EVENT
                 && event.message == Self::K_CORE_EVENT_CLASS
@@ -834,7 +1142,7 @@ impl super::TrapDispatcher {
             bus.read_word(crate::memory::globals::addr::KEY_REP_THRESH),
         );
         let queued_idx = self.event_queue.iter().position(|event| {
-            Self::is_low_level_os_event(event.what)
+            Self::is_os_queue_event(event.what)
                 && Self::event_matches_mask(event_mask, event.what)
         });
         if queued_idx.is_none() || self.pending_native_menu_wins_fifo_tie() {
@@ -851,7 +1159,12 @@ impl super::TrapDispatcher {
             }
         }
         if let Some(idx) = queued_idx {
-            let ev = self.event_queue.remove(idx).unwrap();
+            let ev = self
+                .event_queue
+                .with_mut(|queue| {
+                    crate::event_queue::remove_event_and_retire_earlier_autokeys(queue, idx)
+                })
+                .unwrap();
             if trace_input_enabled() || super::dispatch::trace_delivered_events_enabled() {
                 eprintln!(
                     "[INPUT] dequeue what={} message=${:08X} where=({}, {}) mask=${:04X}",
@@ -885,10 +1198,6 @@ impl super::TrapDispatcher {
                 false,
             )
         }
-    }
-
-    fn is_low_level_os_event(what: u16) -> bool {
-        matches!(what, 1..=5 | 7)
     }
 
     fn enqueue_qelem(&self, bus: &mut MacMemoryBus, q_entry: u32, q_header: u32) {
@@ -940,6 +1249,8 @@ impl super::TrapDispatcher {
                 let stop_mask = (masks >> 16) as u16;
                 let queue_len_before = self.event_queue.len();
                 let result = self.flush_events_with_masks(event_mask, stop_mask);
+                self.last_flush_events_noop =
+                    queue_len_before == 0 && self.event_queue.is_empty() && result == 0;
                 if trace_input_enabled() {
                     eprintln!(
                         "[INPUT] FlushEvents event_mask=${:04X} stop_mask=${:04X} -> result={} queue_len {}->{}",

@@ -76,6 +76,73 @@ fn native_menu_mouse_down_follows_older_low_level_events() {
 }
 
 #[test]
+fn native_menu_mouse_down_follows_an_older_autokey_and_its_keyup() {
+    // The autoKey delivered ahead of its keyUp takes the keyUp's priority, so
+    // a retained menu click still waits behind both, as it waits behind the
+    // keyUp alone.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.set_tick_count_for_test(&mut bus, 100);
+    for what in [5, 4] {
+        disp.event_queue.push_back(QueuedEvent {
+            what,
+            message: 0x7C1D,
+            when: 0,
+            where_v: 20,
+            where_h: 30,
+            modifiers: 0,
+        });
+    }
+    disp.pending_native_menu_event = Some(QueuedEvent {
+        what: 1,
+        message: 0,
+        when: 0,
+        where_v: 10,
+        where_h: 42,
+        modifiers: 0,
+    });
+
+    assert_eq!(disp.peek_toolbox_event(&bus, u16::MAX).unwrap().what, 5);
+    let delivered: Vec<u16> = (0..3)
+        .map(|_| disp.dequeue_toolbox_event(&mut cpu, &mut bus, u16::MAX).0)
+        .collect();
+    assert_eq!(delivered, [5, 4, 1]);
+}
+
+#[test]
+fn flush_events_keeps_queued_open_application_event() {
+    // Solitaire Till Dawn's startup ModalDialog polls with everyEvent, so
+    // the launch 'oapp' event is queued before the app calls
+    // FlushEvents($FF7F). FlushEvents empties only the OS event queue; the
+    // high-level event must survive, or the app never opens its window.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.event_queue.push_back(QueuedEvent {
+        what: TrapDispatcher::K_HIGH_LEVEL_EVENT,
+        message: u32::from_be_bytes(*b"aevt"),
+        when: 0,
+        where_v: i16::from_be_bytes(*b"oa"),
+        where_h: i16::from_be_bytes(*b"pp"),
+        modifiers: 0,
+    });
+    disp.event_queue.push_back(QueuedEvent {
+        what: 3,
+        message: 42,
+        when: 0,
+        where_v: 30,
+        where_h: 40,
+        modifiers: 0,
+    });
+
+    cpu.write_reg(Register::D0, 0xFF7Fu32);
+    let result = disp.dispatch_event(false, 0x32, &mut cpu, &mut bus);
+    assert!(result.unwrap().is_ok());
+    assert_eq!(disp.event_queue.len(), 1);
+    let kept = disp.event_queue.iter().next().unwrap();
+    assert_eq!(kept.what, TrapDispatcher::K_HIGH_LEVEL_EVENT);
+    assert_eq!(kept.message, u32::from_be_bytes(*b"aevt"));
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+}
+
+#[test]
 fn flush_events_clears_queue_and_sets_d0_zero() {
     let (mut disp, mut cpu, mut bus) = setup();
 
@@ -218,6 +285,131 @@ fn autokey_is_posted_when_ticks_advance_before_the_next_poll() {
     );
     assert_eq!(what, 5);
     assert_eq!(message, 0x0000_0061);
+}
+
+#[test]
+fn elapsed_autokey_is_delivered_before_the_keyup_that_follows_it() {
+    // A game that moves while it sees keyDown/autoKey and stops on keyUp must
+    // not receive the repeat after the release.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.set_sent_open_app_event_for_test(true);
+    let system_event_mask =
+        bus.read_word(crate::memory::globals::addr::SYS_EVT_MASK) | (1 << 4);
+    bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, system_event_mask);
+
+    disp.push_key_down(0x7C, 0x1D);
+    let (what, _, _, _, _, _, _) = disp.dequeue_toolbox_event(&mut cpu, &mut bus, 0xFFFF);
+    assert_eq!(what, 3);
+    let due = disp
+        .current_tick()
+        .wrapping_add(TrapDispatcher::AUTO_KEY_THRESHOLD_TICKS);
+    disp.set_tick_count_for_test(&mut bus, due);
+    disp.post_auto_key_if_due(
+        system_event_mask,
+        bus.read_word(crate::memory::globals::addr::KEY_REP_THRESH),
+    );
+    disp.push_key_up_with_system_event_mask(system_event_mask, 0x7C, 0x1D);
+
+    let mut delivered = Vec::new();
+    for _ in 0..3 {
+        let (what, message, _, _, _, _, has_event) =
+            disp.dequeue_toolbox_event(&mut cpu, &mut bus, 0xFFFF);
+        if has_event && what != 0 {
+            delivered.push((what, message));
+        }
+    }
+    assert_eq!(delivered, [(5, 0x0000_7C1D), (4, 0x0000_7C1D)]);
+}
+
+#[test]
+fn repeats_do_not_accumulate_between_slow_polls() {
+    // An application that polls once per several repeat intervals sees one
+    // pending repeat, then the keyUp, not every repeat that fell due.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.set_sent_open_app_event_for_test(true);
+    let system_event_mask = bus.read_word(crate::memory::globals::addr::SYS_EVT_MASK) | (1 << 4);
+    bus.write_word(
+        crate::memory::globals::addr::SYS_EVT_MASK,
+        system_event_mask,
+    );
+    let rate = bus.read_word(crate::memory::globals::addr::KEY_REP_THRESH);
+
+    disp.push_key_down(0x7C, 0x1D);
+    let (what, _, _, _, _, _, _) = disp.dequeue_toolbox_event(&mut cpu, &mut bus, 0xFFFF);
+    assert_eq!(what, 3);
+    let mut tick = disp
+        .current_tick()
+        .wrapping_add(TrapDispatcher::AUTO_KEY_THRESHOLD_TICKS);
+    for _ in 0..8 {
+        disp.set_tick_count_for_test(&mut bus, tick);
+        disp.post_auto_key_if_due(system_event_mask, rate);
+        tick = tick.wrapping_add(u32::from(rate));
+    }
+    disp.push_key_up_with_system_event_mask(system_event_mask, 0x7C, 0x1D);
+
+    let mut delivered = Vec::new();
+    for _ in 0..3 {
+        let (what, message, _, _, _, _, has_event) =
+            disp.dequeue_toolbox_event(&mut cpu, &mut bus, 0xFFFF);
+        if has_event && what != 0 {
+            delivered.push((what, message));
+        }
+    }
+    assert_eq!(delivered, [(5, 0x0000_7C1D), (4, 0x0000_7C1D)]);
+}
+
+#[test]
+fn keyup_only_dequeue_retires_earlier_autokeys_for_that_key_only() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.set_sent_open_app_event_for_test(true);
+    for (what, message) in [
+        (5, 0x0000_7C1D),
+        (5, 0x0000_7B1C),
+        (4, 0x0000_7C1D),
+        (5, 0x0000_7C1D),
+    ] {
+        disp.event_queue.push_back(QueuedEvent {
+            what,
+            message,
+            when: 0,
+            where_v: 0,
+            where_h: 0,
+            modifiers: 0,
+        });
+    }
+
+    // Peeking with a keyUp-only mask leaves the queue intact.
+    let peeked = disp.peek_toolbox_event(&bus, 0x0010).unwrap();
+    assert_eq!((peeked.what, peeked.message), (4, 0x0000_7C1D));
+    assert_eq!(disp.event_queue.len(), 4);
+
+    // Consuming keyUp retires the earlier repeat for 0x7C while keeping another
+    // key's repeat and any repeat queued after the release.
+    let first = disp.dequeue_toolbox_event(&mut cpu, &mut bus, 0x0010);
+    assert_eq!((first.0, first.1, first.6), (4, 0x0000_7C1D, true));
+    let second = disp.dequeue_toolbox_event(&mut cpu, &mut bus, 0xFFFF);
+    assert_eq!((second.0, second.1, second.6), (5, 0x0000_7B1C, true));
+    let third = disp.dequeue_toolbox_event(&mut cpu, &mut bus, 0xFFFF);
+    assert_eq!((third.0, third.1, third.6), (5, 0x0000_7C1D, true));
+    let fourth = disp.dequeue_toolbox_event(&mut cpu, &mut bus, 0xFFFF);
+    assert!(!fourth.6);
+
+    // Two-event changing-mask sequence [autoKey, keyUp] with keyUp-only then
+    // everyEvent never delivers the stale repeat after the release.
+    for (what, message) in [(5, 0x0000_7C1D), (4, 0x0000_7C1D)] {
+        disp.event_queue.push_back(QueuedEvent {
+            what,
+            message,
+            when: 0,
+            where_v: 0,
+            where_h: 0,
+            modifiers: 0,
+        });
+    }
+    let release = disp.dequeue_toolbox_event(&mut cpu, &mut bus, 0x0010);
+    assert_eq!((release.0, release.1, release.6), (4, 0x0000_7C1D, true));
+    let follow_up = disp.dequeue_toolbox_event(&mut cpu, &mut bus, 0xFFFF);
+    assert!(!follow_up.6);
 }
 
 #[test]
@@ -1258,6 +1450,138 @@ fn posted_event_timestamp_survives_later_retrieval() {
     assert_eq!(modifiers & 0x0080, 0x0080);
 }
 
+#[test]
+fn ppostevent_element_edits_reach_the_delivered_event() {
+    // PPostEvent returns the queue element so the caller can change the
+    // event before it is retrieved. Inside Macintosh Volume II, II-69.
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+    disp.current_trap_word = 0xA12F;
+    cpu.write_reg(Register::A0, 3);
+    cpu.write_reg(Register::D0, 0x0000_0B61);
+    disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+    let qel = cpu.read_reg(Register::A0);
+    assert_ne!(qel, 0);
+    bus.write_long(qel + 12, 1000); // evtQWhen
+    bus.write_word(qel + 16, 0x13); // evtQWhere.v
+    bus.write_word(qel + 18, 0x35); // evtQWhere.h
+    bus.write_word(qel + 20, 0x0100); // evtQModifiers: cmdKey
+    disp.reconcile_os_event_queue(&mut bus); // trap boundary
+
+    let (what, message, when, where_v, where_h, modifiers, has_event) =
+        disp.dequeue_event(&bus, 1 << 3);
+    assert!(has_event);
+    assert_eq!(
+        (what, message, when, where_v, where_h, modifiers),
+        (3, 0x0B61, 1000, 0x13, 0x35, 0x0100)
+    );
+    assert!(disp.event_queue.is_empty());
+}
+
+#[test]
+fn os_event_queue_header_lists_queued_events_and_adopts_guest_dequeue() {
+    // The low-memory EventQueue header ($014A) chains the queued OS events
+    // (Inside Macintosh Volume I, I-261); a Dequeue through it removes the
+    // event (Volume II, II-71).
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+    for (what, message) in [(1u32, 0u32), (3, 0x0B61)] {
+        cpu.write_reg(Register::A0, what);
+        cpu.write_reg(Register::D0, message);
+        disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+    }
+    disp.reconcile_os_event_queue(&mut bus);
+    let first = bus.read_long(0x014A + 2);
+    assert_ne!(first, 0);
+    let second = bus.read_long(first);
+    assert_eq!(bus.read_long(0x014A + 6), second);
+    assert_eq!(bus.read_long(second), 0);
+    assert_eq!(bus.read_word(first + 6), 1);
+    assert_eq!(bus.read_word(second + 6), 3);
+    assert_eq!(bus.read_long(second + 8), 0x0B61);
+
+    // Unlink the mouseDown as Dequeue(first, GetEvQHdr()) would.
+    bus.write_long(0x014A + 2, second);
+    disp.reconcile_os_event_queue(&mut bus);
+    let (what, message, ..) = disp.dequeue_event(&bus, u16::MAX);
+    assert_eq!((what, message), (3, 0x0B61));
+    disp.reconcile_os_event_queue(&mut bus);
+    assert_eq!(bus.read_long(0x014A + 2), 0);
+    assert_eq!(bus.read_long(0x014A + 6), 0);
+}
+
+#[test]
+fn os_event_queue_backlog_past_the_mirror_is_not_rewritten_at_each_boundary() {
+    // A game polling GetKeys/Button never dequeues, so posted events pile
+    // up past the 64 mirrored EvQEls. An unchanged queue must leave the
+    // published chain alone at the next trap boundary: rewriting it there
+    // stores ~1.4 KB per trap and defeats idle-cycle proofs.
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+    for key in 0..70u32 {
+        cpu.write_reg(Register::A0, 3);
+        cpu.write_reg(Register::D0, 0x0100 | key);
+        disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+    }
+    disp.reconcile_os_event_queue(&mut bus);
+    let mirrored_tail = |bus: &MacMemoryBus| {
+        let mut node = bus.read_long(0x014A + 2);
+        let mut count = 0;
+        let mut tail = 0;
+        while node != 0 {
+            count += 1;
+            tail = node;
+            node = bus.read_long(node);
+        }
+        (count, bus.read_long(tail + 8))
+    };
+    assert_eq!(mirrored_tail(&bus), (64, 0x013F));
+
+    bus.begin_write_probe();
+    disp.reconcile_os_event_queue(&mut bus);
+    let mut written = Vec::new();
+    assert!(bus.write_probe_words(&mut written));
+    bus.cancel_write_probe();
+    assert!(
+        written.is_empty(),
+        "unchanged queue rewrote {} words",
+        written.len()
+    );
+
+    // Retrieving the oldest event brings the 65th into the mirror.
+    let (what, message, ..) = disp.dequeue_event(&bus, u16::MAX);
+    assert_eq!((what, message), (3, 0x0100));
+    disp.reconcile_os_event_queue(&mut bus);
+    assert_eq!(mirrored_tail(&bus), (64, 0x0140));
+}
+
+#[test]
+fn get_os_event_delivers_application_defined_events_in_queue_order() {
+    // GetOSEvent and OSEventAvail return any event in the OS queue that the
+    // mask selects, including app1-app4 posted with PostEvent (Inside
+    // Macintosh Volume II, II-69 to II-70).
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+    for (what, message) in [(14u32, 0xE526_BE5Eu32), (3, 0x0B61)] {
+        cpu.write_reg(Register::A0, what);
+        cpu.write_reg(Register::D0, message);
+        disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+    }
+    let (what, message, ..) = disp.dequeue_event(&bus, u16::MAX);
+    assert_eq!((what, message), (14, 0xE526_BE5E));
+    let (what, ..) = disp.dequeue_event(&bus, 1 << 14);
+    assert_eq!(what, 0, "only the keyDown remains");
+}
+
 // ---- OSEventAvail ($A030) ----
 
 #[test]
@@ -1620,4 +1944,219 @@ fn get_os_event_mouse_up_reports_button_up_modifier() {
     assert_eq!(where_v, 75);
     assert_eq!(where_h, 150);
     assert_eq!(modifiers & 0x0080, 0x0080);
+}
+
+#[test]
+fn reconcile_os_event_queue_fast_path_detects_every_guest_and_host_change() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+    disp.reconcile_os_event_queue(&mut bus);
+
+    // Non-OS events (e.g. updateEvt = 6) do not live in the OS EventQueue.
+    disp.event_queue.push_back(QueuedEvent {
+        what: 6,
+        message: 0x1000,
+        when: 1,
+        where_v: 0,
+        where_h: 0,
+        modifiers: 0,
+    });
+    assert!(disp.os_event_queue_unchanged(&bus, 0));
+
+    // Post two OS events and reconcile so the low-memory chain is published.
+    for (what, message) in [(1u32, 0u32), (3, 0x0B61)] {
+        cpu.write_reg(Register::A0, what);
+        cpu.write_reg(Register::D0, message);
+        disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+    }
+    disp.reconcile_os_event_queue(&mut bus);
+    let head = bus.read_long(0x014A + 2);
+    let second = bus.read_long(head);
+    assert_ne!(head, 0);
+    assert_ne!(second, 0);
+    assert!(disp.os_event_queue_unchanged(&bus, head));
+
+    // 1. Guest edits a field in-place on the second EvQEl (modifiers at +20).
+    bus.write_word(second + 20, 0x0200);
+    assert!(!disp.os_event_queue_unchanged(&bus, head));
+    disp.reconcile_os_event_queue(&mut bus);
+    assert!(disp.os_event_queue_unchanged(&bus, head));
+
+    // 2. Guest appends a third valid EvQEl onto the tail.
+    let extra = bus.alloc(22);
+    bus.write_long(extra, 0);
+    bus.write_word(extra + 4, 4); // EVQEL_QTYPE
+    bus.write_word(extra + 6, 14); // app1Evt
+    bus.write_long(extra + 8, 0xDEAD_BEEF);
+    bus.write_long(extra + 12, 42);
+    bus.write_word(extra + 16, 7);
+    bus.write_word(extra + 18, 9);
+    bus.write_word(extra + 20, 0x0100);
+    bus.write_long(second, extra);
+    assert!(!disp.os_event_queue_unchanged(&bus, head));
+    disp.reconcile_os_event_queue(&mut bus);
+    assert!(disp.os_event_queue_unchanged(&bus, head));
+
+    // 3. Guest corrupts qType on the appended tail -> truncates it.
+    bus.write_word(extra + 4, 0);
+    assert!(!disp.os_event_queue_unchanged(&bus, head));
+    disp.reconcile_os_event_queue(&mut bus);
+    assert_eq!(bus.read_long(second), 0);
+    assert!(disp.os_event_queue_unchanged(&bus, head));
+
+    // 4. Host pushes another OS event -> detected and published to guest chain.
+    disp.event_queue.push_back(QueuedEvent {
+        what: 2,
+        message: 0,
+        when: 99,
+        where_v: 12,
+        where_h: 34,
+        modifiers: 0x0080,
+    });
+    assert!(!disp.os_event_queue_unchanged(&bus, head));
+    disp.reconcile_os_event_queue(&mut bus);
+    let third = bus.read_long(second);
+    assert_ne!(third, 0);
+    assert_eq!(bus.read_word(third + 6), 2);
+    assert!(disp.os_event_queue_unchanged(&bus, head));
+}
+
+#[test]
+fn reconcile_os_event_queue_flat_ram_version_fast_path_guards_mutations_and_observers() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+    bus.set_addressing_32_bit(true);
+
+    // Empty queue caches version and passes the flat-RAM fast path.
+    disp.reconcile_os_event_queue(&mut bus);
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    // Post an OS event: host version bumps, rejecting the fast path until reconciled.
+    cpu.write_reg(Register::A0, 3);
+    cpu.write_reg(Register::D0, 0x0B61);
+    disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+    disp.reconcile_os_event_queue(&mut bus);
+    let head = bus.read_long(0x014A + 2);
+    assert_ne!(head, 0);
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    // In-place guest write to a published EvQEl byte invalidates the flat-RAM check.
+    bus.write_word(head + 20, 0x0400);
+    assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+    disp.reconcile_os_event_queue(&mut bus);
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    // Guest overwrite of qHead invalidates the flat-RAM check.
+    bus.write_long(0x014A + 2, 0);
+    assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+    bus.write_long(0x014A + 2, head);
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    // Active access watch and 24-bit addressing mode bypass the flat-RAM shortcut.
+    bus.arm_access_watch(head, head + 22);
+    assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+    let _ = bus.take_access_watch();
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    bus.set_addressing_32_bit(false);
+    assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+    bus.set_addressing_32_bit(true);
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    // Detaching/cloning or merging EventQueue yields a distinct version while preserving PartialEq.
+    let mut cloned = disp.event_queue.with_ref(|q| q.clone());
+    assert_eq!(disp.event_queue.with_ref(|q| q == &cloned), true);
+    assert_ne!(disp.event_queue.events_version(), cloned.events_version());
+    let v_before_merge = cloned.events_version();
+    let mut other = crate::event_queue::EventQueue::new();
+    other.push_back(QueuedEvent {
+        what: 1,
+        message: 0,
+        when: 7,
+        where_v: 1,
+        where_h: 2,
+        modifiers: 0,
+    });
+    cloned.merge(other);
+    assert_ne!(cloned.events_version(), v_before_merge);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn reconcile_os_event_queue_traces_each_field_once_per_traversal() {
+    const CHILD_ENV: &str = "SYSTEMLESS_TEST_EVQ_READ_TRACE_CHILD";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+        bus.set_addressing_32_bit(true);
+
+        cpu.write_reg(Register::A0, 3);
+        cpu.write_reg(Register::D0, 0x0B61);
+        disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        disp.reconcile_os_event_queue(&mut bus);
+
+        let head = bus.read_long(0x014A + 2);
+        assert_ne!(head, 0);
+        assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+        eprintln!("EVQ_HEAD=${head:08X}");
+        disp.reconcile_os_event_queue(&mut bus);
+        bus.write_long(head + 8, 0x1234_5678);
+        eprintln!("EVQ_CHANGED");
+        disp.reconcile_os_event_queue(&mut bus);
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("test binary path");
+    let output = std::process::Command::new(exe)
+        .arg("--exact")
+        .arg("systems::macintosh::trap::event::tests::reconcile_os_event_queue_traces_each_field_once_per_traversal")
+        .arg("--nocapture")
+        .env(CHILD_ENV, "1")
+        .env("SYSTEMLESS_TRACE_MEM_READ_RANGE", "0x0:0xFFFFFFFF")
+        .output()
+        .expect("spawn child test");
+    assert!(
+        output.status.success(),
+        "child test failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let marker = stderr
+        .lines()
+        .position(|line| line.starts_with("EVQ_HEAD=$"))
+        .expect("EVQ_HEAD marker in child stderr");
+    let head_hex = stderr
+        .lines()
+        .nth(marker)
+        .unwrap()
+        .trim_start_matches("EVQ_HEAD=$");
+    let head = u32::from_str_radix(head_hex, 16).expect("valid head address");
+    let after_marker: Vec<&str> = stderr.lines().skip(marker + 1).collect();
+    let changed = after_marker.iter().position(|&line| line == "EVQ_CHANGED").unwrap();
+    for (offset, width) in [
+        (4u32, 2u8),
+        (6, 2),
+        (8, 4),
+        (12, 4),
+        (16, 2),
+        (18, 2),
+        (20, 2),
+        (0, 4),
+    ] {
+        let needle = format!("addr=${:08X} width={width}", head + offset);
+        for reads in [&after_marker[..changed], &after_marker[changed + 1..]] {
+            assert_eq!(
+                reads.iter().filter(|line| line.contains(&needle)).count(),
+                1,
+                "expected one read of {needle}"
+            );
+        }
+    }
 }

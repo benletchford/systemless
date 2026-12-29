@@ -184,7 +184,8 @@ fn stdio_records_advance_the_process_owned_heap_immediately() {
     native.memory.write_bytes(path, b"test.bin\0").unwrap();
     native.memory.write_bytes(mode, b"rb\0").unwrap();
     native.push_test_vfs_file(PpcVfsFileRecord {
-        path: "Volume/test.bin".to_string(),
+        // fopen names the file relative to the default directory, the root.
+        path: "test.bin".to_string(),
         data: (b"payload".to_vec()).into(),
         creator: 0,
         file_type: 0,
@@ -388,6 +389,87 @@ fn stdclib_string_search_helpers_cover_guest_abi_edges() {
 }
 
 #[test]
+fn fopen_names_a_file_in_the_default_directory_not_anywhere_on_the_volume() {
+    // MPW's StdCLib opens a stream through the same file descriptors as
+    // open, so fopen resolves a name as open does: relative to the default
+    // directory. A file of that name elsewhere on the volume is not opened.
+    let pef = synthetic_pef_with_library_import(b"StdCLib", b"fopen");
+    let mut native = load_pef_application(&pef).unwrap();
+    let mut directories = initial_ppc_vfs_directories();
+    for (offset, folder) in ["Game", "Other"].into_iter().enumerate() {
+        directories.push(PpcVfsDirectory {
+            dir_id: PPC_FIRST_DYNAMIC_DIR_ID + offset as u32,
+            parent_dir_id: PPC_ROOT_DIR_ID,
+            path: folder.to_string(),
+            creator: PPC_DIRECTORY_CREATOR,
+            file_type: PPC_DIRECTORY_FILE_TYPE,
+            finder_flags: 0,
+            dirty: false,
+        });
+    }
+    native.seed_vfs_directories(directories, PPC_FIRST_DYNAMIC_DIR_ID, PPC_FIRST_DYNAMIC_DIR_ID + 2);
+    for path in ["Game/Prefs", "Other/Prefs", "Other/Only"] {
+        native.push_test_vfs_file(PpcVfsFileRecord {
+            path: path.to_string(),
+            data: path.as_bytes().to_vec().into(),
+            creator: 0,
+            file_type: 0,
+            finder_flags: 0,
+            dirty: false,
+        });
+    }
+    // CurDirStore is the default directory every call reads back.
+    native
+        .memory
+        .write_u32_be(crate::memory::globals::addr::CUR_DIR_STORE, PPC_FIRST_DYNAMIC_DIR_ID)
+        .unwrap();
+    let name = PPC_DATA_BASE + 0x2000;
+    let mode = name + 0x20;
+    native.memory.add_region(name, vec![0; 0x100]);
+    native.memory.write_bytes(mode, b"rb\0").unwrap();
+    let mut fopen = |native: &mut PpcLoadedApp, file: &[u8]| {
+        native.memory.write_bytes(name, file).unwrap();
+        native.memory.write_u8(name + file.len() as u32, 0).unwrap();
+        native.cpu.gpr[3] = name;
+        native.cpu.gpr[4] = mode;
+        run_test_import(
+            native,
+            PpcImportDispatcherTarget::StdIoCompatibility(PpcStdIoOperation::FileOpen),
+        );
+        native.cpu.gpr[3]
+    };
+
+    native.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+        ref_num: -2,
+        name: "Game CD".into(),
+        root_dir_id: PPC_FIRST_DYNAMIC_DIR_ID,
+        attributes: 0x0080,
+        file_count: 1,
+        allocation_block_count: 1,
+        allocation_block_size: 512,
+        clump_size: 512,
+        free_blocks: 0,
+        bitmap_start: 0,
+        allocation_pointer: 0,
+        allocation_start: 0,
+        next_catalog_id: 100,
+        created_date: 0,
+        modified_date: 0,
+    }]);
+    assert_ne!(fopen(&mut native, b"Prefs"), 0);
+    assert_eq!(native.files.last().map(|file| file.path.as_str()), Some("Game/Prefs"));
+    assert_eq!(fopen(&mut native, b"Only"), 0, "only another folder has it");
+    for mode_bytes in [b"w\0".as_slice(), b"a\0", b"r+\0"] {
+        native.memory.write_bytes(mode, mode_bytes).unwrap();
+        assert_eq!(fopen(&mut native, b"Prefs"), 0);
+        assert_eq!(fopen(&mut native, b"Missing"), 0);
+    }
+    assert_eq!(native.vfs_files.len(), 3);
+    assert_eq!(native.vfs_files[0].data.as_slice(), b"Game/Prefs");
+    assert!(!native.vfs_files[0].dirty);
+}
+
+#[test]
 fn stdclib_stdio_uses_host_metadata_and_preserves_the_guest_iob_layout() {
     let mut loaded = load_pef_application(&synthetic_pef_with_loader(
         synthetic_loader_with_symbol_class(b"StdCLib", b"_iob", 1, &[sm_index_reloc(0x30, 0)]),
@@ -416,7 +498,8 @@ fn stdclib_stdio_uses_host_metadata_and_preserves_the_guest_iob_layout() {
     let mut cpu = PpcCpu::new();
     let mut files = Vec::new();
     let mut vfs_files: ProcessVfsFileRecords = vec![PpcVfsFileRecord {
-        path: "Volume/test.bin".to_string(),
+        // fopen names the file relative to the default directory, the root.
+        path: "test.bin".to_string(),
         data: (b"abcdef".to_vec()).into(),
         creator: 0,
         file_type: 0,
@@ -1146,4 +1229,52 @@ fn stdio_printf_reads_stack_varargs_and_fprintf_handles_large_output() {
         dispatcher_target_for_import("StdCLib", "printf"),
     );
     assert_eq!(loaded.cpu.gpr[3], u32::MAX);
+}
+
+#[test]
+fn stdclib_full_fcb_table_preserves_files_and_stream_heap() {
+    use crate::memory::globals::addr;
+
+    let pef = synthetic_pef_with_library_import(b"StdCLib", b"fopen");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let buffer = PPC_DATA_BASE + 0x2000;
+    let path = buffer + 128;
+    let mode = path + 32;
+    loaded.memory.add_region(buffer, vec![0; 256]);
+    loaded.memory.write_u32_be(addr::FCB_S_PTR, buffer).unwrap();
+    loaded.memory.write_u16_be(buffer, 96).unwrap();
+    loaded.memory.write_u32_be(buffer + 2, 1).unwrap();
+    loaded.memory.write_bytes(mode, b"w\0").unwrap();
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Saved".into(),
+        data: b"progress".to_vec().into(),
+        creator: 0,
+        file_type: 0,
+        finder_flags: 0,
+        dirty: false,
+    });
+    let heap = loaded.heap_cursor();
+    for name in [b"Saved\0".as_slice(), b"Missing\0"] {
+        loaded.memory.write_bytes(path, name).unwrap();
+        loaded.cpu.gpr[3..5].copy_from_slice(&[path, mode]);
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::StdIoCompatibility(PpcStdIoOperation::FileOpen),
+        );
+        assert_eq!(loaded.cpu.gpr[3], 0);
+        assert_eq!(loaded.heap_cursor(), heap);
+        for fork_flag in [0, 16] {
+            loaded.cpu.gpr[3..5].copy_from_slice(&[path, 2 | 256 | 512 | fork_flag]);
+            run_test_import(
+                &mut loaded,
+                PpcImportDispatcherTarget::StdDescriptor(PpcDescriptorOperation::Open),
+            );
+            assert_eq!(loaded.cpu.gpr[3], u32::MAX);
+            assert_eq!(loaded.memory.read_u32_be(PPC_IMPORT_STD_ERRNO), Some(24));
+        }
+    }
+    assert_eq!(loaded.vfs_files.len(), 1);
+    assert_eq!(loaded.vfs_files[0].data.as_slice(), b"progress");
+    assert!(!loaded.vfs_files[0].dirty);
+    assert!(loaded.vfs_resource_files.is_empty());
 }

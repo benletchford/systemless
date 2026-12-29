@@ -27,6 +27,30 @@ pub(crate) struct ControlCallbackFrame {
     return_trap_pc: u32,
     return_slot: u32,
     saved_trampolines: Vec<(u32, Vec<u8>)>,
+    find_control: Option<(FindControlSearch, u32)>,
+}
+
+#[derive(Debug)]
+struct FindControlSearch {
+    next: u32,
+    point: u32,
+    out_handle: u32,
+    found: (u32, u16),
+    seen: std::collections::HashSet<u32>,
+}
+
+// Classic press feedback inverts the mark and background inside the
+// one-pixel frame. Very small indicators have no interior.
+fn indicator_interior(rect: Rect) -> Option<Rect> {
+    if rect.bottom.saturating_sub(rect.top) <= 2 || rect.right.saturating_sub(rect.left) <= 2 {
+        return None;
+    }
+    Some(Rect {
+        top: rect.top + 1,
+        left: rect.left + 1,
+        bottom: rect.bottom - 1,
+        right: rect.right - 1,
+    })
 }
 
 impl super::TrapDispatcher {
@@ -298,21 +322,13 @@ impl super::TrapDispatcher {
     }
 
     fn control_def_entry_looks_callable(bus: &MacMemoryBus, proc_addr: u32) -> bool {
-        if proc_addr == 0 {
-            return false;
-        }
-        matches!(
-            bus.read_word(proc_addr),
-            0x4E56 // LINK.W A6,#imm
-                | 0x48E7 // MOVEM.L regs,-(SP)
-                | 0x4EF9 // JMP abs.L
-                | 0x4EFA // JMP pc-relative
-                | 0x6000..=0x60FF // BRA/BRA.S to the real entry
-        )
+        proc_addr != 0
+            && crate::guest_procedure::m68k_definition_entry_is_callable(bus.read_word(proc_addr))
     }
 
     pub(crate) fn control_uses_application_def_proc(&self, bus: &MacMemoryBus, ctrl_ptr: u32) -> bool {
-        let proc_id = self.control_manager.proc_id(ctrl_ptr);
+        let (proc_id, _) =
+            crate::control_manager::standard_control_kind(self.control_manager.proc_id(ctrl_ptr));
         let proc_addr = Self::control_def_proc_addr(bus, ctrl_ptr);
         let callable = Self::control_def_entry_looks_callable(bus, proc_addr);
         if trace_controls_enabled() && !matches!(proc_id, 0 | 1 | 2 | 16) {
@@ -364,8 +380,13 @@ impl super::TrapDispatcher {
     ) {
         bus.write_word(tramp, 0x48E7); // MOVEM.L D0-D3/A0-A3,-(SP)
         bus.write_word(tramp + 2, 0xF0F0);
-        bus.write_word(tramp + 4, 0x2F3C); // MOVE.L #result,-(SP)
-        bus.write_long(tramp + 6, 0);
+        bus.write_word(tramp + 4, 0x42A7); // CLR.L -(SP) ; function result
+        // The Toolbox calls a definition procedure through its dereferenced
+        // handle, so A0 holds the procedure's address on entry. THINK C code
+        // resources capture it with RememberA0 (SetUpA4.h) and address their
+        // globals through A4 from it.
+        bus.write_word(tramp + 6, 0x207A); // MOVEA.L (tramp+32)(PC),A0
+        bus.write_word(tramp + 8, 32 - 8);
         bus.write_word(tramp + 10, 0x3F3C); // MOVE.W #varCode,-(SP)
         bus.write_word(tramp + 12, variant as u16);
         bus.write_word(tramp + 14, 0x2F3C); // MOVE.L #theControl,-(SP)
@@ -508,6 +529,7 @@ impl super::TrapDispatcher {
             return_trap_pc: trampolines.last().unwrap() + 72,
             return_slot,
             saved_trampolines,
+            find_control: None,
         });
         bus.write_long(return_slot, return_pc);
         cpu.write_reg(Register::A7, return_slot);
@@ -570,6 +592,7 @@ impl super::TrapDispatcher {
             return_trap_pc: trampoline + 32,
             return_slot,
             saved_trampolines,
+            find_control: None,
         });
         bus.write_long(return_slot, callback_return_pc);
         cpu.write_reg(Register::A7, return_slot);
@@ -579,7 +602,7 @@ impl super::TrapDispatcher {
 
     const SCROLLBAR_ACTION_REPEAT_TICKS: u32 = 3;
 
-    fn scrollbar_tracking_part(&self, bus: &MacMemoryBus) -> u16 {
+    fn scrollbar_tracking_part(&self, bus: &MacMemoryBus, (mouse_v, mouse_h): (i16, i16)) -> u16 {
         let Some(tracking) = self.control_tracking.as_ref() else {
             return 0;
         };
@@ -588,7 +611,6 @@ impl super::TrapDispatcher {
             return 0;
         }
         let (screen_top, screen_left, screen_bottom, screen_right) = tracking.simple_screen_rect;
-        let (mouse_v, mouse_h) = self.control_tracking_mouse_pos(bus);
         if mouse_v < screen_top
             || mouse_v >= screen_bottom
             || mouse_h < screen_left
@@ -617,6 +639,8 @@ impl super::TrapDispatcher {
         let Some(tracking) = self.control_tracking.take() else {
             return;
         };
+        bus.write_byte(tracking.ctrl_ptr + 17, tracking.saved_hilite);
+        self.draw_control(cpu, bus, tracking.ctrl_ptr);
         let part = if current_part == tracking.scrollbar_part {
             current_part
         } else {
@@ -729,10 +753,69 @@ impl super::TrapDispatcher {
     }
 
     fn standard_testcontrol_part_code(&self, ctrl_ptr: u32) -> u16 {
-        match self.control_manager.proc_id(ctrl_ptr) {
+        match crate::control_manager::standard_control_kind(self.control_manager.proc_id(ctrl_ptr))
+            .0
+        {
             1 | 2 => 11, // inCheckBox for checkbox and radio-button variants
             _ => 10,     // inButton for push buttons and the current fallback path
         }
+    }
+
+    fn standard_control_hit(&self, bus: &MacMemoryBus, ptr: u32, point: u32) -> u16 {
+        let v = (point >> 16) as i16;
+        let h = point as i16;
+        let bounds = (
+            bus.read_word(ptr + 8) as i16,
+            bus.read_word(ptr + 10) as i16,
+            bus.read_word(ptr + 12) as i16,
+            bus.read_word(ptr + 14) as i16,
+        );
+        if !Self::point_in_rect(v, h, bounds) {
+            return 0;
+        }
+        if self.control_manager.proc_id(ptr) == 16 {
+            return self.standard_scrollbar_testcontrol_part_code(bus, ptr, v, h);
+        }
+        self.standard_testcontrol_part_code(ptr)
+    }
+
+    fn continue_find_control<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        mut search: FindControlSearch,
+    ) {
+        let result = cpu.read_reg(Register::A7);
+        while search.next != 0 && search.seen.insert(search.next) {
+            let handle = search.next;
+            let ptr = Self::control_record_ptr(bus, handle);
+            if ptr == 0 {
+                break;
+            }
+            search.next = bus.read_long(ptr);
+            if !Self::control_vis_is_visible(bus.read_byte(ptr + 16))
+                || bus.read_byte(ptr + 17) == 255
+            {
+                continue;
+            }
+            if self.control_uses_application_def_proc(bus, ptr)
+                && self.arm_control_def_messages(
+                    cpu, bus, handle,
+                    &[(Self::CDEF_TEST_CNTL_MSG, search.point, Some(result))],
+                )
+            {
+                self.control_callback_stack.last_mut().unwrap().find_control = Some((search, handle));
+                return;
+            }
+            let part = self.standard_control_hit(bus, ptr, search.point);
+            if part != 0 {
+                search.found = (handle, part);
+            }
+        }
+        if search.out_handle != 0 {
+            bus.write_long(search.out_handle, search.found.0);
+        }
+        bus.write_word(result, search.found.1);
     }
 
     pub(crate) fn write_control_value(
@@ -798,9 +881,13 @@ impl super::TrapDispatcher {
         let selected_value = bus.read_word(ctrl_ptr + 18) as i16;
         let selected_index = selected_value.max(0) as usize;
         let abs_top = owner_top + r_top;
-        let abs_left = owner_left + r_left;
+        // The popup CDEF reserves the label column even while tracking.
+        // Use the saved CNTL title width, since contrlMax can change after creation.
+        let title_width = self.popup_control_title_width(ctrl_ptr, bus.read_word(ctrl_ptr + 22) as i16);
+        let box_left = r_left.saturating_add(title_width.max(0));
+        let abs_left = owner_left.saturating_add(box_left);
 
-        let mut width = (r_right - r_left).max(80);
+        let mut width = r_right.saturating_sub(box_left).max(80);
         if let Some(menu) = self.menus.get(menu_idx) {
             width = width.max(self.standard_menu_width(bus, &menu.items));
             // The standard popup CDEF opens the live menu with the current
@@ -831,7 +918,7 @@ impl super::TrapDispatcher {
             clamped_top,
             abs_left,
             clamped_top + height,
-            (abs_left + width).min(screen_width),
+            abs_left.saturating_add(width).min(screen_width),
         )
     }
 
@@ -925,13 +1012,35 @@ impl super::TrapDispatcher {
         cpu.write_reg(Register::A7, tracking.stack_ptr + 12);
     }
 
-    fn simple_control_tracking_inside(&self, bus: &MacMemoryBus) -> bool {
+    fn queued_control_release(&self) -> Option<(i16, i16)> {
+        self.event_queue
+            .iter()
+            .find(|event| matches!(event.what, 1 | 2))
+            .filter(|event| event.what == 2)
+            .map(|event| (event.where_v, event.where_h))
+    }
+
+    fn control_tracking_sample(&self, bus: &MacMemoryBus) -> (bool, (i16, i16)) {
+        // A second press can restore MBState before TrackControl resumes.
+        // The first mouseUp still ends this click, at its own coordinates.
+        let release = self.queued_control_release();
+        let down = release.is_none() && self.control_tracking_button_down(bus);
+        let mouse = release.unwrap_or_else(|| self.control_tracking_mouse_pos(bus));
+        (down, mouse)
+    }
+
+    fn simple_control_tracking_state(&self, bus: &MacMemoryBus) -> (bool, bool) {
         let Some(tracking) = self.control_tracking.as_ref() else {
-            return false;
+            return (false, false);
         };
-        let (top, left, bottom, right) = tracking.simple_screen_rect;
-        let (mouse_v, mouse_h) = self.control_tracking_mouse_pos(bus);
-        mouse_v >= top && mouse_v < bottom && mouse_h >= left && mouse_h < right
+        let (down, (v, h)) = self.control_tracking_sample(bus);
+        // A nil-action scroll bar tracks one arrow or page, not the whole bar.
+        let inside = if matches!(tracking.simple_part, 20..=23) {
+            self.scrollbar_tracking_part(bus, (v, h)) == tracking.simple_part
+        } else {
+            Self::point_in_rect(v, h, tracking.simple_screen_rect)
+        };
+        (down, inside)
     }
 
     fn arm_custom_control_tracking_message<C: CpuOps>(
@@ -1000,8 +1109,8 @@ impl super::TrapDispatcher {
                 cpu.write_reg(Register::A7, tracking.stack_ptr + 12);
             }
             Draw | Idle => {
-                let mouse = self.control_tracking_mouse_pos(bus);
-                let released = !self.control_tracking_button_down(bus);
+                let (down, mouse) = self.control_tracking_sample(bus);
+                let released = !down;
                 if !released && mouse == tracking.sampled_mouse {
                     tracking.phase = Idle;
                     self.custom_control_tracking = Some(tracking);
@@ -1030,14 +1139,16 @@ impl super::TrapDispatcher {
         bus: &mut MacMemoryBus,
         highlighted: bool,
     ) {
-        let Some((ctrl_ptr, saved_hilite)) = self
-            .control_tracking
-            .as_ref()
-            .map(|tracking| (tracking.ctrl_ptr, tracking.saved_hilite))
-        else {
+        let Some(tracking) = self.control_tracking.as_mut() else {
             return;
         };
-        bus.write_byte(ctrl_ptr + 17, if highlighted { 1 } else { saved_hilite });
+        let ctrl_ptr = tracking.ctrl_ptr;
+        let hilite = match tracking.scrollbar_part {
+            _ if !highlighted => tracking.saved_hilite,
+            part @ 20..=23 => part as u8,
+            _ => 1,
+        };
+        bus.write_byte(ctrl_ptr + 17, hilite);
         self.draw_control(cpu, bus, ctrl_ptr);
         if let Some(tracking) = self.control_tracking.as_mut() {
             tracking.simple_highlighted = highlighted;
@@ -1163,12 +1274,33 @@ impl super::TrapDispatcher {
         bus.write_long(Self::LOWMEM_AUX_CTL_HEAD, self.control_aux_head);
     }
 
+    /// The default control colour table: four ColorSpecs, ctSize 3, giving
+    /// cFrameColor black, cBodyColor white, cTextColor black and
+    /// cThumbColor white. Custom CDEFs index `acCTable` directly and fall
+    /// back to their own colours for parts the table does not define, so
+    /// it must not be the screen's 256-entry CLUT.
+    /// Inside Macintosh Volume V (1986), Control Manager, "The Control
+    /// Color Table".
     fn default_control_color_table_handle(&mut self, bus: &mut MacMemoryBus) -> u32 {
-        let gd_handle = self.ensure_main_gdevice(bus);
-        let gd_ptr = bus.read_long(gd_handle);
-        let gd_pixmap_handle = bus.read_long(gd_ptr + 22);
-        let gd_pixmap_ptr = bus.read_long(gd_pixmap_handle);
-        bus.read_long(gd_pixmap_ptr + 42)
+        if self.default_control_ctab != 0 && bus.read_long(self.default_control_ctab) != 0 {
+            return self.default_control_ctab;
+        }
+        const ENTRIES: [(u16, u16); 4] = [(0, 0x0000), (1, 0xFFFF), (2, 0x0000), (3, 0xFFFF)];
+        let table = bus.alloc(8 + 8 * ENTRIES.len() as u32);
+        bus.write_long(table, 0); // ctSeed
+        bus.write_word(table + 4, 0); // ctFlags
+        bus.write_word(table + 6, ENTRIES.len() as u16 - 1); // ctSize
+        for (index, (value, level)) in ENTRIES.into_iter().enumerate() {
+            let spec = table + 8 + 8 * index as u32;
+            bus.write_word(spec, value);
+            for component in 0..3 {
+                bus.write_word(spec + 2 + component * 2, level);
+            }
+        }
+        let handle = bus.alloc_master_pointer();
+        bus.write_long(handle, table);
+        self.default_control_ctab = handle;
+        handle
     }
 
     pub(crate) fn ensure_control_aux_record(
@@ -1176,8 +1308,9 @@ impl super::TrapDispatcher {
         bus: &mut MacMemoryBus,
         ctrl_handle: u32,
     ) -> u32 {
-        if ctrl_handle == 0 {
-            return 0;
+        // The default record is the tail of AuxCtlHead and has no owner.
+        if ctrl_handle != 0 && self.control_aux_head == 0 {
+            self.ensure_control_aux_record(bus, 0);
         }
 
         let default_ctab = self.default_control_color_table_handle(bus);
@@ -1198,7 +1331,7 @@ impl super::TrapDispatcher {
         }
 
         let aux_ptr = bus.alloc(Self::AUX_CTL_RECORD_SIZE);
-        let aux_handle = bus.alloc(4);
+        let aux_handle = bus.alloc_master_pointer();
         bus.write_long(aux_handle, aux_ptr);
         bus.write_long(aux_ptr + Self::AUX_CTL_NEXT_OFFSET, self.control_aux_head);
         bus.write_long(aux_ptr + Self::AUX_CTL_OWNER_OFFSET, ctrl_handle);
@@ -1256,6 +1389,40 @@ impl super::TrapDispatcher {
         self.control_aux_records.get(&ctrl_handle).copied()
     }
 
+    /// Appearance Manager 1.0, ControlDefinitions.h: kControlStaticTextProc,
+    /// kControlEditTextProc and their shared 'text' data tag
+    /// (kControlStaticTextTextTag / kControlEditTextTextTag).
+    pub(crate) const CONTROL_STATIC_TEXT_PROC: i16 = 288;
+    pub(crate) const CONTROL_EDIT_TEXT_PROC: i16 = 272;
+    /// kControlPushButtonDefaultTag ('dflt'), a Boolean.
+    pub(crate) const CONTROL_PUSH_BUTTON_DEFAULT_TAG: u32 = u32::from_be_bytes(*b"dflt");
+
+    /// Make (or unmake) a dialog button control the dialog's default item.
+    fn set_dialog_button_default(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        handle: u32,
+        is_default: bool,
+    ) {
+        let Some((dialog_ptr, item_no)) = self.dialog_control_handles.get(&handle).copied()
+        else {
+            return;
+        };
+        let offset = dialog_ptr + crate::dialog_manager::DIALOG_DEFAULT_ITEM_OFFSET;
+        if is_default {
+            self.dialog_default_outlines.insert(dialog_ptr);
+            bus.write_word(offset, item_no as u16);
+            if let Some(tracking) = self.dialog_tracking.as_mut() {
+                if tracking.dialog_ptr == dialog_ptr {
+                    tracking.default_item = item_no;
+                }
+            }
+        } else if bus.read_word(offset) as i16 == item_no {
+            self.dialog_default_outlines.remove(&dialog_ptr);
+        }
+    }
+    pub(crate) const CONTROL_STATIC_TEXT_TEXT_TAG: u32 = u32::from_be_bytes(*b"text");
+
     pub(crate) fn initialize_control_record(
         &mut self,
         bus: &mut MacMemoryBus,
@@ -1289,16 +1456,20 @@ impl super::TrapDispatcher {
             // in contrlMax, so retain the pixel width as private CDEF state.
             // Macintosh Toolbox Essentials 1992, pp. 5-25 to 5-27.
             self.control_manager.set_popup_title_width(ctrl_ptr, max);
-            let data = self.create_popup_control_private_data(bus, min);
-            let item_count = self
+            // The CNTL minimum selects a MENU resource. Its embedded ID
+            // can differ, so derive both fields from the handle we loaded.
+            let handle = self.create_popup_menu_handle(bus, min);
+            let (menu_id, item_count) = self
                 .menus
                 .iter()
                 .rev()
-                .find(|menu| menu.id == min)
-                .map_or(0, |menu| menu.items.len().min(i16::MAX as usize) as i16);
+                .find(|menu| handle != 0 && menu.handle == handle)
+                .map_or((0, 0), |menu| {
+                    (menu.id, menu.items.len().min(i16::MAX as usize) as u16)
+                });
             bus.write_word(ctrl_ptr + 20, 1);
-            bus.write_word(ctrl_ptr + 22, item_count as u16);
-            data
+            bus.write_word(ctrl_ptr + 22, item_count);
+            self.create_popup_control_private_data(bus, handle, menu_id)
         } else {
             0
         };
@@ -1328,7 +1499,7 @@ impl super::TrapDispatcher {
         ref_con: u32,
     ) -> (u32, u32) {
         let ctrl_ptr = bus.alloc(296);
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         if ctrl_ptr == 0 || handle == 0 {
             return (0, 0);
         }
@@ -1353,6 +1524,28 @@ impl super::TrapDispatcher {
             bus.write_long(window_ptr + 140, handle);
         }
         (handle, ctrl_ptr)
+    }
+
+    pub(crate) fn dispose_window_controls(&mut self, bus: &mut MacMemoryBus, window_ptr: u32) {
+        if window_ptr != 0 {
+            // Walk the control list starting at window+140
+            let mut ctrl_handle = bus.read_long(window_ptr + 140);
+            while ctrl_handle != 0 {
+                let ctrl_ptr = bus.read_long(ctrl_handle);
+                if ctrl_ptr == 0 {
+                    bus.free(ctrl_handle);
+                    break;
+                }
+                let next = bus.read_long(ctrl_ptr);
+                self.release_control_aux_record(bus, ctrl_handle);
+                self.control_manager.remove_pointer(ctrl_ptr);
+                bus.free(ctrl_ptr);
+                bus.free(ctrl_handle);
+                ctrl_handle = next;
+            }
+            // Nil out the window's control list head
+            bus.write_long(window_ptr + 140, 0);
+        }
     }
 
     pub(crate) fn dispose_control_handle(&mut self, bus: &mut MacMemoryBus, ctrl_handle: u32) {
@@ -1393,14 +1586,18 @@ impl super::TrapDispatcher {
         bus.free(ctrl_handle);
     }
 
-    fn create_popup_control_private_data(&mut self, bus: &mut MacMemoryBus, menu_id: i16) -> u32 {
-        let menu_handle = self.create_popup_menu_handle(bus, menu_id);
+    fn create_popup_control_private_data(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        menu_handle: u32,
+        menu_id: i16,
+    ) -> u32 {
         if menu_handle == 0 {
             return 0;
         }
 
         let data_ptr = bus.alloc(8);
-        let data_handle = bus.alloc(4);
+        let data_handle = bus.alloc_master_pointer();
         if data_ptr == 0 || data_handle == 0 {
             return 0;
         }
@@ -1450,6 +1647,32 @@ impl super::TrapDispatcher {
     /// so the output matches real Mac CDEF rendering.
     /// Coordinates in the control record are local to the owning window.
     /// QuickDraw shape methods handle the local→screen conversion via the port.
+    /// Redraw a control after SetCtlValue, SetCtlMin or SetCtlMax, through
+    /// its application CDEF when it has one (ROM SetCtlCommon sends drawCntl).
+    /// Inside Macintosh Volume I, I-326 to I-328.
+    fn redraw_control_after_setting<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        ctrl_handle: u32,
+        ctrl_ptr: u32,
+    ) {
+        let owner = bus.read_long(ctrl_ptr + 4);
+        let drew_initial_dialog_controls = self.dialog_items.contains_key(&owner)
+            && !self.dialog_cdefs_initially_drawn.contains(&owner)
+            && self.arm_dialog_control_def_draws(cpu, bus, owner);
+        if !drew_initial_dialog_controls
+            && !self.arm_control_def_messages(
+                cpu,
+                bus,
+                ctrl_handle,
+                &[(Self::CDEF_DRAW_CNTL_MSG, 0, None)],
+            )
+        {
+            self.draw_control(cpu, bus, ctrl_ptr);
+        }
+    }
+
     pub(crate) fn draw_control<C: CpuOps>(
         &mut self,
         cpu: &mut C,
@@ -1487,7 +1710,8 @@ impl super::TrapDispatcher {
         let title_bytes = Self::control_title_bytes(bus, ctrl_ptr);
         let title = decode_mac_roman(&title_bytes);
 
-        let proc_id = self.control_manager.proc_id(ctrl_ptr);
+        let (proc_id, use_window_font) =
+            crate::control_manager::standard_control_kind(self.control_manager.proc_id(ctrl_ptr));
 
         // Save pen state, set to defaults (PenNormal)
         let saved_pn_size = self.pn_size;
@@ -1521,7 +1745,16 @@ impl super::TrapDispatcher {
             0 => {
                 // pushButProc — push button
                 self.draw_push_button_control(
-                    cpu, bus, &r, abs_top, abs_left, abs_bottom, abs_right, hilite, &title,
+                    cpu,
+                    bus,
+                    &r,
+                    abs_top,
+                    abs_left,
+                    abs_bottom,
+                    abs_right,
+                    hilite,
+                    &title,
+                    use_window_font.then_some(ctrl_ptr),
                 );
             }
             1 => {
@@ -1553,12 +1786,19 @@ impl super::TrapDispatcher {
                 ) {
                     // Erase checkbox area
                     self.draw_rect(cpu, bus, &box_r, ShapeOp::Erase);
-                    // Frame checkbox border
-                    self.draw_rect(cpu, bus, &box_r, ShapeOp::Frame);
-
-                    if checked {
-                        // Draw X inside the checkbox
-                        self.draw_checkbox_x(bus, scr_top + box_top, scr_left + box_left, box_size);
+                    if hilite == 255 && self.get_screen_params().4 == 8 {
+                        self.draw_inactive_checkbox_indicator(
+                            bus,
+                            scr_top + box_top,
+                            scr_left + box_left,
+                            box_size,
+                            checked,
+                        );
+                    } else {
+                        self.draw_rect(cpu, bus, &box_r, ShapeOp::Frame);
+                        if checked {
+                            self.draw_checkbox_x(bus, scr_top + box_top, scr_left + box_left, box_size);
+                        }
                     }
                 }
 
@@ -1575,23 +1815,32 @@ impl super::TrapDispatcher {
                         metrics.descent,
                     )
                     .1;
-                self.draw_control_label_text(
-                    bus,
-                    abs_top,
-                    scr_left + box_left + box_size + 1,
-                    abs_bottom,
-                    abs_right,
-                    text_x,
-                    text_y,
-                    &title,
-                    font_id,
-                    font_size,
-                    hilite == 255,
-                );
+                if use_window_font {
+                    self.draw_window_font_control_title(
+                        bus, window_ptr, proc_id,
+                        (abs_top, abs_left, abs_bottom, abs_right),
+                        &title_bytes, hilite == 255,
+                    );
+                } else {
+                    self.draw_control_label_text(
+                        bus,
+                        abs_top,
+                        scr_left + box_left + box_size + 1,
+                        abs_bottom,
+                        abs_right,
+                        text_x,
+                        text_y,
+                        &title,
+                        font_id,
+                        font_size,
+                        hilite == 255,
+                    );
+                }
 
                 if self.ui_theme_id() == crate::ui_theme::UiThemeId::ClassicSystem7 && hilite == 1 {
-                    // Pressed: invert the checkbox box area
-                    self.draw_rect(cpu, bus, &box_r, ShapeOp::Invert);
+                    if let Some(face) = indicator_interior(box_r) {
+                        self.draw_rect(cpu, bus, &face, ShapeOp::Invert);
+                    }
                 }
             }
             2 => {
@@ -1651,23 +1900,32 @@ impl super::TrapDispatcher {
                         metrics.descent,
                     )
                     .1;
-                self.draw_control_label_text(
-                    bus,
-                    abs_top,
-                    scr_left + circle_left + circle_size + 1,
-                    abs_bottom,
-                    abs_right,
-                    text_x,
-                    text_y,
-                    &title,
-                    font_id,
-                    font_size,
-                    hilite == 255,
-                );
+                if use_window_font {
+                    self.draw_window_font_control_title(
+                        bus, window_ptr, proc_id,
+                        (abs_top, abs_left, abs_bottom, abs_right),
+                        &title_bytes, hilite == 255,
+                    );
+                } else {
+                    self.draw_control_label_text(
+                        bus,
+                        abs_top,
+                        scr_left + circle_left + circle_size + 1,
+                        abs_bottom,
+                        abs_right,
+                        text_x,
+                        text_y,
+                        &title,
+                        font_id,
+                        font_size,
+                        hilite == 255,
+                    );
+                }
 
                 if self.ui_theme_id() == crate::ui_theme::UiThemeId::ClassicSystem7 && hilite == 1 {
-                    // Pressed: invert the circle area
-                    self.draw_oval(cpu, bus, &circle_r, ShapeOp::Invert);
+                    if let Some(face) = indicator_interior(circle_r) {
+                        self.draw_oval(cpu, bus, &face, ShapeOp::Invert);
+                    }
                 }
             }
             16 => {
@@ -1741,6 +1999,7 @@ impl super::TrapDispatcher {
                 ) {
                     self.draw_push_button_control(
                         cpu, bus, &r, abs_top, abs_left, abs_bottom, abs_right, hilite, &title,
+                        None,
                     );
                 }
             }
@@ -1836,7 +2095,11 @@ impl super::TrapDispatcher {
         abs_right: i16,
         hilite: u8,
         title: &str,
+        window_font_title: Option<u32>,
     ) {
+        // Pair Picker uses HiliteControl(254) for unavailable buttons. On
+        // Mac OS 8.1 their titles dim while the frames retain full contrast.
+        let dim_title = hilite == 254 && self.get_screen_params().4 == 8;
         if self.draw_theme_push_button_chrome(
             bus,
             abs_top,
@@ -1847,7 +2110,22 @@ impl super::TrapDispatcher {
             hilite == 1,
             false,
         ) {
-            self.draw_control_text(bus, abs_top, abs_left, abs_bottom, abs_right, title);
+            if let Some(ctrl_ptr) = window_font_title {
+                let owner = bus.read_long(ctrl_ptr + 4);
+                let title = Self::control_title_bytes(bus, ctrl_ptr);
+                self.draw_window_font_control_title(
+                    bus,
+                    owner,
+                    0,
+                    (abs_top, abs_left, abs_bottom, abs_right),
+                    &title,
+                    dim_title,
+                );
+            } else {
+                self.draw_control_text(
+                    bus, abs_top, abs_left, abs_bottom, abs_right, title, dim_title,
+                );
+            }
             if hilite == 255 {
                 self.dim_rect(bus, abs_top, abs_left, abs_bottom, abs_right);
             }
@@ -1885,6 +2163,9 @@ impl super::TrapDispatcher {
             }
             _ => u32::from(index),
         };
+        let inactive_ink = (hilite == 255 && pixel_size == 8)
+            .then(|| self.inactive_control_title_index());
+        let foreground = inactive_ink.unwrap_or(foreground);
         let foreground = color_pixel(self.fg_color, foreground);
         let background = color_pixel(self.bg_color, background);
         let port = *self.current_port;
@@ -1919,10 +2200,40 @@ impl super::TrapDispatcher {
             },
         );
         self.draw_round_rect(cpu, bus, r, oval, oval, ShapeOp::Erase);
-        self.draw_round_rect(cpu, bus, r, oval, oval, ShapeOp::Frame);
+        // Draw a continuous frame in the title ink. Stippling the bounding
+        // box also clears pixels outside the rounded corners and port clip.
+        if let Some(ink) = inactive_ink {
+            // QuickDraw can use either the logical RGB or the resolved port pixel.
+            let saved_rgb = self.fg_color;
+            let saved_pixel = bus.read_long(port + 80);
+            let [red, green, blue] = self.device_clut[usize::from(ink)];
+            self.fg_color = (red, green, blue);
+            bus.write_long(port + 80, u32::from(ink));
+            self.draw_round_rect(cpu, bus, r, oval, oval, ShapeOp::Frame);
+            bus.write_long(port + 80, saved_pixel);
+            self.fg_color = saved_rgb;
+        } else {
+            self.draw_round_rect(cpu, bus, r, oval, oval, ShapeOp::Frame);
+        }
         slot.finish_rounded_control(detail, |address| bus.read_byte(address));
+        let dim_title = dim_title || inactive_ink.is_some();
 
-        self.draw_control_text(bus, abs_top, abs_left, abs_bottom, abs_right, title);
+        if let Some(ctrl_ptr) = window_font_title {
+            let owner = bus.read_long(ctrl_ptr + 4);
+            let title = Self::control_title_bytes(bus, ctrl_ptr);
+            self.draw_window_font_control_title(
+                bus,
+                owner,
+                0,
+                (abs_top, abs_left, abs_bottom, abs_right),
+                &title,
+                dim_title,
+            );
+        } else {
+            self.draw_control_text(
+                bus, abs_top, abs_left, abs_bottom, abs_right, title, dim_title,
+            );
+        }
 
         if hilite == 1 {
             // Pressed: invert the interior.
@@ -1934,9 +2245,80 @@ impl super::TrapDispatcher {
             };
             let inv_oval = (oval - 2).max(0);
             self.draw_round_rect(cpu, bus, &inv, inv_oval, inv_oval, ShapeOp::Invert);
-        } else if hilite == 255 {
-            // Inactive: dim by clearing every other pixel to white.
+        } else if hilite == 255 && inactive_ink.is_none() {
+            // Other depths retain the whole-button pattern.
             self.dim_rect(bus, abs_top, abs_left, abs_bottom, abs_right);
+        }
+    }
+
+    pub(super) fn draw_window_font_control_title(
+        &self,
+        bus: &mut MacMemoryBus,
+        owner: u32,
+        kind: i16,
+        rect: (i16, i16, i16, i16),
+        title: &[u8],
+        inactive: bool,
+    ) {
+        if title.is_empty() || owner == 0 {
+            return;
+        }
+        // useWFont is a CDEF 0 variant. In particular, resource controls
+        // can use an application-installed font whose bytes encode symbols.
+        let font = bus.read_word(owner + 68) as i16;
+        let face = bus.read_byte(owner + 70);
+        let size = bus.read_word(owner + 74) as i16;
+        let (glyph_font, synthesized_face) = crate::quickdraw::fonts::styled_face(font, size, face);
+        let style = crate::quickdraw::text::QuickDrawTextStyle::from_bits(synthesized_face);
+        let metrics = get_font_metrics(font, size);
+        let screen = self.get_screen_params();
+        let ink = (screen.4 == 8).then(|| {
+            if inactive {
+                self.inactive_control_title_index()
+            } else {
+                super::pict::closest_clut_index(0, 0, 0, &self.device_clut)
+            }
+        });
+        let (clip_left, text_left) = match kind {
+            1 => {
+                let layout = crate::control_manager::standard_checkbox_layout(rect);
+                (layout.indicator.3.saturating_add(1), layout.label_left)
+            }
+            2 => {
+                let layout = crate::control_manager::standard_radio_button_layout(rect);
+                (layout.indicator.3.saturating_add(1), layout.label_left)
+            }
+            _ => (rect.1, rect.1),
+        };
+        let clip = (rect.0, clip_left, rect.2, rect.3);
+        let lines: Vec<String> = title
+            .split(|&byte| byte == b'\r')
+            .map(|line| line.iter().copied().map(char::from).collect())
+            .collect();
+        let widths: Vec<_> = lines
+            .iter()
+            .map(|line| {
+                line.chars().fold(0i16, |width, ch| {
+                    let advance = super::framebuffer::get_glyph(glyph_font, size, ch)
+                        .map_or(6, |(glyph, _)| {
+                            style.glyph_advance(i32::from(glyph.advance)) as i16
+                        });
+                    width.saturating_add(advance)
+                })
+            })
+            .collect();
+        let text_rect = (rect.0, text_left, rect.2, rect.3);
+        let origins = crate::control_manager::control_title_line_origins(
+            text_rect, &widths, metrics.ascent, metrics.descent, metrics.leading, kind == 0,
+        );
+        for (line, (x, y)) in lines.iter().zip(origins) {
+            Self::fb_draw_string_styled_with_index(
+                bus, screen.0, screen.1, screen.4, screen.2, screen.3,
+                x, y, line, font, size, face, ink, true, clip,
+            );
+        }
+        if inactive && screen.4 < 8 {
+            self.dim_rect(bus, clip.0, clip.1, clip.2, clip.3);
         }
     }
 
@@ -1992,6 +2374,7 @@ impl super::TrapDispatcher {
         abs_bottom: i16,
         abs_right: i16,
         title: &str,
+        dim_title: bool,
     ) {
         if title.contains('\r') {
             self.draw_multiline_control_title(
@@ -2001,7 +2384,7 @@ impl super::TrapDispatcher {
                 0,
                 12,
                 true,
-                false,
+                dim_title,
             );
             return;
         }
@@ -2031,7 +2414,11 @@ impl super::TrapDispatcher {
             // inverse table is derived from its own palette, which
             // low-level `cscSetEntries` palette animation does not update.
             // For a screen-backed draw the hardware CLUT is the authority.
-            let ink = super::pict::closest_clut_index(0, 0, 0, &self.device_clut);
+            let ink = if dim_title {
+                self.inactive_control_title_index()
+            } else {
+                super::pict::closest_clut_index(0, 0, 0, &self.device_clut)
+            };
             Self::fb_draw_string_styled_index(
                 bus,
                 screen_base,
@@ -2091,6 +2478,7 @@ impl super::TrapDispatcher {
             );
             return;
         }
+        let clip = (label_top, label_left, label_bottom, label_right);
         let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
             self.get_screen_params();
         if inactive && pixel_size == 8 {
@@ -2099,7 +2487,7 @@ impl super::TrapDispatcher {
             // instead of TheGDevice, which games may leave on an offscreen
             // palette while redrawing dialogs.
             let ink = self.inactive_control_title_index();
-            Self::fb_draw_string_styled_index(
+            Self::fb_draw_string_clipped_with_index(
                 bus,
                 screen_base,
                 row_bytes,
@@ -2111,13 +2499,13 @@ impl super::TrapDispatcher {
                 title,
                 font_id,
                 font_size,
-                0,
-                ink,
+                clip,
+                Some(ink),
             );
             return;
         }
 
-        Self::fb_draw_string(
+        Self::fb_draw_string_clipped(
             bus,
             screen_base,
             row_bytes,
@@ -2129,12 +2517,44 @@ impl super::TrapDispatcher {
             title,
             font_id,
             font_size,
+            clip,
         );
         if inactive {
             // MTE 1992 p. 5-13 describes inactive controls as dimmed; when
             // no indexed-gray device color is available, preserve the older
             // monochrome CDEF fallback by pattern-dimming only the title.
             self.dim_rect(bus, label_top, label_left, label_bottom, label_right);
+        }
+    }
+
+    /// DrawDialog and immediate HiliteControl redraws must use the same
+    /// device gray for the frame and the mark of an inactive 8-bit checkbox.
+    pub(super) fn draw_inactive_checkbox_indicator(
+        &self,
+        bus: &mut MacMemoryBus,
+        top: i16,
+        left: i16,
+        size: i16,
+        checked: bool,
+    ) {
+        let (base, row_bytes, width, height, depth) = self.get_screen_params();
+        let ink = self.inactive_control_title_index();
+        let mut plot = |x, y| {
+            Self::fb_set_pixel_index(
+                bus, base, row_bytes, depth, width, height, left + x, top + y, ink,
+            );
+        };
+        let last = size - 1;
+        for i in 0..size {
+            plot(i, 0);
+            plot(i, last);
+        }
+        for i in 1..last {
+            plot(0, i);
+            plot(last, i);
+        }
+        if checked {
+            crate::control_manager::for_each_standard_checkbox_mark_pixel(size, plot);
         }
     }
 
@@ -2377,8 +2797,8 @@ impl super::TrapDispatcher {
                 // Draw thumb (fixed 16px height)
                 let track_len = track_bottom - track_top;
                 let thumb_h = 16i16.min(track_len);
-                let range = (max - min).max(1) as i32;
-                let val_clamped = (value - min).max(0).min(max - min) as i32;
+                let range = (i32::from(max) - i32::from(min)).max(1);
+                let val_clamped = (i32::from(value) - i32::from(min)).clamp(0, range);
                 let travel = (track_len - thumb_h) as i32;
                 let thumb_top = track_top + ((val_clamped * travel) / range) as i16;
                 let thumb_bottom = thumb_top + thumb_h;
@@ -2520,8 +2940,8 @@ impl super::TrapDispatcher {
                 // Draw thumb (fixed 16px width)
                 let track_len = track_right - track_left;
                 let thumb_w = 16i16.min(track_len);
-                let range = (max - min).max(1) as i32;
-                let val_clamped = (value - min).max(0).min(max - min) as i32;
+                let range = (i32::from(max) - i32::from(min)).max(1);
+                let val_clamped = (i32::from(value) - i32::from(min)).clamp(0, range);
                 let travel = (track_len - thumb_w) as i32;
                 let thumb_left = track_left + ((val_clamped * travel) / range) as i16;
                 let thumb_right = thumb_left + thumb_w;
@@ -2886,23 +3306,18 @@ impl super::TrapDispatcher {
     /// Read a Pascal `BOOLEAN` parameter from its two-byte stack slot.
     ///
     /// Inside Macintosh Volume I, I-331 declares parameters such as
-    /// `NewControl`'s `visible` as `BOOLEAN`, which is one byte, but the 68K
-    /// stack keeps word alignment so the caller pushes two. Compilers differ
-    /// on which half they write and leave the other undefined: MPW C leaves
-    /// the flag in the high byte, while Dark Castle's build writes it in the
-    /// low byte and zeroes the high one (`$00FF` for TRUE). Reading a fixed
-    /// half therefore misreads one of the two — taking the high byte makes
-    /// every Dark Castle control invisible, so its Play/Demo/Quit buttons and
-    /// Novice/Beginner/Intermediate/Advanced radios never draw.
-    ///
-    /// A `BOOLEAN` is false only when it is zero, so treat the slot as true
-    /// when either byte is set. That is exactly the set of values a caller
-    /// can mean by TRUE, and it leaves the high-byte convention unchanged.
+    /// `NewControl`'s `visible` as `BOOLEAN`: one byte, pushed with
+    /// `MOVE.B Dn,-(SP)`, which keeps the stack word-aligned by moving SP two
+    /// bytes and leaves the low half of the slot undefined. The ROM tests only
+    /// the flag byte (ControlMgr.a NewControl: `TST.B (A4)` then `SNE` into
+    /// contrlVis), so a stale low byte must not turn FALSE into TRUE. Chinese
+    /// Chess Pro creates a hidden probe scroll bar at (0,0,100,16) with such a
+    /// slot; reading the whole word showed it over the corner of the board.
     ///
     /// Regression coverage:
-    ///   src/trap/control.rs::tests::newcontrol_accepts_a_visible_flag_in_either_byte
+    ///   src/systems/macintosh/trap/control/tests.rs::newcontrol_reads_the_visible_flag_from_the_high_byte_only
     fn read_pascal_boolean(bus: &MacMemoryBus, addr: u32) -> bool {
-        bus.read_word(addr) != 0
+        bus.read_byte(addr) != 0
     }
 
     /// Complete only the registered internal return, before public trap patch
@@ -2928,6 +3343,13 @@ impl super::TrapDispatcher {
         }
         cpu.write_reg(Register::PC, bus.read_long(frame.return_slot));
         cpu.write_reg(Register::A7, frame.return_slot + 4);
+        if let Some((mut search, handle)) = frame.find_control {
+            let part = bus.read_word(frame.return_slot + 4);
+            if part != 0 {
+                search.found = (handle, part);
+            }
+            self.continue_find_control(cpu, bus, search);
+        }
         true
     }
 
@@ -2963,12 +3385,28 @@ impl super::TrapDispatcher {
                     && (buffer_size as u32) <= bus.ram_size() - buffer_ptr;
                 let valid_size_ptr = actual_size_ptr == 0
                     || actual_size_ptr <= bus.ram_size().saturating_sub(4);
+                // A dialog text item's control reports the item's current
+                // text, so SetDialogItemText (or the DITL) reads back.
+                let live_text = (tag == Self::CONTROL_STATIC_TEXT_TEXT_TAG)
+                    .then(|| self.text_item_control_item_handle(bus, handle))
+                    .flatten()
+                    .map(|item_handle| {
+                        let ptr = bus.read_long(item_handle);
+                        let len = if ptr == 0 {
+                            0
+                        } else {
+                            bus.get_alloc_size(ptr).unwrap_or(0)
+                        };
+                        bus.read_bytes(ptr, len as usize)
+                    });
                 let status = if !self.control_manager.contains_pointer(pointer)
                     || !valid_buffer
                     || !valid_size_ptr
                 {
                     -50i16 // paramErr
-                } else if let Some(data) = self.control_manager.get_control_data(handle, part, tag) {
+                } else if let Some(data) = live_text
+                    .or_else(|| self.control_manager.get_control_data(handle, part, tag))
+                {
                     if actual_size_ptr != 0 {
                         bus.write_long(actual_size_ptr, data.len() as u32);
                     }
@@ -3033,10 +3471,40 @@ impl super::TrapDispatcher {
                 let status = if !self.control_manager.contains_pointer(pointer) || !valid_data {
                     -50i16 // paramErr
                 } else {
-                    let data = (0..size as u32)
+                    let data: Vec<u8> = (0..size as u32)
                         .map(|offset| bus.read_byte(data_ptr + offset))
                         .collect();
+                    // The 'text' tag replaces a static/edit text control's
+                    // text and redraws it; for a dialog text item's control
+                    // that text is the item's handle, as with
+                    // SetDialogItemText. Appearance Manager ControlDefinitions.h.
+                    let item_text = (tag == Self::CONTROL_STATIC_TEXT_TEXT_TAG)
+                        .then(|| self.text_item_control_item_handle(bus, handle))
+                        .flatten()
+                        .and_then(|item_handle| {
+                            crate::dialog_manager::evaluate_set_dialog_item_text(
+                                item_handle,
+                                data_ptr.max(1),
+                                &data,
+                            )
+                        });
+                    // kControlPushButtonDefaultTag makes a push button the
+                    // default button with its ring. For a dialog's button
+                    // this is the dialog's default item, the state
+                    // SetDialogDefaultItem sets under Appearance (aDefItem
+                    // drives the outline and Return/Enter). Appearance
+                    // Manager ControlDefinitions.h.
+                    let default_flag = (tag == Self::CONTROL_PUSH_BUTTON_DEFAULT_TAG)
+                        .then(|| data.first().map(|flag| *flag != 0))
+                        .flatten();
                     self.control_manager.set_control_data(handle, part, tag, data);
+                    if let Some(is_default) = default_flag {
+                        self.set_dialog_button_default(bus, handle, is_default);
+                    }
+                    if let Some(eval) = item_text {
+                        let pc = cpu.read_reg(Register::PC);
+                        self.apply_dialog_item_text(bus, pc, &eval);
+                    }
                     0
                 };
                 bus.write_word(sp + 18, status as u16);
@@ -3159,25 +3627,7 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let window_ptr = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
-                if window_ptr != 0 {
-                    // Walk the control list starting at window+140
-                    let mut ctrl_handle = bus.read_long(window_ptr + 140);
-                    while ctrl_handle != 0 {
-                        let ctrl_ptr = bus.read_long(ctrl_handle);
-                        if ctrl_ptr == 0 {
-                            bus.free(ctrl_handle);
-                            break;
-                        }
-                        let next = bus.read_long(ctrl_ptr);
-                        self.release_control_aux_record(bus, ctrl_handle);
-                        self.control_manager.remove_pointer(ctrl_ptr);
-                        bus.free(ctrl_ptr);
-                        bus.free(ctrl_handle);
-                        ctrl_handle = next;
-                    }
-                    // Nil out the window's control list head
-                    bus.write_long(window_ptr + 140, 0);
-                }
+                self.dispose_window_controls(bus, window_ptr);
                 Ok(())
             }
 
@@ -3371,13 +3821,29 @@ impl super::TrapDispatcher {
             // Macintosh Toolbox Essentials 1992, p. 5-98
             // HiliteControl ($A95D): Updates ControlRecord `contrlHilite`
             // and redraws through the control definition path.
+            //
+            // The ROM compares the requested state with `contrlHilite` first
+            // and returns without calling the control definition when they
+            // match (ControlMgr.a HiliteControl: "if that's the state the
+            // control is already in, we have nothing to do"). Applications
+            // such as Sigma Chess re-assert a button's state on every pass
+            // of a WaitNextEvent(sleep 0) dialog loop; redrawing each time
+            // made those dialogs crawl.
             (true, 0x15D) => {
                 let sp = cpu.read_reg(Register::A7);
                 let hilite_state = bus.read_word(sp) as u8;
                 let ctrl_handle = bus.read_long(sp + 2);
                 let ctrl_ptr = Self::control_record_ptr(bus, ctrl_handle);
                 cpu.write_reg(Register::A7, sp + 6);
-                if ctrl_ptr != 0 {
+                if ctrl_ptr != 0 && bus.read_byte(ctrl_ptr + 17) == hilite_state {
+                    if trace_controls_enabled() {
+                        eprintln!(
+                            "[CONTROL] HiliteControl state={} unchanged {}",
+                            hilite_state,
+                            self.control_trace_control_fields(bus, ctrl_handle),
+                        );
+                    }
+                } else if ctrl_ptr != 0 {
                     bus.write_byte(ctrl_ptr + 17, hilite_state);
                     if trace_controls_enabled() {
                         let dialog_item = self
@@ -3558,20 +4024,7 @@ impl super::TrapDispatcher {
                         self.control_trace_control_fields(bus, ctrl_handle),
                     );
                 }
-                let owner = bus.read_long(ctrl_ptr + 4);
-                let drew_initial_dialog_controls = self.dialog_items.contains_key(&owner)
-                    && !self.dialog_cdefs_initially_drawn.contains(&owner)
-                    && self.arm_dialog_control_def_draws(cpu, bus, owner);
-                if !drew_initial_dialog_controls
-                    && !self.arm_control_def_messages(
-                        cpu,
-                        bus,
-                        ctrl_handle,
-                        &[(Self::CDEF_DRAW_CNTL_MSG, 0, None)],
-                    )
-                {
-                    self.draw_control(cpu, bus, ctrl_ptr);
-                }
+                self.redraw_control_after_setting(cpu, bus, ctrl_handle, ctrl_ptr);
                 Ok(())
             }
 
@@ -3607,17 +4060,25 @@ impl super::TrapDispatcher {
                 cpu.write_reg(Register::A7, sp + 6);
                 let ctrl_ptr = Self::control_record_ptr(bus, ctrl_handle);
                 if ctrl_ptr != 0 {
+                    // ROM SetCtlCommon (ControlMgr.a): a changed minimum is
+                    // stored, the value is pinned to the new range and the
+                    // control is redrawn, so a scroll bar given a range
+                    // gains its thumb. An unchanged minimum draws nothing.
+                    let changed = bus.read_word(ctrl_ptr + 20) as i16 != min;
                     bus.write_word(ctrl_ptr + 20, min as u16);
                     let proc_id = self.control_manager.proc_id(ctrl_ptr);
                     let value = bus.read_word(ctrl_ptr + 18) as i16;
-                    if !Self::is_popup_menu_proc_id(proc_id) && value < min {
+                    let pinned = !Self::is_popup_menu_proc_id(proc_id) && value < min;
+                    if pinned {
                         bus.write_word(ctrl_ptr + 18, min as u16);
                         if let Some((dlg_ptr, item_no)) =
                             self.dialog_control_handles.get(&ctrl_handle).copied()
                         {
                             self.dialog_control_values.insert((dlg_ptr, item_no), min);
                         }
-                        self.draw_control(cpu, bus, ctrl_ptr);
+                    }
+                    if pinned || (changed && !Self::is_popup_menu_proc_id(proc_id)) {
+                        self.redraw_control_after_setting(cpu, bus, ctrl_handle, ctrl_ptr);
                     }
                 }
                 Ok(())
@@ -3654,17 +4115,25 @@ impl super::TrapDispatcher {
                 cpu.write_reg(Register::A7, sp + 6);
                 let ctrl_ptr = Self::control_record_ptr(bus, ctrl_handle);
                 if ctrl_ptr != 0 {
+                    // ROM SetCtlCommon (ControlMgr.a): a changed maximum is
+                    // stored, the value is pinned to the new range and the
+                    // control is redrawn, so a scroll bar given a range
+                    // gains its thumb. An unchanged maximum draws nothing.
+                    let changed = bus.read_word(ctrl_ptr + 22) as i16 != max;
                     bus.write_word(ctrl_ptr + 22, max as u16);
                     let proc_id = self.control_manager.proc_id(ctrl_ptr);
                     let value = bus.read_word(ctrl_ptr + 18) as i16;
-                    if !Self::is_popup_menu_proc_id(proc_id) && value > max {
+                    let pinned = !Self::is_popup_menu_proc_id(proc_id) && value > max;
+                    if pinned {
                         bus.write_word(ctrl_ptr + 18, max as u16);
                         if let Some((dlg_ptr, item_no)) =
                             self.dialog_control_handles.get(&ctrl_handle).copied()
                         {
                             self.dialog_control_values.insert((dlg_ptr, item_no), max);
                         }
-                        self.draw_control(cpu, bus, ctrl_ptr);
+                    }
+                    if pinned || (changed && !Self::is_popup_menu_proc_id(proc_id)) {
+                        self.redraw_control_after_setting(cpu, bus, ctrl_handle, ctrl_ptr);
                     }
                 }
                 Ok(())
@@ -3693,18 +4162,7 @@ impl super::TrapDispatcher {
                     let vis = bus.read_byte(ctrl_ptr + 16);
                     let hilite = bus.read_byte(ctrl_ptr + 17);
                     if Self::control_vis_is_visible(vis) && hilite < 254 {
-                        let r_top = bus.read_word(ctrl_ptr + 8) as i16;
-                        let r_left = bus.read_word(ctrl_ptr + 10) as i16;
-                        let r_bottom = bus.read_word(ctrl_ptr + 12) as i16;
-                        let r_right = bus.read_word(ctrl_ptr + 14) as i16;
-                        if pt_v >= r_top && pt_v < r_bottom && pt_h >= r_left && pt_h < r_right {
-                            part = match self.control_manager.proc_id(ctrl_ptr) {
-                                16 => self.standard_scrollbar_testcontrol_part_code(
-                                    bus, ctrl_ptr, pt_v, pt_h,
-                                ),
-                                _ => self.standard_testcontrol_part_code(ctrl_ptr),
-                            };
-                        }
+                        part = self.standard_control_hit(bus, ctrl_ptr, bus.read_long(sp));
                     }
                 }
 
@@ -3737,9 +4195,9 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 }
                 if let Some(mut tracking) = self.scrollbar_thumb_tracking.take() {
-                    let mouse = self.window_tracking_mouse_pos(bus);
+                    let (down, mouse) = self.control_tracking_sample(bus);
                     let inside_slop = Self::point_in_rect(mouse.0, mouse.1, tracking.slop_rect);
-                    if self.control_tracking_button_down(bus) {
+                    if down {
                         if inside_slop {
                             let mouse_axis = if tracking.is_vertical { mouse.0 } else { mouse.1 };
                             let start_axis = if tracking.is_vertical { tracking.start_mouse.0 } else { tracking.start_mouse.1 };
@@ -3779,15 +4237,19 @@ impl super::TrapDispatcher {
                         let start_axis = if tracking.is_vertical { tracking.start_mouse.0 } else { tracking.start_mouse.1 };
                         let delta = mouse_axis.wrapping_sub(start_axis);
                         let final_pos = (tracking.start_thumb_pos + delta).clamp(tracking.track_start, tracking.track_start + tracking.travel);
-                        let range = (tracking.max - tracking.min) as i32;
-                        let new_value = if tracking.travel > 0 && range > 0 {
+                        let range = i32::from(tracking.max) - i32::from(tracking.min);
+                        // Mapping a value to a thumb pixel loses precision. Reuse the
+                        // original value when the pointer returns to its starting axis position.
+                        let new_value = if delta != 0 && tracking.travel > 0 && range > 0 {
                             let rel = (final_pos - tracking.track_start) as i32;
-                            tracking.min + ((rel * range + tracking.travel as i32 / 2) / tracking.travel as i32) as i16
+                            let travel = i32::from(tracking.travel);
+                            let offset = (rel * range + travel / 2) / travel;
+                            (i32::from(tracking.min) + offset) as i16
                         } else {
                             tracking.start_value
                         }.clamp(tracking.min, tracking.max);
 
-                        bus.write_word(tracking.ctrl_ptr + 18, new_value as u16);
+                        self.write_control_value(bus, tracking.ctrl_handle, new_value);
                         self.draw_control(cpu, bus, tracking.ctrl_ptr);
                         129u16
                     } else {
@@ -3815,55 +4277,71 @@ impl super::TrapDispatcher {
                         return Some(Ok(()));
                     }
 
-                    let current_part = self.scrollbar_tracking_part(bus);
-                    if !self.control_tracking_button_down(bus) {
-                        self.finish_scrollbar_control_tracking(cpu, bus, current_part);
-                        return Some(Ok(()));
-                    }
+                    let tracking = self.control_tracking.as_ref().unwrap();
+                    let simple_part = tracking.simple_part;
+                    let highlighted = tracking.simple_highlighted;
+                    let current_part = if simple_part != 0 {
+                        let (down, inside) = self.simple_control_tracking_state(bus);
+                        if !down {
+                            self.finish_simple_control_tracking(cpu, bus, inside);
+                            return Some(Ok(()));
+                        }
+                        if inside != highlighted {
+                            self.redraw_simple_control_tracking_state(cpu, bus, inside);
+                        }
+                        if inside { simple_part } else { 0 }
+                    } else {
+                        let (down, mouse) = self.control_tracking_sample(bus);
+                        let part = self.scrollbar_tracking_part(bus, mouse);
+                        if !down {
+                            self.finish_scrollbar_control_tracking(cpu, bus, part);
+                            return Some(Ok(()));
+                        }
+                        let inside = part == tracking.scrollbar_part;
+                        if inside != highlighted {
+                            self.redraw_simple_control_tracking_state(cpu, bus, inside);
+                        }
+                        part
+                    };
 
                     let tick = self.current_tick();
-                    let callback_due = if let Some(tracking) = self.control_tracking.as_mut() {
-                        tracking.scrollbar_idle_refires =
-                            tracking.scrollbar_idle_refires.saturating_add(1);
-                        if self.yield_for_ui {
-                            tracking.scrollbar_idle_refires
-                                >= Self::SCROLLBAR_ACTION_REPEAT_TICKS as u8
-                        } else {
-                            tick.wrapping_sub(tracking.scrollbar_last_action_tick)
-                                >= Self::SCROLLBAR_ACTION_REPEAT_TICKS
-                        }
+                    let tracking = self.control_tracking.as_mut().unwrap();
+                    let expected_part = tracking.scrollbar_part;
+                    let callback_part = if current_part == expected_part { current_part } else { 0 };
+                    let elapsed = tick.wrapping_sub(tracking.scrollbar_last_action_tick);
+                    let callback_due = if simple_part == 0 {
+                        // System 7.5.5 repeats an armed arrow or page after
+                        // 12, 5, 4, then 3 ticks. Between parts the action
+                        // keeps running with part zero until release.
+                        let delay = [12, 5, 4, 3][tracking.scrollbar_repeat_stage as usize];
+                        callback_part == 0 || elapsed >= delay
                     } else {
-                        false
+                        tracking.scrollbar_idle_refires = tracking.scrollbar_idle_refires.saturating_add(1);
+                        callback_part != 0 && if self.yield_for_ui {
+                            tracking.scrollbar_idle_refires >= Self::SCROLLBAR_ACTION_REPEAT_TICKS as u8
+                        } else {
+                            elapsed >= Self::SCROLLBAR_ACTION_REPEAT_TICKS
+                        }
                     };
-                    let expected_part = self
-                        .control_tracking
-                        .as_ref()
-                        .map(|tracking| tracking.scrollbar_part)
-                        .unwrap_or(0);
-                    if callback_due && current_part == expected_part {
-                        let (ctrl_handle, action_proc, stack_ptr) = self
-                            .control_tracking
-                            .as_ref()
-                            .map(|tracking| {
-                                (
-                                    tracking.ctrl_handle,
-                                    tracking.scrollbar_action_proc,
-                                    tracking.stack_ptr,
-                                )
-                            })
-                            .unwrap_or((0, 0, 0));
+                    if callback_due {
+                        let ctrl_handle = tracking.ctrl_handle;
+                        let action_proc = tracking.scrollbar_action_proc;
+                        let stack_ptr = tracking.stack_ptr;
                         let callback_return_pc = cpu.read_reg(Register::PC).wrapping_sub(2);
                         if self.arm_control_action_proc(
                             cpu,
                             bus,
                             ctrl_handle,
-                            expected_part,
+                            callback_part,
                             action_proc,
                             stack_ptr,
                             callback_return_pc,
                         ) {
                             if let Some(tracking) = self.control_tracking.as_mut() {
-                                tracking.scrollbar_last_action_tick = tick;
+                                if callback_part != 0 {
+                                    tracking.scrollbar_last_action_tick = tick;
+                                    tracking.scrollbar_repeat_stage = (tracking.scrollbar_repeat_stage + 1).min(3);
+                                }
                                 tracking.scrollbar_idle_refires = 0;
                                 tracking.scrollbar_callback_pending = true;
                             }
@@ -3879,13 +4357,13 @@ impl super::TrapDispatcher {
                         .map(|tracking| tracking.popup_tracking)
                         .unwrap_or(false);
                     if popup_tracking {
-                        if self.control_tracking_button_down(bus) {
+                        let (down, (mv, mh)) = self.control_tracking_sample(bus);
+                        if down {
                             let ctrl_handle = self
                                 .control_tracking
                                 .as_ref()
                                 .map(|tracking| tracking.ctrl_handle)
                                 .unwrap_or(0);
-                            let (mv, mh) = self.control_tracking_mouse_pos(bus);
                             let new_item = self.update_control_popup_tracking(bus, mh, mv);
                             let old_item = self
                                 .control_tracking
@@ -3914,7 +4392,6 @@ impl super::TrapDispatcher {
                             // even when no retained refire occurred between
                             // the last move and mouse-up. Otherwise a stale
                             // highlighted row can be committed.
-                            let (mv, mh) = self.control_tracking_mouse_pos(bus);
                             let selected_item =
                                 self.update_control_popup_tracking(bus, mh, mv);
                             self.finish_popup_control_tracking(cpu, bus, selected_item);
@@ -3925,8 +4402,8 @@ impl super::TrapDispatcher {
                             .as_ref()
                             .map(|tracking| tracking.ctrl_handle)
                             .unwrap_or(0);
-                        let inside = self.simple_control_tracking_inside(bus);
-                        if self.control_tracking_button_down(bus) {
+                        let (down, inside) = self.simple_control_tracking_state(bus);
+                        if down {
                             let highlighted = self
                                 .control_tracking
                                 .as_ref()
@@ -4000,7 +4477,6 @@ impl super::TrapDispatcher {
                         (pt_v, pt_h),
                         mouse,
                         (top, left),
-                        held,
                     );
                     let tracking = CustomControlTrackingState {
                         handle: ctrl_handle,
@@ -4071,7 +4547,7 @@ impl super::TrapDispatcher {
                                     );
                                     bus.write_word(sp + 12, part);
                                     if matches!(part, 20..=23)
-                                        && action_proc != 0
+                                        && (action_proc != 0 || self.input_state.mouse_button_pressed())
                                         && action_proc <= bus.ram_size().saturating_sub(2)
                                     {
                                         let window_ptr = bus.read_long(ctrl_ptr + 4);
@@ -4085,7 +4561,10 @@ impl super::TrapDispatcher {
                                         );
                                         let callback_return_pc =
                                             cpu.read_reg(Register::PC).wrapping_sub(2);
-                                        if self.arm_control_action_proc(
+                                        // Without an action proc, use the same retained
+                                        // press, drag and release path as a button.
+                                        let simple = action_proc == 0;
+                                        if simple || self.arm_control_action_proc(
                                             cpu,
                                             bus,
                                             ctrl_handle,
@@ -4104,7 +4583,7 @@ impl super::TrapDispatcher {
                                                 dropdown_rect: (0, 0, 0, 0),
                                                 popup_content_top: 0,
                                                 popup_scroll_direction: None,
-                                                simple_part: 0,
+                                                simple_part: if simple { part } else { 0 },
                                                 simple_screen_rect: screen_rect,
                                                 simple_highlighted: false,
                                                 saved_hilite: hilite,
@@ -4112,13 +4591,19 @@ impl super::TrapDispatcher {
                                                 scrollbar_action_proc: action_proc,
                                                 scrollbar_part: part,
                                                 scrollbar_last_action_tick: self.current_tick(),
+                                                scrollbar_repeat_stage: 0,
                                                 scrollbar_idle_refires: 0,
-                                                scrollbar_callback_pending: true,
+                                                scrollbar_callback_pending: !simple,
                                             });
+                                            self.redraw_simple_control_tracking_state(cpu, bus, true);
                                             return Some(Ok(()));
                                         }
                                     }
-                                    if part == 129 && self.input_state.mouse_button_pressed() {
+                                    // The guest may enter TrackControl after mouseUp. Let the
+                                    // normal thumb path apply the queued drag or cancel it.
+                                    if part == 129 && (self.input_state.mouse_button_pressed()
+                                        || self.queued_control_release().is_some())
+                                    {
                                         let window_ptr = bus.read_long(ctrl_ptr + 4);
                                         let (scr_top, scr_left, _, _) =
                                             Self::dialog_screen_bounds(bus, window_ptr);
@@ -4138,9 +4623,10 @@ impl super::TrapDispatcher {
                                             (scr_left + r_left + arrow_len, scr_left + r_right - arrow_len, scr_top + r_top, scr_top + r_bottom)
                                         };
                                         let travel = (track_end - track_start - thumb_size).max(0);
-                                        let range = (max - min) as i32;
+                                        let range = i32::from(max) - i32::from(min);
                                         let thumb_pos = if travel > 0 && range > 0 {
-                                            track_start + (((val - min) as i32 * travel as i32) / range) as i16
+                                            let offset = (i32::from(val) - i32::from(min)).clamp(0, range);
+                                            track_start + (offset * i32::from(travel) / range) as i16
                                         } else {
                                             track_start
                                         };
@@ -4160,7 +4646,7 @@ impl super::TrapDispatcher {
 
                                         let mouse = (pt_v + scr_top, pt_h + scr_left);
                                         self.scrollbar_thumb_tracking = Some(super::dispatch::ScrollbarThumbTrackingState {
-                                            _ctrl_handle: ctrl_handle,
+                                            ctrl_handle,
                                             ctrl_ptr,
                                             stack_ptr: sp,
                                             start_mouse: mouse,
@@ -4230,6 +4716,7 @@ impl super::TrapDispatcher {
                                             scrollbar_action_proc: 0,
                                             scrollbar_part: 0,
                                             scrollbar_last_action_tick: 0,
+                                            scrollbar_repeat_stage: 0,
                                             scrollbar_idle_refires: 0,
                                             scrollbar_callback_pending: false,
                                         });
@@ -4255,8 +4742,11 @@ impl super::TrapDispatcher {
                                 // mouse is already up; scripted callers that
                                 // model a real mouse-down take the refire path.
                                 if self.input_state.mouse_button_pressed()
-                                    && action_proc == 0
-                                    && (matches!(proc_id, 0 | 1 | 2) || Self::is_popup_menu_proc_id(proc_id))
+                                    && (matches!(
+                                        crate::control_manager::standard_control_kind(proc_id).0,
+                                        0 | 1 | 2
+                                    ) || (action_proc == 0
+                                        && Self::is_popup_menu_proc_id(proc_id)))
                                 {
                                     let part = self.standard_testcontrol_part_code(ctrl_ptr);
                                     let window_ptr = bus.read_long(ctrl_ptr + 4);
@@ -4283,9 +4773,10 @@ impl super::TrapDispatcher {
                                         simple_highlighted: false,
                                         saved_hilite: hilite,
                                         stack_ptr: sp,
-                                        scrollbar_action_proc: 0,
-                                        scrollbar_part: 0,
-                                        scrollbar_last_action_tick: 0,
+                                        scrollbar_action_proc: action_proc,
+                                        scrollbar_part: part,
+                                        scrollbar_last_action_tick: self.current_tick(),
+                                        scrollbar_repeat_stage: 0,
                                         scrollbar_idle_refires: 0,
                                         scrollbar_callback_pending: false,
                                     });
@@ -4300,6 +4791,17 @@ impl super::TrapDispatcher {
                                         None,
                                         "simple_tracking_started",
                                     );
+                                    if action_proc != 0 {
+                                        let return_pc = cpu.read_reg(Register::PC).wrapping_sub(2);
+                                        let armed = self.arm_control_action_proc(
+                                            cpu, bus, ctrl_handle, part, action_proc, sp, return_pc,
+                                        );
+                                        let tracking = self.control_tracking.as_mut().unwrap();
+                                        tracking.scrollbar_callback_pending = armed;
+                                        if !armed {
+                                            tracking.scrollbar_action_proc = 0;
+                                        }
+                                    }
                                     return Some(Ok(()));
                                 }
 
@@ -4447,57 +4949,19 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let which_ctrl_ptr = bus.read_long(sp);
                 let window_ptr = bus.read_long(sp + 4);
-                let pt_v = bus.read_word(sp + 8) as i16;
-                let pt_h = bus.read_word(sp + 10) as i16;
-
-                let mut found_handle: u32 = 0;
-                let mut found_part: u16 = 0;
-
-                // Walk the control list starting at window+140 (wControlList)
-                // Macintosh TB Essentials 1992, 4-67
-                if window_ptr != 0 {
-                    let mut ctrl_handle = bus.read_long(window_ptr + 140);
-                    while ctrl_handle != 0 {
-                        let ctrl_ptr = bus.read_long(ctrl_handle);
-                        if ctrl_ptr == 0 {
-                            break;
-                        }
-
-                        // Check visibility (offset 16; zero is invisible)
-                        let vis = bus.read_byte(ctrl_ptr + 16);
-                        // Check hilite (offset 17, 255 = inactive/disabled)
-                        let hilite = bus.read_byte(ctrl_ptr + 17);
-
-                        if Self::control_vis_is_visible(vis) && hilite < 254 {
-                            // Check contrlRect (offset 8): top, left, bottom, right
-                            let r_top = bus.read_word(ctrl_ptr + 8) as i16;
-                            let r_left = bus.read_word(ctrl_ptr + 10) as i16;
-                            let r_bottom = bus.read_word(ctrl_ptr + 12) as i16;
-                            let r_right = bus.read_word(ctrl_ptr + 14) as i16;
-
-                            if pt_v >= r_top && pt_v < r_bottom && pt_h >= r_left && pt_h < r_right
-                            {
-                                found_handle = ctrl_handle;
-                                // Return part code 10 (kControlButtonPart) for
-                                // simple button controls. The proper approach
-                                // would call the CDEF's testCntl, but for HLE
-                                // we return a generic hit indicator.
-                                found_part = 10;
-                                break;
-                            }
-                        }
-
-                        // Follow the linked list: nextControl at offset 0
-                        ctrl_handle = bus.read_long(ctrl_ptr);
-                    }
-                }
-
-                if which_ctrl_ptr != 0 {
-                    bus.write_long(which_ctrl_ptr, found_handle);
-                }
-                bus.write_word(sp + 12, found_part);
+                let search = FindControlSearch {
+                    next: if window_ptr == 0 {
+                        0
+                    } else {
+                        bus.read_long(window_ptr + 140)
+                    },
+                    point: bus.read_long(sp + 8),
+                    out_handle: which_ctrl_ptr,
+                    found: (0, 0),
+                    seen: Default::default(),
+                };
                 cpu.write_reg(Register::A7, sp + 12);
-
+                self.continue_find_control(cpu, bus, search);
                 Ok(())
             }
 
@@ -4525,7 +4989,7 @@ impl super::TrapDispatcher {
 
                 // Allocate ControlRecord (296 bytes: 40 fixed + 256 title)
                 let ctrl_ptr = bus.alloc(296);
-                let handle = bus.alloc(4);
+                let handle = bus.alloc_master_pointer();
                 bus.write_long(handle, ctrl_ptr);
 
                 // CNTL resource format (Macintosh TB Essentials 1992, 5-118):

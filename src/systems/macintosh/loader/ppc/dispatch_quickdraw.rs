@@ -86,6 +86,22 @@ pub(super) fn dispatch_quickdraw_import(
             }
             Some(PpcImportAction::Return(destination))
         }
+        PpcImportDispatcherTarget::GetQDGlobalsBlack => {
+            // Quickdraw.h: Pattern *GetQDGlobalsBlack(Pattern *black).
+            // QDGlobals.black is sixteen bytes before thePort.
+            let destination = cpu.gpr[3];
+            if destination == 0 || !ppc_memory_can_write_bytes(memory, destination, 8) {
+                return Some(PpcImportAction::Return(0));
+            }
+            let black = toolbox_startup
+                .init_graf_global_ptr
+                .checked_sub(16)
+                .and_then(|address| ppc_memory_read_bytes(memory, address, 8))
+                // Before InitGraf, use its standard solid black pattern.
+                .unwrap_or_else(|| vec![0xff; 8]);
+            let _ = memory.write_bytes(destination, &black);
+            Some(PpcImportAction::Return(destination))
+        }
         PpcImportDispatcherTarget::GetQDGlobalsWhite => {
             // Quickdraw.h: Pattern *GetQDGlobalsWhite(Pattern *white).
             // QDGlobals.white is the eight bytes immediately before thePort.
@@ -337,7 +353,6 @@ pub(super) fn dispatch_quickdraw_import(
                     } else {
                         *quickdraw_fore_color = color;
                         quickdraw_fore_indices.remove(&current_gworld);
-                        toolbox_startup.quickdraw_pen_pattern = [0xff; 8];
                         // Retire the selected PixPat without disposing a
                         // caller-owned handle; the solid foreground now paints.
                         let _ = memory.write_u32_be(current_gworld + 58, 0);
@@ -355,20 +370,16 @@ pub(super) fn dispatch_quickdraw_import(
             };
             if let Some(color) = ppc_read_rgb_color(memory, color_ptr) {
                 *quickdraw_fore_color = color;
-                let main_8bpp = current_gdevice == PPC_MAIN_GDEVICE
-                    && ppc_current_gdevice_record(memory, current_gdevice)
-                        .and_then(|gdevice| memory.read_u32_be(gdevice.checked_add(22)?))
-                        .and_then(|handle| memory.read_u32_be(handle))
-                        .and_then(|pixmap| memory.read_u16_be(pixmap.checked_add(32)?))
-                        == Some(8);
-                if main_8bpp {
-                    quickdraw_fore_indices.insert(
-                        current_gworld,
-                        ppc_color_to_index(memory, current_gdevice, color_manager_clut, color)
-                            as u8,
-                    );
-                } else {
-                    quickdraw_fore_indices.remove(&current_gworld);
+                // The port's fgColor pixel (Imaging With QuickDraw (1994),
+                // p. 4-70), matched through the port's own table when it's
+                // offscreen, as on 68K.
+                match ppc_port_color_index(memory, current_gworld, color_manager_clut, color) {
+                    Some(index) => {
+                        quickdraw_fore_indices.insert(current_gworld, index);
+                    }
+                    None => {
+                        quickdraw_fore_indices.remove(&current_gworld);
+                    }
                 }
                 let _ = ppc_write_port_rgb_color(
                     memory,
@@ -393,22 +404,17 @@ pub(super) fn dispatch_quickdraw_import(
             };
             if let Some(color) = ppc_read_rgb_color(memory, color_ptr) {
                 *quickdraw_back_color = color;
-                let main_8bpp = current_gdevice == PPC_MAIN_GDEVICE
-                    && ppc_current_gdevice_record(memory, current_gdevice)
-                        .and_then(|gdevice| memory.read_u32_be(gdevice.checked_add(22)?))
-                        .and_then(|handle| memory.read_u32_be(handle))
-                        .and_then(|pixmap| memory.read_u16_be(pixmap.checked_add(32)?))
-                        == Some(8);
-                if main_8bpp {
-                    toolbox_startup.quickdraw_back_indices.insert(
-                        current_gworld,
-                        ppc_color_to_index(memory, current_gdevice, color_manager_clut, color)
-                            as u8,
-                    );
-                } else {
-                    toolbox_startup
-                        .quickdraw_back_indices
-                        .remove(&current_gworld);
+                match ppc_port_color_index(memory, current_gworld, color_manager_clut, color) {
+                    Some(index) => {
+                        toolbox_startup
+                            .quickdraw_back_indices
+                            .insert(current_gworld, index);
+                    }
+                    None => {
+                        toolbox_startup
+                            .quickdraw_back_indices
+                            .remove(&current_gworld);
+                    }
                 }
                 let _ = ppc_write_port_rgb_color(
                     memory,
@@ -445,7 +451,7 @@ pub(super) fn dispatch_quickdraw_import(
             // entries select the corresponding device-table index.
             let entry = cpu.gpr[3] as u16 as i16;
             let assigned_palette =
-                ppc_window_palette_handle(memory, toolbox_startup, current_gworld);
+                ppc_window_palette_handle(toolbox_startup, current_gworld);
             let palette_handle = if assigned_palette != 0 {
                 assigned_palette
             } else {
@@ -488,7 +494,7 @@ pub(super) fn dispatch_quickdraw_import(
         }
         PpcImportDispatcherTarget::PmBackColor => {
             let entry = cpu.gpr[3] as u16 as i16;
-            let assigned = ppc_window_palette_handle(memory, toolbox_startup, current_gworld);
+            let assigned = ppc_window_palette_handle(toolbox_startup, current_gworld);
             let palette = if assigned != 0 {
                 assigned
             } else {
@@ -555,6 +561,31 @@ pub(super) fn dispatch_quickdraw_import(
                     cpu.gpr[4]
                 );
             }
+            Some(PpcImportAction::ReturnPreserve)
+        }
+        PpcImportDispatcherTarget::CMY2RGB | PpcImportDispatcherTarget::RGB2CMY => {
+            // Color Picker (Inside Macintosh V-175). Both records contain three
+            // unsigned 16-bit fractions. Read all channels before writing.
+            let (src, dst) = (cpu.gpr[3], cpu.gpr[4]);
+            if src != 0
+                && src.checked_add(5).is_some()
+                && dst != 0
+                && ppc_memory_can_write_bytes(memory, dst, 6)
+            {
+                let Some(color) = ppc_read_rgb_color(memory, src) else {
+                    return Some(PpcImportAction::ReturnPreserve);
+                };
+                let complement = PpcRgbColor {
+                    red: !color.red,
+                    green: !color.green,
+                    blue: !color.blue,
+                };
+                let _ = ppc_write_rgb_color(memory, dst, complement);
+            }
+            Some(PpcImportAction::ReturnPreserve)
+        }
+        PpcImportDispatcherTarget::HSL2RGB => {
+            ppc_hsl2rgb(memory, cpu.gpr[3], cpu.gpr[4]);
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::RGB2HSL => {
@@ -691,6 +722,14 @@ pub(super) fn dispatch_quickdraw_import(
                 let _ = memory.write_u16_be(dst.wrapping_add(2), new_h as u16);
             }
             Some(PpcImportAction::ReturnPreserve)
+        }
+        PpcImportDispatcherTarget::DeltaPoint => {
+            // long DeltaPoint(Point ptA, Point ptB): Inside Macintosh Volume I
+            // (1985), p. I-475. The high word is ptA.v - ptB.v and the low
+            // word is ptA.h - ptB.h, each a separate 16-bit difference.
+            let v = ((cpu.gpr[3] >> 16) as u16).wrapping_sub((cpu.gpr[4] >> 16) as u16);
+            let h = (cpu.gpr[3] as u16).wrapping_sub(cpu.gpr[4] as u16);
+            Some(PpcImportAction::Return((u32::from(v) << 16) | u32::from(h)))
         }
         PpcImportDispatcherTarget::LocalToGlobal => {
             ppc_transform_port_point(memory, current_gworld, cpu.gpr[3], true);
@@ -863,17 +902,22 @@ pub(super) fn dispatch_quickdraw_import(
             ppc_sync_gworld_pen(memory, current_gworld, *quickdraw_pen_h, *quickdraw_pen_v);
             Some(PpcImportAction::ReturnPreserve)
         }
-        PpcImportDispatcherTarget::LineTo | PpcImportDispatcherTarget::Line => {
-            let relative = matches!(binding.dispatcher_target, PpcImportDispatcherTarget::Line);
-            let new_h = if relative {
-                quickdraw_pen_h.wrapping_add(cpu.gpr[3] as u16 as i16)
-            } else {
-                cpu.gpr[3] as u16 as i16
-            };
-            let new_v = if relative {
-                quickdraw_pen_v.wrapping_add(cpu.gpr[4] as u16 as i16)
-            } else {
-                cpu.gpr[4] as u16 as i16
+        PpcImportDispatcherTarget::LineTo
+        | PpcImportDispatcherTarget::Line
+        | PpcImportDispatcherTarget::StdLine => {
+            let (new_h, new_v) = match binding.dispatcher_target {
+                PpcImportDispatcherTarget::Line => (
+                    quickdraw_pen_h.wrapping_add(cpu.gpr[3] as u16 as i16),
+                    quickdraw_pen_v.wrapping_add(cpu.gpr[4] as u16 as i16),
+                ),
+                // StdLine(Point newPt): a Point is a four-byte record passed by
+                // value in one GPR with v in the high half and h in the low half.
+                // Imaging With QuickDraw (1994), p. 3-132; PowerPC runtime
+                // conventions for composite parameters.
+                PpcImportDispatcherTarget::StdLine => {
+                    (cpu.gpr[3] as u16 as i16, (cpu.gpr[3] >> 16) as u16 as i16)
+                }
+                _ => (cpu.gpr[3] as u16 as i16, cpu.gpr[4] as u16 as i16),
             };
             if toolbox_startup.open_region_port == current_gworld {
                 ppc_open_region_include_point(toolbox_startup, *quickdraw_pen_h, *quickdraw_pen_v);
@@ -900,7 +944,10 @@ pub(super) fn dispatch_quickdraw_import(
                     new_v,
                 );
             } else {
-                let _ = ppc_line_to(
+                let pen_mode = memory
+                    .read_u16_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_MODE_OFFSET))
+                    .unwrap_or(PPC_QD_PEN_MODE_PAT_COPY as u16);
+                let _ = ppc_line_to_with_pen_pattern(
                     memory,
                     gworlds,
                     current_gworld,
@@ -908,6 +955,8 @@ pub(super) fn dispatch_quickdraw_import(
                     (new_h, new_v),
                     *quickdraw_fore_color,
                     quickdraw_fore_indices.get(&current_gworld).copied(),
+                    *quickdraw_back_color,
+                    pen_mode,
                 );
             }
             *quickdraw_pen_h = new_h;
@@ -928,12 +977,16 @@ pub(super) fn dispatch_quickdraw_import(
                     quickdraw_fore_color.blue,
                 );
             }
+            // Each shape verb below records into an open picture or region
+            // first; only its drawing waits on ppc_port_pen_hidden, since
+            // OpenRgn hides the pen while it collects the outline.
             if let (Some(commands), Some(rect)) = (
                 ppc_open_picture_commands(toolbox_startup, current_gworld),
                 ppc_read_rect(memory, cpu.gpr[3]),
             ) {
                 pict::recording_push_rect(commands, 0x0031, rect);
-            } else {
+            } else if !ppc_port_pen_hidden(memory, current_gworld) {
+                let pattern = ppc_port_pen_pattern(memory, current_gworld);
                 let _ = ppc_paint_rect(
                     cpu,
                     memory,
@@ -942,7 +995,7 @@ pub(super) fn dispatch_quickdraw_import(
                     *quickdraw_fore_color,
                     quickdraw_fore_indices.get(&current_gworld).copied(),
                     *quickdraw_back_color,
-                    &toolbox_startup.quickdraw_pen_pattern,
+                    &pattern,
                 );
             }
             Some(PpcImportAction::ReturnPreserve)
@@ -950,49 +1003,85 @@ pub(super) fn dispatch_quickdraw_import(
         PpcImportDispatcherTarget::EraseRect => {
             if ppc_hle_trace_enabled() {
                 eprintln!(
-                    "[PPC-TRACE] EraseRect tick={} port=${:08X} rect=${:08X} bounds={:?} back=({:04X},{:04X},{:04X})",
+                    "[PPC-TRACE] EraseRect tick={} port=${:08X} rect=${:08X} bounds={:?}",
                     tick_count,
                     current_gworld,
                     cpu.gpr[3],
                     ppc_read_rect(memory, cpu.gpr[3]),
-                    quickdraw_back_color.red,
-                    quickdraw_back_color.green,
-                    quickdraw_back_color.blue,
                 );
             }
-            if let Some(rect) = ppc_read_rect(memory, cpu.gpr[3]) {
-                let _ = ppc_paint_rect_bounds(
+            crate::quickdraw::routines::erase_rect(
+                &mut PpcQuickDrawRoutines {
                     memory,
                     gworlds,
-                    current_gworld,
-                    rect,
-                    *quickdraw_back_color,
-                    None,
-                );
-            }
+                    port: current_gworld,
+                    toolbox_startup,
+                    fore: (
+                        *quickdraw_fore_color,
+                        quickdraw_fore_indices.get(&current_gworld).copied(),
+                    ),
+                    back_color: *quickdraw_back_color,
+                },
+                cpu.gpr[3],
+            );
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::InvertRect => {
-            let _ = ppc_invert_rect(cpu, memory, gworlds, current_gworld);
+            if !ppc_port_pen_hidden(memory, current_gworld) {
+                let _ = ppc_invert_rect(cpu, memory, gworlds, current_gworld);
+            }
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::FrameRect => {
             if toolbox_startup.open_region_port == current_gworld {
                 ppc_open_region_include_rect(toolbox_startup, memory, cpu.gpr[3]);
-            } else {
-                let _ = ppc_frame_rect(
+            } else if !ppc_port_pen_hidden(memory, current_gworld) {
+                let pen = PpcPatternPen::for_port(
+                    memory,
+                    gworlds,
+                    current_gworld,
+                    (
+                        *quickdraw_fore_color,
+                        quickdraw_fore_indices.get(&current_gworld).copied(),
+                    ),
+                    *quickdraw_back_color,
+                );
+                if let Some(pen) = pen {
+                    if let Some(rect) = ppc_read_rect(memory, cpu.gpr[3]) {
+                        let _ = ppc_frame_rect_with_pattern_pen(
+                            memory,
+                            gworlds,
+                            current_gworld,
+                            rect,
+                            &pen,
+                        );
+                    }
+                    return Some(PpcImportAction::ReturnPreserve);
+                }
+                let _ = ppc_frame_rect_with_pen_mode(
                     cpu,
                     memory,
                     gworlds,
                     current_gworld,
-                    *quickdraw_fore_color,
-                    quickdraw_fore_indices.get(&current_gworld).copied(),
+                    (
+                        *quickdraw_fore_color,
+                        quickdraw_fore_indices.get(&current_gworld).copied(),
+                    ),
+                    (
+                        *quickdraw_back_color,
+                        toolbox_startup
+                            .quickdraw_back_indices
+                            .get(&current_gworld)
+                            .copied(),
+                    ),
                 );
             }
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::FillRect => {
-            if let Some(rect) = ppc_read_rect(memory, cpu.gpr[3]) {
+            if let Some(rect) = ppc_read_rect(memory, cpu.gpr[3])
+                .filter(|_| !ppc_port_pen_hidden(memory, current_gworld))
+            {
                 let fore = (
                     *quickdraw_fore_color,
                     quickdraw_fore_indices.get(&current_gworld).copied(),
@@ -1022,7 +1111,9 @@ pub(super) fn dispatch_quickdraw_import(
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::FillCRect => {
-            if let Some(rect) = ppc_read_rect(memory, cpu.gpr[3]) {
+            if let Some(rect) = ppc_read_rect(memory, cpu.gpr[3])
+                .filter(|_| !ppc_port_pen_hidden(memory, current_gworld))
+            {
                 let pp_handle = cpu.gpr[4];
                 let _ = ppc_fill_color_rect(
                     memory,
@@ -1061,7 +1152,7 @@ pub(super) fn dispatch_quickdraw_import(
                 } else {
                     ppc_open_region_include_rect(toolbox_startup, memory, cpu.gpr[3]);
                 }
-            } else {
+            } else if !ppc_port_pen_hidden(memory, current_gworld) {
                 let color = if matches!(
                     binding.dispatcher_target,
                     PpcImportDispatcherTarget::EraseOval
@@ -1070,6 +1161,21 @@ pub(super) fn dispatch_quickdraw_import(
                 } else {
                     *quickdraw_fore_color
                 };
+                let frame = binding.dispatcher_target == PpcImportDispatcherTarget::FrameOval;
+                let pen = frame
+                    .then(|| {
+                        PpcPatternPen::for_port(
+                            memory,
+                            gworlds,
+                            current_gworld,
+                            (
+                                *quickdraw_fore_color,
+                                quickdraw_fore_indices.get(&current_gworld).copied(),
+                            ),
+                            *quickdraw_back_color,
+                        )
+                    })
+                    .flatten();
                 let _ = ppc_draw_oval(
                     memory,
                     gworlds,
@@ -1082,10 +1188,8 @@ pub(super) fn dispatch_quickdraw_import(
                     ))
                     .then(|| quickdraw_fore_indices.get(&current_gworld).copied())
                     .flatten(),
-                    matches!(
-                        binding.dispatcher_target,
-                        PpcImportDispatcherTarget::FrameOval
-                    ),
+                    frame,
+                    pen.as_ref(),
                 );
             }
             Some(PpcImportAction::ReturnPreserve)
@@ -1121,7 +1225,7 @@ pub(super) fn dispatch_quickdraw_import(
                     })
                     .collect();
                 ppc_open_region_include_rows(toolbox_startup, top, rows);
-            } else {
+            } else if !ppc_port_pen_hidden(memory, current_gworld) {
                 let fore = (
                     *quickdraw_fore_color,
                     quickdraw_fore_indices.get(&current_gworld).copied(),
@@ -1232,7 +1336,7 @@ pub(super) fn dispatch_quickdraw_import(
                 PpcQuickDrawShapeOperation::EraseArc => Some(ppc_quickdraw_background_pattern(
                     memory,
                     current_gworld,
-                    toolbox_startup.quickdraw_back_pattern,
+                    toolbox_startup.port_back_pattern(current_gworld),
                 )),
                 PpcQuickDrawShapeOperation::FillArc => {
                     let mut pattern = [0u8; 8];
@@ -1316,7 +1420,19 @@ pub(super) fn dispatch_quickdraw_import(
             // Inside Macintosh: Imaging With QuickDraw (FrameArc): draws the
             // arc of the oval's outline with the pen; arcs are not added to
             // a region being recorded.
-            if toolbox_startup.open_region_port != current_gworld {
+            if toolbox_startup.open_region_port != current_gworld
+                && !ppc_port_pen_hidden(memory, current_gworld)
+            {
+                let pen = PpcPatternPen::for_port(
+                    memory,
+                    gworlds,
+                    current_gworld,
+                    (
+                        *quickdraw_fore_color,
+                        quickdraw_fore_indices.get(&current_gworld).copied(),
+                    ),
+                    *quickdraw_back_color,
+                );
                 let _ = ppc_draw_arc(
                     memory,
                     gworlds,
@@ -1326,6 +1442,7 @@ pub(super) fn dispatch_quickdraw_import(
                     *quickdraw_fore_color,
                     quickdraw_fore_indices.get(&current_gworld).copied(),
                     true,
+                    pen.as_ref(),
                 );
             }
             Some(PpcImportAction::ReturnPreserve)
@@ -1404,7 +1521,7 @@ pub(super) fn dispatch_quickdraw_import(
         PpcImportDispatcherTarget::PaintArc => {
             if toolbox_startup.open_region_port == current_gworld {
                 ppc_open_region_include_rect(toolbox_startup, memory, cpu.gpr[3]);
-            } else {
+            } else if !ppc_port_pen_hidden(memory, current_gworld) {
                 let _ = ppc_paint_arc(
                     memory,
                     gworlds,
@@ -1445,7 +1562,7 @@ pub(super) fn dispatch_quickdraw_import(
                         .map(|(left, right)| vec![left, right])
                         .collect();
                     ppc_open_region_include_rows(toolbox_startup, rect.0, rows);
-                } else {
+                } else if !ppc_port_pen_hidden(memory, current_gworld) {
                     for (row, (left, right)) in
                         TrapDispatcher::compute_rrect_spans(&shape, oval_width, oval_height)
                             .into_iter()
@@ -1487,7 +1604,7 @@ pub(super) fn dispatch_quickdraw_import(
                         .map(|(left, right)| vec![left, right])
                         .collect();
                     ppc_open_region_include_rows(toolbox_startup, rect.0, rows);
-                } else {
+                } else if !ppc_port_pen_hidden(memory, current_gworld) {
                     ppc_erase_round_rect(
                         memory,
                         gworlds,
@@ -1533,7 +1650,7 @@ pub(super) fn dispatch_quickdraw_import(
                         .map(|(left, right)| vec![left, right])
                         .collect();
                     ppc_open_region_include_rows(toolbox_startup, rect.0, rows);
-                } else {
+                } else if !ppc_port_pen_hidden(memory, current_gworld) {
                     ppc_fill_round_rect(
                         memory,
                         gworlds,
@@ -1587,7 +1704,7 @@ pub(super) fn dispatch_quickdraw_import(
                     .collect();
                     ppc_open_region_include_rows(toolbox_startup, top, rows);
                 }
-            } else {
+            } else if !ppc_port_pen_hidden(memory, current_gworld) {
                 let explicit_index = quickdraw_fore_indices.get(&current_gworld).copied();
                 if paint {
                     let _ = ppc_paint_round_rect(
@@ -1599,6 +1716,16 @@ pub(super) fn dispatch_quickdraw_import(
                         explicit_index,
                     );
                 } else {
+                    let pen = PpcPatternPen::for_port(
+                        memory,
+                        gworlds,
+                        current_gworld,
+                        (
+                            *quickdraw_fore_color,
+                            quickdraw_fore_indices.get(&current_gworld).copied(),
+                        ),
+                        *quickdraw_back_color,
+                    );
                     let _ = ppc_frame_round_rect(
                         cpu,
                         memory,
@@ -1606,6 +1733,7 @@ pub(super) fn dispatch_quickdraw_import(
                         current_gworld,
                         *quickdraw_fore_color,
                         explicit_index,
+                        pen.as_ref(),
                     );
                 }
             }
@@ -1614,7 +1742,17 @@ pub(super) fn dispatch_quickdraw_import(
         PpcImportDispatcherTarget::FrameRgn => {
             if toolbox_startup.open_region_port == current_gworld {
                 ppc_open_region_include_region(toolbox_startup, memory, cpu.gpr[3]);
-            } else {
+            } else if !ppc_port_pen_hidden(memory, current_gworld) {
+                let pen = PpcPatternPen::for_port(
+                    memory,
+                    gworlds,
+                    current_gworld,
+                    (
+                        *quickdraw_fore_color,
+                        quickdraw_fore_indices.get(&current_gworld).copied(),
+                    ),
+                    *quickdraw_back_color,
+                );
                 let _ = ppc_frame_region(
                     memory,
                     gworlds,
@@ -1622,26 +1760,29 @@ pub(super) fn dispatch_quickdraw_import(
                     cpu.gpr[3],
                     *quickdraw_fore_color,
                     quickdraw_fore_indices.get(&current_gworld).copied(),
+                    pen.as_ref(),
                 );
             }
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::EraseRgn => {
             // EraseRgn fills the region with the port's background colour.
-            let _ = ppc_paint_region(
-                memory,
-                gworlds,
-                current_gworld,
-                cpu.gpr[3],
-                *quickdraw_back_color,
-                None,
-            );
+            if !ppc_port_pen_hidden(memory, current_gworld) {
+                let _ = ppc_paint_region(
+                    memory,
+                    gworlds,
+                    current_gworld,
+                    cpu.gpr[3],
+                    *quickdraw_back_color,
+                    None,
+                );
+            }
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::PaintRgn => {
             if toolbox_startup.open_region_port == current_gworld {
                 ppc_open_region_include_region(toolbox_startup, memory, cpu.gpr[3]);
-            } else {
+            } else if !ppc_port_pen_hidden(memory, current_gworld) {
                 let _ = ppc_paint_region(
                     memory,
                     gworlds,
@@ -1656,7 +1797,7 @@ pub(super) fn dispatch_quickdraw_import(
         PpcImportDispatcherTarget::FillRgn => {
             if toolbox_startup.open_region_port == current_gworld {
                 ppc_open_region_include_region(toolbox_startup, memory, cpu.gpr[3]);
-            } else {
+            } else if !ppc_port_pen_hidden(memory, current_gworld) {
                 let rgn_handle = cpu.gpr[3];
                 let pat_ptr = cpu.gpr[4];
                 let pat = if pat_ptr != 0 {
@@ -1685,7 +1826,7 @@ pub(super) fn dispatch_quickdraw_import(
         PpcImportDispatcherTarget::FillCRgn => {
             if toolbox_startup.open_region_port == current_gworld {
                 ppc_open_region_include_region(toolbox_startup, memory, cpu.gpr[3]);
-            } else {
+            } else if !ppc_port_pen_hidden(memory, current_gworld) {
                 let rgn_handle = cpu.gpr[3];
                 let pp_handle = cpu.gpr[4];
                 let _ = ppc_fill_color_region(
@@ -1703,7 +1844,9 @@ pub(super) fn dispatch_quickdraw_import(
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::InvertRgn => {
-            let _ = ppc_invert_region(memory, gworlds, current_gworld, cpu.gpr[3]);
+            if !ppc_port_pen_hidden(memory, current_gworld) {
+                let _ = ppc_invert_region(memory, gworlds, current_gworld, cpu.gpr[3]);
+            }
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::GetPen => {
@@ -1746,7 +1889,6 @@ pub(super) fn dispatch_quickdraw_import(
         }
         PpcImportDispatcherTarget::PenNormal => {
             ppc_set_pen_normal(memory, current_gworld);
-            toolbox_startup.quickdraw_pen_pattern = [0xff; 8];
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::PenPixPat => {
@@ -1758,18 +1900,21 @@ pub(super) fn dispatch_quickdraw_import(
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::GetPenState => {
-            ppc_get_pen_state(
-                memory,
-                current_gworld,
-                cpu.gpr[3],
-                toolbox_startup.quickdraw_pen_pattern,
-            );
+            ppc_get_pen_state(memory, current_gworld, cpu.gpr[3]);
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::SetPenState => {
             if let Some(pen) = ppc_set_pen_state(memory, current_gworld, cpu.gpr[3]) {
                 (*quickdraw_pen_h, *quickdraw_pen_v) = pen.location;
-                toolbox_startup.quickdraw_pen_pattern = pen.pattern;
+                ppc_install_port_pen_pattern(
+                    memory,
+                    process_memory_manager,
+                    heap_cursor,
+                    last_mem_error,
+                    &mut toolbox_startup.quickdraw_pen_pixpats,
+                    current_gworld,
+                    pen.pattern,
+                );
             }
             Some(PpcImportAction::ReturnPreserve)
         }
@@ -1833,6 +1978,7 @@ pub enum PpcQuickDrawCompatibilityOperation {
     GetItemStyle,
     GetNewPalette,
     NewGDevice,
+    MakeRGBPat,
     NewPalette,
     NewPixPat,
     OpenPicture,
@@ -1847,6 +1993,49 @@ pub enum PpcQuickDrawCompatibilityOperation {
     SetItemStyle,
     SetStdCProcs,
     SetStdProcs,
+}
+
+/// The part of `rect` that ScrollRect moves, in port coordinates: its
+/// bounding box and the horizontal spans of each row.
+fn ppc_scroll_source_region(
+    memory: &mut PpcSectionMem,
+    surface: PpcQuickDrawSurface,
+    port: u32,
+    rect: (i16, i16, i16, i16),
+) -> Option<((i16, i16, i16, i16), Vec<Vec<i16>>)> {
+    let bound = |origin: i16, size: usize| {
+        ppc_i32_to_i16_saturating(i32::from(origin) + i32::try_from(size).unwrap_or(i32::MAX / 2))
+    };
+    let front = surface.front_buffer;
+    let clipped = [
+        rect.0.max(surface.top),
+        rect.1.max(surface.left),
+        rect.2.min(bound(surface.top, front.height as usize)),
+        rect.3.min(bound(surface.left, front.width as usize)),
+    ];
+    if clipped[0] >= clipped[2] || clipped[1] >= clipped[3] {
+        return None;
+    }
+    let mut storage = vec![0, 10];
+    for value in clipped {
+        storage.extend_from_slice(&value.to_be_bytes());
+    }
+    for offset in [
+        PPC_CGRAF_PORT_VIS_RGN_OFFSET,
+        PPC_CGRAF_PORT_CLIP_RGN_OFFSET,
+    ] {
+        let region = memory
+            .read_u32_be(port.wrapping_add(offset))
+            .and_then(|handle| ppc_region_storage(memory, handle));
+        if let Some(region) = region {
+            storage =
+                ppc_region_storage_boolean(&storage, &region, PpcRegionBooleanOp::Intersection)
+                    .ok()?;
+        }
+    }
+    let bbox = ppc_region_storage_bbox(&storage)?;
+    let rows = ppc_region_rows_for_band(&storage, bbox.0, bbox.2)?;
+    Some((bbox, rows))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1864,7 +2053,7 @@ pub(super) fn ppc_erase_round_rect(
     let pattern = ppc_quickdraw_background_pattern(
         memory,
         current_gworld,
-        toolbox_startup.quickdraw_back_pattern,
+        toolbox_startup.port_back_pattern(current_gworld),
     );
     ppc_fill_round_rect(
         memory,
@@ -1986,6 +2175,51 @@ pub(super) fn ppc_quickdraw_surface_background_pixel(
     } else {
         ppc_quickdraw_surface_fore_pixel(memory, surface, back_color, explicit_back_index)
     }
+}
+
+/// The port's text attributes and colors as the first commands of a picture,
+/// which replays from default attributes and not from those of its port
+/// (Imaging With QuickDraw, 1994, Appendix A).
+fn ppc_picture_opening_state(
+    memory: &mut PpcSectionMem,
+    port: u32,
+    fore_color: PpcRgbColor,
+    back_color: PpcRgbColor,
+) -> Vec<u8> {
+    let mut word = |offset| memory.read_u16_be(port.wrapping_add(offset)).unwrap_or(0);
+    let (mode, size) = (
+        word(PPC_CGRAF_PORT_TX_MODE_OFFSET),
+        word(PPC_CGRAF_PORT_TX_SIZE_OFFSET),
+    );
+    let mut commands = Vec::new();
+    for (opcode, value) in [
+        (0x0003, ppc_current_text_font(memory, port) as u16),
+        (0x0004, u16::from(ppc_current_text_style(memory, port)) << 8),
+        (0x0005, mode),
+        (0x000D, size),
+    ] {
+        pict::recording_push_word(&mut commands, opcode);
+        pict::recording_push_word(&mut commands, value);
+    }
+    let extra = PpcTextExtra::of_port(memory, port);
+    if extra.space_extra != 0 {
+        pict::recording_push_space_extra(&mut commands, extra.space_extra);
+    }
+    if extra.char_extra != 0 {
+        pict::recording_push_char_extra(&mut commands, extra.char_extra);
+    }
+    for (opcode, color, default) in [
+        (0x001A, fore_color, PPC_RGB_BLACK),
+        (0x001B, back_color, PPC_RGB_WHITE),
+    ] {
+        if color != default {
+            pict::recording_push_word(&mut commands, opcode);
+            for component in [color.red, color.green, color.blue] {
+                pict::recording_push_word(&mut commands, component);
+            }
+        }
+    }
+    commands
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2136,7 +2370,9 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
             *last_mem_error = if handle == 0 {
                 PPC_MEM_FULL_ERR
             } else {
-                toolbox_startup.open_picture = Some((handle, current_gworld, rect, Vec::new()));
+                let state =
+                    ppc_picture_opening_state(memory, current_gworld, fore_color, back_color);
+                toolbox_startup.open_picture = Some((handle, current_gworld, rect, state));
                 PPC_NO_ERR
             };
             PpcImportAction::Return(handle)
@@ -2490,6 +2726,7 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
             // DisposePixPat releases the PixPat's owned handles, including
             // the PixMap's color table. Imaging With QuickDraw (1994), p. 4-91.
             let pat = cpu.gpr[3];
+            toolbox_startup.quickdraw_pen_pixpats.retain(|_, owned| *owned != pat);
             if let Some(record) = (pat != 0)
                 .then(|| memory.read_u32_be(pat))
                 .flatten()
@@ -2530,6 +2767,79 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                     pat,
                 );
             }
+            PpcImportAction::ReturnPreserve
+        }
+        PpcQuickDrawCompatibilityOperation::MakeRGBPat => {
+            // Inside Macintosh Volume V, V-73: an RGB pattern has patType 2, an
+            // 8-by-8 patMap with rowBytes 2, and only the last colorSpec filled
+            // in. The other colours are computed at drawing time for the
+            // destination depth, so ppc_decode_pixpat_sampler resolves the colour.
+            let parts = (|| {
+                let record = memory.read_u32_be(cpu.gpr[3]).filter(|ptr| *ptr != 0)?;
+                let pat_map = memory.read_u32_be(record + 2).filter(|h| *h != 0)?;
+                let pat_data = memory.read_u32_be(record + 6).filter(|h| *h != 0)?;
+                let map = memory.read_u32_be(pat_map).filter(|ptr| *ptr != 0)?;
+                let table = memory.read_u32_be(map + 42).filter(|h| *h != 0)?;
+                let color = (cpu.gpr[4] != 0).then_some(cpu.gpr[4])?;
+                let rgb = [
+                    memory.read_u16_be(color)?,
+                    memory.read_u16_be(color + 2)?,
+                    memory.read_u16_be(color + 4)?,
+                ];
+                Some((record, map, pat_data, table, rgb))
+            })();
+            let Some((record, map, pat_data, table, rgb)) = parts else {
+                *last_mem_error = PPC_PARAM_ERR;
+                return PpcImportAction::ReturnPreserve;
+            };
+            for (handle, size) in [(pat_data, 16), (table, 24)] {
+                *last_mem_error = process_memory_manager
+                    .set_process_handle_size_from_native_import(memory, handle, size);
+                ppc_apply_process_native_allocator(
+                    process_memory_manager,
+                    memory,
+                    heap_cursor,
+                    last_mem_error,
+                );
+                if *last_mem_error != PPC_NO_ERR {
+                    return PpcImportAction::ReturnPreserve;
+                }
+                if let Some(updated) = process_memory_manager.native_allocation(handle) {
+                    if let Some(record) = handles.iter_mut().find(|r| r.handle == handle) {
+                        *record = updated;
+                    }
+                }
+            }
+            let (Some(data), Some(table_ptr)) =
+                (memory.read_u32_be(pat_data), memory.read_u32_be(table))
+            else {
+                *last_mem_error = PPC_PARAM_ERR;
+                return PpcImportAction::ReturnPreserve;
+            };
+            for row in 0..8 {
+                let _ = memory.write_bytes(data + row * 2, &[0xFF, 0x00]);
+            }
+            let _ = memory.write_bytes(map, &[0; 42]);
+            let _ = memory.write_u32_be(map, data);
+            let _ = memory.write_u16_be(map + 4, 0x8002);
+            let _ = ppc_write_rect(memory, map + 6, 0, 0, 8, 8);
+            let _ = memory.write_u32_be(map + 20, 72 << 16);
+            let _ = memory.write_u32_be(map + 24, 72 << 16);
+            let _ = memory.write_u16_be(map + 32, 1);
+            let _ = memory.write_u16_be(map + 34, 1);
+            let _ = memory.write_u16_be(map + 36, 1);
+            let _ = memory.write_bytes(table_ptr, &[0; 24]);
+            let _ = memory.write_u16_be(table_ptr + 4, 0x8000);
+            let _ = memory.write_u16_be(table_ptr + 6, 1);
+            for (offset, value) in [(10, 0xFFFF), (12, 0xFFFF), (14, 0xFFFF), (16, 1)] {
+                let _ = memory.write_u16_be(table_ptr + offset, value);
+            }
+            for (index, value) in rgb.into_iter().enumerate() {
+                let _ = memory.write_u16_be(table_ptr + 18 + index as u32 * 2, value);
+            }
+            let _ = memory.write_u16_be(record, 2);
+            let _ = memory.write_u16_be(record + 14, 0);
+            *last_mem_error = PPC_NO_ERR;
             PpcImportAction::ReturnPreserve
         }
         PpcQuickDrawCompatibilityOperation::NewPixPat => {
@@ -2685,6 +2995,7 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                 screen_clut,
                 color_manager_clut,
             );
+            toolbox_startup.palette_update_modes.remove(&cpu.gpr[3]);
             if toolbox_startup.application_palette == cpu.gpr[3] {
                 toolbox_startup.application_palette = 0;
                 toolbox_startup.application_palette_updates = 0;
@@ -2794,14 +3105,9 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                 current_resource_refnum,
                 cpu.gpr[3] as u16 as i16,
             );
-            if palette != 0 && current_gworld != 0 {
-                let _ = memory.write_u32_be(
-                    current_gworld + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET,
-                    palette,
-                );
-                let _ =
-                    memory.write_u16_be(current_gworld + PPC_CGRAF_PORT_PALETTE_UPDATES_OFFSET, 1);
-            }
+            // GetNewPalette creates a palette; SetPalette/NSetPalette attach it.
+            // Writing into the current port here would overwrite DialogRecord
+            // items and textH at the same offsets used by ordinary windows.
             PpcImportAction::Return(palette)
         }
         PpcQuickDrawCompatibilityOperation::ScrollRect => {
@@ -2812,101 +3118,106 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                 if !matches!(front.depth, 1 | 2 | 4 | 8 | 16) {
                     return PpcImportAction::ReturnPreserve;
                 }
-                let requested_rect = surface.local_rect(port_rect);
-                // ScrollRect operates on the intersection of the requested
-                // rectangle and the live PixMap. Keep both the source
-                // snapshot and every destination write inside that
-                // intersection; otherwise a positive delta can overwrite
-                // pixels outside r.
-                let rect = (
-                    requested_rect.0.clamp(0, front.height as i32),
-                    requested_rect.1.clamp(0, front.width as i32),
-                    requested_rect.2.clamp(0, front.height as i32),
-                    requested_rect.3.clamp(0, front.width as i32),
-                );
-                let dh = cpu.gpr[4] as u16 as i16 as i32;
-                let dv = cpu.gpr[5] as u16 as i16 as i32;
-                if rect.0 < rect.2 && rect.1 < rect.3 {
-                    let width = (rect.3 - rect.1) as usize;
-                    let height = (rect.2 - rect.0) as usize;
+                // ScrollRect moves only the bits inside the intersection of
+                // the rectangle, the PixMap's bounds and the port's visRgn
+                // and clipRgn, so windows lying over the port stay intact.
+                // Every position in it that no bit moves to is filled with
+                // the background pattern and reported in updateRgn,
+                // including those whose source is covered. Imaging With
+                // QuickDraw (1994), p. 3-112.
+                let dh = i32::from(cpu.gpr[4] as u16 as i16);
+                let dv = i32::from(cpu.gpr[5] as u16 as i16);
+                let scrolled = ppc_scroll_source_region(memory, surface, current_gworld, port_rect)
+                    .filter(|_| dh != 0 || dv != 0);
+                let mut exposed_storage = vec![0, 10, 0, 0, 0, 0, 0, 0, 0, 0];
+                if let Some(((top, left, _, right), rows)) = scrolled {
+                    let width = (i32::from(right) - i32::from(left)) as usize;
+                    let port_left = i32::from(surface.left);
+                    let port_top = i32::from(surface.top);
                     let background_pattern = ppc_quickdraw_background_pattern(
                         memory,
                         current_gworld,
-                        toolbox_startup.quickdraw_back_pattern,
+                        toolbox_startup.port_back_pattern(current_gworld),
                     );
-                    let mut pixels = vec![0; width * height];
-                    for y in rect.0..rect.2 {
-                        for x in rect.1..rect.3 {
-                            if let Some(pixel) = ppc_quickdraw_read_pixel(memory, front, (x, y)) {
-                                pixels[((y - rect.0) as usize) * width + (x - rect.1) as usize] =
-                                    pixel;
+                    let explicit_back_index = toolbox_startup
+                        .quickdraw_back_indices
+                        .get(&current_gworld)
+                        .copied();
+                    // Read all pixels before writing any destination pixel so
+                    // overlapping scrolls use the original raster.
+                    let mut pixels = vec![0; width * rows.len()];
+                    for (row, intervals) in rows.iter().enumerate() {
+                        let y = i32::from(top) + row as i32 - port_top;
+                        for span in intervals.chunks_exact(2) {
+                            for h in i32::from(span[0])..i32::from(span[1]) {
+                                if let Some(pixel) =
+                                    ppc_quickdraw_read_pixel(memory, front, (h - port_left, y))
+                                {
+                                    pixels[row * width + (h - i32::from(left)) as usize] = pixel;
+                                }
                             }
                         }
                     }
-                    // Read all pixels before writing any destination pixel so
-                    // overlapping scrolls use the original raster. Exposed
-                    // cells retain the port's background color/pattern pixel.
-                    for y in rect.0..rect.2 {
-                        for x in rect.1..rect.3 {
-                            let src_x = x - dh;
-                            let src_y = y - dv;
-                            let pixel = if src_x >= rect.1
-                                && src_x < rect.3
-                                && src_y >= rect.0
-                                && src_y < rect.2
-                            {
-                                pixels[((src_y - rect.0) as usize) * width
-                                    + (src_x - rect.1) as usize]
-                            } else {
-                                ppc_quickdraw_surface_background_pixel(
+                    let mut exposed_rows = Vec::with_capacity(rows.len());
+                    for (row, intervals) in rows.iter().enumerate() {
+                        let y = i32::from(top) + row as i32 - port_top;
+                        let source_row = usize::try_from(row as i32 - dv).ok();
+                        let shifted: Vec<i16> = source_row
+                            .and_then(|source| rows.get(source))
+                            .into_iter()
+                            .flat_map(|source| source.chunks_exact(2))
+                            .map(|span| {
+                                [span[0], span[1]]
+                                    .map(|h| ppc_i32_to_i16_saturating(i32::from(h) + dh))
+                            })
+                            .filter(|span| span[0] < span[1])
+                            .flatten()
+                            .collect();
+                        let moved = ppc_region_combine_rows(
+                            intervals,
+                            &shifted,
+                            PpcRegionBooleanOp::Intersection,
+                        );
+                        let exposed = ppc_region_combine_rows(
+                            intervals,
+                            &shifted,
+                            PpcRegionBooleanOp::Difference,
+                        );
+                        for span in moved.chunks_exact(2) {
+                            let source = source_row.unwrap_or_default() * width;
+                            for h in i32::from(span[0])..i32::from(span[1]) {
+                                let pixel = pixels[source + (h - dh - i32::from(left)) as usize];
+                                let _ = ppc_quickdraw_write_raw_pixel(
+                                    memory,
+                                    front,
+                                    (h - port_left, y),
+                                    pixel,
+                                );
+                            }
+                        }
+                        for span in exposed.chunks_exact(2) {
+                            for h in i32::from(span[0])..i32::from(span[1]) {
+                                let point = (h - port_left, y);
+                                let pixel = ppc_quickdraw_surface_background_pixel(
                                     memory,
                                     surface,
-                                    (x, y),
+                                    point,
                                     fore_color,
                                     back_color,
-                                    toolbox_startup
-                                        .quickdraw_back_indices
-                                        .get(&current_gworld)
-                                        .copied(),
+                                    explicit_back_index,
                                     background_pattern,
                                 )
-                                .unwrap_or(0)
-                            };
-                            let _ = ppc_quickdraw_write_raw_pixel(memory, front, (x, y), pixel);
+                                .unwrap_or(0);
+                                let _ = ppc_quickdraw_write_raw_pixel(memory, front, point, pixel);
+                            }
                         }
+                        exposed_rows.push(exposed);
+                    }
+                    if let Some(storage) = ppc_region_storage_from_rows(top, &exposed_rows) {
+                        exposed_storage = storage;
                     }
                 }
                 if cpu.gpr[6] != 0 {
-                    let top = ppc_i32_to_i16_saturating(i32::from(surface.top) + rect.0);
-                    let left = ppc_i32_to_i16_saturating(i32::from(surface.left) + rect.1);
-                    let bottom = ppc_i32_to_i16_saturating(i32::from(surface.top) + rect.2);
-                    let right = ppc_i32_to_i16_saturating(i32::from(surface.left) + rect.3);
-                    let width = i32::from(right) - i32::from(left);
-                    let height = i32::from(bottom) - i32::from(top);
-                    let horizontal_exposed = dh.unsigned_abs().min(width.max(0) as u32) as i32;
-                    let vertical_exposed = dv.unsigned_abs().min(height.max(0) as u32) as i32;
-                    let mut rows = vec![Vec::new(); height.max(0) as usize];
-                    for row in 0..height.max(0) {
-                        let full_row = (dv > 0 && row < vertical_exposed)
-                            || (dv < 0 && row >= height - vertical_exposed);
-                        rows[row as usize] = if full_row {
-                            vec![left, right]
-                        } else if horizontal_exposed > 0 && dh > 0 {
-                            vec![
-                                left,
-                                ppc_i32_to_i16_saturating(i32::from(left) + horizontal_exposed),
-                            ]
-                        } else if horizontal_exposed > 0 && dh < 0 {
-                            vec![
-                                ppc_i32_to_i16_saturating(i32::from(right) - horizontal_exposed),
-                                right,
-                            ]
-                        } else {
-                            Vec::new()
-                        };
-                    }
-                    let storage = ppc_region_storage_from_rows(top, &rows)
-                        .unwrap_or_else(|| vec![0, 10, 0, 0, 0, 0, 0, 0, 0, 0]);
                     let mut allocator = PpcProcessAllocatorView {
                         memory_manager: process_memory_manager,
                     };
@@ -2918,7 +3229,7 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                         last_mem_error,
                         handles,
                         cpu.gpr[6],
-                        &storage,
+                        &exposed_storage,
                     );
                 }
             }
@@ -3047,7 +3358,7 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
         PpcQuickDrawCompatibilityOperation::AnimateEntry => {
             let window = cpu.gpr[3];
             let entry = usize::from(cpu.gpr[4] as u16);
-            let assigned_palette = ppc_window_palette_handle(memory, toolbox_startup, window);
+            let assigned_palette = ppc_window_palette_handle(toolbox_startup, window);
             let palette = if assigned_palette != 0 {
                 assigned_palette
             } else {
@@ -3104,7 +3415,7 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
             let src_index = u32::from(cpu.gpr[5] as u16);
             let dst_entry = u32::from(cpu.gpr[6] as u16);
             let dst_length = u32::from(cpu.gpr[7] as u16);
-            let assigned_palette = ppc_window_palette_handle(memory, toolbox_startup, window);
+            let assigned_palette = ppc_window_palette_handle(toolbox_startup, window);
             let palette_handle = if assigned_palette != 0 {
                 assigned_palette
             } else {
@@ -3128,6 +3439,14 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                 if usage & 0x0004 == 0 {
                     continue;
                 }
+                let Some(color) = ppc_read_rgb_color(memory, spec_ptr + 2) else {
+                    break;
+                };
+                // Inside Macintosh Volume VI (1991), p. 20-22: the palette's
+                // animated entries take the new colours even before the
+                // palette has reserved device indexes, so a later
+                // ActivatePalette reserves them with these colours.
+                let _ = ppc_write_rgb_color(memory, info_ptr, color);
                 let destination = destination as usize;
                 let allocations = toolbox_startup
                     .palette_allocations
@@ -3145,10 +3464,6 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                 if allocations.is_empty() {
                     continue;
                 }
-                let Some(color) = ppc_read_rgb_color(memory, spec_ptr + 2) else {
-                    break;
-                };
-                let _ = ppc_write_rgb_color(memory, info_ptr, color);
                 let rgb = [color.red, color.green, color.blue];
                 // Inside Macintosh Volume VI (1991), pp. 20-22--20-23:
                 // animation changes only the RGB at the reserved device
@@ -3194,14 +3509,17 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                 // Imaging With QuickDraw (1994), pp. 3-38--3-40: PenPat
                 // installs the 8-by-8 bit pattern used by Paint and Frame
                 // shape operations. A set bit selects the foreground color;
-                // a clear bit selects the background color.
-                toolbox_startup.quickdraw_pen_pattern = pattern;
-                if memory
-                    .read_u16_be(current_gworld.wrapping_add(6))
-                    .is_some_and(|v| v & 0xc000 == 0xc000)
-                {
-                    let _ = memory.write_u32_be(current_gworld.wrapping_add(58), 0);
-                }
+                // a clear bit selects the background color. The pattern
+                // belongs to the current port.
+                ppc_install_port_pen_pattern(
+                    memory,
+                    process_memory_manager,
+                    heap_cursor,
+                    last_mem_error,
+                    &mut toolbox_startup.quickdraw_pen_pixpats,
+                    current_gworld,
+                    pattern,
+                );
             }
             PpcImportAction::ReturnPreserve
         }
@@ -3211,11 +3529,21 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                 // BackPat changes the legacy pattern used to fill exposed
                 // ScrollRect pixels. A prior PixPat must not continue to
                 // shadow the newly installed Pattern (IM:V V-72).
-                toolbox_startup.quickdraw_back_pattern = pattern;
-                let _ = memory.write_u32_be(
-                    current_gworld.wrapping_add(PPC_CGRAF_PORT_BK_PIXPAT_OFFSET),
-                    0,
-                );
+                toolbox_startup.set_port_back_pattern(current_gworld, pattern);
+                if memory
+                    .read_u16_be(current_gworld.wrapping_add(6))
+                    .is_some_and(|v| v & 0xc000 == 0xc000)
+                {
+                    let _ = memory.write_u32_be(
+                        current_gworld.wrapping_add(PPC_CGRAF_PORT_BK_PIXPAT_OFFSET),
+                        0,
+                    );
+                } else if current_gworld != 0 {
+                    // Imaging With QuickDraw (1994), p. 3-48: on a basic
+                    // GrafPort the pattern "is stored in the bkPat field",
+                    // the 8 bytes at +32 that EraseRect reads.
+                    let _ = memory.write_bytes(current_gworld.wrapping_add(32), &pattern);
+                }
             }
             PpcImportAction::ReturnPreserve
         }
@@ -3238,15 +3566,176 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                         .read_bytes_into(pattern_ptr.wrapping_add(20), &mut pattern)
                         .is_some()
                     {
-                        toolbox_startup.quickdraw_back_pattern = pattern;
+                        toolbox_startup.set_port_back_pattern(current_gworld, pattern);
                     }
                 }
             }
             PpcImportAction::ReturnPreserve
         }
-        PpcQuickDrawCompatibilityOperation::SetStdCProcs
-        | PpcQuickDrawCompatibilityOperation::SetStdProcs
-        | PpcQuickDrawCompatibilityOperation::Exp1To3
+        PpcQuickDrawCompatibilityOperation::SetStdCProcs => {
+            ppc_set_std_procs(memory, cpu.gpr[3], true);
+            PpcImportAction::ReturnPreserve
+        }
+        PpcQuickDrawCompatibilityOperation::SetStdProcs => {
+            ppc_set_std_procs(memory, cpu.gpr[3], false);
+            PpcImportAction::ReturnPreserve
+        }
+        PpcQuickDrawCompatibilityOperation::Exp1To3
         | PpcQuickDrawCompatibilityOperation::Exp1To6 => PpcImportAction::ReturnPreserve,
     }
+}
+
+/// Bottleneck traps in QDProcs order (IM:I I-197): textProc, lineProc,
+/// rectProc, rRectProc, ovalProc, arcProc, polyProc, rgnProc, bitsProc,
+/// commentProc, txMeasProc, getPicProc and putPicProc. CQDProcs appends
+/// opcodeProc (StdOpcodeProc) after them (IM:V V-91; IWQD 4-60..4-61).
+const PPC_STD_QD_PROC_TRAPS: [u16; 14] = [
+    0xA882, 0xA890, 0xA8A0, 0xA8AF, 0xA8B6, 0xA8BD, 0xA8C5, 0xA8D1, 0xA8EB, 0xA8F1, 0xA8ED,
+    0xA8EE, 0xA8F0, 0xABF8,
+];
+/// StdGetPic, the getPicProc default that DrawPicture reads through itself.
+pub(super) const PPC_STD_GET_PIC_TRAP: u16 = 0xA8EE;
+
+/// SetStdProcs / SetStdCProcs fill every bottleneck slot of the caller's
+/// QDProcs / CQDProcs with the standard routines (IM:I I-197; IM:V V-77).
+/// Callers pass uninitialised stack records and replace only the slots they
+/// customise, so leaving the rest untouched lets DrawPicture jump through a
+/// garbage getPicProc. Match the 68K trap: the live trap-table entries for
+/// the 14 named bottlenecks, `_Unimplemented` for newProc1 (StdPix has no
+/// A-line identity) and NIL for the five reserved slots.
+pub(super) fn ppc_set_std_procs(memory: &mut PpcSectionMem, procs: u32, color: bool) {
+    if procs == 0 {
+        return;
+    }
+    let named = if color { 14 } else { 13 };
+    for (index, trap) in PPC_STD_QD_PROC_TRAPS[..named].iter().enumerate() {
+        let address = ppc_logical_trap_address(memory, *trap, true).unwrap_or(0);
+        let _ = memory.write_u32_be(procs + index as u32 * 4, address);
+    }
+    if color {
+        let std_pix = ppc_logical_trap_address(memory, 0xA89F, true).unwrap_or(0);
+        let _ = memory.write_u32_be(procs + 14 * 4, std_pix);
+        for index in 15..20u32 {
+            let _ = memory.write_u32_be(procs + index * 4, 0);
+        }
+    }
+}
+
+/// The PowerPC import dispatcher's side of the shared QuickDraw routines
+/// (`crate::quickdraw::routines`), over the current port.
+struct PpcQuickDrawRoutines<'a> {
+    memory: &'a mut PpcSectionMem,
+    gworlds: &'a [PpcGWorldRecord],
+    port: u32,
+    toolbox_startup: &'a mut PpcToolboxStartupState,
+    fore: (PpcRgbColor, Option<u8>),
+    back_color: PpcRgbColor,
+}
+
+impl crate::quickdraw::routines::QuickDrawRoutineContext for PpcQuickDrawRoutines<'_> {
+    fn read_rect(&mut self, ptr: u32) -> Option<crate::trap::types::Rect> {
+        let (top, left, bottom, right) = ppc_read_rect(self.memory, ptr)?;
+        Some(crate::trap::types::Rect {
+            top,
+            left,
+            bottom,
+            right,
+        })
+    }
+
+    fn record_picture_rect(&mut self, opcode: u16, rect: crate::trap::types::Rect) -> bool {
+        let Some(commands) = ppc_open_picture_commands(self.toolbox_startup, self.port) else {
+            return false;
+        };
+        pict::recording_push_rect(
+            commands,
+            opcode,
+            (rect.top, rect.left, rect.bottom, rect.right),
+        );
+        true
+    }
+
+    fn pen_hidden(&mut self) -> bool {
+        ppc_port_pen_hidden(self.memory, self.port)
+    }
+
+    fn fill_rect_with_background(&mut self, rect: crate::trap::types::Rect) {
+        let port = self.port;
+        let is_color = self
+            .memory
+            .read_u16_be(port.wrapping_add(6))
+            .is_some_and(|version| version & 0xc000 == 0xc000);
+        let pixpat = if is_color {
+            self.memory
+                .read_u32_be(port.wrapping_add(PPC_CGRAF_PORT_BK_PIXPAT_OFFSET))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let mut pattern = self.toolbox_startup.port_back_pattern(port);
+        if !is_color {
+            let _ = self
+                .memory
+                .read_bytes_into(port.wrapping_add(32), &mut pattern);
+        }
+        let back_index = self
+            .toolbox_startup
+            .quickdraw_back_indices
+            .get(&port)
+            .copied();
+        let _ = ppc_erase_rect(
+            self.memory,
+            self.gworlds,
+            port,
+            (rect.top, rect.left, rect.bottom, rect.right),
+            pixpat,
+            pattern,
+            self.fore,
+            (self.back_color, back_index),
+        );
+    }
+}
+
+/// Fills `rect` (local to `port`) with `port`'s background, as EraseRect does
+/// there: a colour port's own foreground and background colours, or the
+/// given colours for a basic port, with the port's background pattern.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ppc_fill_port_background(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    toolbox_startup: &mut PpcToolboxStartupState,
+    fore_indices: &HashMap<u32, u8>,
+    port: u32,
+    rect: (i16, i16, i16, i16),
+    fore_color: PpcRgbColor,
+    back_color: PpcRgbColor,
+) {
+    use crate::quickdraw::routines::QuickDrawRoutineContext;
+    let color_port = memory
+        .read_u16_be(port.wrapping_add(6))
+        .is_some_and(|version| version & 0xc000 == 0xc000);
+    let (fore_color, back_color) = if color_port {
+        (
+            ppc_read_rgb_color(memory, port + PPC_CGRAF_PORT_RGB_FG_COLOR_OFFSET)
+                .unwrap_or(fore_color),
+            ppc_read_rgb_color(memory, port + PPC_CGRAF_PORT_RGB_BK_COLOR_OFFSET)
+                .unwrap_or(back_color),
+        )
+    } else {
+        (fore_color, back_color)
+    };
+    PpcQuickDrawRoutines {
+        memory,
+        gworlds,
+        port,
+        toolbox_startup,
+        fore: (fore_color, fore_indices.get(&port).copied()),
+        back_color,
+    }
+    .fill_rect_with_background(crate::trap::types::Rect {
+        top: rect.0,
+        left: rect.1,
+        bottom: rect.2,
+        right: rect.3,
+    });
 }

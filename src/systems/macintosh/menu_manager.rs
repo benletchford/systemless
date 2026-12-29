@@ -113,6 +113,26 @@ pub(crate) fn is_standard_system_menu_title(title: &[u8]) -> bool {
     matches!(title, [0x14] | [0xF0])
 }
 
+/// Logical advance of a menu title drawn as a small (16 x 16) icon suite.
+pub(crate) const ICON_SUITE_MENU_TITLE_ADVANCE: i16 = 16;
+
+/// Return the icon-suite handle carried by an icon menu title.
+///
+/// The System 7 menu bar definition draws a title whose first character is
+/// `$01` as the small icon of the icon suite whose handle occupies the next
+/// four bytes, instead of as text. This is the pre-`SetMenuTitleIcon` way
+/// applications such as Meteor Storm put an icon in the menu bar; the stored
+/// length byte is not consulted (Meteor Storm patches the first five bytes of
+/// a six-character title in place).
+pub(crate) fn icon_suite_menu_title_handle(title: &[u8]) -> Option<u32> {
+    match title {
+        [0x01, a, b, c, d, ..] => {
+            Some(u32::from_be_bytes([*a, *b, *c, *d])).filter(|handle| *handle != 0)
+        }
+        _ => None,
+    }
+}
+
 /// Measure standard menu text in the Roman system font and size.
 ///
 /// Menu titles and ordinary item text use the system font at the system size;
@@ -137,6 +157,8 @@ pub(crate) fn standard_menu_text_advance(text: &[u8]) -> i16 {
 pub(crate) fn standard_menu_title_advance(title: &[u8]) -> i16 {
     if is_standard_system_menu_title(title) {
         STANDARD_SYSTEM_MENU_MARK_ADVANCE
+    } else if icon_suite_menu_title_handle(title).is_some() {
+        ICON_SUITE_MENU_TITLE_ADVANCE
     } else {
         standard_menu_text_advance(title)
     }
@@ -6052,6 +6074,17 @@ mod tests {
         assert!(!is_standard_system_menu_title(b"File"));
         assert_eq!(standard_menu_title_advance(&[0x14]), 11);
         assert_eq!(standard_menu_title_advance(&[0xF0]), 11);
+        assert_eq!(
+            standard_menu_title_advance(&[0x01, 0x03, 0x0A, 0xA6, 0x80, b'e']),
+            ICON_SUITE_MENU_TITLE_ADVANCE
+        );
+        assert_eq!(
+            icon_suite_menu_title_handle(&[0x01, 0x03, 0x0A, 0xA6, 0x80]),
+            Some(0x030A_A680)
+        );
+        assert_eq!(icon_suite_menu_title_handle(&[0x01, 0, 0, 0, 0]), None);
+        assert_eq!(icon_suite_menu_title_handle(&[0x01, 0x03]), None);
+        assert_eq!(icon_suite_menu_title_handle(b"Volume"), None);
         assert_eq!(
             standard_menu_title_advance(b"File"),
             standard_menu_text_advance(b"File")

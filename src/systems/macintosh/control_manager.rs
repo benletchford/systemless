@@ -1,5 +1,20 @@
 //! Architecture-neutral Control Manager records and list operations.
 
+/// Split a standard-CDEF procID into its control kind and `useWFont` flag.
+/// Adding `useWFont` (8) to pushButProc (0), checkBoxProc (1) or
+/// radioButProc (2) keeps the control kind and only draws the title in the
+/// owning window's font rather than the system font. Inside Macintosh
+/// Volume I (1985), Control Manager, "Controls and Windows"; MPW Universal
+/// Headers `Controls.h` kControlUsesOwningWindowsFontVariant = 1 << 3.
+pub(crate) fn standard_control_kind(proc_id: i16) -> (i16, bool) {
+    const USE_W_FONT: i16 = 8;
+    if matches!(proc_id, 8..=10) {
+        (proc_id - USE_W_FONT, true)
+    } else {
+        (proc_id, false)
+    }
+}
+
 /// Accept a global start point from legacy callers only when it is exactly
 /// the live, held mouse over a standard button. Correct local points retain
 /// their ordinary meaning. Executor ctlMouse.cpp documents a GetMouse fallback
@@ -12,23 +27,29 @@ pub(crate) fn standard_button_tracking_start_point(
     button_down: bool,
     proc_id: i16,
 ) -> (i16, i16) {
-    if !matches!(proc_id & 0x0fff, 0 | 1 | 2) {
+    if !button_down || !matches!(proc_id & 0x0fff, 0 | 1 | 2) {
         return start;
     }
-    live_control_tracking_start_point(rect, start, live_global, owner_origin, button_down)
+    live_control_tracking_start_point(rect, start, live_global, owner_origin)
 }
 
 /// Guard the legacy global-point fallback before the caller performs its
 /// control-specific hit test. This does not determine a custom control's part.
+///
+/// The mouse need not still be held. Monkey Shines plays its click sound
+/// synchronously between FindControl and TrackControl, then passes the
+/// event's global `where` as startPt, so a short click has already been
+/// released when TrackControl starts. The mouse then rests where it went up,
+/// and a start point exactly equal to it is still the event's global location
+/// rather than an arbitrary miss.
 pub(crate) fn live_control_tracking_start_point(
     rect: (i16, i16, i16, i16),
     start: (i16, i16),
     live_global: (i16, i16),
     owner_origin: (i16, i16),
-    button_down: bool,
 ) -> (i16, i16) {
     let inside = |(v, h): (i16, i16)| v >= rect.0 && v < rect.2 && h >= rect.1 && h < rect.3;
-    if inside(start) || !button_down || start != live_global {
+    if inside(start) || start != live_global {
         return start;
     }
     let local = (
@@ -80,6 +101,9 @@ pub(crate) struct ProcessControlRecord {
     pub(crate) drag_tracking_enabled: bool,
     pub(crate) native_definition_pending_init: bool,
     pub(crate) native_definition_draws: std::cell::RefCell<Vec<u64>>,
+    /// Tab titles of an Appearance tab control, read from its 'tab#'
+    /// resource when the control is created.
+    pub(crate) tab_titles: Vec<Vec<u8>>,
 }
 
 /// The Appearance Manager style override associated with a ControlRef.
@@ -142,6 +166,7 @@ impl ProcessControlManagerState {
             drag_tracking_enabled: false,
             native_definition_pending_init: false,
             native_definition_draws: Default::default(),
+            tab_titles: Vec::new(),
         });
     }
 
@@ -233,6 +258,15 @@ impl ProcessControlManagerState {
     pub(crate) fn set_drag_tracking_enabled(&mut self, handle: u32, enabled: bool) {
         if let Some(record) = self.records.iter_mut().find(|record| record.handle == handle) {
             record.drag_tracking_enabled = enabled;
+        }
+    }
+
+    /// Follow a ControlRecord the Memory Manager moved to `new_pointer`.
+    pub(crate) fn note_record_moved(&mut self, old_pointer: u32, new_pointer: u32) {
+        for record in &mut self.records {
+            if record.pointer == old_pointer {
+                record.pointer = new_pointer;
+            }
         }
     }
 
@@ -748,10 +782,105 @@ where
     newest_first
 }
 
+/// Appearance Manager north-facing tab controls: kControlTabLargeProc (128)
+/// and kControlTabSmallProc (129). Appearance Manager 1.0, ControlDefinitions.h.
+/// The other orientations (130..=139, Appearance 1.1) are not drawn here.
+/// Pop-up menu buttons: the classic pop-up CDEF 63 (procIDs 1008-1023) and
+/// the Appearance pop-up button CDEF 25 (`kControlPopupButtonProc`, procIDs
+/// 400-415). Both take the title style, menu ID and title width in the
+/// creation value/min/max and share the variant bits. Mac OS 8 Control
+/// Manager Reference (1998), "Pop-Up Menu Button Control".
+pub(crate) fn is_popup_button_proc(proc_id: i16) -> bool {
+    matches!(proc_id, 400..=415 | 1008..=1023)
+}
+
+pub(crate) fn is_north_tab_control(proc_id: i16) -> bool {
+    matches!(proc_id, 128 | 129)
+}
+
+/// Height of the strip that holds the tabs above a tab control's content
+/// pane. Unverified: Apple's documentation gives no pixel metrics; these
+/// match the platinum large and small tab sizes closely enough for hit
+/// testing and drawing.
+pub(crate) fn tab_strip_height(proc_id: i16) -> i16 {
+    if proc_id == 129 { 17 } else { 22 }
+}
+
+/// Decode a 'tab#' resource: version (0), count, then per tab an icon suite
+/// ID, a Pascal-string name, a reserved long and a reserved word.
+/// Mac OS 8 Control Manager Reference (1998), "The Tab Information Resource".
+pub(crate) fn decode_tab_titles(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    if bytes.len() < 4 || bytes[0..2] != [0, 0] {
+        return None;
+    }
+    let count = usize::from(u16::from_be_bytes([bytes[2], bytes[3]]));
+    let mut titles = Vec::with_capacity(count);
+    let mut offset = 4usize;
+    for _ in 0..count {
+        let len = usize::from(*bytes.get(offset + 2)?);
+        let name = bytes.get(offset + 3..offset + 3 + len)?;
+        titles.push(name.to_vec());
+        offset += 3 + len + 6;
+    }
+    Some(titles)
+}
+
+/// Tab rectangles, left-aligned along the top of the control rectangle with
+/// an inset, each sized to its title plus padding. `title_widths` holds the
+/// pixel width of each title.
+pub(crate) fn tab_control_tab_rects(
+    bounds: (i16, i16, i16, i16),
+    proc_id: i16,
+    title_widths: &[i16],
+) -> Vec<(i16, i16, i16, i16)> {
+    let (top, left, _, right) = bounds;
+    let bottom = top.saturating_add(tab_strip_height(proc_id));
+    let padding = if proc_id == 129 { 8 } else { 12 };
+    let mut h = left.saturating_add(8);
+    let mut rects = Vec::with_capacity(title_widths.len());
+    for width in title_widths {
+        let tab_right = h
+            .saturating_add(width.max(&0).saturating_add(padding * 2))
+            .min(right.saturating_sub(1));
+        rects.push((top, h, bottom, tab_right));
+        h = tab_right;
+    }
+    rects
+}
+
+/// The 1-based tab under a point, which is also the part code the tab CDEF
+/// reports and the value it selects.
+pub(crate) fn tab_control_part_at(rects: &[(i16, i16, i16, i16)], v: i16, h: i16) -> i16 {
+    rects
+        .iter()
+        .position(|&(top, left, bottom, right)| v >= top && v < bottom && h >= left && h < right)
+        .map_or(0, |index| (index + 1) as i16)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn tab_resource_titles_and_layout_follow_the_tab_strip() {
+        // StarCraft 1.05 'tab#' 3206.
+        let bytes = [
+            0u8, 0, 0, 3, 0, 0, 7, b'G', b'e', b'n', b'e', b'r', b'a', b'l', 0, 0, 0, 0, 0, 0, 0, 0,
+            8, b'A', b'd', b'v', b'a', b'n', b'c', b'e', b'd', 0, 0, 0, 0, 0, 0, 0, 0, 5, b'M',
+            b'o', b'd', b'e', b'm', 0, 0, 0, 0, 0, 0,
+        ];
+        let titles = decode_tab_titles(&bytes).unwrap();
+        assert_eq!(titles, [&b"General"[..], b"Advanced", b"Modem"]);
+        assert_eq!(decode_tab_titles(&bytes[..20]), None);
+        let rects = tab_control_tab_rects((172, 12, 376, 342), 128, &[40, 50, 30]);
+        assert_eq!(rects, [(172, 20, 194, 84), (172, 84, 194, 158), (172, 158, 194, 212)]);
+        assert_eq!(tab_control_part_at(&rects, 180, 100), 2);
+        assert_eq!(tab_control_part_at(&rects, 200, 100), 0);
+        assert_eq!(tab_control_part_at(&rects, 180, 300), 0);
+        assert!(is_north_tab_control(128) && is_north_tab_control(129));
+        assert!(!is_north_tab_control(130));
+    }
 
     #[test]
     fn draw_order_preserves_the_newest_first_guest_chain() {

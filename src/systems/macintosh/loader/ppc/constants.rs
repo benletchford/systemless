@@ -22,9 +22,16 @@ pub(crate) const PPC_IMPORT_STD_MAC_OS_ERR: u32 = PPC_IMPORT_DATA_BASE + 0x448;
 /// Open Transport XTI `errno` data export (OpenTptXTI.h); distinct from StdCLib.
 pub(crate) const PPC_IMPORT_OT_XTI_ERRNO: u32 = PPC_IMPORT_DATA_BASE + 0x44c;
 pub(crate) const PPC_IMPORT_CF_ALLOCATOR_DEFAULT: u32 = PPC_IMPORT_DATA_BASE + 0x458;
+/// InterfaceLib's `CallComponentUPP` data export (Components.h:
+/// `extern UniversalProcPtr CallComponentUPP`) and the routine its value
+/// names. Component glue passes that value to CallUniversalProc.
+pub(crate) const PPC_IMPORT_CALL_COMPONENT_UPP: u32 = PPC_IMPORT_DATA_BASE + 0x45c;
+pub(crate) const PPC_CALL_COMPONENT_ROUTINE: u32 = PPC_IMPORT_DATA_BASE + 0x460;
 pub(crate) const PPC_IMPORT_CTYPE_TABLE: u32 = PPC_IMPORT_DATA_BASE + 0x500;
 pub(crate) const PPC_IMPORT_STD_TM: u32 = PPC_IMPORT_DATA_BASE + 0xa80;
 pub(crate) const PPC_IMPORT_CUR_AP_NAME: u32 = PPC_IMPORT_DATA_BASE + 0x900;
+/// The 20-byte SysParam record returned by GetSysPPtr.
+pub(crate) const PPC_IMPORT_SYS_PARAM: u32 = PPC_IMPORT_DATA_BASE + 0x940;
 // Metrowerks StdCLib exposes `_iob` as the three 24-byte FILE records used
 // for stdin, stdout, and stderr. Keep this zero-initialized storage in the
 // stable import-data page. The actual FILE fields are private to StdCLib, so
@@ -73,12 +80,15 @@ pub const PPC_WR_PERM_ERR: i16 = -61;
 pub const PPC_PARAM_ERR: i16 = -50;
 pub const PPC_C_RES_ERR: i16 = -156;
 pub const PPC_DIR_NF_ERR: i16 = -120;
+/// notAFileErr (Files.h): the catalog entry is a directory.
+pub(crate) const PPC_NOT_A_FILE_ERR: i16 = -1302;
 pub(crate) const PPC_PIXMAP_TOO_DEEP_ERR: i16 = -148;
 pub(crate) const PPC_RGN_TOO_BIG_ERR: i16 = -500;
 pub const PPC_OPEN_ERR: i16 = -23;
 pub const PPC_BD_NAM_ERR: i16 = -37;
 pub const PPC_PROC_NOT_FOUND_ERR: i16 = -600;
 pub const PPC_NOT_ENOUGH_HARDWARE_ERR: i16 = -201;
+pub(crate) const PPC_SM_EMPTY_SLOT_ERR: i16 = -300;
 pub(crate) const PPC_SM_NO_MORE_SRSRCS_ERR: i16 = -344;
 pub(crate) const PPC_NO_MPP_ERR: i16 = -3102;
 pub(crate) const PPC_ERR_AE_DESC_NOT_FOUND: i16 = -1701;
@@ -135,12 +145,12 @@ pub const PPC_FIRST_FILE_REF_NUM: i16 = 128;
 pub(crate) const PPC_CLOSED_RESOURCE_REF_NUM: i16 = i16::MIN;
 pub(crate) const PPC_PICT_INFO_SIZE: u32 = 104;
 pub(crate) const PPC_CFM_MAIN_STUB_COUNT: u32 = 256;
-pub const PPC_IMPORT_CAPACITY: u32 = 4096;
+pub const PPC_IMPORT_CAPACITY: u32 = 32_768;
 // The final mapped traps are reserved for guest-call and thread returns, the
-// Dialog Manager's guest-callable standard filter procedure, RAVE draw-context
-// methods and AGL renderer methods. They do not reduce the 4,096 application/CFM binding
-// capacity.
-pub(crate) const PPC_QA_METHOD_IMPORT_BASE: u32 = PPC_IMPORT_CAPACITY + 3;
+// Dialog Manager's guest-callable standard filter procedure, the Mixed Mode
+// fragment-preparation entry, RAVE draw-context methods and AGL renderer
+// methods. They do not reduce the application/CFM binding capacity.
+pub(crate) const PPC_QA_METHOD_IMPORT_BASE: u32 = PPC_IMPORT_CAPACITY + 4;
 pub(crate) const PPC_AGL_METHOD_IMPORT_BASE: u32 =
     PPC_QA_METHOD_IMPORT_BASE + super::rave::PPC_QA_METHOD_COUNT;
 pub(crate) const PPC_IMPORT_SLOT_COUNT: u32 =
@@ -149,6 +159,11 @@ pub(crate) const PPC_THREAD_RETURN_IMPORT_INDEX: u32 = PPC_IMPORT_CAPACITY + 1;
 pub const PPC_THREAD_RETURN_PC: u32 = PPC_IMPORT_TRAP_BASE + PPC_THREAD_RETURN_IMPORT_INDEX * 4;
 pub(crate) const PPC_GUEST_CALL_RETURN_IMPORT_INDEX: u32 = PPC_IMPORT_CAPACITY;
 pub(crate) const PPC_STD_FILTER_IMPORT_INDEX: u32 = PPC_IMPORT_CAPACITY + 2;
+/// Entry a 68K caller is parked on while Mixed Mode prepares the fragment its
+/// RoutineDescriptor selects.
+pub(crate) const PPC_GUEST_CALL_PREPARE_IMPORT_INDEX: u32 = PPC_IMPORT_CAPACITY + 3;
+pub(crate) const PPC_GUEST_CALL_PREPARE_PC: u32 =
+    PPC_IMPORT_TRAP_BASE + PPC_GUEST_CALL_PREPARE_IMPORT_INDEX * 4;
 pub const PPC_STD_FILTER_TVECTOR: u32 = PPC_IMPORT_TVECTOR_BASE + PPC_STD_FILTER_IMPORT_INDEX * 8;
 pub const PPC_FIRST_CFM_CONNECTION_ID: u32 = 1;
 pub const PPC_CFM_FIND_LIB: u32 = 2;
@@ -273,6 +288,18 @@ pub(crate) const PPC_MAIN_VIS_RGN_HANDLE: u32 = 0x02f0_0b00;
 pub(crate) const PPC_MAIN_VIS_RGN: u32 = 0x02f0_0c00;
 pub(crate) const PPC_MAIN_CLIP_RGN_HANDLE: u32 = 0x02f0_0d00;
 pub(crate) const PPC_MAIN_CLIP_RGN: u32 = 0x02f0_0e00;
+/// The Window Manager port GetWMgrPort and the WMgrPort global ($09DE)
+/// name: a basic GrafPort on the main screen. GetCWMgrPort returns the
+/// colour port, [`PPC_MAIN_GWORLD`]. Inside Macintosh: Macintosh Toolbox
+/// Essentials (1992), Window Manager.
+pub const PPC_WMGR_PORT: u32 = 0x02f0_0a00;
+pub(crate) const PPC_WMGR_VIS_RGN_HANDLE: u32 = 0x02f0_0f00;
+pub(crate) const PPC_WMGR_VIS_RGN: u32 = 0x02f0_1800;
+pub(crate) const PPC_WMGR_PORT_ADDR: u32 = 0x0000_09de;
+/// The RGB foreground and background colours of the basic Window Manager
+/// port, kept in its storage past the end of a WindowRecord.
+pub(crate) const PPC_WMGR_PORT_RGB_FG_COLOR: u32 = PPC_WMGR_PORT + 0xc0;
+pub(crate) const PPC_WMGR_PORT_RGB_BK_COLOR: u32 = PPC_WMGR_PORT + 0xc6;
 pub(crate) const PPC_MAIN_GAMMA_TABLE: u32 = 0x02f0_1000;
 pub(crate) const PPC_MAIN_GAMMA_TABLE_SIZE: u32 = 12 + 256;
 pub(crate) const PPC_PORT_LIST_HANDLE: u32 = 0x02f0_1300;
@@ -308,6 +335,7 @@ pub(crate) const PPC_CGRAF_PORT_VIS_RGN_OFFSET: u32 = 24;
 pub(crate) const PPC_CGRAF_PORT_CLIP_RGN_OFFSET: u32 = 28;
 pub(crate) const PPC_CGRAF_PORT_GRAF_VARS_OFFSET: u32 = 8;
 pub(crate) const PPC_CGRAF_PORT_CH_EXTRA_OFFSET: u32 = 12;
+pub(crate) const PPC_CGRAF_PORT_SP_EXTRA_OFFSET: u32 = 76;
 pub(crate) const PPC_CGRAF_PORT_RGB_FG_COLOR_OFFSET: u32 = 36;
 pub(crate) const PPC_CGRAF_PORT_RGB_BK_COLOR_OFFSET: u32 = 42;
 pub(crate) const PPC_CGRAF_PORT_BK_PIXPAT_OFFSET: u32 = 32;
@@ -316,8 +344,6 @@ pub(crate) const PPC_CGRAF_PORT_TX_FACE_OFFSET: u32 = 70;
 pub(crate) const PPC_CGRAF_PORT_TX_MODE_OFFSET: u32 = 72;
 pub(crate) const PPC_CGRAF_PORT_TX_SIZE_OFFSET: u32 = 74;
 pub(crate) const PPC_CGRAF_PORT_RGN_SAVE_OFFSET: u32 = 96;
-pub(crate) const PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET: u32 = 156;
-pub(crate) const PPC_CGRAF_PORT_PALETTE_UPDATES_OFFSET: u32 = 160;
 pub(crate) const PPC_GRAF_PORT_SIZE: u32 = 108;
 pub(crate) const PPC_GDEVICE_SIZE: u32 = 62;
 pub const PPC_PIXMAP_SIZE: u32 = 50;
@@ -376,9 +402,24 @@ pub(crate) const PPC_MICROSECONDS_IDLE_POLL_EXTRA_CYCLES: u64 = PPC_GETKEYS_IDLE
 pub(crate) const PPC_BUTTON_IDLE_POLL_FAST_FORWARD_THRESHOLD: u32 =
     PPC_GETKEYS_IDLE_POLL_FAST_FORWARD_THRESHOLD;
 pub(crate) const PPC_BUTTON_IDLE_POLL_EXTRA_CYCLES: u64 = PPC_GETKEYS_IDLE_POLL_EXTRA_CYCLES;
+pub(crate) const PPC_OS_EVENT_IDLE_POLL_FAST_FORWARD_THRESHOLD: u32 =
+    PPC_GETKEYS_IDLE_POLL_FAST_FORWARD_THRESHOLD;
 pub(crate) const PPC_TICK_COUNT_IDLE_POLL_FAST_FORWARD_THRESHOLD: u32 =
     PPC_GETKEYS_IDLE_POLL_FAST_FORWARD_THRESHOLD;
 pub(crate) const PPC_FIXED_MAC_TIME: u32 = 3_786_912_000;
+
+/// Current Toolbox date-time seconds. Inside Macintosh Volume II (1985),
+/// p. II-378: the clock is kept in the `Time` low-memory global ($020C),
+/// which the system increments once a second. The runner seeds it at
+/// launch and advances it with the VBL ticks, so read it back instead of a
+/// frozen value; fall back to the fixed epoch if the global was never set.
+pub(crate) fn ppc_current_mac_time(memory: &mut crate::memory::GuestAddressSpace) -> u32 {
+    use ppc::PpcMemory as _;
+    match memory.read_u32_be(crate::memory::globals::addr::TIME) {
+        Some(seconds) if seconds != 0 => seconds,
+        _ => PPC_FIXED_MAC_TIME,
+    }
+}
 pub const PPC_MICROSECONDS_PER_TICK: u64 = 16_625;
 pub const PPC_QT_GRAPHICS_IMPORTER: u32 = 0x4000_3000;
 pub(crate) const PPC_QT_MOVIE: u32 = 0x4000_3010;

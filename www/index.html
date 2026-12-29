@@ -25,11 +25,11 @@
   <meta property="og:title" content="Systemless | Play classic 68K and PowerPC Mac games in your browser" />
   <meta property="og:description" content="Play classic 68K and PowerPC Macintosh games in the browser with Systemless, a ROM-free classic Mac runtime for playable preservation." />
   <meta property="og:url" content="https://systemless.org/" />
-  <meta property="og:image" content="https://systemless.org/assets/icons/favicon.svg" />
+  <meta property="og:image" content="https://systemless.org/assets/icons/systemless-icon.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Systemless | Play classic 68K and PowerPC Mac games in your browser" />
   <meta name="twitter:description" content="Play classic 68K and PowerPC Macintosh games in the browser with Systemless, a ROM-free classic Mac runtime for playable preservation." />
-  <meta name="twitter:image" content="https://systemless.org/assets/icons/favicon.svg" />
+  <meta name="twitter:image" content="https://systemless.org/assets/icons/systemless-icon.png" />
   <script type="application/ld+json">
     {"@context":"https://schema.org","@type":"WebSite","name":"Systemless","alternateName":"systemless.org","url":"https://systemless.org/"}
   </script>
@@ -39,10 +39,10 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black" />
-  <meta name="theme-color" content="#f2efe9" />
+  <meta name="theme-color" content="#dddddd" />
   <meta name="color-scheme" content="light dark" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="icon" href="/assets/icons/favicon.svg" type="image/svg+xml" />
+  <link rel="icon" href="/assets/icons/favicon.png" type="image/png" sizes="64x64" />
   <link rel="apple-touch-icon" href="/assets/icons/apple-touch-icon.png" />
   <link rel="preconnect" href="https://assets.systemless.org" crossorigin />
   <script>
@@ -50,6 +50,14 @@
       const compactTitleMedia = "(max-width: 760px), (display-mode: standalone), (hover: none) and (pointer: coarse)";
       if (window.matchMedia && window.matchMedia(compactTitleMedia).matches) {
         document.title = "Systemless";
+      }
+
+      // Start the library's popularity rankings in parallel with the wasm
+      // download; the app takes this promise on mount (see popularity.js).
+      if (/^\/(next\/?)?$/.test(location.pathname)) {
+        window.__systemlessPopularity = fetch("/api/popularity")
+          .then((response) => (response.ok ? response.text() : null))
+          .catch(() => null);
       }
 
       if ("serviceWorker" in navigator) {
@@ -62,10 +70,13 @@
   <link data-trunk rel="rust" data-bin="systemless-org" />
   <link data-trunk rel="css" href="src/style.css" />
   <link data-trunk rel="copy-dir" href="assets" />
+  <link data-trunk rel="copy-dir" href="public/mac" />
+  <link data-trunk rel="copy-dir" href="public/.well-known" />
   <link data-trunk rel="copy-dir" href="catalogue/incoming" />
   <link data-trunk rel="copy-file" href="public/manifest.webmanifest" />
   <link data-trunk rel="copy-file" href="public/service-worker.js" />
   <link data-trunk rel="copy-file" href="public/_headers" />
+  <link data-trunk rel="copy-file" href="public/_routes.json" />
   <link data-trunk rel="copy-file" href="src/emulator-worker.js" />
   <link data-trunk rel="copy-file" href="src/renderer-worker.js" />
   <link data-trunk rel="copy-file" href="src/renderer-transport.js" />

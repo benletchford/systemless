@@ -828,7 +828,7 @@ fn process_file_records_remain_canonical_during_native_execution_panic_cross_isa
         Some("Shared/Native.bin")
     );
     assert_eq!(
-        classic.vfs.get("Shared/Native.bin").map(Vec::as_slice),
+        classic.vfs.get("Shared/Native.bin").map(<[u8]>::as_ref),
         Some(b"native".as_slice())
     );
 
@@ -1876,10 +1876,6 @@ fn system_compatibility_imports_pre_resolve_to_typed_operations() {
             "CTBGetCTBVersion",
             PpcSystemCompatibilityOperation::CtbGetCtbVersion,
         ),
-        (
-            "CallComponentUPP",
-            PpcSystemCompatibilityOperation::CallComponentUpp,
-        ),
         ("CharByte", PpcSystemCompatibilityOperation::CharByte),
         (
             "CharacterByteType",
@@ -1929,6 +1925,7 @@ fn system_compatibility_imports_pre_resolve_to_typed_operations() {
             "GetSysBeepVolume",
             PpcSystemCompatibilityOperation::GetSysBeepVolume,
         ),
+        ("GetSysPPtr", PpcSystemCompatibilityOperation::GetSysPPtr),
         (
             "GetSysDirection",
             PpcSystemCompatibilityOperation::GetSysDirection,
@@ -2003,14 +2000,6 @@ fn system_compatibility_imports_pre_resolve_to_typed_operations() {
         (
             "LMGetCurApName",
             PpcSystemCompatibilityOperation::LmGetCurApName,
-        ),
-        (
-            "LMGetSysFontFam",
-            PpcSystemCompatibilityOperation::LmGetSysFontFam,
-        ),
-        (
-            "LMGetSysFontSize",
-            PpcSystemCompatibilityOperation::LmGetSysFontSize,
         ),
         ("MIDIAddPort", PpcSystemCompatibilityOperation::MidiAddPort),
         (
@@ -2540,20 +2529,50 @@ fn ppc_trunc_text_truncates_and_updates_length() {
     assert_eq!(truncated, [b'H', b'e', b'l', b'l', b'o', 0xC9]);
 }
 
-#[test]
-fn ppc_styled_line_break_breaks_at_word_boundary() {
+fn run_ppc_styled_line_break(
+    font: i16,
+    size: i16,
+    face: u8,
+    input: &[u8],
+    available: i32,
+) -> (u32, u32, u32) {
+    run_ppc_styled_line_break_with_space_extra(font, size, face, input, available, 0)
+}
+
+fn run_ppc_styled_line_break_with_space_extra(
+    font: i16,
+    size: i16,
+    face: u8,
+    input: &[u8],
+    available: i32,
+    space_extra: u32,
+) -> (u32, u32, u32) {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"StyledLineBreak")).unwrap();
+    loaded
+        .memory
+        .write_u32_be(
+            PPC_MAIN_GWORLD + PPC_CGRAF_PORT_SP_EXTRA_OFFSET,
+            space_extra,
+        )
+        .unwrap();
     let text = PPC_DATA_BASE + 0x1000;
     let width_ptr = PPC_DATA_BASE + 0x1040;
     let offset_ptr = PPC_DATA_BASE + 0x1050;
     loaded.memory.add_region(text, vec![0; 64]);
     loaded.memory.add_region(width_ptr, vec![0; 16]);
     loaded.memory.add_region(offset_ptr, vec![0; 16]);
+    loaded
+        .memory
+        .write_u16_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_TX_FONT_OFFSET, font as u16)
+        .unwrap();
+    loaded
+        .memory
+        .write_u8(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_TX_FACE_OFFSET, face)
+        .unwrap();
+    loaded.quickdraw_text_size = size;
 
-    let input = b"HELLO WORLD";
     loaded.memory.write_bytes(text, input).unwrap();
-    // 7 chars * 6 px = 42 px in 16.16 Fixed
-    loaded.memory.write_u32_be(width_ptr, 42 << 16).unwrap();
+    loaded.memory.write_u32_be(width_ptr, (available as u32) << 16).unwrap();
     loaded.memory.write_u32_be(offset_ptr, 0xFFFF_FFFF).unwrap();
 
     loaded.cpu.gpr[3] = text;
@@ -2571,45 +2590,90 @@ fn ppc_styled_line_break_breaks_at_word_boundary() {
         ),
     );
 
-    assert_eq!(loaded.cpu.gpr[3], 0); // smBreakWord
-    assert_eq!(loaded.memory.read_u32_be(offset_ptr), Some(6));
-    assert_eq!(loaded.memory.read_u32_be(width_ptr), Some(6 << 16));
+    (
+        loaded.cpu.gpr[3],
+        loaded.memory.read_u32_be(offset_ptr).unwrap(),
+        loaded.memory.read_u32_be(width_ptr).unwrap() >> 16,
+    )
+}
+
+#[test]
+fn ppc_styled_line_break_breaks_at_word_boundary() {
+    let font = crate::quickdraw::fonts::FONT_GENEVA;
+    let input = b"HELLO WORLD";
+    let available = i32::from(ppc_text_width_bytes(font, 12, 0, b"HELLO WOR"));
+    let used = i32::from(ppc_text_width_bytes(font, 12, 0, b"HELLO "));
+
+    let (code, offset, remaining) = run_ppc_styled_line_break(font, 12, 0, input, available);
+
+    assert_eq!(code, 0); // smBreakWord
+    assert_eq!(offset, 6);
+    assert_eq!(remaining, (available - used) as u32);
 }
 
 #[test]
 fn ppc_styled_line_break_overflow_when_entire_run_fits() {
-    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"StyledLineBreak")).unwrap();
-    let text = PPC_DATA_BASE + 0x1000;
-    let width_ptr = PPC_DATA_BASE + 0x1040;
-    let offset_ptr = PPC_DATA_BASE + 0x1050;
-    loaded.memory.add_region(text, vec![0; 64]);
-    loaded.memory.add_region(width_ptr, vec![0; 16]);
-    loaded.memory.add_region(offset_ptr, vec![0; 16]);
-
+    let font = crate::quickdraw::fonts::FONT_GENEVA;
     let input = b"HELLO";
-    loaded.memory.write_bytes(text, input).unwrap();
-    // 5 chars * 6 px = 30 px. Available = 40 px in 16.16 Fixed.
-    loaded.memory.write_u32_be(width_ptr, 40 << 16).unwrap();
-    loaded.memory.write_u32_be(offset_ptr, 0xFFFF_FFFF).unwrap();
+    let available = i32::from(ppc_text_width_bytes(font, 12, 0, input)) + 10;
 
-    loaded.cpu.gpr[3] = text;
-    loaded.cpu.gpr[4] = input.len() as u32;
-    loaded.cpu.gpr[5] = 0;
-    loaded.cpu.gpr[6] = input.len() as u32;
-    loaded.cpu.gpr[7] = 0;
-    loaded.cpu.gpr[8] = width_ptr;
-    loaded.cpu.gpr[9] = offset_ptr;
+    let (code, offset, remaining) = run_ppc_styled_line_break(font, 12, 0, input, available);
 
-    run_test_import(
-        &mut loaded,
-        PpcImportDispatcherTarget::SystemCompatibility(
-            PpcSystemCompatibilityOperation::StyledLineBreak,
-        ),
-    );
+    assert_eq!(code, 2); // smBreakOverflow
+    assert_eq!(offset, 5);
+    assert_eq!(remaining, 10);
+}
 
-    assert_eq!(loaded.cpu.gpr[3], 2); // smBreakOverflow
-    assert_eq!(loaded.memory.read_u32_be(offset_ptr), Some(5));
-    assert_eq!(loaded.memory.read_u32_be(width_ptr), Some(10 << 16));
+#[test]
+fn ppc_styled_line_break_accumulates_fractional_space_extra() {
+    // Two spaces of 2.5 extra pixels add five to the run, as when drawn.
+    let font = crate::quickdraw::fonts::FONT_GENEVA;
+    let input = b"A B C";
+    let drawn = i32::from(ppc_text_width_bytes(font, 12, 0, input)) + 5;
+    let line_break = |available| {
+        run_ppc_styled_line_break_with_space_extra(font, 12, 0, input, available, 0x0002_8000)
+    };
+
+    assert_eq!(line_break(drawn), (2, 5, 0)); // smBreakOverflow
+    assert_eq!(line_break(drawn - 1).0, 0); // smBreakWord
+}
+
+// Damage Incorporated's PPC briefings wrap Courier 12 runs, some bold, with
+// StyledLineBreak; a fixed 6-pixel advance let every line run past the page.
+#[test]
+fn ppc_styled_line_break_measures_with_port_font_size_and_face() {
+    let font = crate::quickdraw::fonts::FONT_COURIER;
+    let input = b"OPERATION:  White Night";
+    let plain = i32::from(ppc_text_width_bytes(font, 12, 0, input));
+    let bold_style = 0x01; // bold
+    assert!(plain > 6 * input.len() as i32);
+    assert!(i32::from(ppc_text_width_bytes(font, 12, bold_style, input)) > plain);
+
+    let (code, offset, remaining) = run_ppc_styled_line_break(font, 12, 0, input, plain);
+    assert_eq!((code, offset, remaining), (2, input.len() as u32, 0));
+
+    let (code, offset, remaining) =
+        run_ppc_styled_line_break(font, 12, bold_style, input, plain);
+    let used = i32::from(ppc_text_width_bytes(font, 12, bold_style, b"OPERATION:  White "));
+    assert_eq!(code, 0); // smBreakWord
+    assert_eq!(offset, 18);
+    assert_eq!(remaining, (plain - used) as u32);
+}
+
+// Damage Incorporated briefings end each field with a CR and expect each
+// field on its own line; breaking only at spaces ran fields together.
+#[test]
+fn ppc_styled_line_break_breaks_after_carriage_return() {
+    let font = crate::quickdraw::fonts::FONT_COURIER;
+    let input = b"White Paladins\rFIRST ENCOUNTERED:  1991";
+    let available = i32::from(ppc_text_width_bytes(font, 12, 0, input)) + 20;
+    let used = i32::from(ppc_text_width_bytes(font, 12, 0, b"White Paladins"));
+
+    let (code, offset, remaining) = run_ppc_styled_line_break(font, 12, 0, input, available);
+
+    assert_eq!(code, 0); // smBreakWord
+    assert_eq!(offset, 15);
+    assert_eq!(remaining, (available - used) as u32);
 }
 
 #[test]
@@ -3479,5 +3543,53 @@ fn ppc_launchapplication_rejects_invalid_parameter_blocks() {
         );
         assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_PARAM_ERR));
         assert!(loaded.toolbox_startup.pending_launch.is_none());
+    }
+}
+
+#[test]
+fn communications_toolbox_init_routines_return_no_err() {
+    // Gridz checks the CTBUErr from InitCTBUtilities and reported a stale r3
+    // ("Error Code: 15760. From: InitCTB:InitCTBUtilities.") on PowerPC.
+    for operation in [
+        PpcSystemCompatibilityOperation::InitCrm,
+        PpcSystemCompatibilityOperation::InitCtbUtilities,
+    ] {
+        let pef = synthetic_pef_with_import(b"TestImport");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        loaded.cpu.gpr[3] = 15760;
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::SystemCompatibility(operation),
+        );
+        assert_eq!(loaded.cpu.gpr[3], 0, "{operation:?}");
+    }
+}
+
+#[test]
+fn international_c_strings_terminate_inside_destination() {
+    for (name, expected) in [
+        ("iudatestring", &b"1/2/04\0"[..]),
+        ("iudatepstring", &b"1/2/04\0"[..]),
+        ("iutimestring", &b"3:17:12 AM\0"[..]),
+        ("iutimepstring", &b"3:17:12 AM\0"[..]),
+    ] {
+        let pef = synthetic_pef_with_import(name.as_bytes());
+        let mut app = load_pef_application(&pef).unwrap();
+        let target = dispatcher_target_for_import("InterfaceLib", name);
+        assert_ne!(target, PpcImportDispatcherTarget::Unsupported, "{name}");
+        let base = PPC_DATA_BASE + 0x3900;
+        app.memory.add_region(base, vec![0xcc; 258]);
+        app.cpu.gpr[3] = 86_400 + 3 * 3600 + 17 * 60 + 12;
+        app.cpu.gpr[4] = u32::from(name.starts_with("iutime"));
+        app.cpu.gpr[5] = base + 1;
+        app.cpu.gpr[6] = 0;
+        run_test_import(&mut app, target);
+        for i in 0u32..258 {
+            let byte = expected
+                .get(i.wrapping_sub(1) as usize)
+                .copied()
+                .unwrap_or(0xcc);
+            assert_eq!(app.memory.read_u8(base + i), Some(byte), "{name} byte {i}");
+        }
     }
 }

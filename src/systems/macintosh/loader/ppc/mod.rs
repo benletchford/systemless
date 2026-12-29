@@ -60,7 +60,8 @@ use crate::process_context::{
     ProcessHandleHeap, ProcessHandleRecord, ProcessHandleStateRecord, ProcessMemoryManager,
     ProcessNativeHeapState, ProcessNativeMemoryManager, ProcessNewHandleBackend,
     ProcessNewHandleRequest, ProcessPtrRecord, ProcessResourceManagerState,
-    ProcessSyntheticAppleEvent, ProcessVfsFileRecords, ProcessVfsResourceFileRecords,
+    ProcessSyntheticAppleEvent, ProcessVfsDirectoryRecords, ProcessVfsFileRecords,
+    ProcessVfsResourceFileRecords, ProcessVfsResourceRecords,
     ProcessWorkingDirectory, SharedProcessAppleEventDescriptors, SharedProcessAppleEventHandlers,
     SharedProcessAppleEventLaunchState, SharedProcessCallbackScheduling,
     SharedProcessCollectionManager, SharedProcessControlManager, SharedProcessCursorState,
@@ -85,7 +86,7 @@ use crate::quickdraw::fonts::{
     get_font_face_scaled, FONT_APPLICATION,
 };
 use crate::quickdraw::text::{
-    get_font_metrics, get_glyph, get_glyph_italic, get_underline_thickness, QuickDrawTextStyle,
+    get_font_metrics, get_glyph_italic, get_underline_thickness, QuickDrawTextStyle,
 };
 use crate::thread_manager::{RetiredThreadStorageEdge, ThreadManager};
 use crate::trap::extended80::Extended80;
@@ -174,6 +175,7 @@ mod dispatch_resources;
 mod dispatch_scrap;
 mod dispatch_sound;
 mod dispatch_standard_file;
+mod dispatch_standard_file_custom;
 mod dispatch_stdc;
 mod dispatch_stdio;
 mod dispatch_descriptor;
@@ -197,6 +199,7 @@ use dispatch_display::*;
 use dispatch_list::*;
 pub(in crate::systems::macintosh::loader::ppc) use dispatch_mixed_mode::*;
 use dispatch_standard_file::*;
+use dispatch_standard_file_custom::PpcStandardFileCustomState;
 pub(super) use dispatch_stdc::*;
 pub(crate) use dispatch_stdc::{PpcBsearchState, PpcQsortState, PpcStdSignalState};
 pub use dispatch_stdio::PpcStdIoOperation;
@@ -207,6 +210,8 @@ pub use dispatch_system::PpcSystemCompatibilityOperation;
 pub(super) use dispatch_window::*;
 mod pef_dump;
 mod theme;
+#[cfg(feature = "ppc-jit-wasm")]
+pub mod wasm_jit;
 use dispatch_time::ppc_sync_vbl_task_links;
 #[cfg(test)]
 pub(crate) use dispatch_time::{
@@ -219,8 +224,9 @@ use theme::*;
 
 use dispatch_event::{
     dispatch_button_import, dispatch_getkeys_import, dispatch_microseconds_import,
-    dispatch_still_down_import, dispatch_tick_count_import, ppc_still_down_result,
-    ppc_wait_mouse_up_result, PpcTickCountIdlePollState,
+    dispatch_still_down_import, dispatch_tick_count_import, ppc_event_idle_poll_action,
+    ppc_recurring_update_poll_action, ppc_still_down_result, ppc_wait_mouse_up_result,
+    PpcEventIdlePollState, PpcRecurringUpdatePollState, PpcTickCountIdlePollState,
 };
 
 mod constants;
@@ -264,7 +270,15 @@ mod classic_gl_agl;
 mod agl_macros;
 pub(crate) use classic_gl_agl::{ppc_agl_read_pixel_format_request, PpcAglState};
 mod classic_gl_framebuffer;
+pub use classic_gl_framebuffer::{ClassicGlClear, ClassicGlColorBuffer, ClassicGlFramebuffer};
 pub mod classic_gl;
+pub use classic_gl::gpu::{
+    ClassicGlGpuBatch, ClassicGlGpuClearCmd, ClassicGlGpuCommand, ClassicGlGpuDrawState,
+    ClassicGlGpuFlushStats, ClassicGlGpuRenderer, ClassicGlGpuSamplerState,
+    ClassicGlGpuTextureKey, ClassicGlGpuTextureSnapshot, ClassicGlGpuUnitState,
+    ClassicGlGpuVertex,
+};
+pub(crate) use classic_gl::gpu::ClassicGlGpuSlot;
 mod rave;
 pub(crate) use rave::{PpcRaveFunction, PpcRaveState};
 pub mod gworlds;
@@ -296,6 +310,7 @@ pub(crate) use pef_loader::{
 };
 mod loaded_app_gateways;
 mod loaded_app_input;
+use loaded_app_input::ppc_apply_pending_cursor_warp;
 mod loaded_app_memory;
 mod loaded_app_menu;
 mod loaded_app_mixed_mode;

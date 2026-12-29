@@ -407,6 +407,10 @@ impl M68kExecution {
         }
     }
 
+    pub(crate) fn has_m68k_execution(&self) -> bool {
+        self.calls.has_m68k_execution()
+    }
+
     pub(crate) fn complete_pending(
         &mut self,
         memory: &mut PpcSectionMem,
@@ -448,14 +452,20 @@ impl M68kExecution {
                 value
             }
         };
-        self.calls.complete_m68k_operation_for_powerpc(
+        if !self.calls.complete_m68k_operation_for_powerpc(
             pending.return_pc,
             self.cpu.read_reg(Register::A7),
             result,
             native,
             memory,
             manager,
-        )
+        ) {
+            return false;
+        }
+        if let Some(paused) = self.calls.take_paused_m68k_context() {
+            self.cpu = paused;
+        }
+        true
     }
 
     pub(crate) fn complete_m68k_special_case_result(

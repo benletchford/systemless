@@ -257,6 +257,10 @@ pub struct Machine {
     compact_guest: Vec<u32>,
     compact_overlay: Vec<u32>,
     rendered_packet: bool,
+    /// Guest tick of the last frame the page presented, for settled-frame holds.
+    settled_last_presented_tick: Option<u32>,
+    /// A frame was held mid-redraw and still needs presenting once settled.
+    settled_frame_pending: bool,
     overlay_rgba: Vec<u8>,
     cursor_backup: CursorBackup,
     presented_rgba: Vec<u8>,
@@ -275,6 +279,7 @@ pub struct Machine {
     presented_size: (u32, u32),
     frame_palette: display::RgbaPalette,
     frame_palette_clut: [[u16; 3]; 256],
+    frame_palette_gamma: display::DisplayGamma,
     frame_palette_valid: bool,
     input_dirty: bool,
     audio_staging: Vec<u8>,
@@ -442,15 +447,18 @@ impl Machine {
             runner.import_vfs_file_relative_to_launched_app(&plugin.mount_path, &plugin.file)?;
         }
         let archive_vfs_stats = vfs_stats(&mut runner);
-        let restored_saves = save_store::load_saved_files(game_id)
-            .await
-            .unwrap_or_else(|error| {
-                save_store::report_save_error(
-                    game_id,
-                    format!("Could not load saved files: {error}"),
-                );
-                Vec::new()
-            });
+        let mut restored_saves =
+            save_store::load_saved_files(game_id)
+                .await
+                .unwrap_or_else(|error| {
+                    save_store::report_save_error(
+                        game_id,
+                        format!("Could not load saved files: {error}"),
+                    );
+                    Vec::new()
+                });
+        // Keep saved copies in IndexedDB when their paths are hidden by locked media.
+        restored_saves.retain(|file| !runner.dispatcher().vfs_path_is_read_only(&file.path));
         let persisted_save_paths = restored_saves
             .iter()
             .map(|file| file.path.clone())
@@ -506,6 +514,8 @@ impl Machine {
             compact_guest: Vec::new(),
             compact_overlay: Vec::new(),
             rendered_packet: false,
+            settled_last_presented_tick: None,
+            settled_frame_pending: false,
             overlay_rgba: Vec::new(),
             cursor_backup: CursorBackup::default(),
             presented_rgba: Vec::new(),
@@ -524,6 +534,7 @@ impl Machine {
             presented_size: (0, 0),
             frame_palette: [0; 256],
             frame_palette_clut: [[0; 3]; 256],
+            frame_palette_gamma: display::default_display_gamma(),
             frame_palette_valid: false,
             input_dirty: false,
             audio_staging: Vec::new(),
@@ -551,13 +562,120 @@ impl Machine {
         self.runner.set_arrows_as_numpad(enabled);
     }
 
+    /// Per-title opt-in from the catalogue's `present_settled_frames`.
+    pub fn set_settled_frame_presentation(&mut self, enabled: bool) {
+        self.runner.set_settled_frame_presentation(enabled);
+    }
+
+    /// Decide whether to present this frame. `wants_paint` is the caller's
+    /// usual decision (visual work, first paint, resize, debug). With
+    /// settled-frame presentation enabled and `may_hold` set, a frame caught
+    /// part-way through a redraw is held, and presented later once the guest
+    /// settles or the runner's tick cap passes, even if no further visual
+    /// work happens. See `FixtureRunner::should_present_frame`.
+    pub fn settled_frame_gate(&mut self, wants_paint: bool, may_hold: bool) -> bool {
+        if !wants_paint && !self.settled_frame_pending {
+            return false;
+        }
+        if may_hold
+            && !self
+                .runner
+                .should_present_frame(self.settled_last_presented_tick)
+        {
+            self.settled_frame_pending = true;
+            return false;
+        }
+        self.settled_frame_pending = false;
+        self.settled_last_presented_tick = Some(self.runner.guest_tick());
+        true
+    }
+
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    /// Route guest-visible QuickDraw and QD3D work through `proxy`. Results are
-    /// committed to guest memory before execution resumes, as on the CPU.
+    /// Route guest-visible QuickDraw, QD3D, and Classic OpenGL work through
+    /// `proxy`. Results are committed to guest memory before execution resumes,
+    /// as on the CPU.
     pub fn install_gpu_proxy(&mut self, proxy: &crate::gpu_proxy::GpuProxy) {
         self.runner
             .set_quickdraw_gpu_renderer(Box::new(proxy.clone()));
         self.runner.set_q3_gpu_renderer(Box::new(proxy.clone()));
+        self.runner
+            .set_classic_gl_gpu_renderer(Box::new(proxy.clone()));
+    }
+
+    #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
+    pub fn set_m68k_wasm_jit_enabled(&mut self, enabled: bool) -> bool {
+        self.runner.set_m68k_wasm_jit_enabled(enabled)
+    }
+
+    #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
+    pub fn take_m68k_wasm_jit_compiles(
+        &mut self,
+    ) -> Vec<systemless::systems::macintosh::cpu::wasm_jit::WasmCompileJob> {
+        self.runner.take_m68k_wasm_jit_compiles()
+    }
+
+    #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
+    pub fn complete_m68k_wasm_jit_compile(
+        &mut self,
+        job_id: u64,
+        handle: u32,
+    ) -> systemless::systems::macintosh::cpu::wasm_jit::WasmInstallOutcome {
+        self.runner.complete_m68k_wasm_jit_compile(job_id, handle)
+    }
+
+    #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
+    pub fn cancel_m68k_wasm_jit_compile(&mut self, job_id: u64) -> bool {
+        self.runner.cancel_m68k_wasm_jit_compile(job_id)
+    }
+
+    #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
+    pub fn take_m68k_wasm_jit_retired(&mut self) -> Vec<u32> {
+        self.runner.take_m68k_wasm_jit_retired()
+    }
+
+    #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
+    pub fn m68k_wasm_jit_stats(
+        &self,
+    ) -> systemless::systems::macintosh::cpu::wasm_jit::WasmJitStats {
+        self.runner.m68k_wasm_jit_stats()
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    pub fn set_ppc_wasm_jit_enabled(&mut self, enabled: bool) -> bool {
+        self.runner.set_ppc_wasm_jit_enabled(enabled)
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    pub fn take_ppc_wasm_jit_compiles(
+        &mut self,
+    ) -> Vec<systemless::systems::macintosh::loader::ppc::wasm_jit::WasmCompileJob> {
+        self.runner.take_ppc_wasm_jit_compiles()
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    pub fn complete_ppc_wasm_jit_compile(
+        &mut self,
+        job_id: u64,
+        handle: u32,
+    ) -> Option<systemless::systems::macintosh::loader::ppc::wasm_jit::WasmInstallOutcome> {
+        self.runner.complete_ppc_wasm_jit_compile(job_id, handle)
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    pub fn cancel_ppc_wasm_jit_compile(&mut self, job_id: u64) -> bool {
+        self.runner.cancel_ppc_wasm_jit_compile(job_id)
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    pub fn take_ppc_wasm_jit_retired(&mut self) -> Vec<u32> {
+        self.runner.take_ppc_wasm_jit_retired()
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    pub fn ppc_wasm_jit_stats(
+        &self,
+    ) -> Option<systemless::systems::macintosh::loader::ppc::wasm_jit::WasmJitStats> {
+        self.runner.ppc_wasm_jit_stats()
     }
 
     pub fn screen_size(&self) -> (u32, u32) {
@@ -663,6 +781,8 @@ impl Machine {
             running = still_running;
 
             if batch_audio > 0 {
+                // Sized after the batch, which may itself have started a sound.
+                let batch_audio = self.runner.gui_audio_slice_samples(batch_audio);
                 self.runner.mix_gui_audio_slice(batch_audio);
                 audio_mixed = audio_mixed.saturating_add(batch_audio);
                 self.service_pending_sound_work(&mut total_steps, &mut reserved_sound_steps);
@@ -708,7 +828,9 @@ impl Machine {
         running = !self.runner.is_halted();
 
         while audio_mixed < audio_samples && running {
-            let chunk_audio = (audio_samples - audio_mixed).min(AUDIO_CALLBACK_CHUNK_SAMPLES);
+            let chunk_audio = self.runner.gui_audio_slice_samples(
+                (audio_samples - audio_mixed).min(AUDIO_CALLBACK_CHUNK_SAMPLES),
+            );
             self.runner.mix_gui_audio_slice(chunk_audio);
             audio_mixed += chunk_audio;
             self.service_pending_sound_work(&mut total_steps, &mut reserved_sound_steps);
@@ -782,6 +904,7 @@ impl Machine {
             || self.rendered_cursor.as_ref() != self.software_cursor()
             || !self.frame_palette_valid
             || self.frame_palette_clut != *dispatcher.device_clut
+            || self.frame_palette_gamma != dispatcher.device_gamma()
     }
 
     fn frontload_browser_audio(
@@ -893,7 +1016,9 @@ impl Machine {
     }
 
     pub fn import_save_file(&mut self, file: VfsFileSnapshot) -> Result<(), String> {
-        if !is_user_save_path(&file.path) {
+        if !is_user_save_path(&file.path)
+            || self.runner.dispatcher().vfs_path_is_read_only(&file.path)
+        {
             return Err("Imported file is not a save file".to_string());
         }
         self.runner.import_vfs_file(&file);
@@ -908,7 +1033,7 @@ impl Machine {
     }
 
     pub fn delete_save_file(&mut self, path: &str) -> Result<(), String> {
-        if !is_user_save_path(path) {
+        if !is_user_save_path(path) || self.runner.dispatcher().vfs_path_is_read_only(path) {
             return Err("Selected file is not a save file".to_string());
         }
 
@@ -959,10 +1084,14 @@ impl Machine {
                 self.software_cursor().cloned(),
             )
         };
-        if !self
-            .indexed_frame
-            .capture(self.runner.bus(), mode, &clut, cursor.as_ref(), mouse)
-        {
+        if !self.indexed_frame.capture(
+            self.runner.bus(),
+            mode,
+            &clut,
+            &self.runner.dispatcher().device_gamma(),
+            cursor.as_ref(),
+            mouse,
+        ) {
             return None;
         }
         self.record_owned_presentation(
@@ -1006,7 +1135,13 @@ impl Machine {
             return None;
         }
         let exported = if let Some(cursor) = cursor.as_ref() {
-            display::render_screen_argb(self.runner.bus(), mode, &clut, &mut self.compact_guest);
+            display::render_screen_argb_with_gamma(
+                self.runner.bus(),
+                mode,
+                &clut,
+                &self.runner.dispatcher().device_gamma(),
+                &mut self.compact_guest,
+            );
             self.compact_overlay.clone_from(&self.compact_guest);
             display::render_cursor_argb(
                 &mut self.compact_overlay,
@@ -1048,7 +1183,9 @@ impl Machine {
         self.rendered_mouse_pos = mouse;
         self.rendered_cursor = cursor;
         self.frame_palette_clut = clut;
-        self.frame_palette = display::rgba_palette_from_clut(&clut);
+        self.frame_palette_gamma = self.runner.dispatcher().device_gamma();
+        self.frame_palette =
+            display::rgba_palette_from_clut_with_gamma(&clut, &self.frame_palette_gamma);
         self.frame_palette_valid = true;
         self.rendered_packet = true;
         self.presented_size = size;
@@ -1081,7 +1218,10 @@ impl Machine {
         };
         let presentation_epoch = self.runner.bus().presentation_visible_epoch();
         let outline = self.runner.bus().has_visible_outline_detail();
-        let palette_changed = !self.frame_palette_valid || self.frame_palette_clut != clut;
+        let gamma = self.runner.dispatcher().device_gamma();
+        let palette_changed = !self.frame_palette_valid
+            || self.frame_palette_clut != clut
+            || self.frame_palette_gamma != gamma;
 
         // Return the previous fully composed image when all guest and host
         // inputs match.
@@ -1110,7 +1250,8 @@ impl Machine {
         self.cursor_backup.restore(&mut self.frame_rgba);
 
         if palette_changed {
-            self.frame_palette = display::rgba_palette_from_clut(&clut);
+            self.frame_palette = display::rgba_palette_from_clut_with_gamma(&clut, &gamma);
+            self.frame_palette_gamma = gamma;
             self.frame_palette_clut = clut;
             self.frame_palette_valid = true;
         }
@@ -1291,7 +1432,7 @@ impl Machine {
     }
 
     fn sync_save_files_now(&mut self) {
-        let stats = self.runner.vfs_file_stats_where(is_user_save_path);
+        let stats = writable_save_stats(&mut self.runner);
         let mut current_fingerprints = HashMap::new();
         let previous_fingerprints = self.last_vfs_fingerprints.clone();
         let previous_persisted_paths = self.persisted_save_paths.clone();
@@ -1343,7 +1484,9 @@ impl Machine {
         }
 
         for path in self.persisted_save_paths.difference(&next_persisted_paths) {
-            save_store::delete_save_file(self.game_id.clone(), path.clone());
+            if !self.runner.dispatcher().vfs_path_is_read_only(path) {
+                save_store::delete_save_file(self.game_id.clone(), path.clone());
+            }
         }
 
         save_files.sort_by_key(|file| file.name.to_ascii_lowercase());
@@ -1366,8 +1509,8 @@ impl Machine {
     }
 
     fn save_import_path_prefix(&mut self) -> String {
-        let summaries = self.runner.vfs_file_summaries();
-        save_import_path_prefix_for_summaries(&summaries)
+        let stats = writable_save_stats(&mut self.runner);
+        save_import_path_prefix_for_paths(stats.iter().map(|file| file.path.as_str()))
     }
 }
 
@@ -1429,6 +1572,12 @@ fn new_web_runner(
     };
     runner.set_ui_theme(UiThemeId::ClassicSystem7);
     runner
+}
+
+fn writable_save_stats(runner: &mut FixtureRunner) -> Vec<VfsFileStat> {
+    let mut stats = runner.vfs_file_stats_where(is_user_save_path);
+    stats.retain(|file| !runner.dispatcher().vfs_path_is_read_only(&file.path));
+    stats
 }
 
 fn vfs_stats(runner: &mut FixtureRunner) -> HashMap<String, VfsFileStat> {
@@ -1511,11 +1660,11 @@ fn is_user_save_path(path: &str) -> bool {
     !matches!(name, "desktop db" | "desktop df" | "thevolume")
 }
 
-fn save_import_path_prefix_for_summaries(summaries: &[VfsFileSummary]) -> String {
-    let mut candidates = summaries
-        .iter()
-        .filter(|summary| is_user_save_path(&summary.path))
-        .filter_map(|summary| pilots_parent_path(&summary.path))
+fn save_import_path_prefix_for_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> String {
+    let mut candidates = paths
+        .into_iter()
+        .filter(|path| is_user_save_path(path))
+        .filter_map(pilots_parent_path)
         .collect::<Vec<_>>();
     candidates.sort_by(|left, right| {
         path_depth(right)
@@ -2423,6 +2572,35 @@ mod tests {
     }
 
     #[test]
+    fn save_scan_excludes_media_mounted_after_the_archive_snapshot() {
+        let mut runner = game::new_runner();
+        let baseline = vfs_stats(&mut runner);
+        let mut disc = hfsplus::testutil::HfsPlusImageBuilder::new();
+        disc.add_file("logo.mov", b"movie", 0o100644);
+        let volume = game::mount_locked_volume_image(&mut runner, &disc.build()).unwrap();
+        let pilot = VfsFileSnapshot {
+            path: "Pilots/Ace".to_string(),
+            data_fork: vec![1],
+            resource_fork: vec![],
+            file_type: 0,
+            creator: 0,
+            finder_flags: 0,
+            created_date: 0,
+            modified_date: 0,
+        };
+        runner.import_vfs_file(&pilot);
+        assert!(runner
+            .vfs_file_summary(&format!("{}/logo.mov", volume.name))
+            .is_some());
+        let paths: Vec<_> = writable_save_stats(&mut runner)
+            .into_iter()
+            .map(|file| file.path)
+            .filter(|path| !baseline.contains_key(path))
+            .collect();
+        assert_eq!(paths, ["Pilots/Ace"]);
+    }
+
+    #[test]
     fn save_candidates_skip_classic_system_support_files() {
         assert!(is_user_save_path("Pilots/Rick Hardslab"));
         assert!(is_user_save_path("Games/My Saved Game"));
@@ -2444,28 +2622,28 @@ mod tests {
 
     #[test]
     fn save_import_prefix_prefers_nested_pilots_directory() {
-        let summaries = vec![
-            vfs_summary("System Folder/Preferences/Pilots/License"),
-            vfs_summary("Pilots/Root Pilot"),
-            vfs_summary("EV Override 1.0.1/Pilots/Ben"),
+        let paths = [
+            "System Folder/Preferences/Pilots/License",
+            "Pilots/Root Pilot",
+            "EV Override 1.0.1/Pilots/Ben",
         ];
 
         assert_eq!(
-            save_import_path_prefix_for_summaries(&summaries),
+            save_import_path_prefix_for_paths(paths),
             "EV Override 1.0.1/Pilots"
         );
     }
 
     #[test]
     fn save_import_prefix_falls_back_to_pilots_without_anchor_file() {
-        let summaries = vec![vfs_summary("Games/My Saved Game")];
+        let paths = ["Games/My Saved Game"];
 
-        assert_eq!(save_import_path_prefix_for_summaries(&summaries), "Pilots");
+        assert_eq!(save_import_path_prefix_for_paths(paths), "Pilots");
     }
 
     #[test]
     fn save_import_prefix_places_macbinary_in_nested_pilots_directory() {
-        let summaries = vec![vfs_summary("EV Override 1.0.1/Pilots/Ben")];
+        let paths = ["EV Override 1.0.1/Pilots/Ben"];
         let exported = VfsFileSnapshot {
             path: "Pilots/Rick Hardslab".to_string(),
             data_fork: vec![1, 2, 3],
@@ -2477,7 +2655,7 @@ mod tests {
             modified_date: 456,
         };
         let macbinary = save_store::downloadable_save_file(&exported).macbinary;
-        let prefix = save_import_path_prefix_for_summaries(&summaries);
+        let prefix = save_import_path_prefix_for_paths(paths);
         let imported = save_store::decode_macbinary_save_file(&prefix, &macbinary).unwrap();
 
         assert_eq!(imported.path, "EV Override 1.0.1/Pilots/Rick Hardslab");
@@ -2641,21 +2819,6 @@ mod tests {
             modified_date: 456,
         };
         save_store::downloadable_save_file(&snapshot)
-    }
-
-    fn vfs_summary(path: &str) -> VfsFileSummary {
-        VfsFileSummary {
-            path: path.to_string(),
-            data_len: 0,
-            resource_len: 0,
-            data_hash: 0,
-            resource_hash: 0,
-            file_type: 0,
-            creator: 0,
-            finder_flags: 0,
-            created_date: 0,
-            modified_date: 0,
-        }
     }
 }
 

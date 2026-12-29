@@ -249,6 +249,73 @@ use super::*;
         assert_eq!(header, [0; 8]);
     }
 
+    /// Calls NewGWorld (or UpdateGWorld on `existing`) with `bounds` and returns
+    /// the resulting port's portRect and PixMap bounds.
+    fn gworld_rects_for_bounds(
+        depth: u32,
+        bounds: (i16, i16, i16, i16),
+        target: PpcImportDispatcherTarget,
+    ) -> ((i16, i16, i16, i16), (i16, i16, i16, i16)) {
+        let pef = synthetic_pef_with_import(b"NewGWorld");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let scratch = PPC_DATA_BASE + 0x1000;
+        let bounds_ptr = scratch;
+        let gworld_out_ptr = scratch + 8;
+        loaded.memory.add_region(scratch, vec![0; 16]);
+        let call = |loaded: &mut PpcLoadedApp,
+                    depth: u32,
+                    (top, left, bottom, right): (i16, i16, i16, i16),
+                    target| {
+            ppc_write_rect(&mut loaded.memory, bounds_ptr, top, left, bottom, right).unwrap();
+            loaded.cpu.gpr[3] = gworld_out_ptr;
+            loaded.cpu.gpr[4] = depth;
+            loaded.cpu.gpr[5] = bounds_ptr;
+            loaded.cpu.gpr[6] = 0;
+            loaded.cpu.gpr[7] = 0;
+            loaded.cpu.gpr[8] = 0;
+            run_test_import(loaded, target);
+        };
+        if target == PpcImportDispatcherTarget::UpdateGWorld {
+            call(&mut loaded, 16, (0, 0, 8, 8), PpcImportDispatcherTarget::NewGWorld);
+        }
+        call(&mut loaded, depth, bounds, target.clone());
+        assert_eq!(loaded.cpu.gpr[3] & 0x8000_ffff, 0, "{target:?} failed");
+        let port = loaded.memory.read_u32_be(gworld_out_ptr).unwrap();
+        let pixmap_handle = loaded.memory.read_u32_be(port + 2).unwrap();
+        let pixmap = loaded.memory.read_u32_be(pixmap_handle).unwrap();
+        (
+            ppc_read_rect(&mut loaded.memory, port + 16).unwrap(),
+            ppc_read_rect(&mut loaded.memory, pixmap + 6).unwrap(),
+        )
+    }
+
+    #[test]
+    fn hle_import_runner_gworld_depth_zero_roots_port_at_zero_origin() {
+        // Apple QuickDraw GWorld.a, NewGWorld: "If the pixelDepth is 0: The
+        // boundsRect is interpreted as a global rectangle in screen space ...
+        // The port's portRect is set to the same size as boundsRect with the
+        // topLeft coordinates set to (0,0)." UpdateGWorld's useMaxDevice path
+        // does the same. Avernum 3 passes each item strip's picFrame (e.g.
+        // (58,0,88,291)) and draws the picture at (0,0,30,291).
+        for target in [
+            PpcImportDispatcherTarget::NewGWorld,
+            PpcImportDispatcherTarget::UpdateGWorld,
+        ] {
+            assert_eq!(
+                gworld_rects_for_bounds(0, (58, 10, 88, 301), target.clone()),
+                ((0, 0, 30, 291), (0, 0, 30, 291)),
+                "{target:?}"
+            );
+            // "If the pixelDepth is 1,2,4,8,16,or 32: The pixmap's bounds,
+            // portRect, and device's rect are all set to boundsRect."
+            assert_eq!(
+                gworld_rects_for_bounds(16, (58, 10, 88, 301), target.clone()),
+                ((58, 10, 88, 301), (58, 10, 88, 301)),
+                "{target:?}"
+            );
+        }
+    }
+
     #[test]
     fn hle_import_runner_update_gworld_flags_control_color_table_pixel_mapping() {
         let pef = synthetic_pef_with_import(b"NewGWorld");
@@ -288,10 +355,16 @@ use super::*;
                 .read_u16_be(main_table + 8 + 42 * 8 + 6)
                 .unwrap(),
         ];
+        // A colour absent from the standard palette, so the RGB remap has a
+        // single exact match instead of tying with the reserved black entry.
+        let marker = [0x1234, 0x5678, 0x9abc];
         for channel in 0..3u32 {
             loaded
                 .memory
-                .write_u16_be(main_table + 8 + 42 * 8 + 2 + channel * 2, 0)
+                .write_u16_be(
+                    main_table + 8 + 42 * 8 + 2 + channel * 2,
+                    marker[channel as usize],
+                )
                 .unwrap();
             loaded
                 .memory
@@ -343,7 +416,10 @@ use super::*;
                 .unwrap();
             loaded
                 .memory
-                .write_u16_be(main_table + 8 + 77 * 8 + 2 + channel * 2, 0)
+                .write_u16_be(
+                    main_table + 8 + 77 * 8 + 2 + channel * 2,
+                    marker[channel as usize],
+                )
                 .unwrap();
         }
         loaded.cpu.gpr[3] = gworld_out_ptr;
@@ -1722,6 +1798,7 @@ use super::*;
             row_bytes: 1,
             pixels_locked: false,
             pixels_no_purge: false,
+            private_gdevice: false,
         };
         loaded.gworlds.push(record);
         loaded.quickdraw_fore_indices.insert(PPC_MAIN_GWORLD, 11);
@@ -2241,7 +2318,7 @@ fn import_bindings_classify_gworld_state_imports() {
     );
     assert_eq!(
         dispatcher_target_for_import("InterfaceLib", "GetCWMgrPort"),
-        PpcImportDispatcherTarget::GetWMgrPort
+        PpcImportDispatcherTarget::GetCWMgrPort
     );
     assert_eq!(
         dispatcher_target_for_import("InterfaceLib", "SetPort"),
@@ -2845,4 +2922,365 @@ fn new_gworld_region_allocation_failure_rolls_back_native_ownership() {
         assert_eq!(loaded.memory.read_u32_be(scratch + 8), Some(0xdead_beef));
         assert_eq!(loaded.ptrs(), ptrs);
     }
+}
+
+#[test]
+fn hle_import_runner_copy_pixmap_preserves_pixels_and_owns_a_color_table() {
+    let pef = synthetic_pef_with_import(b"CopyPixMap");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let copy_target = loaded.imports[0].dispatcher_target.clone();
+    assert_eq!(copy_target, PpcImportDispatcherTarget::CopyPixMap);
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewPixMap);
+    let source = loaded.cpu.gpr[3];
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewPixMap);
+    let destination = loaded.cpu.gpr[3];
+    let src = loaded.memory.read_u32_be(source).unwrap();
+    let dst = loaded.memory.read_u32_be(destination).unwrap();
+    let src_table = loaded.memory.read_u32_be(src + 42).unwrap();
+    let old_table = loaded.memory.read_u32_be(dst + 42).unwrap();
+    let table = loaded.memory.read_u32_be(src_table).unwrap();
+    loaded.memory.write_u32_be(table, 0x12345678).unwrap();
+    let pixels = PPC_DATA_BASE + 0x3000;
+    loaded.memory.add_region(pixels, vec![0x5a; 32]);
+    loaded.memory.write_u32_be(src, pixels).unwrap();
+    loaded.memory.write_u16_be(src + 4, 0x8010).unwrap();
+    loaded.cpu.gpr[3] = source;
+    loaded.cpu.gpr[4] = destination;
+    // Exercise the actual imported symbol, not only the helper/enum.
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.imports[0].dispatcher_target = copy_target;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(loaded.cpu.gpr[3], source);
+    let copied_table = loaded.memory.read_u32_be(dst + 42).unwrap();
+    assert_ne!(copied_table, src_table);
+    assert_ne!(copied_table, old_table);
+    assert!(loaded
+        .process_memory_manager
+        .0
+        .borrow()
+        .native_allocation(old_table)
+        .is_none());
+    let copied_ptr = loaded.memory.read_u32_be(copied_table).unwrap();
+    assert_eq!(loaded.memory.read_u32_be(copied_ptr), Some(0x12345678));
+    assert_eq!(loaded.memory.read_u32_be(dst), Some(pixels));
+    assert_eq!(loaded.memory.read_u16_be(dst + 4), Some(0x8010));
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, pixels, 32),
+        Some(vec![0x5a; 32])
+    );
+    loaded.memory.write_u32_be(table, 0xabcdef01).unwrap();
+    assert_eq!(loaded.memory.read_u32_be(copied_ptr), Some(0x12345678));
+    loaded.cpu.gpr[3] = source;
+    loaded.cpu.gpr[4] = source;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::CopyPixMap);
+    assert_eq!(loaded.memory.read_u32_be(src + 42), Some(src_table));
+    loaded.cpu.gpr[3] = source;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::DisposePixMap);
+    assert_eq!(loaded.memory.read_u32_be(copied_ptr), Some(0x12345678));
+    loaded.cpu.gpr[3] = destination;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::DisposePixMap);
+    assert_eq!(loaded.memory.read_u8(pixels), Some(0x5a));
+}
+
+#[test]
+fn hle_import_runner_copy_pixmap_clones_device_table_without_leaking_or_freeing_it() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"CopyPixMap")).unwrap();
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewPixMap);
+    let source = loaded.cpu.gpr[3];
+    let src = loaded.memory.read_u32_be(source).unwrap();
+    let original_table = loaded.memory.read_u32_be(src + 42).unwrap();
+    loaded.cpu.gpr[3] = original_table;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::DisposeCTable);
+    loaded
+        .memory
+        .write_u32_be(src + 42, PPC_MAIN_CTABLE_HANDLE)
+        .unwrap();
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewPixMap);
+    let destination = loaded.cpu.gpr[3];
+    let dst = loaded.memory.read_u32_be(destination).unwrap();
+    let main_table = loaded.memory.read_u32_be(PPC_MAIN_CTABLE_HANDLE).unwrap();
+    let size = 8 + (u32::from(loaded.memory.read_u16_be(main_table + 6).unwrap()) + 1) * 8;
+    let expected = ppc_memory_read_bytes(&mut loaded.memory, main_table, size).unwrap();
+    assert!(size > 8);
+    let handle_count = test_handle_records!(loaded).len();
+    for _ in 0..3 {
+        loaded.cpu.gpr[3] = source;
+        loaded.cpu.gpr[4] = destination;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::CopyPixMap);
+        let handle = loaded.memory.read_u32_be(dst + 42).unwrap();
+        assert_ne!(handle, PPC_MAIN_CTABLE_HANDLE);
+        let ptr = loaded.memory.read_u32_be(handle).unwrap();
+        assert_eq!(
+            ppc_memory_read_bytes(&mut loaded.memory, ptr, size),
+            Some(expected.clone())
+        );
+        assert_eq!(test_handle_records!(loaded).len(), handle_count);
+    }
+    let destination_before =
+        ppc_memory_read_bytes(&mut loaded.memory, dst, PPC_PIXMAP_SIZE).unwrap();
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = destination;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::CopyPixMap);
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, dst, PPC_PIXMAP_SIZE),
+        Some(destination_before)
+    );
+    assert_eq!(test_handle_records!(loaded).len(), handle_count);
+    loaded.cpu.gpr[3] = destination;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::DisposePixMap);
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, main_table, size),
+        Some(expected)
+    );
+}
+
+#[test]
+fn mirror_sync_follows_the_registry_and_adopts_unregistered_records_once() {
+    let record = |pixmap_handle, pixels_locked, pixels_no_purge| PpcGWorldRecord {
+        ui_theme: crate::ui_theme::UiThemeId::ClassicSystem7,
+        port: 0x1000 + pixmap_handle,
+        pixmap_handle,
+        pixmap: 0x2000 + pixmap_handle,
+        base_addr: 0x3000 + pixmap_handle,
+        gdevice: PPC_MAIN_GDEVICE,
+        width: 8,
+        height: 1,
+        depth: 8,
+        row_bytes: 8,
+        pixels_locked,
+        pixels_no_purge,
+        private_gdevice: false,
+    };
+    // Registered locked and purgeable, mirrored as neither; unregistered with
+    // a locked, non-purgeable mirror; and a record with no PixMapHandle.
+    let mut gworlds = [
+        record(0x10, false, true),
+        record(0x20, true, true),
+        record(0, true, false),
+    ];
+    let states =
+        SharedProcessQuickDrawPixelStates::from_value(std::collections::HashMap::from([(
+            0x10,
+            PPC_PIXELS_LOCKED | PPC_PIXELS_PURGEABLE,
+        )]));
+
+    ppc_sync_gworld_pixel_state_mirrors(&mut gworlds, &states);
+
+    assert!(gworlds[0].pixels_locked && !gworlds[0].pixels_no_purge);
+    assert!(gworlds[1].pixels_locked && gworlds[1].pixels_no_purge);
+    assert_eq!(states.quickdraw_pixel_state(0x20), PPC_PIXELS_LOCKED);
+    assert_eq!(gworlds[2], record(0, true, false));
+    assert_eq!(states.len(), 2);
+
+    // Once adopted, the registry wins over a mirror changed behind its back.
+    gworlds[1].pixels_locked = false;
+    ppc_sync_gworld_pixel_state_mirrors(&mut gworlds, &states);
+    assert!(gworlds[1].pixels_locked);
+}
+
+#[test]
+fn mirror_sync_skips_redundant_registry_scans_across_lock_unlock_and_detects_process_mutations() {
+    let record = |pixmap_handle, pixels_locked, pixels_no_purge| PpcGWorldRecord {
+        ui_theme: crate::ui_theme::UiThemeId::ClassicSystem7,
+        port: 0x1000 + pixmap_handle,
+        pixmap_handle,
+        pixmap: 0x2000 + pixmap_handle,
+        base_addr: 0x3000 + pixmap_handle,
+        gdevice: PPC_MAIN_GDEVICE,
+        width: 8,
+        height: 1,
+        depth: 8,
+        row_bytes: 8,
+        pixels_locked,
+        pixels_no_purge,
+        private_gdevice: false,
+    };
+    let mut gworlds = vec![record(0x10, false, true), record(0x20, false, true)];
+    let states = SharedProcessQuickDrawPixelStates::default();
+    let scans = super::super::quickdraw::pixel_state_mirror_scan_count;
+
+    let before = scans();
+    ppc_sync_gworld_pixel_state_mirrors(&mut gworlds, &states);
+    assert_eq!(scans(), before + 1);
+
+    // Repeated boundaries and LockPixels/UnlockPixels transitions preserve the
+    // synced signature without re-scanning every GWorld entry in the registry.
+    ppc_sync_gworld_pixel_state_mirrors(&mut gworlds, &states);
+    assert_eq!(scans(), before + 1);
+    assert_eq!(ppc_lock_pixels(&mut gworlds, &states, 0x10), 1);
+    assert!(gworlds[0].pixels_locked);
+    ppc_sync_gworld_pixel_state_mirrors(&mut gworlds, &states);
+    assert_eq!(scans(), before + 1);
+    ppc_unlock_pixels(&mut gworlds, &states, 0x10);
+    assert!(!gworlds[0].pixels_locked);
+    ppc_sync_gworld_pixel_state_mirrors(&mut gworlds, &states);
+    assert_eq!(scans(), before + 1);
+
+    // Cross-adapter process mutation bumps the revision and triggers one sync.
+    states.set_quickdraw_pixel_state(0x20, PPC_PIXELS_LOCKED | PPC_PIXELS_PURGEABLE);
+    ppc_sync_gworld_pixel_state_mirrors(&mut gworlds, &states);
+    assert_eq!(scans(), before + 2);
+    assert!(gworlds[1].pixels_locked && !gworlds[1].pixels_no_purge);
+
+    // Two ports can share one PixMapHandle. A transition through either must
+    // reach both mirrors before the synced signature lets the next boundary
+    // skip its scan.
+    let mut shared = gworlds[0];
+    shared.port += 0x100;
+    gworlds.push(shared);
+    ppc_sync_gworld_pixel_state_mirrors(&mut gworlds, &states);
+    assert!(!gworlds[0].pixels_locked && !gworlds[2].pixels_locked);
+    assert_eq!(ppc_lock_pixels(&mut gworlds, &states, 0x10), 1);
+    ppc_sync_gworld_pixel_state_mirrors(&mut gworlds, &states);
+    assert!(gworlds[0].pixels_locked);
+    assert!(gworlds[2].pixels_locked);
+}
+
+#[test]
+fn hot_quickdraw_and_gworld_imports_skip_handle_snapshots_except_when_recording_polygons() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"CopyBits")).unwrap();
+    for _ in 0..4 {
+        assert_ne!(
+            loaded
+                .process_memory_manager
+                .0
+                .borrow_mut()
+                .new_native_handle(&mut loaded.memory, 32, true),
+            0
+        );
+    }
+    let snapshots = super::super::dispatch_imports::handle_snapshot_count;
+    let rect = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(rect, vec![0; 64]);
+    ppc_write_rect(&mut loaded.memory, rect, 0, 0, 2, 2).unwrap();
+
+    let before = snapshots();
+    for target in [
+        PpcImportDispatcherTarget::GetGWorld,
+        PpcImportDispatcherTarget::SetGWorld,
+        PpcImportDispatcherTarget::GetGWorldPixMap,
+        PpcImportDispatcherTarget::LockPixels,
+        PpcImportDispatcherTarget::GetPixBaseAddr,
+        PpcImportDispatcherTarget::RGBForeColor,
+        PpcImportDispatcherTarget::PaintRect,
+        PpcImportDispatcherTarget::EraseRect,
+        PpcImportDispatcherTarget::MoveTo,
+        PpcImportDispatcherTarget::LineTo,
+        PpcImportDispatcherTarget::CopyBits,
+        PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::CopyMask,
+        ),
+        PpcImportDispatcherTarget::UnlockPixels,
+    ] {
+        loaded.cpu.gpr[3] = match target {
+            PpcImportDispatcherTarget::SetGWorld | PpcImportDispatcherTarget::GetGWorldPixMap => {
+                PPC_MAIN_GWORLD
+            }
+            PpcImportDispatcherTarget::LockPixels
+            | PpcImportDispatcherTarget::UnlockPixels
+            | PpcImportDispatcherTarget::GetPixBaseAddr => PPC_MAIN_PIXMAP_HANDLE,
+            _ => rect,
+        };
+        loaded.cpu.gpr[4] = rect;
+        loaded.cpu.gpr[5] = rect;
+        loaded.cpu.gpr[6] = rect;
+        loaded.cpu.gpr[7] = 0;
+        loaded.cpu.gpr[8] = 0;
+        run_test_import(&mut loaded, target);
+    }
+    assert_eq!(snapshots(), before);
+
+    // MoveTo/LineTo while recording an open polygon DO need the handle snapshot.
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::OpenPoly);
+    let after_open = snapshots();
+    assert!(after_open > before);
+    loaded.cpu.gpr[3] = 4;
+    loaded.cpu.gpr[4] = 5;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::LineTo);
+    assert_eq!(snapshots(), after_open + 1);
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ClosePoly);
+}
+
+#[test]
+fn rgb_colours_resolve_through_an_offscreen_worlds_own_colour_table() {
+    // RGBForeColor and RGBBackColor store "the pixel value most closely
+    // matching that color" (Imaging With QuickDraw (1994), p. 4-70), matched
+    // against the offscreen world's own colour table while it's current
+    // (pp. 6-19--6-20, 6-29), not the screen's.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"NewGWorld")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let table = scratch + 0x100;
+    loaded
+        .memory
+        .add_region(scratch, vec![0; 0x100 + 8 + 256 * 8]);
+    ppc_write_rect(&mut loaded.memory, scratch, 0, 0, 4, 4).unwrap();
+    let dark_blue = [0u16, 0, 0x7fff];
+    // ctSeed, ctFlags (an image table), ctSize, then value/red/green/blue.
+    loaded.memory.write_u32_be(table, 9999).unwrap();
+    loaded.memory.write_u16_be(table + 6, 255).unwrap();
+    for index in 0..256u32 {
+        let rgb = match index {
+            37 => dark_blue,
+            240 => [0, 0, 0],
+            _ => [0x8000; 3],
+        };
+        let entry = table + 8 + index * 8;
+        loaded.memory.write_u16_be(entry, index as u16).unwrap();
+        for (channel, value) in rgb.into_iter().enumerate() {
+            loaded
+                .memory
+                .write_u16_be(entry + 2 + channel as u32 * 2, value)
+                .unwrap();
+        }
+    }
+    loaded.memory.write_u32_be(scratch + 0x40, table).unwrap();
+    let screen_match = TrapDispatcher::screen_itable_index(&loaded.color_manager_clut, dark_blue);
+    assert_ne!(screen_match, 37);
+
+    loaded.cpu.gpr[3] = scratch + 8;
+    loaded.cpu.gpr[4] = 8;
+    loaded.cpu.gpr[5] = scratch;
+    loaded.cpu.gpr[6] = scratch + 0x40;
+    loaded.cpu.gpr[7] = 0;
+    loaded.cpu.gpr[8] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewGWorld);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    let port = loaded.memory.read_u32_be(scratch + 8).unwrap();
+    let world = *loaded
+        .gworlds
+        .iter()
+        .find(|world| world.port == port)
+        .unwrap();
+    assert_eq!(world.depth, 8);
+    loaded.cpu.gpr[3] = port;
+    loaded.cpu.gpr[4] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetGWorld);
+
+    let colour = scratch + 0x48;
+    ppc_write_rgb_color(
+        &mut loaded.memory,
+        colour,
+        PpcRgbColor {
+            red: dark_blue[0],
+            green: dark_blue[1],
+            blue: dark_blue[2],
+        },
+    )
+    .unwrap();
+    loaded.cpu.gpr[3] = colour;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::RGBForeColor);
+    assert_eq!(loaded.quickdraw_fore_indices.get(&port), Some(&37));
+    loaded.cpu.gpr[3] = scratch;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PaintRect);
+    assert_eq!(loaded.memory.read_u8(world.base_addr), Some(37));
+
+    loaded.cpu.gpr[3] = colour;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::RGBBackColor);
+    assert_eq!(
+        loaded.toolbox_startup.quickdraw_back_indices.get(&port),
+        Some(&37)
+    );
 }

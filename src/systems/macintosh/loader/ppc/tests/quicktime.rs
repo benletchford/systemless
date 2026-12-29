@@ -509,6 +509,37 @@ fn carbon_multimedia_movie_imports_bind_existing_quicktime_handlers() {
 }
 
 #[test]
+fn tune_player_imports_resolve_and_report_a_bad_component_instance() {
+    for name in [
+        "TuneGetStatus",
+        "TunePreroll",
+        "TuneQueue",
+        "TuneSetHeader",
+        "TuneSetHeaderWithSize",
+        "TuneSetTimeScale",
+        "TuneSetVolume",
+        "TuneStop",
+        "TuneTask",
+        "TuneUnroll",
+    ] {
+        assert_eq!(
+            dispatcher_target_for_import("Apple;Carbon;Multimedia", name),
+            PpcImportDispatcherTarget::SystemCompatibility(
+                PpcSystemCompatibilityOperation::TunePlayerCall
+            ),
+            "{name}"
+        );
+        let pef = synthetic_pef_with_library_import(b"QuickTimeLib", name.as_bytes());
+        let mut loaded = load_pef_application(&pef).unwrap();
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.unsupported_import_index, None, "{name}");
+        assert_eq!(loaded.cpu.gpr[3], 0x8000_8001, "{name}");
+    }
+}
+
+#[test]
 fn hle_import_runner_tracks_quicktime_init_and_error_state() {
     let pef = synthetic_pef_with_library_import(b"QuickTimeLib", b"EnterMovies");
     let mut loaded = load_pef_application(&pef).unwrap();
@@ -724,6 +755,13 @@ fn hle_import_runner_tracks_quicktime_movie_file_box_and_beginning_state() {
         Some(expected_audio_track)
     );
 
+    loaded.quicktime.movie_gworld = 0x1122;
+    loaded.quicktime.movie_gdevice = 0x3344;
+    let movie_gworld = *loaded.current_gworld;
+    let movie_gdevice = *loaded.current_gdevice;
+    assert_ne!(movie_gworld, loaded.quicktime.movie_gworld);
+    assert_ne!(movie_gdevice, loaded.quicktime.movie_gdevice);
+
     loaded.cpu.pc = loaded.entry_pc;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::QtNewMovieFromFile;
     loaded.cpu.gpr[3] = movie_out_ptr;
@@ -738,6 +776,8 @@ fn hle_import_runner_tracks_quicktime_movie_file_box_and_beginning_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
     assert_eq!(loaded.memory.read_u32_be(movie_out_ptr), Some(PPC_QT_MOVIE));
+    assert_eq!(loaded.quicktime.movie_gworld, movie_gworld);
+    assert_eq!(loaded.quicktime.movie_gdevice, movie_gdevice);
     assert_eq!(loaded.quicktime.movie_time_scale, 60);
     assert_eq!(loaded.quicktime.movie_preferred_rate, 0x0001_0000);
     assert_eq!(loaded.quicktime.movie_preferred_volume, 0x0100);
@@ -894,7 +934,7 @@ fn hle_import_runner_tracks_quicktime_movie_file_box_and_beginning_state() {
         None
     );
 
-    loaded.quicktime.movie_file_duration = 240;
+    loaded.quicktime.movie_duration = 240;
     loaded.cpu.pc = loaded.entry_pc;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::QtGetMovieDuration;
     loaded.cpu.gpr[3] = PPC_QT_MOVIE;
@@ -1001,7 +1041,8 @@ fn quicktime_open_movie_file_combines_data_and_movie_resource_forks() {
         movie_spec_ptr,
         PPC_BOOT_VOLUME_REF_NUM,
         PPC_ROOT_DIR_ID,
-        b"Music:Theme",
+        // A partial pathname; "Music:Theme" would name a volume "Music".
+        b":Music:Theme",
     );
     loaded.cpu.gpr[3] = movie_spec_ptr;
     loaded.cpu.gpr[4] = ref_num_out_ptr;
@@ -1139,11 +1180,70 @@ fn quicktime_movie_resource_selection_honors_requested_id() {
 }
 
 #[test]
+fn quicktime_movie_resource_follows_an_open_ended_media_atom() {
+    let movie = test_quicktime_tkhd_movie(320, 240);
+    let moov = ppc_qt_top_level_atom(&movie, b"moov").unwrap().to_vec();
+    // The data fork holds only media in an `mdat` whose size field is zero:
+    // it extends to the end of the file.
+    let mut data_fork = vec![0, 0, 0, 0];
+    data_fork.extend_from_slice(b"mdat");
+    data_fork.extend_from_slice(&[0x5a; 24]);
+    let resource_fork = serialize_resource_fork(&[ResourceForkEntry {
+        res_type: *b"moov",
+        id: 128,
+        name: Vec::new(),
+        data: moov.clone(),
+        attrs: 0,
+    }])
+    .unwrap();
+    let resource_files = [PpcVfsResourceFileRecord {
+        path: "Movies/Logo".to_string(),
+        creator: 0,
+        file_type: u32::from_be_bytes(*b"MooV"),
+        finder_flags: 0,
+        resource_len: u32::try_from(resource_fork.len()).unwrap(),
+        raw_data: Some(resource_fork.into()),
+        map_attrs: 0,
+        dirty: false,
+    }];
+
+    let mut movie_file_data = data_fork.clone();
+    assert_eq!(
+        ppc_qt_append_movie_resource(
+            &mut movie_file_data,
+            &resource_files,
+            &[],
+            "Movies/Logo",
+            Some(0),
+        ),
+        Some(128)
+    );
+
+    assert_eq!(&movie_file_data[..4], &32u32.to_be_bytes());
+    assert_eq!(&movie_file_data[4..32], &data_fork[4..]);
+    assert_eq!(&movie_file_data[32..], &moov[..]);
+    assert_eq!(ppc_qt_movie_bounds(&movie_file_data), Some((0, 0, 240, 320)));
+
+    // The open-ended atom need not be the first: a leading `wide` atom is
+    // common before `mdat`.
+    let mut widened = vec![0, 0, 0, 8];
+    widened.extend_from_slice(b"wide");
+    widened.extend_from_slice(&data_fork);
+    assert_eq!(
+        ppc_qt_append_movie_resource(&mut widened, &resource_files, &[], "Movies/Logo", Some(0)),
+        Some(128)
+    );
+    assert_eq!(&widened[8..12], &32u32.to_be_bytes());
+    assert_eq!(&widened[40..], &moov[..]);
+    assert_eq!(ppc_qt_movie_bounds(&widened), Some((0, 0, 240, 320)));
+}
+
+#[test]
 fn quicktime_movie_audio_decoder_downmixes_twos_16_bit_first_chunk() {
     let mut movie_file_data = vec![0; 12];
     movie_file_data.extend_from_slice(&[0x00, 0x00, 0x40, 0x00, 0xc0, 0x00]);
     let decoded = ppc_qt_decode_movie_audio_samples(&PpcQuickTimeState {
-        movie_file_data,
+        movie_data: movie_file_data,
         movie_audio_track: Some(PpcQuickTimeAudioTrackRecord {
             media_time_scale: 44_100,
             media_duration: 3,
@@ -1603,7 +1703,7 @@ fn quicktime_movie_video_decode_cache_advances_without_redecoding_prior_samples(
     let mut movie_file_data = first_sample.clone();
     movie_file_data.extend_from_slice(&second_sample);
     let mut quicktime = PpcQuickTimeState {
-        movie_file_data,
+        movie_data: movie_file_data,
         movie_tasks_until_done: 2,
         movie_video_samples: Some(PpcQuickTimeVideoSampleTableRecord {
             media_time_scale: 1,
@@ -1644,7 +1744,7 @@ fn quicktime_movie_video_decode_cache_advances_without_redecoding_prior_samples(
             .map(|cache| cache.sample_index),
         Some(0)
     );
-    quicktime.movie_file_data[10] = 0xff;
+    quicktime.movie_data[10] = 0xff;
     quicktime.movie_task_count = 1;
 
     let second_frame = ppc_qt_decode_current_movie_video_frame(&mut quicktime).unwrap();
@@ -1730,7 +1830,7 @@ fn quicktime_decodes_cinepak_movie_prefixes_from_external_archive_when_configure
         assert_eq!(video_samples.codec, u32::from_be_bytes(*b"cvid"));
         assert!(video_samples.sample_count >= 4);
         let mut quicktime = PpcQuickTimeState {
-            movie_file_data,
+            movie_data: movie_file_data,
             movie_tasks_until_done: u32::try_from(video_samples.media_duration).unwrap(),
             movie_video_samples: Some(video_samples.clone()),
             ..PpcQuickTimeState::default()
@@ -1821,9 +1921,10 @@ fn cinepak_movie_draw_fixture() -> (PpcLoadedApp, u32, u32) {
         row_bytes: 8,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     }];
     loaded.quicktime = PpcQuickTimeState {
-        movie_file_data,
+        movie_data: movie_file_data,
         movie_box: (0, 0, 4, 4),
         movie_tasks_until_done: 1,
         movie_active: true,
@@ -1847,6 +1948,24 @@ fn cinepak_movie_draw_fixture() -> (PpcLoadedApp, u32, u32) {
     };
 
     (loaded, gworld, base)
+}
+
+#[test]
+fn quicktime_nil_movie_gworld_keeps_the_port_selected_at_call_time() {
+    let (mut loaded, gworld, base) = cinepak_movie_draw_fixture();
+    loaded.current_gworld.with_mut(|port| *port = gworld);
+    loaded.cpu.gpr[3] = PPC_QT_MOVIE;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::QtSetMovieGWorld);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+
+    loaded.current_gworld.with_mut(|port| *port = PPC_MAIN_GWORLD);
+    loaded.cpu.gpr[3] = PPC_QT_MOVIE;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::QtStartMovie);
+
+    assert_eq!(loaded.memory.read_u16_be(base), Some(0x0000));
+    assert_eq!(loaded.memory.read_u16_be(base + 30), Some(0x7fff));
 }
 
 #[test]
@@ -1981,7 +2100,7 @@ fn quicktime_movie_frame_draw_uses_cinepak_sample_pixels() {
     // Rotate the four known Cinepak quadrants clockwise about the movie box.
     loaded.memory.write_u16_be(pixmap + 32, 32).unwrap();
     loaded.memory.write_u16_be(pixmap + 4, 0x8010).unwrap();
-    loaded.quicktime.movie_file_bounds = Some((0, 0, 4, 4));
+    loaded.quicktime.movie_natural_bounds = Some((0, 0, 4, 4));
     loaded.quicktime.movie_matrix = Some([
         0,
         0x0001_0000,
@@ -2060,9 +2179,10 @@ fn quicktime_attached_controller_bounds_position_movie_pixels() {
         row_bytes: 16,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     }];
     loaded.quicktime = PpcQuickTimeState {
-        movie_file_data,
+        movie_data: movie_file_data,
         movie_box: (0, 0, 4, 4),
         movie_video_samples: Some(PpcQuickTimeVideoSampleTableRecord {
             media_time_scale: 1,
@@ -2193,7 +2313,7 @@ fn quicktime_movie_audio_decoder_iterates_sample_table_chunks() {
     push_quicktime_atom(&mut movie_file_data, b"moov", &moov_payload);
 
     let decoded = ppc_qt_decode_movie_audio_samples(&PpcQuickTimeState {
-        movie_file_data,
+        movie_data: movie_file_data,
         movie_audio_track: Some(PpcQuickTimeAudioTrackRecord {
             media_time_scale: 22_050,
             media_duration: 4,
@@ -2225,7 +2345,7 @@ fn quicktime_movie_audio_decoder_decodes_ima4_first_chunk() {
     movie_file_data.extend_from_slice(&[0x40, 0x00]);
     movie_file_data.extend_from_slice(&[0; 32]);
     let decoded = ppc_qt_decode_movie_audio_samples(&PpcQuickTimeState {
-        movie_file_data,
+        movie_data: movie_file_data,
         movie_audio_track: Some(PpcQuickTimeAudioTrackRecord {
             media_time_scale: 44_100,
             media_duration: 64,
@@ -2266,8 +2386,8 @@ fn quicktime_start_movie_audio_hands_off_ima4_to_sound_state() {
     movie_file_data.extend_from_slice(&[0x00, 0x00]);
     movie_file_data.extend_from_slice(&[0; 32]);
     let quicktime = PpcQuickTimeState {
-        movie_file_ref_num: PPC_FIRST_FILE_REF_NUM,
-        movie_file_data,
+        movie_ref_num: PPC_FIRST_FILE_REF_NUM,
+        movie_data: movie_file_data,
         movie_audio_track: Some(PpcQuickTimeAudioTrackRecord {
             media_time_scale: 44_100,
             media_duration: 64,
@@ -2359,8 +2479,25 @@ fn hle_import_runner_handles_quicktime_importer_and_movie_outputs() {
     let pef = synthetic_pef_with_library_import(b"QuickTimeLib", b"OpenMovieFile");
     let mut loaded = load_pef_application(&pef).unwrap();
     let ref_num_out_ptr = PPC_DATA_BASE + 0x1000;
+    let spec_ptr = PPC_DATA_BASE + 0x1100;
     loaded.memory.add_region(ref_num_out_ptr, vec![0; 2]);
-    loaded.cpu.gpr[3] = PPC_DATA_BASE;
+    loaded.memory.add_region(spec_ptr, vec![0; 80]);
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Intro.mov".into(),
+        data: b"movie".to_vec().into(),
+        creator: 0,
+        file_type: u32::from_be_bytes(*b"MooV"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    write_ppc_fsspec(
+        &mut loaded.memory,
+        spec_ptr,
+        PPC_BOOT_VOLUME_REF_NUM,
+        PPC_ROOT_DIR_ID,
+        b"Intro.mov",
+    );
+    loaded.cpu.gpr[3] = spec_ptr;
     loaded.cpu.gpr[4] = ref_num_out_ptr;
     loaded.cpu.gpr[5] = 1;
 
@@ -2740,6 +2877,7 @@ fn hle_import_runner_tracks_quicktime_gworld_targets_and_visible_draws() {
         row_bytes: 8,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     }];
     loaded.quicktime.graphics_importer_open = true;
     loaded.cpu.gpr[3] = PPC_QT_GRAPHICS_IMPORTER;
@@ -2990,6 +3128,7 @@ fn hle_import_runner_draws_quicktime_pict_file_into_gworld() {
         row_bytes: 16,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     }];
     loaded.push_test_vfs_file(PpcVfsFileRecord {
         path: "Splash Pict".to_string(),
@@ -3073,7 +3212,7 @@ fn hle_import_runner_draws_quicktime_pict_file_into_gworld() {
 }
 
 #[test]
-fn hle_import_runner_quicktime_importer_resolves_unique_archive_suffix_path() {
+fn hle_import_runner_quicktime_importer_does_not_search_the_volume() {
     let pef = synthetic_pef_with_library_import(b"QuickTimeLib", b"GetGraphicsImporterForFile");
     let mut loaded = load_pef_application(&pef).unwrap();
     let scratch = PPC_DATA_BASE + 0x1000;
@@ -3113,18 +3252,11 @@ fn hle_import_runner_quicktime_importer_resolves_unique_archive_suffix_path() {
 
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
-    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
-    assert_eq!(
-        loaded.memory.read_u32_be(importer_out_ptr),
-        Some(PPC_QT_GRAPHICS_IMPORTER)
-    );
-    assert_eq!(
+    // The FSSpec names Images:Boot1.pict under the root; the copy under
+    // Data:Images is not found by searching the volume.
+    assert_ne!(
         loaded.quicktime.graphics_importer_path,
         "Data/Images/Boot1.PICT"
-    );
-    assert_eq!(
-        loaded.quicktime.graphics_importer_bounds,
-        Some((0, 0, 1, 8))
     );
 }
 
@@ -3378,7 +3510,7 @@ fn quicktime_movie_track_type_filters_media_and_enabled_tracks() {
 fn quicktime_get_movie_user_data_reflects_udta_atom() {
     let pef = synthetic_pef_with_library_import(b"QuickTimeLib", b"GetMovieUserData");
     let mut loaded = load_pef_application(&pef).unwrap();
-    loaded.quicktime.movie_file_data = [
+    loaded.quicktime.movie_data = [
         0, 0, 0, 16, b'm', b'o', b'o', b'v', 0, 0, 0, 8, b'u', b'd', b't', b'a',
     ]
     .to_vec();
@@ -3393,7 +3525,7 @@ fn quicktime_get_movie_user_data_reflects_udta_atom() {
     loaded.run_with_hle_imports(64);
     assert_eq!(loaded.cpu.gpr[3], reference);
 
-    loaded.quicktime.movie_file_data = vec![0, 0, 0, 8, b'm', b'o', b'o', b'v'];
+    loaded.quicktime.movie_data = vec![0, 0, 0, 8, b'm', b'o', b'o', b'v'];
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.gpr[3] = PPC_QT_MOVIE;
     loaded.run_with_hle_imports(64);
@@ -3410,7 +3542,7 @@ fn quicktime_get_movie_user_data_reflects_udta_atom() {
 fn quicktime_get_user_data_reads_indexed_items_into_handle() {
     let pef = synthetic_pef_with_library_import(b"QuickTimeLib", b"GetUserData");
     let mut loaded = load_pef_application(&pef).unwrap();
-    loaded.quicktime.movie_file_data = [
+    loaded.quicktime.movie_data = [
         0, 0, 0, 40, b'm', b'o', b'o', b'v',
         0, 0, 0, 32, b'u', b'd', b't', b'a',
         0, 0, 0, 12, b'n', b'a', b'm', b'e', b'A', b'B', b'C', b'D',
@@ -3442,7 +3574,7 @@ fn quicktime_get_user_data_reads_indexed_items_into_handle() {
     loaded.run_with_hle_imports(64);
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(-2026));
 
-    loaded.quicktime.movie_file_data = vec![
+    loaded.quicktime.movie_data = vec![
         0, 0, 0, 20, b'm', b'o', b'o', b'v',
         0, 0, 0, 12, b'u', b'd', b't', b'a',
         0, 0, 0, 40,
@@ -3485,7 +3617,7 @@ fn quicktime_get_media_sample_description_copies_stsd_entry() {
     let tracks = ppc_qt_movie_tracks(&movie);
     let pef = synthetic_pef_with_library_import(b"QuickTimeLib", b"GetMediaSampleDescription");
     let mut loaded = load_pef_application(&pef).unwrap();
-    loaded.quicktime.movie_file_data = movie;
+    loaded.quicktime.movie_data = movie;
     loaded.quicktime.movie_tracks = tracks;
     let handle = loaded.process_memory_manager.0.borrow_mut().new_native_handle(&mut loaded.memory, 0, false);
     let media = loaded.quicktime.movie_tracks[0].handle + 1;
@@ -3627,6 +3759,9 @@ fn quicktime_mc_do_action_idle_tasks_associated_movie() {
 fn quicktime_new_movie_controller_records_movie_and_bounds() {
     let pef = synthetic_pef_with_library_import(b"QuickTimeLib", b"NewMovieController");
     let mut loaded = load_pef_application(&pef).unwrap();
+    // This fixture checks recording/ownership, with a movie matching the
+    // requested display rectangle's dimensions (no letterboxing required).
+    loaded.quicktime.movie_box = (0, 0, 290, 580);
     let rect_ptr = PPC_DATA_BASE + 0x1a00;
     loaded.memory.add_region(rect_ptr, vec![0, 10, 0, 20, 1, 44, 2, 88]);
     loaded.cpu.gpr[3] = PPC_QT_MOVIE;
@@ -3913,7 +4048,7 @@ fn quicktime_mc_get_current_time_returns_value_and_scale() {
             control_flags: 0,
     });
     loaded.quicktime.movie_time_scale = 600;
-    loaded.quicktime.movie_file_duration = 100;
+    loaded.quicktime.movie_duration = 100;
     loaded.quicktime.movie_tasks_until_done = 10;
     loaded.quicktime.movie_task_count = 5;
     let out = PPC_DATA_BASE + 0x1d00;
@@ -3973,7 +4108,7 @@ fn quicktime_new_movie_from_data_fork_reads_atom_at_requested_offset() {
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
     assert_eq!(loaded.memory.read_u32_be(movie_out), Some(PPC_QT_MOVIE));
     assert_eq!(loaded.quicktime.movie_file_path, "Data/movie.mhk");
-    let sample_fork = loaded.quicktime.movie_file_sample_fork.as_ref().unwrap();
+    let sample_fork = loaded.quicktime.movie_sample_fork.as_ref().unwrap();
     assert_eq!(sample_fork.as_slice(), fork.as_slice());
     let samples = loaded.quicktime.movie_video_samples.as_ref().unwrap();
     assert_eq!(
@@ -4124,6 +4259,7 @@ fn hle_import_runner_quicktime_graphics_importer_decodes_gif() {
         row_bytes: 4,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     }];
     loaded.quicktime.graphics_importer_gworld = gworld;
     loaded.cpu.gpr[3] = PPC_QT_GRAPHICS_IMPORTER;
@@ -4334,6 +4470,7 @@ fn hle_import_runner_quicktime_graphics_importer_maps_gif_through_destination_cl
         row_bytes: 2,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     }];
     loaded.quicktime.graphics_importer_gworld = gworld;
     loaded.cpu.gpr[3] = PPC_QT_GRAPHICS_IMPORTER;
@@ -4432,6 +4569,7 @@ fn hle_import_runner_quicktime_graphics_importer_draws_gif_into_32_bit_gworld() 
         row_bytes: 8,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     }];
     loaded.quicktime.graphics_importer_gworld = gworld;
     loaded.cpu.gpr[3] = PPC_QT_GRAPHICS_IMPORTER;
@@ -4505,7 +4643,7 @@ fn quicktime_callback_lifecycle_delivers_guest_arguments_and_honours_cancel_disp
     assert!(loaded.quicktime.callbacks.get(callback).is_some());
     loaded.quicktime.movie_active = true;
     loaded.quicktime.movie_started = true;
-    loaded.quicktime.movie_file_duration = 600;
+    loaded.quicktime.movie_duration = 600;
     loaded.quicktime.movie_time_scale = 600;
     loaded.quicktime.movie_tasks_until_done = 6;
     let arm = |loaded: &mut PpcLoadedApp| {
@@ -4589,7 +4727,7 @@ fn quicktime_callback_end_delivers_all_due_events_and_disposal_callback() {
     }
     loaded.quicktime.movie_active = true;
     loaded.quicktime.movie_started = true;
-    loaded.quicktime.movie_file_duration = 600;
+    loaded.quicktime.movie_duration = 600;
     loaded.quicktime.movie_time_scale = 600;
     loaded.quicktime.movie_tasks_until_done = 6;
     loaded.quicktime.movie_task_count = 5;
@@ -4664,7 +4802,7 @@ fn quicktime_controller_idle_delivers_due_guest_callback_once() {
         );
         loaded.quicktime.movie_active = true;
         loaded.quicktime.movie_started = true;
-        loaded.quicktime.movie_file_duration = 600;
+        loaded.quicktime.movie_duration = 600;
         loaded.quicktime.movie_time_scale = 600;
         loaded.quicktime.movie_tasks_until_done = 6;
         let controller = 0x5000;
@@ -4751,7 +4889,7 @@ fn movie_active_segment_bounds_playback_and_time_record_seeking() {
         b"SetMovieActiveSegment",
     ))
     .unwrap();
-    loaded.quicktime.movie_file_duration = 6000;
+    loaded.quicktime.movie_duration = 6000;
     loaded.quicktime.movie_creation_time_scale = 600;
     loaded.quicktime.movie_time_scale = 600;
     loaded.quicktime.movie_tasks_until_done = 600;
@@ -4892,7 +5030,7 @@ fn movie_active_segment_bounds_playback_and_time_record_seeking() {
 fn movie_time_follows_set_movie_time_value() {
     let pef = synthetic_pef_with_import(b"SetMovieTimeValue");
     let mut loaded = load_pef_application(&pef).unwrap();
-    loaded.quicktime.movie_file_duration = 600;
+    loaded.quicktime.movie_duration = 600;
     loaded.quicktime.movie_tasks_until_done = 4;
     assert_eq!(
         dispatcher_target_for_import("QuickTimeLib", "SetMovieTimeValue"),
@@ -5170,6 +5308,7 @@ fn quicktime_imports_aiff_and_compressed_aifc_as_audio_movies() {
             row_bytes: 8,
             pixels_locked: false,
             pixels_no_purge: false,
+            private_gdevice: false,
         }];
         loaded.quicktime.movie_box = (0, 0, 4, 4);
         assert!(
@@ -5242,11 +5381,11 @@ fn movie_toolbox_fixture() -> PpcLoadedApp {
         movie[header + 36..header + 38].copy_from_slice(&0x100u16.to_be_bytes());
     }
     loaded.quicktime.movie_tracks = ppc_qt_movie_tracks(&movie);
-    loaded.quicktime.movie_file_data = movie;
+    loaded.quicktime.movie_data = movie;
     loaded.quicktime.movie_creation_time_scale = 60;
     loaded.quicktime.movie_time_scale = 60;
-    loaded.quicktime.movie_file_duration = 120;
-    loaded.quicktime.movie_file_bounds = Some((0, 0, 240, 320));
+    loaded.quicktime.movie_duration = 120;
+    loaded.quicktime.movie_natural_bounds = Some((0, 0, 240, 320));
     loaded.quicktime.movie_box = (0, 0, 240, 320);
     loaded
         .memory
@@ -5557,7 +5696,7 @@ fn quicktime_toolbox_movies_task_obeys_fractional_reverse_and_stopped_rates() {
     loaded.quicktime.movie_active = true;
     loaded.quicktime.movie_tasks_until_done = 120;
     loaded.quicktime.movie_time_scale = 600;
-    loaded.quicktime.movie_file_duration = 120;
+    loaded.quicktime.movie_duration = 120;
     let task = |loaded: &mut PpcLoadedApp| {
         advance_quicktime_test_clock(loaded, 1_000_000);
         loaded.cpu.gpr[3] = PPC_QT_MOVIE;
@@ -5614,13 +5753,13 @@ fn quicktime_toolbox_set_movie_rate_seeks_audio_and_preserves_preferred_rate() {
     loaded.quicktime.movie_active = true;
     loaded.quicktime.movie_creation_time_scale = 600;
     loaded.quicktime.movie_time_scale = 600;
-    loaded.quicktime.movie_file_duration = 600;
+    loaded.quicktime.movie_duration = 600;
     loaded.quicktime.movie_tasks_until_done = 120;
     loaded.quicktime.movie_task_count = 60;
     loaded.quicktime.movie_preferred_rate = 0x8000;
     let mut data = vec![0; 12];
     data.extend_from_slice(&[0, 0, 0x40, 0, 0xC0, 0, 0x10, 0, 0x20, 0, 0x30, 0]);
-    loaded.quicktime.movie_file_data = data;
+    loaded.quicktime.movie_data = data;
     loaded.quicktime.movie_audio_track = Some(PpcQuickTimeAudioTrackRecord {
         media_time_scale: 6,
         media_duration: 6,
@@ -5676,7 +5815,7 @@ fn quicktime_toolbox_clock_progress_is_independent_of_poll_frequency() {
     let state = PpcQuickTimeState {
         movie_started: true,
         movie_active: true,
-        movie_file_duration: 6000,
+        movie_duration: 6000,
         movie_creation_time_scale: 600,
         movie_time_scale: 600,
         movie_tasks_until_done: 600,
@@ -5789,16 +5928,40 @@ fn quicktime_controller_draw_handles_only_its_movie_window() {
 }
 
 #[test]
+fn quicktime_controller_with_empty_rect_keeps_movie_size_and_plays() {
+    // Bad Mojo's trailer: NewMovieController(movie, {0,0,0,0},
+    // mcTopLeftMovie|mcScaleMovieToFit|mcNotVisible), then mcActionPlay.
+    let (mut loaded, _gworld, _pixels) = cinepak_movie_draw_fixture();
+    let box_before = loaded.quicktime.movie_box;
+    let rect = PPC_DATA_BASE + 0x4000;
+    loaded.memory.add_region(rect, vec![0; 8]);
+    let controller =
+        call_movie_toolbox(&mut loaded, "NewMovieController", &[PPC_QT_MOVIE, rect, 0x0B]);
+    assert_ne!(controller, 0);
+    let height = box_before.2 - box_before.0;
+    let width = box_before.3 - box_before.1;
+    assert_eq!(loaded.quicktime.movie_box, (0, 0, height, width));
+    assert_eq!(
+        call_movie_toolbox(&mut loaded, "MCDoAction", &[controller, 8, 0x0001_0000]),
+        0
+    );
+    assert!(loaded.quicktime.movie_started);
+}
+
+#[test]
 fn quicktime_detached_controller_bounds_do_not_resize_the_movie() {
     let (mut loaded, gworld, pixels) = cinepak_movie_draw_fixture();
     loaded.quicktime.movie_gworld = gworld;
     let rect = PPC_DATA_BASE + 0x4000;
     loaded.memory.add_region(rect, vec![0; 8]);
-    ppc_write_rect(&mut loaded.memory, rect, 0, 0, 2, 2).unwrap();
+    ppc_write_rect(&mut loaded.memory, rect, 0, 0, 4, 4).unwrap();
     let controller =
         call_movie_toolbox(&mut loaded, "NewMovieController", &[PPC_QT_MOVIE, rect, 0]);
     call_movie_toolbox(&mut loaded, "MCSetControllerPort", &[controller, gworld]);
     call_movie_toolbox(&mut loaded, "MCSetControllerAttached", &[controller, 0]);
+    // Changing the detached controller's bounds must leave the movie alone.
+    ppc_write_rect(&mut loaded.memory, rect, 0, 0, 2, 2).unwrap();
+    call_movie_toolbox(&mut loaded, "MCSetControllerBoundsRect", &[controller, rect]);
     assert_eq!(
         call_movie_toolbox(&mut loaded, "MCDraw", &[controller, gworld]),
         1
@@ -5875,7 +6038,7 @@ fn quicktime_mc_set_movie_moves_pixels_and_preserves_detached_controller() {
         loaded.memory.read_u16_be(pixels + 3 * 16 + 3 * 2),
         Some(0x7fff)
     );
-    assert_eq!(loaded.quicktime.movie_file_bounds, Some((0, 0, 4, 4)));
+    assert_eq!(loaded.quicktime.movie_natural_bounds, Some((0, 0, 4, 4)));
 
     call_movie_toolbox(&mut loaded, "MCSetControllerAttached", &[controller, 0]);
     loaded.cpu.gpr[3] = old_port;
@@ -6759,7 +6922,7 @@ fn quicktime_controller_volume_shares_movie_setting_and_checks_outputs() {
 fn quicktime_movie_audio_start_applies_preconfigured_volume_without_altering_samples() {
     for (volume, sample) in [(256i16, 0xc0), (128, 0xa0), (0, 0x80), (-128, 0x80)] {
         let quicktime = PpcQuickTimeState {
-            movie_file_data: quicktime_audio_file_fixture(false),
+            movie_data: quicktime_audio_file_fixture(false),
             movie_volume: volume,
             ..PpcQuickTimeState::default()
         };
@@ -6992,14 +7155,14 @@ fn described_movie_fixture(
     let video_samples = ppc_qt_movie_video_samples(&file).unwrap();
     assert_eq!(video_samples.samples.len(), samples.len());
     PpcQuickTimeState {
-        movie_file_data: file,
+        movie_data: file,
         movie_file_tracks: tracks.clone(),
         movie_tracks: tracks,
         movie_video_track: Some(video),
         movie_video_samples: Some(video_samples),
         movie_tasks_until_done: count,
         movie_time_scale: 1,
-        movie_file_duration: u64::from(count),
+        movie_duration: u64::from(count),
         movie_box: (0, 0, 4, 8),
         ..PpcQuickTimeState::default()
     }
@@ -7109,28 +7272,828 @@ fn quicktime_animation_movie_delta_updates_only_its_scanline_band() {
 }
 
 #[test]
+fn quicktime_animation_movie_decodes_24_bit_direct_colour_frames() {
+    // Bad Mojo's TRAILER.MOV is 24-bit Animation; an 8-bit-only decoder left
+    // the movie undecoded and MoviesTask painted an invented gradient.
+    let row = [1, (-8i8) as u8, 0x12, 0x34, 0x56, 255];
+    let first = described_animation_sample(0, 4, &row.repeat(4));
+    let delta = described_animation_sample(2, 1, &[3, 1, 0xFF, 0, 0x80, 255]);
+    let unchanged = vec![0, 0, 0, 7, 0, 0, 0]; // header-only "no change" sample
+    let mut movie = described_movie_fixture(b"rle ", false, &[first, delta, unchanged]);
+    let codec = movie
+        .movie_data
+        .windows(4)
+        .position(|window| window == b"rle ")
+        .unwrap();
+    movie.movie_data[codec + 78..codec + 80].copy_from_slice(&24u16.to_be_bytes());
+    movie.movie_data[codec + 80..codec + 82].copy_from_slice(&(-1i16).to_be_bytes());
+    let frame = ppc_qt_decode_current_movie_video_frame(&mut movie).unwrap();
+    assert_eq!((frame.width, frame.height), (8, 4));
+    assert_eq!(described_frame_rgb(&frame, 7, 3), [0x12, 0x34, 0x56]);
+    movie.movie_task_count = 1;
+    let frame = ppc_qt_decode_current_movie_video_frame(&mut movie).unwrap();
+    assert_eq!(described_frame_rgb(&frame, 2, 2), [0xFF, 0, 0x80]);
+    assert_eq!(described_frame_rgb(&frame, 1, 2), [0x12, 0x34, 0x56]);
+    assert_eq!(described_frame_rgb(&frame, 2, 1), [0x12, 0x34, 0x56]);
+    movie.movie_task_count = 2;
+    let frame = ppc_qt_decode_current_movie_video_frame(&mut movie).unwrap();
+    assert_eq!(described_frame_rgb(&frame, 2, 2), [0xFF, 0, 0x80]);
+}
+
+#[test]
 fn quicktime_described_video_rejects_invalid_description_and_sample_bounds() {
     let samples = [vec![0, 0, 0, 8, 0x60, 1, 0x60, 2]];
     for mutation in [0, 1, 2, 3] {
         let mut movie = described_movie_fixture(b"smc ", true, &samples);
         let entry = movie
-            .movie_file_data
+            .movie_data
             .windows(4)
             .position(|bytes| bytes == b"stsd")
             .unwrap()
             + 12;
         match mutation {
-            0 => movie.movie_file_data[entry + 32..entry + 34].copy_from_slice(&0u16.to_be_bytes()),
+            0 => movie.movie_data[entry + 32..entry + 34].copy_from_slice(&0u16.to_be_bytes()),
             1 => {
-                movie.movie_file_data[entry + 92..entry + 94].copy_from_slice(&255u16.to_be_bytes())
+                movie.movie_data[entry + 92..entry + 94].copy_from_slice(&255u16.to_be_bytes())
             }
             2 => {
-                movie.movie_file_data[entry + 82..entry + 84].copy_from_slice(&16u16.to_be_bytes())
+                movie.movie_data[entry + 82..entry + 84].copy_from_slice(&16u16.to_be_bytes())
             }
             3 => movie.movie_video_samples.as_mut().unwrap().samples[0].offset = u64::MAX,
             _ => unreachable!(),
         }
         assert!(ppc_qt_decode_current_movie_video_frame(&mut movie).is_none());
         assert!(movie.movie_video_decode_cache.is_none());
+    }
+}
+
+#[test]
+fn quicktime_idle_skips_unchanged_frames_but_explicit_update_repaints_damage() {
+    let (mut loaded, window, pixels) = cinepak_movie_draw_fixture();
+    loaded.quicktime.movie_gworld = window;
+    loaded.cpu.gpr[3] = PPC_QT_MOVIE;
+    assert_eq!(
+        ppc_qt_movies_task(
+            &mut loaded.cpu,
+            &mut loaded.memory,
+            &loaded.gworlds,
+            window,
+            &mut loaded.quicktime,
+            &mut loaded.sound
+        ),
+        (0, true)
+    );
+    assert_eq!(loaded.memory.read_u16_be(pixels), Some(0));
+    let time = (
+        loaded.quicktime.movie_task_count,
+        loaded.quicktime.movie_task_fraction,
+    );
+    loaded.memory.write_bytes(pixels, &[0xee; 32]).unwrap();
+    assert_eq!(
+        ppc_qt_movies_task(
+            &mut loaded.cpu,
+            &mut loaded.memory,
+            &loaded.gworlds,
+            window,
+            &mut loaded.quicktime,
+            &mut loaded.sound
+        ),
+        (0, false)
+    );
+    assert_eq!(loaded.memory.read_u16_be(pixels), Some(0xeeee));
+    call_movie_toolbox(&mut loaded, "UpdateMovie", &[PPC_QT_MOVIE]);
+    assert_eq!(loaded.memory.read_u16_be(pixels), Some(0));
+    assert_eq!(
+        (
+            loaded.quicktime.movie_task_count,
+            loaded.quicktime.movie_task_fraction
+        ),
+        time
+    );
+    assert!(!loaded.quicktime.movie_started);
+    assert!(loaded.sound.file_playbacks.is_empty());
+}
+
+#[test]
+fn quicktime_idle_redraws_new_samples_and_changed_geometry_without_advancing_time() {
+    let (mut loaded, window, pixels) = cinepak_movie_draw_fixture();
+    loaded.quicktime.movie_gworld = window;
+    let samples = loaded.quicktime.movie_video_samples.as_mut().unwrap();
+    samples.media_duration = 2;
+    samples.sample_count = 2;
+    let mut second = samples.samples[0];
+    second.media_start_time = 1;
+    samples.samples.push(second);
+    loaded.quicktime.movie_tasks_until_done = 2;
+    loaded.cpu.gpr[3] = PPC_QT_MOVIE;
+    assert_eq!(
+        ppc_qt_movies_task(
+            &mut loaded.cpu,
+            &mut loaded.memory,
+            &loaded.gworlds,
+            window,
+            &mut loaded.quicktime,
+            &mut loaded.sound
+        ),
+        (0, true)
+    );
+    loaded.memory.write_bytes(pixels, &[0xee; 32]).unwrap();
+    loaded.quicktime.movie_task_count = 1;
+    assert_eq!(
+        ppc_qt_movies_task(
+            &mut loaded.cpu,
+            &mut loaded.memory,
+            &loaded.gworlds,
+            window,
+            &mut loaded.quicktime,
+            &mut loaded.sound
+        ),
+        (0, true)
+    );
+    assert_eq!(loaded.memory.read_u16_be(pixels), Some(0));
+    assert_eq!(loaded.quicktime.movie_task_count, 1);
+    assert_eq!(
+        loaded
+            .quicktime
+            .movie_video_decode_cache
+            .as_ref()
+            .unwrap()
+            .sample_index,
+        1
+    );
+    loaded.memory.write_bytes(pixels, &[0xee; 32]).unwrap();
+    let rect = PPC_DATA_BASE + 0x6000;
+    loaded.memory.add_region(rect, vec![0; 8]);
+    ppc_write_rect(&mut loaded.memory, rect, 1, 1, 3, 3).unwrap();
+    loaded.cpu.gpr[3] = PPC_QT_MOVIE;
+    loaded.cpu.gpr[4] = rect;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::QtSetMovieBox);
+    loaded.cpu.gpr[3] = PPC_QT_MOVIE;
+    assert_eq!(
+        ppc_qt_movies_task(
+            &mut loaded.cpu,
+            &mut loaded.memory,
+            &loaded.gworlds,
+            window,
+            &mut loaded.quicktime,
+            &mut loaded.sound
+        ),
+        (0, true)
+    );
+    assert_eq!(loaded.memory.read_u16_be(pixels), Some(0xeeee));
+    assert_eq!(loaded.memory.read_u16_be(pixels + 10), Some(0));
+    assert_eq!(loaded.memory.read_u16_be(pixels + 20), Some(0x7fff));
+    assert_eq!(loaded.quicktime.movie_task_count, 1);
+}
+
+#[test]
+fn quicktime_idle_palette_seed_changes_and_explicit_updates_use_fresh_colour_matches() {
+    let (mut loaded, window, base) = cinepak_movie_draw_fixture();
+    let pixmap = base + 0x1000;
+    let handle = pixmap + 0x100;
+    let pixels = pixmap + 0x200;
+    let table_handle = pixmap + 0x300;
+    let table = table_handle + 4;
+    loaded.memory.add_region(window, vec![0; 64]);
+    loaded.memory.add_region(pixmap, vec![0; 0x400]);
+    loaded.memory.write_u16_be(window + 6, 0xc000).unwrap();
+    loaded.memory.write_u32_be(window + 2, handle).unwrap();
+    loaded.memory.write_u32_be(handle, pixmap).unwrap();
+    loaded.memory.write_u32_be(pixmap, pixels).unwrap();
+    loaded.memory.write_u16_be(pixmap + 4, 0x8004).unwrap();
+    loaded.memory.write_u16_be(pixmap + 32, 8).unwrap();
+    ppc_write_rect(&mut loaded.memory, pixmap + 6, 0, 0, 4, 4).unwrap();
+    loaded
+        .memory
+        .write_u32_be(pixmap + 42, table_handle)
+        .unwrap();
+    loaded.memory.write_u32_be(table_handle, table).unwrap();
+    loaded.memory.write_u16_be(table + 6, 7).unwrap();
+    for index in 0..8u32 {
+        loaded
+            .memory
+            .write_u16_be(table + 8 + index * 8, index as u16)
+            .unwrap();
+    }
+    let set_white = |loaded: &mut PpcLoadedApp, index: u32| {
+        for slot in 0..8u32 {
+            for component in [2, 4, 6] {
+                loaded
+                    .memory
+                    .write_u16_be(
+                        table + 8 + slot * 8 + component,
+                        if slot == index { 65535 } else { 0 },
+                    )
+                    .unwrap();
+            }
+        }
+    };
+    loaded.quicktime.movie_gworld = window;
+    loaded.cpu.gpr[3] = PPC_QT_MOVIE;
+    set_white(&mut loaded, 7);
+    loaded.memory.write_u32_be(table, 1).unwrap();
+    assert_eq!(
+        ppc_qt_movies_task(
+            &mut loaded.cpu,
+            &mut loaded.memory,
+            &loaded.gworlds,
+            window,
+            &mut loaded.quicktime,
+            &mut loaded.sound
+        ),
+        (0, true)
+    );
+    assert_eq!(loaded.memory.read_u8(pixels + 15), Some(7));
+    set_white(&mut loaded, 3);
+    loaded.memory.write_u32_be(table, 2).unwrap();
+    assert_eq!(
+        ppc_qt_movies_task(
+            &mut loaded.cpu,
+            &mut loaded.memory,
+            &loaded.gworlds,
+            window,
+            &mut loaded.quicktime,
+            &mut loaded.sound
+        ),
+        (0, true)
+    );
+    assert_eq!(loaded.memory.read_u8(pixels + 15), Some(3));
+    set_white(&mut loaded, 6); // Explicit updates also handle direct table edits.
+    call_movie_toolbox(&mut loaded, "UpdateMovie", &[PPC_QT_MOVIE]);
+    assert_eq!(loaded.memory.read_u8(pixels + 15), Some(6));
+}
+
+#[test]
+fn quicktime_idle_drawing_callbacks_distinguish_changed_and_always_modes() {
+    let (mut loaded, window, _) = cinepak_movie_draw_fixture();
+    loaded.quicktime.movie_gworld = window;
+    let data = PPC_DATA_BASE + 0x6000;
+    let code = PPC_CODE_BASE + 0x8000;
+    loaded.memory.add_region(data, vec![0; 64]);
+    loaded.memory.add_region(
+        code,
+        [
+            0x80a40000u32,
+            0x38a50001,
+            0x90a40000,
+            0x38600000,
+            0x4e800020,
+        ]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect(),
+    );
+    loaded.memory.write_u32_be(data, code).unwrap();
+    loaded
+        .memory
+        .write_u32_be(data + 4, loaded.cpu.gpr[2])
+        .unwrap();
+    ppc_write_rect(&mut loaded.memory, data + 16, 0, 0, 4, 4).unwrap();
+    let controller = call_movie_toolbox(
+        &mut loaded,
+        "NewMovieController",
+        &[PPC_QT_MOVIE, data + 16, 8],
+    );
+    call_movie_toolbox(
+        &mut loaded,
+        "SetMovieDrawingCompleteProc",
+        &[PPC_QT_MOVIE, 0, data, data + 8],
+    );
+    assert_eq!(
+        call_controller_with_filter(&mut loaded, "MCIdle", &[controller]),
+        0
+    );
+    assert_eq!(loaded.memory.read_u32_be(data + 8), Some(1));
+    assert_eq!(
+        call_controller_with_filter(&mut loaded, "MCDoAction", &[controller, 1, 0]),
+        0
+    );
+    assert_eq!(loaded.memory.read_u32_be(data + 8), Some(1));
+    call_movie_toolbox(
+        &mut loaded,
+        "SetMovieDrawingCompleteProc",
+        &[PPC_QT_MOVIE, 1, data, data + 8],
+    );
+    assert_eq!(
+        call_controller_with_filter(&mut loaded, "MCIdle", &[controller]),
+        0
+    );
+    assert_eq!(loaded.memory.read_u32_be(data + 8), Some(2));
+    assert_eq!(
+        call_controller_with_filter(&mut loaded, "MCDoAction", &[controller, 1, 0]),
+        0
+    );
+    assert_eq!(loaded.memory.read_u32_be(data + 8), Some(3));
+    loaded.cpu.gpr[3] = PPC_QT_MOVIE;
+    run_quicktime_callback_test_import(&mut loaded, PpcImportDispatcherTarget::QtMoviesTask);
+    assert_eq!(loaded.memory.read_u32_be(data + 8), Some(4));
+}
+
+#[test]
+fn quicktime_open_file_and_failed_creation_preserve_the_playing_movie() {
+    fn call(loaded: &mut PpcLoadedApp, symbol: &str, args: &[u32]) -> u32 {
+        loaded.cpu.gpr[3..11].fill(0);
+        loaded.cpu.gpr[3..3 + args.len()].copy_from_slice(args);
+        run_test_import(loaded, dispatcher_target_for_import("QuickTimeLib", symbol));
+        loaded.cpu.gpr[3]
+    }
+
+    let pef = synthetic_pef_with_library_import(b"QuickTimeLib", b"OpenMovieFile");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let spec = scratch;
+    let ref_out = scratch + 80;
+    let movie_out = scratch + 84;
+    let res_id = scratch + 88;
+    loaded.memory.add_region(scratch, vec![0; 128]);
+    let first = described_movie_fixture(
+        b"smc ",
+        true,
+        &[
+            vec![0, 0, 0, 8, 0x60, 1, 0x60, 2],
+            vec![0, 0, 0, 7, 0x00, 0x60, 3],
+        ],
+    );
+    let mut second = described_movie_fixture(b"smc ", true, &[vec![0, 0, 0, 6, 0x61, 2]]);
+    let tkhd = second
+        .movie_data
+        .windows(4)
+        .position(|bytes| bytes == b"tkhd")
+        .unwrap()
+        + 4;
+    second.movie_data[tkhd + 76..tkhd + 80].copy_from_slice(&(16u32 << 16).to_be_bytes());
+    second.movie_data[tkhd + 80..tkhd + 84].copy_from_slice(&(8u32 << 16).to_be_bytes());
+    for (path, data) in [
+        ("First.mov", &first.movie_data),
+        ("Second.mov", &second.movie_data),
+    ] {
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: path.to_string(),
+            data: data.clone().into(),
+            creator: 0,
+            file_type: u32::from_be_bytes(*b"MooV"),
+            finder_flags: 0,
+            dirty: false,
+        });
+    }
+    write_ppc_fsspec(
+        &mut loaded.memory,
+        spec,
+        PPC_BOOT_VOLUME_REF_NUM,
+        PPC_ROOT_DIR_ID,
+        b"First.mov",
+    );
+    assert_eq!(call(&mut loaded, "OpenMovieFile", &[spec, ref_out]), 0);
+    let file_ref = u32::from(loaded.memory.read_u16_be(ref_out).unwrap());
+    loaded.memory.write_u16_be(res_id, 0xffff).unwrap();
+    assert_eq!(
+        call(
+            &mut loaded,
+            "NewMovieFromFile",
+            &[movie_out, file_ref, res_id, 0, 1, 0]
+        ),
+        0
+    );
+    assert_eq!(loaded.memory.read_u32_be(movie_out), Some(PPC_QT_MOVIE));
+    assert_eq!(loaded.quicktime.movie_data, first.movie_data);
+    loaded.quicktime.movie_started = true;
+    loaded.quicktime.movie_task_count = 60;
+    let frame = ppc_qt_decode_current_movie_video_frame(&mut loaded.quicktime).unwrap();
+    assert_eq!(described_frame_rgb(&frame, 0, 0), [255, 0, 0]);
+    assert_eq!(described_frame_rgb(&frame, 4, 0), [0, 0, 255]);
+    let tracks = loaded.quicktime.movie_tracks.clone();
+    let cache = loaded.quicktime.movie_video_decode_cache.clone();
+    loaded.sound.manager.play_file_buffer(
+        PPC_QT_MOVIE,
+        vec![0x20; 8],
+        crate::sound::OUTPUT_RATE << 16,
+        None,
+    );
+
+    write_ppc_fsspec(
+        &mut loaded.memory,
+        spec,
+        PPC_BOOT_VOLUME_REF_NUM,
+        PPC_ROOT_DIR_ID,
+        b"Second.mov",
+    );
+    assert_eq!(call(&mut loaded, "OpenMovieFile", &[spec, ref_out]), 0);
+    assert_eq!(loaded.quicktime.movie_file_data, second.movie_data);
+    assert_eq!(loaded.quicktime.movie_file_bounds, Some((0, 0, 8, 16)));
+    assert_eq!(loaded.quicktime.movie_natural_bounds, Some((0, 0, 4, 8)));
+    call(&mut loaded, "GetMovieMatrix", &[PPC_QT_MOVIE, scratch + 92]);
+    let matrix = (0..9)
+        .map(|index| loaded.memory.read_u32_be(scratch + 92 + index * 4).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(matrix, vec![0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000]);
+    assert_eq!(call(&mut loaded, "GetMovieDuration", &[PPC_QT_MOVIE]), 2);
+    assert_eq!(call(&mut loaded, "GetMovieTime", &[PPC_QT_MOVIE, 0]), 1);
+    assert_eq!(loaded.quicktime.movie_tracks, tracks);
+    assert_eq!(loaded.quicktime.movie_video_decode_cache, cache);
+    assert_eq!(loaded.quicktime.movie_data, first.movie_data);
+    let frame = ppc_qt_decode_current_movie_video_frame(&mut loaded.quicktime).unwrap();
+    assert_eq!(described_frame_rgb(&frame, 0, 0), [255, 0, 0]);
+    assert_eq!(described_frame_rgb(&frame, 4, 0), [0, 0, 255]);
+
+    // Requesting a missing movie resource must not quiet or reset the old Movie.
+    loaded.memory.write_u16_be(res_id, 123).unwrap();
+    assert_eq!(
+        call(
+            &mut loaded,
+            "NewMovieFromFile",
+            &[movie_out, file_ref, res_id, 0, 1, 0]
+        ),
+        ppc_i16_result(PPC_RES_NOT_FOUND_ERR)
+    );
+    assert_eq!(loaded.memory.read_u32_be(movie_out), Some(0));
+    assert!(loaded.quicktime.movie_started);
+    assert_eq!(loaded.quicktime.movie_task_count, 60);
+    assert_eq!(loaded.quicktime.movie_data, first.movie_data);
+    assert_eq!(
+        loaded.sound.manager.file_playback_paused(PPC_QT_MOVIE),
+        Some(false)
+    );
+    assert_eq!(loaded.sound.manager.mix_frame_stereo(1), vec![0x20, 0x20]);
+
+    assert_eq!(call(&mut loaded, "CloseMovieFile", &[file_ref]), 0);
+    assert_eq!(call(&mut loaded, "GetMovieDuration", &[PPC_QT_MOVIE]), 2);
+    assert_eq!(loaded.quicktime.movie_ref_num, file_ref as i16);
+    let frame = ppc_qt_decode_current_movie_video_frame(&mut loaded.quicktime).unwrap();
+    assert_eq!(described_frame_rgb(&frame, 4, 0), [0, 0, 255]);
+
+    // Successful creation adopts the selected source and resets playback normally.
+    assert_eq!(call(&mut loaded, "OpenMovieFile", &[spec, ref_out]), 0);
+    loaded.memory.write_u16_be(res_id, 0xffff).unwrap();
+    assert_eq!(
+        call(
+            &mut loaded,
+            "NewMovieFromFile",
+            &[movie_out, file_ref, res_id, 0, 1, 0]
+        ),
+        0
+    );
+    assert_eq!(loaded.quicktime.movie_data, second.movie_data);
+    assert_eq!(call(&mut loaded, "GetMovieDuration", &[PPC_QT_MOVIE]), 1);
+    assert!(!loaded.quicktime.movie_started);
+    assert_eq!(loaded.quicktime.movie_task_count, 0);
+    let frame = ppc_qt_decode_current_movie_video_frame(&mut loaded.quicktime).unwrap();
+    assert_eq!(described_frame_rgb(&frame, 0, 0), [0, 255, 0]);
+    assert_eq!(described_frame_rgb(&frame, 4, 0), [0, 255, 0]);
+    assert_eq!(
+        loaded.sound.manager.file_playback_paused(PPC_QT_MOVIE),
+        None
+    );
+}
+#[path = "quicktime_controller_placement.rs"]
+mod controller_placement_tests;
+
+#[test]
+fn quicktime_idle_polling_preserves_pixels_without_copying_native_handles() {
+    let (mut loaded, window, pixels) = cinepak_movie_draw_fixture();
+    loaded.quicktime.movie_gworld = window;
+    for _ in 0..64 {
+        assert_ne!(loaded.process_memory_manager.0.borrow_mut()
+            .new_native_handle(&mut loaded.memory, 32, true), 0);
+    }
+    let snapshots = super::super::dispatch_imports::handle_snapshot_count;
+    let before = snapshots();
+    loaded.cpu.gpr[3] = PPC_QT_MOVIE;
+    let work_before = loaded.quicktime.movies_task_work_epoch;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::QtMoviesTask);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    assert_eq!(loaded.memory.read_u16_be(pixels), Some(0));
+    assert_eq!(loaded.quicktime.movies_task_work_epoch, work_before + 1, "the draw counts as work");
+    loaded.memory.write_bytes(pixels, &[0xee; 32]).unwrap();
+    loaded.cpu.gpr[3] = PPC_QT_MOVIE;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::QtMoviesTask);
+    assert_eq!(loaded.memory.read_u16_be(pixels), Some(0xeeee));
+    assert_eq!(loaded.quicktime.movies_task_work_epoch, work_before + 1, "an idle poll does not");
+    assert_eq!(snapshots(), before);
+    // An explicit repaint keeps its full path and repairs the damaged pixels.
+    assert_eq!(call_movie_toolbox(&mut loaded, "UpdateMovie", &[PPC_QT_MOVIE]), PPC_QT_MOVIE);
+    assert_eq!(loaded.memory.read_u16_be(pixels), Some(0));
+    assert_eq!(snapshots(), before + 1);
+}
+
+#[test]
+fn quicktime_polling_keeps_controller_errors_and_full_path_for_other_actions() {
+    let mut loaded = movie_toolbox_fixture();
+    let snapshots = super::super::dispatch_imports::handle_snapshot_count;
+    let rect = PPC_DATA_BASE + 0x4000;
+    ppc_write_rect(&mut loaded.memory, rect, 0, 0, 240, 320).unwrap();
+    let controller = call_movie_toolbox(&mut loaded, "NewMovieController", &[PPC_QT_MOVIE, rect, 0]);
+    assert_ne!(controller, 0);
+    let before = snapshots();
+    assert_eq!(call_movie_toolbox(&mut loaded, "MCIdle", &[controller]), 0);
+    assert_eq!(call_movie_toolbox(&mut loaded, "MCDoAction", &[controller, 1, 0]), 0);
+    assert_eq!(call_movie_toolbox(&mut loaded, "GetMovieTimeScale", &[PPC_QT_MOVIE]), 60);
+    assert_eq!(call_movie_toolbox(&mut loaded, "GetMovieTime", &[PPC_QT_MOVIE, 0]), 0);
+    loaded.cpu.gpr[3] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::QtIsMovieDone);
+    assert_eq!(loaded.cpu.gpr[3], 1);
+    assert_eq!(loaded.quicktime.movie_error, PPC_PARAM_ERR);
+    assert_eq!(call_movie_toolbox(&mut loaded, "MCIdle", &[0]), ppc_i16_result(PPC_INVALID_COMPONENT_ID));
+    assert_eq!(snapshots(), before);
+    // A non-idle action remains on the full path, including invalid actions.
+    assert_eq!(call_movie_toolbox(&mut loaded, "MCDoAction", &[controller, 0, 0]), ppc_i16_result(PPC_INVALID_COMPONENT_ID));
+    assert_eq!(snapshots(), before + 1);
+}
+
+#[test]
+fn open_movie_file_reports_fnf_for_a_movie_the_volume_does_not_ship() {
+    // Star Trek: Judgment Rites plays its intro movies in sequence and skips
+    // one when OpenMovieFile fails. Its demo omits "Boomer1": reporting
+    // noErr for the missing file led to NewMovieFromFile's resNotFound and
+    // an "error occurred while playing the movie" alert instead of the menu.
+    let mut loaded = load_pef_application(&synthetic_pef_with_library_import(
+        b"QuickTimeLib",
+        b"OpenMovieFile",
+    ))
+    .unwrap();
+    const SCRATCH: u32 = PPC_HEAP_BASE + 0x1000;
+    loaded.memory.add_region(SCRATCH, vec![0; 128]);
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "TrekIntS".into(),
+        data: b"movie".to_vec().into(),
+        creator: 0,
+        file_type: u32::from_be_bytes(*b"MooV"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    write_ppc_fsspec(
+        &mut loaded.memory,
+        SCRATCH,
+        PPC_BOOT_VOLUME_REF_NUM,
+        PPC_ROOT_DIR_ID,
+        b"Boomer1",
+    );
+    loaded.memory.write_u16_be(SCRATCH + 80, 0x5a5a).unwrap();
+    loaded.cpu.gpr[3] = SCRATCH;
+    loaded.cpu.gpr[4] = SCRATCH + 80;
+    loaded.cpu.gpr[5] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::QtOpenMovieFile);
+
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+    assert_eq!(loaded.memory.read_u16_be(SCRATCH + 80), Some(0x5a5a));
+    assert_eq!(loaded.quicktime.movie_file_open_count, 0);
+    assert_eq!(loaded.quicktime.movie_error, PPC_FNF_ERR);
+
+    write_ppc_fsspec(
+        &mut loaded.memory,
+        SCRATCH,
+        PPC_BOOT_VOLUME_REF_NUM,
+        PPC_ROOT_DIR_ID,
+        b"TrekIntS",
+    );
+    loaded.cpu.gpr[3] = SCRATCH;
+    loaded.cpu.gpr[4] = SCRATCH + 80;
+    loaded.cpu.gpr[5] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::QtOpenMovieFile);
+
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    assert_eq!(loaded.quicktime.movie_file_open_count, 1);
+    assert_eq!(loaded.quicktime.movie_file_path, "TrekIntS");
+}
+
+#[test]
+fn quicktime_application_time_bases_run_on_the_guest_clock_and_deliver_stop_callbacks() {
+    // The Journeyman Project: Pegasus Prime drives its scenes from
+    // NewTimeBase clocks and halted at startup when these were unbound.
+    let mut loaded = movie_toolbox_fixture();
+    let data = PPC_DATA_BASE + 0x4000;
+    let code = PPC_CODE_BASE + 0x8000;
+    loaded.memory.add_region(
+        code,
+        [0x90640000u32, 0x4e800020]
+            .into_iter()
+            .flat_map(u32::to_be_bytes)
+            .collect(),
+    );
+    loaded.memory.write_u32_be(data + 200, code).unwrap();
+    loaded
+        .memory
+        .write_u32_be(data + 204, loaded.cpu.gpr[2])
+        .unwrap();
+    loaded.memory.write_u32_be(data + 220, 0).unwrap();
+    loaded.set_tick_count(0);
+    loaded.callback_scheduling.set_current_subtick(0);
+    let second = 60 * crate::time_manager::SUBTICKS_PER_TICK;
+
+    let base = call_movie_toolbox(&mut loaded, "NewTimeBase", &[]);
+    assert_ne!(base, 0);
+    assert_eq!(call_movie_toolbox(&mut loaded, "GetTimeBaseRate", &[base]), 0);
+    // Stop time: one second in a 600 scale.
+    loaded.memory.write_u64_be(data, 600).unwrap();
+    loaded.memory.write_u32_be(data + 8, 600).unwrap();
+    loaded.memory.write_u32_be(data + 12, base).unwrap();
+    call_movie_toolbox(&mut loaded, "SetTimeBaseStopTime", &[base, data]);
+    assert_eq!(
+        call_movie_toolbox(&mut loaded, "GetTimeBaseStopTime", &[base, 60, 0]),
+        60
+    );
+    call_movie_toolbox(&mut loaded, "SetTimeBaseFlags", &[base, 0]);
+    assert_eq!(call_movie_toolbox(&mut loaded, "GetTimeBaseFlags", &[base]), 0);
+
+    let callback = call_movie_toolbox(&mut loaded, "NewCallBack", &[base, 4]);
+    assert_ne!(callback, 0, "callbacks attach to application time bases");
+    assert_eq!(
+        call_movie_toolbox(
+            &mut loaded,
+            "CallMeWhen",
+            &[callback, data + 200, data + 220, 2, 0, 0]
+        ),
+        0
+    );
+    call_movie_toolbox(&mut loaded, "SetTimeBaseRate", &[base, 0x1_0000]);
+    assert_eq!(
+        call_movie_toolbox(&mut loaded, "GetTimeBaseEffectiveRate", &[base]),
+        0x1_0000
+    );
+
+    // Executing the imports themselves advances the guest clock slightly.
+    loaded.callback_scheduling.set_current_subtick(second / 2);
+    let half = call_movie_toolbox(&mut loaded, "GetTimeBaseTime", &[base, 600, data + 32]);
+    assert!((200..=300).contains(&half), "{half}");
+    assert_eq!(loaded.memory.read_u64_be(data + 32), Some(u64::from(half)));
+    assert_eq!(loaded.memory.read_u32_be(data + 40), Some(600));
+    assert_eq!(loaded.memory.read_u32_be(data + 44), Some(base));
+    assert_eq!(loaded.memory.read_u32_be(data + 220), Some(0));
+
+    loaded.callback_scheduling.set_current_subtick(2 * second);
+    assert_eq!(
+        call_controller_with_filter(&mut loaded, "GetTimeBaseTime", &[base, 600, 0]),
+        600,
+        "the clock holds at its stop time"
+    );
+    assert_eq!(
+        loaded.memory.read_u32_be(data + 220),
+        Some(callback),
+        "reaching the stop time delivers the at-extremes callback"
+    );
+
+    call_movie_toolbox(&mut loaded, "SetTimeBaseRate", &[base, 0]);
+    call_movie_toolbox(&mut loaded, "SetTimeBaseValue", &[base, 10, 60]);
+    assert_eq!(
+        call_movie_toolbox(&mut loaded, "GetTimeBaseTime", &[base, 600, 0]),
+        100
+    );
+    call_movie_toolbox(&mut loaded, "DisposeCallBack", &[callback]);
+    call_movie_toolbox(&mut loaded, "DisposeTimeBase", &[base]);
+    assert_eq!(call_movie_toolbox(&mut loaded, "GetTimeBaseRate", &[base]), 0);
+}
+
+#[test]
+fn quicktime_pegasus_prime_time_base_and_picture_file_imports_are_bound() {
+    for symbol in [
+        "NewTimeBase",
+        "DisposeTimeBase",
+        "GetTimeBaseTime",
+        "SetTimeBaseValue",
+        "GetTimeBaseRate",
+        "SetTimeBaseRate",
+        "GetTimeBaseEffectiveRate",
+        "GetTimeBaseStartTime",
+        "SetTimeBaseStartTime",
+        "GetTimeBaseStopTime",
+        "SetTimeBaseStopTime",
+        "GetTimeBaseFlags",
+        "SetTimeBaseMasterTimeBase",
+        "DrawPictureFile",
+    ] {
+        assert!(
+            matches!(
+                dispatcher_target_for_import("QuickTimeLib", symbol),
+                PpcImportDispatcherTarget::QuickTimeCompatibility(_)
+            ),
+            "{symbol}"
+        );
+    }
+}
+
+#[test]
+fn quicktime_scale_matrix_concatenates_about_a_fixed_point() {
+    let mut loaded = movie_toolbox_fixture();
+    let base = PPC_DATA_BASE + 0x4000;
+    call_movie_toolbox(&mut loaded, "SetIdentityMatrix", &[base]);
+    // Start with a translation of (10, 4).
+    loaded.memory.write_u32_be(base + 24, 10 << 16).unwrap();
+    loaded.memory.write_u32_be(base + 28, 4 << 16).unwrap();
+    // Scale by (2, -0.5) around (6, 3).
+    call_movie_toolbox(
+        &mut loaded,
+        "ScaleMatrix",
+        &[base, 2 << 16, 0xffff8000, 6 << 16, 3 << 16],
+    );
+    let expected = [
+        0x20000, 0, 0, 0, 0xffff8000, 0, 0xe0000, 0x28000, 0x40000000,
+    ];
+    for (index, word) in expected.into_iter().enumerate() {
+        assert_eq!(
+            loaded.memory.read_u32_be(base + index as u32 * 4),
+            Some(word)
+        );
+    }
+}
+
+#[test]
+fn quicktime_translate_matrix_preserves_the_perspective_column() {
+    let mut loaded = movie_toolbox_fixture();
+    let base = PPC_DATA_BASE + 0x4000;
+    call_movie_toolbox(&mut loaded, "SetIdentityMatrix", &[base]);
+    loaded.memory.write_u32_be(base + 8, 1 << 28).unwrap();
+    call_movie_toolbox(&mut loaded, "TranslateMatrix", &[base, 2 << 16, 4 << 16]);
+    assert_eq!(loaded.memory.read_u32_be(base), Some(0x18000));
+    assert_eq!(loaded.memory.read_u32_be(base + 4), Some(0x10000));
+    assert_eq!(loaded.memory.read_u32_be(base + 8), Some(1 << 28));
+    assert_eq!(loaded.memory.read_u32_be(base + 24), Some(2 << 16));
+    assert_eq!(loaded.memory.read_u32_be(base + 28), Some(4 << 16));
+}
+
+#[test]
+fn quicktime_get_movie_display_clip_returns_independently_owned_regions() {
+    let mut loaded = movie_toolbox_fixture();
+    let get_clip = |loaded: &mut PpcLoadedApp| {
+        call_movie_toolbox(loaded, "GetMovieDisplayClipRgn", &[PPC_QT_MOVIE])
+    };
+    assert_eq!(get_clip(&mut loaded), 0);
+    assert_eq!(loaded.quicktime.movie_error, PPC_NO_ERR);
+    let clip = vec![0, 10, 0, 2, 0, 3, 0, 9, 0, 11];
+    loaded.quicktime.movie_display_clip = Some(clip.clone());
+    let first = get_clip(&mut loaded);
+    let second = get_clip(&mut loaded);
+    assert_ne!(first, 0);
+    assert_ne!(second, first);
+    assert_eq!(ppc_region_storage(&mut loaded.memory, first), Some(clip.clone()));
+    assert_eq!(ppc_region_storage(&mut loaded.memory, second), Some(clip));
+}
+
+#[test]
+fn quicktime_clock_services_stop_and_due_callbacks_on_non_quicktime_imports() {
+    for target in [
+        PpcImportDispatcherTarget::SndChannelStatus,
+        PpcImportDispatcherTarget::Gestalt,
+    ] {
+        let mut loaded = movie_toolbox_fixture();
+        loaded.quicktime.movie_active = true;
+        loaded.quicktime.movie_duration = 600;
+        loaded.quicktime.movie_creation_time_scale = 600;
+        loaded.quicktime.movie_time_scale = 600;
+        loaded.quicktime.movie_tasks_until_done = 60;
+        loaded.quicktime.movie_active_segment = Some((0, 600));
+        loaded.set_tick_count(0);
+
+        let callback = call_movie_toolbox(&mut loaded, "NewCallBack", &[PPC_QT_MOVIE + 0x10, 2]);
+        assert_ne!(callback, 0);
+        assert_eq!(
+            call_movie_toolbox(&mut loaded, "CallMeWhen", &[callback, 0x0010_0000, 0x42, 0, 0, 0]),
+            0
+        );
+
+        // Start playback and attach active movie audio on the movie channel.
+        call_movie_toolbox(&mut loaded, "SetMovieRate", &[PPC_QT_MOVIE, 0x10000]);
+        loaded.sound.manager.play_file_buffer(
+            PPC_QT_MOVIE,
+            vec![0x80; 256],
+            crate::sound::OUTPUT_RATE << 16,
+            None,
+        );
+        assert!(loaded.quicktime.movie_started);
+        assert_eq!(
+            loaded.sound.manager.file_playback_paused(PPC_QT_MOVIE),
+            Some(false)
+        );
+        assert!(loaded.quicktime.callbacks.take_ready().is_none());
+
+        // Advance past the 1-second active segment without calling MoviesTask.
+        advance_quicktime_test_clock(&mut loaded, 120_000_000);
+        let status_ptr = PPC_DATA_BASE + 0x4000;
+        loaded.memory.add_region(status_ptr, vec![0; 64]);
+        match target {
+            PpcImportDispatcherTarget::SndChannelStatus => {
+                loaded.cpu.gpr[3] = PPC_QT_MOVIE;
+                loaded.cpu.gpr[4] = 24;
+                loaded.cpu.gpr[5] = status_ptr;
+            }
+            PpcImportDispatcherTarget::Gestalt => {
+                loaded.cpu.gpr[3] = u32::from_be_bytes(*b"qtim");
+                loaded.cpu.gpr[4] = status_ptr;
+            }
+            _ => unreachable!(),
+        }
+        run_test_import(&mut loaded, target);
+
+        assert!(
+            !loaded.quicktime.movie_started,
+            "movie must stop at segment endpoint on {target:?}"
+        );
+        assert_eq!(
+            loaded.sound.manager.file_playback_paused(PPC_QT_MOVIE),
+            None,
+            "movie audio must stop at segment endpoint on {target:?}"
+        );
+        assert!(
+            loaded.quicktime.callbacks.take_ready().is_some(),
+            "rate-stop callback must be marked due on {target:?}"
+        );
     }
 }

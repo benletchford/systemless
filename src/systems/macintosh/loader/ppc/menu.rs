@@ -424,7 +424,7 @@ pub(crate) fn ppc_insert_menu_items_with_allocator(
     last_mem_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
     menu_handle: u32,
-    data_ptr: u32,
+    data: &[u8],
     after_item: i16,
 ) -> i16 {
     let Some(original) = ppc_menu_handle_bytes(memory, handles, menu_handle) else {
@@ -433,11 +433,10 @@ pub(crate) fn ppc_insert_menu_items_with_allocator(
     let Some(mut items) = MenuItems::decode(&original) else {
         return PPC_PARAM_ERR;
     };
-    let data = ppc_read_pascal_string(memory, data_ptr).unwrap_or_default();
     if after_item == i16::MAX {
-        items.append_specs(&data);
+        items.append_specs(data);
     } else {
-        items.insert_specs(&data, after_item);
+        items.insert_specs(data, after_item);
     }
     let Some(bytes) = items.rebuild(&original) else {
         return PPC_PARAM_ERR;
@@ -465,6 +464,7 @@ pub(crate) fn ppc_insert_menu_items(
     after_item: i16,
 ) -> i16 {
     let mut last_mem_error = PPC_NO_ERR;
+    let data = ppc_read_pascal_string(memory, data_ptr).unwrap_or_default();
     ppc_insert_menu_items_with_allocator(
         None,
         memory,
@@ -473,7 +473,7 @@ pub(crate) fn ppc_insert_menu_items(
         &mut last_mem_error,
         handles,
         menu_handle,
-        data_ptr,
+        &data,
         after_item,
     )
 }
@@ -588,10 +588,8 @@ pub(crate) fn ppc_insert_resource_menu(
         names.push(name);
     }
     if requested_type == u32::from_be_bytes(*b"FONT") {
-        for &(id, name) in crate::quickdraw::fonts::FONT_NAMES {
-            if id != crate::quickdraw::fonts::FONT_APPLICATION {
-                names.push(crate::mac_roman::encode_mac_roman_lossy(name));
-            }
+        for (_, name) in crate::quickdraw::fonts::system_font_families() {
+            names.push(crate::mac_roman::encode_mac_roman_lossy(name));
         }
     }
     let mut allocator = PpcProcessAllocatorView {
@@ -733,7 +731,15 @@ pub(crate) fn ppc_menu_item_appearance(
         height: if is_separator {
             STANDARD_MENU_SEPARATOR_HEIGHT
         } else {
-            icon_kind.row_height(QuickDrawTextStyle::from_bits(style))
+            let text_style = QuickDrawTextStyle::from_bits(style);
+            match ppc_menu_item_text_row_height() {
+                Some(text_height)
+                    if icon_kind == StandardMenuIconKind::None && !text_style.shadow() =>
+                {
+                    text_height
+                }
+                _ => icon_kind.row_height(text_style),
+            }
         },
         icon_kind,
         icon: tracked_icon,
@@ -768,27 +774,70 @@ pub(crate) fn ppc_menu_item_appearances(
         .collect()
 }
 
-pub(crate) fn ppc_tracked_menu_item_height(
-    state: &impl TrackedMenuPaneView<
+pub(crate) trait PpcTrackedMenuPane:
+    TrackedMenuPaneView<
         MenuRef = u32,
         Surface = Option<MenuTrackingSurface>,
         Pixel = u16,
         Appearance = PpcTrackedMenuItemAppearance,
-    >,
-    item: i16,
-) -> i16 {
+    >
+{
+}
+
+impl<T> PpcTrackedMenuPane for T where
+    T: TrackedMenuPaneView<
+        MenuRef = u32,
+        Surface = Option<MenuTrackingSurface>,
+        Pixel = u16,
+        Appearance = PpcTrackedMenuItemAppearance,
+    >
+{
+}
+
+fn ppc_menu_handle_id(memory: &mut PpcSectionMem, menu_handle: u32) -> Option<u16> {
+    memory
+        .read_u32_be(menu_handle)
+        .filter(|ptr| *ptr != 0)
+        .and_then(|menu| memory.read_u16_be(menu))
+}
+
+fn ppc_begin_menu_flash(
+    memory: &mut PpcSectionMem,
+    startup: &mut PpcToolboxStartupState,
+    result: u32,
+) -> bool {
+    let tick = memory
+        .read_u32_be(crate::memory::globals::addr::TICKS)
+        .unwrap_or(0);
+    let flashes = memory
+        .read_u16_be(crate::memory::globals::addr::MENU_FLASH)
+        .unwrap_or(crate::memory::globals::DEFAULT_MENU_FLASH_COUNT);
+    startup
+        .execution
+        .begin_menu_flash(tick, flashes, result)
+        .unwrap()
+}
+
+fn ppc_restore_live_menu_state(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    startup: &mut PpcToolboxStartupState,
+) {
+    if let Some(state) = startup.execution.take_menu_state() {
+        if ppc_live_front_buffer_for_gworld(memory, gworlds, PPC_MAIN_GWORLD)
+            .map(MenuTrackingSurface::from)
+            == state.front_buffer
+        {
+            ppc_restore_menu_tracking(memory, state.front_buffer, &state);
+        }
+    }
+}
+
+pub(crate) fn ppc_tracked_menu_item_height(state: &impl PpcTrackedMenuPane, item: i16) -> i16 {
     ppc_tracked_menu_rows(state).height(item, 16)
 }
 
-pub(crate) fn ppc_tracked_menu_item_offset(
-    state: &impl TrackedMenuPaneView<
-        MenuRef = u32,
-        Surface = Option<MenuTrackingSurface>,
-        Pixel = u16,
-        Appearance = PpcTrackedMenuItemAppearance,
-    >,
-    item: i16,
-) -> i16 {
+pub(crate) fn ppc_tracked_menu_item_offset(state: &impl PpcTrackedMenuPane, item: i16) -> i16 {
     ppc_tracked_menu_rows(state).offset(item)
 }
 
@@ -796,14 +845,7 @@ pub(crate) fn ppc_menu_appearance_height(appearances: &[PpcTrackedMenuItemAppear
     ppc_menu_rows_for_appearances(appearances).total_height()
 }
 
-pub(crate) fn ppc_tracked_menu_rows(
-    state: &impl TrackedMenuPaneView<
-        MenuRef = u32,
-        Surface = Option<MenuTrackingSurface>,
-        Pixel = u16,
-        Appearance = PpcTrackedMenuItemAppearance,
-    >,
-) -> MenuRows {
+pub(crate) fn ppc_tracked_menu_rows(state: &impl PpcTrackedMenuPane) -> MenuRows {
     ppc_menu_rows_for_appearances(state.item_appearances())
 }
 
@@ -842,7 +884,10 @@ pub(crate) fn ppc_calc_menu_size_with_resources(
             .map(|appearance| appearance.icon_kind.width())
             .unwrap_or(0);
         Some(StandardMenuItemWidth {
-            text: standard_menu_text_advance(&text),
+            text: match PPC_POPUP_MENU_FONT.with(std::cell::Cell::get) {
+                Some((font, size)) => ppc_text_bytes_advance_for_font(&text, font, size),
+                None => standard_menu_text_advance(&text),
+            },
             icon,
             command,
         })
@@ -1656,26 +1701,10 @@ pub(crate) fn ppc_step_menu_tracking_body(
                 }
                 if let Some(state) = toolbox_startup.execution.menu().as_ref() {
                     if let Some((menu_handle, item)) = ppc_tracked_menu_selection(memory, state) {
-                        let menu_id = memory
-                            .read_u32_be(menu_handle)
-                            .filter(|ptr| *ptr != 0)
-                            .and_then(|menu| memory.read_u16_be(menu))
-                            .unwrap_or(0);
+                        let menu_id = ppc_menu_handle_id(memory, menu_handle).unwrap_or(0);
                         let result = (u32::from(menu_id) << 16) | u32::from(item as u16);
-                        if result != 0 {
-                            let tick = memory
-                                .read_u32_be(crate::memory::globals::addr::TICKS)
-                                .unwrap_or(0);
-                            let flashes = memory
-                                .read_u16_be(crate::memory::globals::addr::MENU_FLASH)
-                                .unwrap_or(crate::memory::globals::DEFAULT_MENU_FLASH_COUNT);
-                            if toolbox_startup
-                                .execution
-                                .begin_menu_flash(tick, flashes, result)
-                                .unwrap()
-                            {
-                                return Some(PpcImportAction::Yield(u64::MAX));
-                            }
+                        if result != 0 && ppc_begin_menu_flash(memory, toolbox_startup, result) {
+                            return Some(PpcImportAction::Yield(u64::MAX));
                         }
                     }
                 }
@@ -1762,6 +1791,7 @@ pub(crate) fn ppc_popup_menu_layout_with_resources(
     front: PpcFrontBuffer,
     resources: &[PpcVfsResourceRecord],
     current_resource_refnum: i16,
+    min_width: i16,
 ) -> Option<(i16, i16, i16, i16, i16, i16)> {
     let menu_handle = request.menu_handle;
     let menu = memory.read_u32_be(menu_handle).filter(|ptr| *ptr != 0)?;
@@ -1776,7 +1806,7 @@ pub(crate) fn ppc_popup_menu_layout_with_resources(
     let rows = ppc_menu_rows_for_appearances(&appearances);
     let layout = standard_popup_menu_layout(
         &rows,
-        i16::try_from(memory.read_u16_be(menu + 2)?.max(32)).ok()?,
+        i16::try_from(memory.read_u16_be(menu + 2)?.max(32)).ok()?.max(min_width),
         (
             ppc_u32_to_i16_saturating(front.width),
             ppc_u32_to_i16_saturating(front.height),
@@ -1865,161 +1895,35 @@ pub(crate) fn ppc_continue_custom_popup_menu_tracking(
         ppc_restore_menu_definition_port(startup, current_gworld, current_gdevice);
         return PpcImportAction::Return(0);
     };
-    let completed = match startup
-        .with_active_menu_definition_mut(MenuDefinitionTracking::complete_callback)
-        .transpose()
-    {
-        Ok(completed) => completed.flatten(),
-        Err(()) => {
-            if let Some(state) = startup.execution.take_menu_state() {
-                if ppc_live_front_buffer_for_gworld(memory, gworlds, PPC_MAIN_GWORLD)
-                    .map(MenuTrackingSurface::from)
-                    == state.front_buffer
-                {
-                    ppc_restore_menu_tracking(memory, state.front_buffer, &state);
-                }
-            }
-            startup.clear_active_menu_definition();
-            startup
-                .execution
-                .with_menu_context_mut(|context| context.clear_native_popup());
-            ppc_restore_menu_definition_port(startup, current_gworld, current_gdevice);
-            cpu.lr = call.origin.return_address();
-            return PpcImportAction::Return(0);
-        }
-    };
-
-    if startup
-        .execution
-        .menu()
-        .as_ref()
-        .is_some_and(|state| state.is_flashing())
-    {
-        let tick = memory
-            .read_u32_be(crate::memory::globals::addr::TICKS)
-            .unwrap_or(0);
-        let step = startup.execution.advance_menu_flash(tick).unwrap();
-        if matches!(step, MenuFlashStep::Wait | MenuFlashStep::Inactive) {
-            return PpcImportAction::Yield(u64::MAX);
-        }
-        if let MenuFlashStep::Complete(result) = step {
-            if let Some(state) = startup.execution.take_menu_state() {
-                if ppc_live_front_buffer_for_gworld(memory, gworlds, PPC_MAIN_GWORLD)
-                    .map(MenuTrackingSurface::from)
-                    == state.front_buffer
-                {
-                    ppc_restore_menu_tracking(memory, state.front_buffer, &state);
-                }
-            }
-            startup.clear_active_menu_definition();
-            startup
-                .execution
-                .with_menu_context_mut(|context| context.clear_native_popup());
-            ppc_restore_menu_definition_port(startup, current_gworld, current_gdevice);
-            cpu.lr = call.origin.return_address();
-            return PpcImportAction::Return(result);
-        }
-        let invocation = startup
-            .active_menu_definition()
-            .and_then(MenuDefinitionTracking::pending_invocation)
-            .unwrap();
-        if let Some(action) = ppc_dispatch_native_menu_definition(
-            cpu,
-            Some(process_memory_manager),
-            memory,
-            heap_cursor,
-            heap_limit,
-            resources,
-            startup,
-            invocation,
-            cpu.pc,
-        ) {
-            return action;
-        }
-    }
-
-    if completed == Some(MenuDefinitionMessage::PopUp) {
-        let Some(front) = ppc_live_front_buffer_for_gworld(memory, gworlds, PPC_MAIN_GWORLD) else {
-            startup.clear_active_menu_definition();
-            startup
-                .execution
-                .with_menu_context_mut(|context| context.clear_native_popup());
-            ppc_restore_menu_definition_port(startup, current_gworld, current_gdevice);
-            cpu.lr = call.origin.return_address();
-            return PpcImportAction::Return(0);
-        };
-        let definition = startup.active_menu_definition().unwrap().clone();
-        let (top, left, bottom, right) = definition.menu_rect();
-        let Some(mut state) = ppc_begin_tracked_menu_with_appearances(
-            memory,
-            front,
-            MenuTrackingKind::PopUp,
-            definition.menu_handle(),
-            left,
-            top,
-            top,
-            right.saturating_sub(left),
-            bottom.saturating_sub(top),
-            0,
-            Vec::new(),
-        ) else {
-            startup.clear_active_menu_definition();
-            startup
-                .execution
-                .with_menu_context_mut(|context| context.clear_native_popup());
-            ppc_restore_menu_definition_port(startup, current_gworld, current_gdevice);
-            cpu.lr = call.origin.return_address();
-            return PpcImportAction::Return(0);
-        };
-        if ppc_draw_tracked_menu_chrome(
-            memory,
-            gworlds,
-            screen_clut,
-            menu_colors,
-            StandardMenuPaneKind::PopUp,
-            &state,
-        )
-        .is_none()
+    let (restore_live_state, result) = 'finish: {
+        let completed = match startup
+            .with_active_menu_definition_mut(MenuDefinitionTracking::complete_callback)
+            .transpose()
         {
-            ppc_restore_menu_tracking(memory, state.front_buffer, &state);
-            startup.clear_active_menu_definition();
-            startup
-                .execution
-                .with_menu_context_mut(|context| context.clear_native_popup());
-            ppc_restore_menu_definition_port(startup, current_gworld, current_gdevice);
-            cpu.lr = call.origin.return_address();
-            return PpcImportAction::Return(0);
-        }
-        state.definition = startup
+            Ok(completed) => completed.flatten(),
+            Err(()) => break 'finish (true, 0),
+        };
+
+        if startup
             .execution
-            .with_menu_context_mut(|context| context.definition.take());
-        startup.execution.set_menu_state(Some(state));
-        startup
-            .with_active_menu_definition_mut(|definition| definition.draw())
-            .unwrap();
-        let invocation = startup
-            .active_menu_definition()
-            .and_then(MenuDefinitionTracking::pending_invocation)
-            .unwrap();
-        if let Some(action) = ppc_dispatch_native_menu_definition(
-            cpu,
-            Some(process_memory_manager),
-            memory,
-            heap_cursor,
-            heap_limit,
-            resources,
-            startup,
-            invocation,
-            cpu.pc,
-        ) {
-            return action;
-        }
-    } else {
-        let hit_point = (u32::from(input.mouse_v as u16) << 16) | u32::from(input.mouse_h as u16);
-        let choose = startup
-            .with_active_menu_definition_mut(|definition| definition.choose(hit_point))
-            .flatten();
-        if let Some(invocation) = choose {
+            .menu()
+            .as_ref()
+            .is_some_and(|state| state.is_flashing())
+        {
+            let tick = memory
+                .read_u32_be(crate::memory::globals::addr::TICKS)
+                .unwrap_or(0);
+            let step = startup.execution.advance_menu_flash(tick).unwrap();
+            if matches!(step, MenuFlashStep::Wait | MenuFlashStep::Inactive) {
+                return PpcImportAction::Yield(u64::MAX);
+            }
+            if let MenuFlashStep::Complete(result) = step {
+                break 'finish (true, result);
+            }
+            let invocation = startup
+                .active_menu_definition()
+                .and_then(MenuDefinitionTracking::pending_invocation)
+                .unwrap();
             if let Some(action) = ppc_dispatch_native_menu_definition(
                 cpu,
                 Some(process_memory_manager),
@@ -2033,75 +1937,109 @@ pub(crate) fn ppc_continue_custom_popup_menu_tracking(
             ) {
                 return action;
             }
-        } else if input.mouse_button {
-            return PpcImportAction::Yield(u64::MAX);
-        } else if let Some(definition) = startup.active_menu_definition().cloned() {
-            let item = definition.which_item();
-            let menu_id = memory
-                .read_u32_be(definition.menu_handle())
-                .filter(|ptr| *ptr != 0)
-                .and_then(|menu| memory.read_u16_be(menu))
-                .unwrap_or(0);
-            let result = if item > 0 {
-                (u32::from(menu_id) << 16) | u32::from(item as u16)
-            } else {
-                0
-            };
-            if result != 0 {
-                let tick = memory
-                    .read_u32_be(crate::memory::globals::addr::TICKS)
-                    .unwrap_or(0);
-                let flashes = memory
-                    .read_u16_be(crate::memory::globals::addr::MENU_FLASH)
-                    .unwrap_or(crate::memory::globals::DEFAULT_MENU_FLASH_COUNT);
-                let flash_enabled = startup
-                    .execution
-                    .begin_menu_flash(tick, flashes, result)
-                    .unwrap();
-                if !flash_enabled {
-                    if let Some(state) = startup.execution.take_menu_state() {
-                        if ppc_live_front_buffer_for_gworld(memory, gworlds, PPC_MAIN_GWORLD)
-                            .map(MenuTrackingSurface::from)
-                            == state.front_buffer
-                        {
-                            ppc_restore_menu_tracking(memory, state.front_buffer, &state);
-                        }
-                    }
-                    startup.clear_active_menu_definition();
-                    startup
-                        .execution
-                        .with_menu_context_mut(|context| context.clear_native_popup());
-                    ppc_restore_menu_definition_port(startup, current_gworld, current_gdevice);
-                    cpu.lr = call.origin.return_address();
-                    return PpcImportAction::Return(result);
-                }
-                return PpcImportAction::Yield(u64::MAX);
-            }
-            if let Some(state) = startup.execution.take_menu_state() {
-                if ppc_live_front_buffer_for_gworld(memory, gworlds, PPC_MAIN_GWORLD)
-                    .map(MenuTrackingSurface::from)
-                    == state.front_buffer
-                {
-                    ppc_restore_menu_tracking(memory, state.front_buffer, &state);
-                }
-            }
-            startup.clear_active_menu_definition();
-            startup
-                .execution
-                .with_menu_context_mut(|context| context.clear_native_popup());
-            ppc_restore_menu_definition_port(startup, current_gworld, current_gdevice);
-            cpu.lr = call.origin.return_address();
-            return PpcImportAction::Return(result);
         }
-    }
 
-    if let Some(state) = startup.execution.take_menu_state() {
-        if ppc_live_front_buffer_for_gworld(memory, gworlds, PPC_MAIN_GWORLD)
-            .map(MenuTrackingSurface::from)
-            == state.front_buffer
-        {
-            ppc_restore_menu_tracking(memory, state.front_buffer, &state);
+        if completed == Some(MenuDefinitionMessage::PopUp) {
+            let Some(front) = ppc_live_front_buffer_for_gworld(memory, gworlds, PPC_MAIN_GWORLD)
+            else {
+                break 'finish (false, 0);
+            };
+            let definition = startup.active_menu_definition().unwrap().clone();
+            let (top, left, bottom, right) = definition.menu_rect();
+            let Some(mut state) = ppc_begin_tracked_menu_with_appearances(
+                memory,
+                front,
+                MenuTrackingKind::PopUp,
+                definition.menu_handle(),
+                left,
+                top,
+                top,
+                right.saturating_sub(left),
+                bottom.saturating_sub(top),
+                0,
+                Vec::new(),
+            ) else {
+                break 'finish (false, 0);
+            };
+            if ppc_draw_tracked_menu_chrome(
+                memory,
+                gworlds,
+                screen_clut,
+                menu_colors,
+                StandardMenuPaneKind::PopUp,
+                &state,
+            )
+            .is_none()
+            {
+                ppc_restore_menu_tracking(memory, state.front_buffer, &state);
+                break 'finish (false, 0);
+            }
+            state.definition = startup
+                .execution
+                .with_menu_context_mut(|context| context.definition.take());
+            startup.execution.set_menu_state(Some(state));
+            startup
+                .with_active_menu_definition_mut(|definition| definition.draw())
+                .unwrap();
+            let invocation = startup
+                .active_menu_definition()
+                .and_then(MenuDefinitionTracking::pending_invocation)
+                .unwrap();
+            if let Some(action) = ppc_dispatch_native_menu_definition(
+                cpu,
+                Some(process_memory_manager),
+                memory,
+                heap_cursor,
+                heap_limit,
+                resources,
+                startup,
+                invocation,
+                cpu.pc,
+            ) {
+                return action;
+            }
+        } else {
+            let hit_point =
+                (u32::from(input.mouse_v as u16) << 16) | u32::from(input.mouse_h as u16);
+            let choose = startup
+                .with_active_menu_definition_mut(|definition| definition.choose(hit_point))
+                .flatten();
+            if let Some(invocation) = choose {
+                if let Some(action) = ppc_dispatch_native_menu_definition(
+                    cpu,
+                    Some(process_memory_manager),
+                    memory,
+                    heap_cursor,
+                    heap_limit,
+                    resources,
+                    startup,
+                    invocation,
+                    cpu.pc,
+                ) {
+                    return action;
+                }
+            } else if input.mouse_button {
+                return PpcImportAction::Yield(u64::MAX);
+            } else if let Some(definition) = startup.active_menu_definition().cloned() {
+                let item = definition.which_item();
+                let menu_id = ppc_menu_handle_id(memory, definition.menu_handle()).unwrap_or(0);
+                let result = if item > 0 {
+                    (u32::from(menu_id) << 16) | u32::from(item as u16)
+                } else {
+                    0
+                };
+                if result != 0 && ppc_begin_menu_flash(memory, startup, result) {
+                    return PpcImportAction::Yield(u64::MAX);
+                }
+                break 'finish (true, result);
+            }
         }
+
+        (true, 0)
+    };
+
+    if restore_live_state {
+        ppc_restore_live_menu_state(memory, gworlds, startup);
     }
     startup.clear_active_menu_definition();
     startup
@@ -2109,7 +2047,7 @@ pub(crate) fn ppc_continue_custom_popup_menu_tracking(
         .with_menu_context_mut(|context| context.clear_native_popup());
     ppc_restore_menu_definition_port(startup, current_gworld, current_gdevice);
     cpu.lr = call.origin.return_address();
-    PpcImportAction::Return(0)
+    PpcImportAction::Return(result)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2123,6 +2061,37 @@ pub(crate) fn ppc_dispatch_pop_up_menu_select(
     input: PpcInputSnapshot,
     resources: &[PpcVfsResourceRecord],
     current_resource_refnum: i16,
+) -> PpcImportAction {
+    ppc_dispatch_pop_up_menu_select_with_min_width(
+        cpu,
+        memory,
+        gworlds,
+        screen_clut,
+        menu_colors,
+        startup,
+        input,
+        resources,
+        current_resource_refnum,
+        0,
+    )
+}
+
+/// PopUpMenuSelect with a minimum pane width. The standard pop-up CDEF
+/// widens its menu to at least the pop-up box before opening it, so the
+/// menu covers the whole box (Macintosh Toolbox Essentials (1992),
+/// pp. 5-25--5-27); plain PopUpMenuSelect callers pass 0.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ppc_dispatch_pop_up_menu_select_with_min_width(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    screen_clut: &[[u16; 3]; 256],
+    menu_colors: MenuColorTable<'_>,
+    startup: &mut PpcToolboxStartupState,
+    input: PpcInputSnapshot,
+    resources: &[PpcVfsResourceRecord],
+    current_resource_refnum: i16,
+    min_width: i16,
 ) -> PpcImportAction {
     let menu_handle = cpu.gpr[3];
     let call = ppc_popup_menu_call(cpu);
@@ -2229,11 +2198,7 @@ pub(crate) fn ppc_dispatch_pop_up_menu_select(
                 ppc_restore_menu_tracking(memory, state.front_buffer, &state);
                 return PpcImportAction::Return(0);
             }
-            let menu_id = memory
-                .read_u32_be(menu_handle)
-                .filter(|ptr| *ptr != 0)
-                .and_then(|menu| memory.read_u16_be(menu))
-                .unwrap_or(0);
+            let menu_id = ppc_menu_handle_id(memory, menu_handle).unwrap_or(0);
             let result = (u32::from(menu_id) << 16) | u32::from(highlighted_item as u16);
             state.set_flash_tick(
                 memory
@@ -2290,6 +2255,7 @@ pub(crate) fn ppc_dispatch_pop_up_menu_select(
             front,
             resources,
             current_resource_refnum,
+            min_width,
         )
     else {
         return PpcImportAction::Return(0);
@@ -2391,12 +2357,7 @@ pub(crate) fn ppc_menu_handle_at_title_point(
 #[cfg(test)]
 pub(crate) fn ppc_menu_tracking_hit(
     memory: &mut PpcSectionMem,
-    state: &impl TrackedMenuPaneView<
-        MenuRef = u32,
-        Surface = Option<MenuTrackingSurface>,
-        Pixel = u16,
-        Appearance = PpcTrackedMenuItemAppearance,
-    >,
+    state: &impl PpcTrackedMenuPane,
     input: PpcInputSnapshot,
 ) -> Option<i16> {
     let rows = ppc_menu_tracking_rows(memory, state);
@@ -2419,12 +2380,7 @@ pub(crate) fn ppc_menu_tracking_hit(
 
 pub(crate) fn ppc_menu_tracking_rows(
     memory: &mut PpcSectionMem,
-    state: &impl TrackedMenuPaneView<
-        MenuRef = u32,
-        Surface = Option<MenuTrackingSurface>,
-        Pixel = u16,
-        Appearance = PpcTrackedMenuItemAppearance,
-    >,
+    state: &impl PpcTrackedMenuPane,
 ) -> MenuRows {
     MenuRows::new(
         state
@@ -2465,12 +2421,7 @@ pub(crate) fn ppc_write_menu_scrolling_bounds(
 }
 
 pub(crate) fn ppc_write_standard_menu_choice(memory: &mut PpcSectionMem, menu_handle: u32, item_number: i16) {
-    let Some(menu_id) = memory
-        .read_u32_be(menu_handle)
-        .filter(|menu| *menu != 0)
-        .and_then(|menu| memory.read_u16_be(menu))
-        .map(|menu_id| menu_id as i16)
-    else {
+    let Some(menu_id) = ppc_menu_handle_id(memory, menu_handle).map(|menu_id| menu_id as i16) else {
         return;
     };
     let _ = memory.write_u32_be(
@@ -2482,12 +2433,7 @@ pub(crate) fn ppc_write_standard_menu_choice(memory: &mut PpcSectionMem, menu_ha
 #[cfg(test)]
 pub(crate) fn ppc_menu_tracking_item(
     memory: &mut PpcSectionMem,
-    state: &impl TrackedMenuPaneView<
-        MenuRef = u32,
-        Surface = Option<MenuTrackingSurface>,
-        Pixel = u16,
-        Appearance = PpcTrackedMenuItemAppearance,
-    >,
+    state: &impl PpcTrackedMenuPane,
     input: PpcInputSnapshot,
 ) -> i16 {
     ppc_menu_tracking_hit(memory, state, input).unwrap_or(0)
@@ -2570,12 +2516,7 @@ pub(crate) fn ppc_begin_tracked_menu_with_appearances(
 pub(crate) fn ppc_restore_tracked_menu(
     memory: &mut PpcSectionMem,
     surface: Option<MenuTrackingSurface>,
-    state: &impl TrackedMenuPaneView<
-        MenuRef = u32,
-        Surface = Option<MenuTrackingSurface>,
-        Pixel = u16,
-        Appearance = PpcTrackedMenuItemAppearance,
-    >,
+    state: &impl PpcTrackedMenuPane,
 ) {
     let Some(surface) = surface else {
         return;
@@ -2733,21 +2674,12 @@ pub(crate) fn ppc_draw_tracked_menu_chrome(
     screen_clut: &[[u16; 3]; 256],
     menu_colors: MenuColorTable<'_>,
     kind: StandardMenuPaneKind,
-    state: &impl TrackedMenuPaneView<
-        MenuRef = u32,
-        Surface = Option<MenuTrackingSurface>,
-        Pixel = u16,
-        Appearance = PpcTrackedMenuItemAppearance,
-    >,
+    state: &impl PpcTrackedMenuPane,
 ) -> Option<(PpcFrontBuffer, u16, u16)> {
     let Some(front) = ppc_live_front_buffer_for_gworld(memory, gworlds, PPC_MAIN_GWORLD) else {
         return None;
     };
-    let menu_id = memory
-        .read_u32_be(state.menu_handle())
-        .filter(|ptr| *ptr != 0)
-        .and_then(|menu| memory.read_u16_be(menu))
-        .unwrap_or(0) as i16;
+    let menu_id = ppc_menu_handle_id(memory, state.menu_handle()).unwrap_or(0) as i16;
     let theme = ppc_ui_theme(gworlds);
     let background_rgb = if theme == UiThemeId::ClassicSystem7 {
         ppc_menu_rgb(menu_colors.dropdown_background(menu_id))
@@ -2793,12 +2725,7 @@ pub(crate) fn ppc_draw_tracked_menu(
     screen_clut: &[[u16; 3]; 256],
     menu_colors: MenuColorTable<'_>,
     kind: StandardMenuPaneKind,
-    state: &impl TrackedMenuPaneView<
-        MenuRef = u32,
-        Surface = Option<MenuTrackingSurface>,
-        Pixel = u16,
-        Appearance = PpcTrackedMenuItemAppearance,
-    >,
+    state: &impl PpcTrackedMenuPane,
     selected: i16,
 ) {
     let Some((front, background, black)) =
@@ -2824,6 +2751,8 @@ pub(crate) fn ppc_draw_tracked_menu(
             .saturating_add(i16::try_from(y).unwrap_or(i16::MAX));
         let indicator = (scroll_up && absolute_y < visible_item_top)
             || (scroll_down && absolute_y >= visible_item_bottom);
+        // The indicator row is erased to the menu background so the black
+        // arrow drawn below stays visible.
         if indicator {
             for x in 1..i32::from(state.popup_width()).saturating_sub(1) {
                 let _ = ppc_quickdraw_write_raw_pixel(
@@ -2833,12 +2762,13 @@ pub(crate) fn ppc_draw_tracked_menu(
                         i32::from(state.popup_left()) + x,
                         i32::from(state.popup_top()) + y,
                     ),
-                    black,
+                    background,
                 );
             }
         }
     }
     let popup_bottom = state.popup_top().saturating_add(state.popup_height());
+    let (item_font, item_size) = ppc_menu_item_font();
     for item in 1..=i16::try_from(state.item_appearances().len()).unwrap_or(i16::MAX) {
         let Some((address, len)) = ppc_menu_item(memory, state.menu_handle(), item) else {
             continue;
@@ -2861,11 +2791,7 @@ pub(crate) fn ppc_draw_tracked_menu(
         let command = memory.read_u8(address + 2 + u32::from(len)).unwrap_or(0);
         let mark = memory.read_u8(address + 3 + u32::from(len)).unwrap_or(0);
         let style = memory.read_u8(address + 4 + u32::from(len)).unwrap_or(0);
-        let menu_id = memory
-            .read_u32_be(state.menu_handle())
-            .filter(|ptr| *ptr != 0)
-            .and_then(|menu| memory.read_u16_be(menu))
-            .unwrap_or(0) as i16;
+        let menu_id = ppc_menu_handle_id(memory, state.menu_handle()).unwrap_or(0) as i16;
         let item_colors = menu_colors.item_colors(menu_id, item);
         let is_separator = text == b"-";
         let is_hierarchical = command == 0x1b && mark != 0;
@@ -2925,7 +2851,7 @@ pub(crate) fn ppc_draw_tracked_menu(
                 }
             }
         }
-        let metrics = get_font_metrics(PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM);
+        let metrics = get_font_metrics(item_font, item_size);
         let appearance = usize::try_from(item.saturating_sub(1))
             .ok()
             .and_then(|index| state.item_appearances().get(index));
@@ -2983,8 +2909,8 @@ pub(crate) fn ppc_draw_tracked_menu(
                 gworlds,
                 PPC_MAIN_GWORLD,
                 (layout.mark_left, text_baseline),
-                PPC_QD_TEXT_FONT_DEFAULT,
-                PPC_QD_TEXT_SIZE_SYSTEM,
+                item_font,
+                item_size,
                 PPC_QD_TEXT_MODE_SRC_OR,
                 mark_color,
                 mark_index,
@@ -3011,8 +2937,8 @@ pub(crate) fn ppc_draw_tracked_menu(
             gworlds,
             PPC_MAIN_GWORLD,
             (layout.text_left, text_baseline),
-            PPC_QD_TEXT_FONT_DEFAULT,
-            PPC_QD_TEXT_SIZE_SYSTEM,
+            item_font,
+            item_size,
             mode,
             name_color,
             name_index,
@@ -3039,8 +2965,8 @@ pub(crate) fn ppc_draw_tracked_menu(
                 gworlds,
                 PPC_MAIN_GWORLD,
                 (layout.command_left, text_baseline),
-                PPC_QD_TEXT_FONT_DEFAULT,
-                PPC_QD_TEXT_SIZE_SYSTEM,
+                item_font,
+                item_size,
                 mode,
                 command_color,
                 command_index,
@@ -3103,12 +3029,7 @@ pub(crate) fn ppc_redraw_tracked_menu(
     gworlds: &[PpcGWorldRecord],
     screen_clut: &[[u16; 3]; 256],
     menu_colors: MenuColorTable<'_>,
-    state: &impl TrackedMenuPaneView<
-        MenuRef = u32,
-        Surface = Option<MenuTrackingSurface>,
-        Pixel = u16,
-        Appearance = PpcTrackedMenuItemAppearance,
-    >,
+    state: &impl PpcTrackedMenuPane,
     visible_item: i16,
 ) -> bool {
     let Some(front) = ppc_live_front_buffer_for_gworld(memory, gworlds, PPC_MAIN_GWORLD) else {
@@ -3140,13 +3061,7 @@ pub(crate) fn ppc_submenu_handle_for_item(
     ppc_menu_list_definition(memory, menu_list_handle)?.submenu_handle_for_item(
         &parent_items,
         parent_item,
-        |handle| {
-            memory
-                .read_u32_be(handle)
-                .filter(|menu| *menu != 0)
-                .and_then(|menu| memory.read_u16_be(menu))
-                .map(|menu_id| menu_id as i16)
-        },
+        |handle| ppc_menu_handle_id(memory, handle).map(|menu_id| menu_id as i16),
     )
 }
 
@@ -3160,12 +3075,7 @@ pub(crate) fn ppc_begin_submenu_tracking(
     memory: &mut PpcSectionMem,
     menu_list_handle: u32,
     front: PpcFrontBuffer,
-    parent: &impl TrackedMenuPaneView<
-        MenuRef = u32,
-        Surface = Option<MenuTrackingSurface>,
-        Pixel = u16,
-        Appearance = PpcTrackedMenuItemAppearance,
-    >,
+    parent: &impl PpcTrackedMenuPane,
     parent_item: i16,
 ) -> Option<PpcSubmenuTracking> {
     let menu_handle =
@@ -3184,12 +3094,7 @@ pub(crate) fn ppc_begin_submenu_tracking(
 pub(crate) fn ppc_begin_submenu_tracking_with_resources(
     memory: &mut PpcSectionMem,
     front: PpcFrontBuffer,
-    parent: &impl TrackedMenuPaneView<
-        MenuRef = u32,
-        Surface = Option<MenuTrackingSurface>,
-        Pixel = u16,
-        Appearance = PpcTrackedMenuItemAppearance,
-    >,
+    parent: &impl PpcTrackedMenuPane,
     parent_item: i16,
     menu_handle: u32,
     resources: &[PpcVfsResourceRecord],
@@ -3607,6 +3512,17 @@ pub(crate) fn ppc_begin_custom_menu_bar_tracking(
         0,
         Vec::new(),
     )?;
+    // TopMenuItem and AtMenuBottom position the rows an MDEF draws and scrolls.
+    // AtMenuBottom follows the full menuHeight, not the on-screen height, so a
+    // menu taller than the screen still scrolls.
+    let full_height = memory
+        .read_u16_be(menu + 4)
+        .map_or(layout.height, |height| (height as i16).max(layout.height));
+    ppc_write_menu_scrolling_bounds(
+        memory,
+        layout.content_top,
+        layout.content_top.saturating_add(full_height),
+    );
     state.definition = Some(MenuDefinitionTracking::begin_draw(
         menu_handle,
         state.dropdown_rect(),
@@ -3705,273 +3621,163 @@ pub(crate) fn ppc_continue_custom_menu_bar_tracking(
         ppc_restore_menu_definition_port(startup, current_gworld, current_gdevice);
         return PpcImportAction::Return(0);
     };
-    let completed = match completed {
-        Ok(completed) => completed,
-        Err(()) => {
-            if let Some(state) = startup.execution.take_menu_state() {
-                if ppc_live_front_buffer_for_gworld(memory, gworlds, PPC_MAIN_GWORLD)
-                    .map(MenuTrackingSurface::from)
-                    == state.front_buffer
-                {
-                    ppc_restore_menu_tracking(memory, state.front_buffer, &state);
-                }
-            }
-            startup.clear_active_menu_definition();
-            startup
-                .execution
-                .with_menu_context_mut(|context| context.clear_native_menu());
-            ppc_restore_menu_definition_port(startup, current_gworld, current_gdevice);
-            cpu.lr = call.origin.return_address();
-            return PpcImportAction::Return(0);
-        }
-    };
+    let (highlight_result, result) = 'finish: {
+        let completed = match completed {
+            Ok(completed) => completed,
+            Err(()) => break 'finish (None, 0),
+        };
 
-    if completed == Some(MenuDefinitionMessage::Choose) {
-        let active_submenu = startup.execution.menu().as_ref().and_then(|state| {
-            match state.active_definition_pane() {
-                Some(MenuDefinitionPane::Submenu(depth)) => state
-                    .submenus
-                    .get(depth)
-                    .map(|submenu| submenu.dropdown_rect()),
-                _ => None,
-            }
-        });
-        if let Some((top, left, bottom, right)) = active_submenu {
-            if input.mouse_v < top
-                || input.mouse_v >= bottom
-                || input.mouse_h < left
-                || input.mouse_h >= right
-            {
-                let menu_list = ppc_current_menu_list(memory);
-                if let Some(mut state) = startup.execution.take_menu_state() {
-                    ppc_update_menu_tracking(
-                        memory,
-                        gworlds,
-                        screen_clut,
-                        menu_colors,
-                        menu_list,
-                        &mut state,
-                        input,
-                        resources,
-                        current_resource_refnum,
-                    );
-                    startup.execution.set_menu_state(Some(state));
+        if completed == Some(MenuDefinitionMessage::Choose) {
+            let active_submenu = startup.execution.menu().as_ref().and_then(|state| {
+                match state.active_definition_pane() {
+                    Some(MenuDefinitionPane::Submenu(depth)) => state
+                        .submenus
+                        .get(depth)
+                        .map(|submenu| submenu.dropdown_rect()),
+                    _ => None,
                 }
-                if startup.active_menu_definition().is_none() {
-                    startup
-                        .execution
-                        .with_menu_context_mut(|context| context.clear_native_menu());
-                    ppc_restore_menu_definition_port(startup, current_gworld, current_gdevice);
-                    cpu.lr = call.origin.return_address();
-                    return PpcImportAction::Yield(u64::MAX);
-                }
-                if let Some(invocation) = startup
-                    .active_menu_definition()
-                    .and_then(MenuDefinitionTracking::pending_invocation)
+            });
+            if let Some((top, left, bottom, right)) = active_submenu {
+                if input.mouse_v < top
+                    || input.mouse_v >= bottom
+                    || input.mouse_h < left
+                    || input.mouse_h >= right
                 {
-                    if let Some(action) = ppc_dispatch_native_menu_definition(
-                        cpu,
-                        Some(process_memory_manager),
-                        memory,
-                        heap_cursor,
-                        heap_limit,
-                        resources,
-                        startup,
-                        invocation,
-                        cpu.pc,
-                    ) {
-                        return action;
+                    let menu_list = ppc_current_menu_list(memory);
+                    if let Some(mut state) = startup.execution.take_menu_state() {
+                        ppc_update_menu_tracking(
+                            memory,
+                            gworlds,
+                            screen_clut,
+                            menu_colors,
+                            menu_list,
+                            &mut state,
+                            input,
+                            resources,
+                            current_resource_refnum,
+                        );
+                        startup.execution.set_menu_state(Some(state));
+                    }
+                    if startup.active_menu_definition().is_none() {
+                        startup
+                            .execution
+                            .with_menu_context_mut(|context| context.clear_native_menu());
+                        ppc_restore_menu_definition_port(startup, current_gworld, current_gdevice);
+                        cpu.lr = call.origin.return_address();
+                        return PpcImportAction::Yield(u64::MAX);
+                    }
+                    if let Some(invocation) = startup
+                        .active_menu_definition()
+                        .and_then(MenuDefinitionTracking::pending_invocation)
+                    {
+                        if let Some(action) = ppc_dispatch_native_menu_definition(
+                            cpu,
+                            Some(process_memory_manager),
+                            memory,
+                            heap_cursor,
+                            heap_limit,
+                            resources,
+                            startup,
+                            invocation,
+                            cpu.pc,
+                        ) {
+                            return action;
+                        }
                     }
                 }
             }
         }
-    }
 
-    if startup
-        .execution
-        .menu()
-        .as_ref()
-        .is_some_and(|state| state.is_flashing())
-    {
-        let tick = memory
-            .read_u32_be(crate::memory::globals::addr::TICKS)
-            .unwrap_or(0);
-        let step = startup.execution.advance_menu_flash(tick).unwrap();
-        if matches!(step, MenuFlashStep::Wait | MenuFlashStep::Inactive) {
+        if startup
+            .execution
+            .menu()
+            .as_ref()
+            .is_some_and(|state| state.is_flashing())
+        {
+            let tick = memory
+                .read_u32_be(crate::memory::globals::addr::TICKS)
+                .unwrap_or(0);
+            let step = startup.execution.advance_menu_flash(tick).unwrap();
+            if matches!(step, MenuFlashStep::Wait | MenuFlashStep::Inactive) {
+                return PpcImportAction::Yield(u64::MAX);
+            }
+            if let MenuFlashStep::Complete(result) = step {
+                break 'finish (Some(result), result);
+            }
+            let invocation = startup
+                .active_menu_definition()
+                .and_then(MenuDefinitionTracking::pending_invocation)
+                .unwrap();
+            if let Some(action) = ppc_dispatch_native_menu_definition(
+                cpu,
+                Some(process_memory_manager),
+                memory,
+                heap_cursor,
+                heap_limit,
+                resources,
+                startup,
+                invocation,
+                cpu.pc,
+            ) {
+                return action;
+            }
+        }
+
+        let hit_point = (u32::from(input.mouse_v as u16) << 16) | u32::from(input.mouse_h as u16);
+        let invocation = startup
+            .with_active_menu_definition_mut(|definition| {
+                definition.choose(hit_point)?;
+                definition.pending_invocation()
+            })
+            .flatten();
+        if let Some(invocation) = invocation {
+            if let Some(action) = ppc_dispatch_native_menu_definition(
+                cpu,
+                Some(process_memory_manager),
+                memory,
+                heap_cursor,
+                heap_limit,
+                resources,
+                startup,
+                invocation,
+                cpu.pc,
+            ) {
+                return action;
+            }
+            break 'finish (Some(0), 0);
+        }
+        if input.mouse_button {
             return PpcImportAction::Yield(u64::MAX);
         }
-        if let MenuFlashStep::Complete(result) = step {
-            if let Some(state) = startup.execution.take_menu_state() {
-                if ppc_live_front_buffer_for_gworld(memory, gworlds, PPC_MAIN_GWORLD)
-                    .map(MenuTrackingSurface::from)
-                    == state.front_buffer
-                {
-                    ppc_restore_menu_tracking(memory, state.front_buffer, &state);
-                }
-            }
-            let menu_list = ppc_current_menu_list(memory);
-            ppc_set_menu_command_highlight_with_colors(
-                memory,
-                gworlds,
-                menu_list,
-                result,
-                None,
-                screen_clut,
-                menu_colors,
-                startup.host_menu_bar_hidden,
-            );
-            startup.clear_active_menu_definition();
-            startup
-                .execution
-                .with_menu_context_mut(|context| context.clear_native_menu());
-            ppc_restore_menu_definition_port(startup, current_gworld, current_gdevice);
-            cpu.lr = call.origin.return_address();
-            return PpcImportAction::Return(result);
-        }
-        let invocation = startup
-            .active_menu_definition()
-            .and_then(MenuDefinitionTracking::pending_invocation)
-            .unwrap();
-        if let Some(action) = ppc_dispatch_native_menu_definition(
-            cpu,
-            Some(process_memory_manager),
-            memory,
-            heap_cursor,
-            heap_limit,
-            resources,
-            startup,
-            invocation,
-            cpu.pc,
-        ) {
-            return action;
-        }
-    }
 
-    let hit_point = (u32::from(input.mouse_v as u16) << 16) | u32::from(input.mouse_h as u16);
-    let invocation = startup
-        .with_active_menu_definition_mut(|definition| {
-            definition.choose(hit_point)?;
-            definition.pending_invocation()
-        })
-        .flatten();
-    if let Some(invocation) = invocation {
-        if let Some(action) = ppc_dispatch_native_menu_definition(
-            cpu,
-            Some(process_memory_manager),
-            memory,
-            heap_cursor,
-            heap_limit,
-            resources,
-            startup,
-            invocation,
-            cpu.pc,
-        ) {
-            return action;
+        let definition = startup.active_menu_definition().unwrap().clone();
+        let item = definition.which_item();
+        let menu_id = ppc_menu_handle_id(memory, definition.menu_handle()).unwrap_or(0);
+        let result = if item > 0 {
+            (u32::from(menu_id) << 16) | u32::from(item as u16)
+        } else {
+            0
+        };
+        if result != 0 && ppc_begin_menu_flash(memory, startup, result) {
+            return PpcImportAction::Yield(u64::MAX);
         }
+        (Some(result), result)
+    };
+
+    ppc_restore_live_menu_state(memory, gworlds, startup);
+    if let Some(highlight) = highlight_result {
         let menu_list = ppc_current_menu_list(memory);
-        if let Some(state) = startup.execution.take_menu_state() {
-            if ppc_live_front_buffer_for_gworld(memory, gworlds, PPC_MAIN_GWORLD)
-                .map(MenuTrackingSurface::from)
-                == state.front_buffer
-            {
-                ppc_restore_menu_tracking(memory, state.front_buffer, &state);
-            }
-        }
-        startup.clear_active_menu_definition();
-        startup
-            .execution
-            .with_menu_context_mut(|context| context.clear_native_menu());
         ppc_set_menu_command_highlight_with_colors(
             memory,
             gworlds,
             menu_list,
-            0,
+            highlight,
             None,
             screen_clut,
             menu_colors,
             startup.host_menu_bar_hidden,
         );
-        ppc_restore_menu_definition_port(startup, current_gworld, current_gdevice);
-        cpu.lr = call.origin.return_address();
-        return PpcImportAction::Return(0);
     }
-    if input.mouse_button {
-        return PpcImportAction::Yield(u64::MAX);
-    }
-
-    let definition = startup.active_menu_definition().unwrap().clone();
-    let item = definition.which_item();
-    let menu_handle = definition.menu_handle();
-    let menu_id = memory
-        .read_u32_be(menu_handle)
-        .filter(|ptr| *ptr != 0)
-        .and_then(|menu| memory.read_u16_be(menu))
-        .unwrap_or(0);
-    let result = if item > 0 {
-        (u32::from(menu_id) << 16) | u32::from(item as u16)
-    } else {
-        0
-    };
-    if result != 0 {
-        let tick = memory
-            .read_u32_be(crate::memory::globals::addr::TICKS)
-            .unwrap_or(0);
-        let flashes = memory
-            .read_u16_be(crate::memory::globals::addr::MENU_FLASH)
-            .unwrap_or(crate::memory::globals::DEFAULT_MENU_FLASH_COUNT);
-        let flash_enabled = startup
-            .execution
-            .begin_menu_flash(tick, flashes, result)
-            .unwrap();
-        if !flash_enabled {
-            if let Some(state) = startup.execution.take_menu_state() {
-                if ppc_live_front_buffer_for_gworld(memory, gworlds, PPC_MAIN_GWORLD)
-                    .map(MenuTrackingSurface::from)
-                    == state.front_buffer
-                {
-                    ppc_restore_menu_tracking(memory, state.front_buffer, &state);
-                }
-            }
-            let menu_list = ppc_current_menu_list(memory);
-            ppc_set_menu_command_highlight_with_colors(
-                memory,
-                gworlds,
-                menu_list,
-                result,
-                None,
-                screen_clut,
-                menu_colors,
-                startup.host_menu_bar_hidden,
-            );
-            startup.clear_active_menu_definition();
-            startup
-                .execution
-                .with_menu_context_mut(|context| context.clear_native_menu());
-            ppc_restore_menu_definition_port(startup, current_gworld, current_gdevice);
-            cpu.lr = call.origin.return_address();
-            return PpcImportAction::Return(result);
-        }
-        return PpcImportAction::Yield(u64::MAX);
-    }
-    if let Some(state) = startup.execution.take_menu_state() {
-        if ppc_live_front_buffer_for_gworld(memory, gworlds, PPC_MAIN_GWORLD)
-            .map(MenuTrackingSurface::from)
-            == state.front_buffer
-        {
-            ppc_restore_menu_tracking(memory, state.front_buffer, &state);
-        }
-    }
-    let menu_list = ppc_current_menu_list(memory);
-    ppc_set_menu_command_highlight_with_colors(
-        memory,
-        gworlds,
-        menu_list,
-        result,
-        None,
-        screen_clut,
-        menu_colors,
-        startup.host_menu_bar_hidden,
-    );
     startup.clear_active_menu_definition();
     startup
         .execution
@@ -4096,11 +3902,7 @@ pub(crate) fn ppc_track_menu_while_held_with_resources(
             .with_menu_context_mut(|context| context.clear_native_popup());
     }
     let active_menu_id = startup.execution.menu().as_ref().and_then(|state| {
-        memory
-            .read_u32_be(state.menu_handle)
-            .filter(|menu| *menu != 0)
-            .and_then(|menu| memory.read_u16_be(menu))
-            .map(|menu_id| menu_id as i16)
+        ppc_menu_handle_id(memory, state.menu_handle).map(|menu_id| menu_id as i16)
     });
     if let Some(active_menu_id) = active_menu_id {
         ppc_set_menu_title_highlight_with_colors(
@@ -4156,10 +3958,7 @@ pub(crate) fn ppc_finish_menu_bar_tracking_with_colors(
         .flatten();
     let result = selection
         .and_then(|(menu_handle, item)| {
-            memory
-                .read_u32_be(menu_handle)
-                .filter(|ptr| *ptr != 0)
-                .and_then(|menu| memory.read_u16_be(menu))
+            ppc_menu_handle_id(memory, menu_handle)
                 .map(|menu_id| (u32::from(menu_id) << 16) | u32::from(item as u16))
         })
         .unwrap_or(0);
@@ -4445,6 +4244,31 @@ pub(crate) fn ppc_menu_color_table_bytes(memory: &mut PpcSectionMem, handles: &[
     ppc_menu_handle_bytes(memory, handles, handle).unwrap_or_default()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn ppc_allocate_menu_handle_bytes(
+    allocator: Option<&mut PpcProcessAllocatorView<'_>>,
+    legacy_free_handle_blocks: Option<&mut Vec<PpcHandleRecord>>,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    last_mem_error: &mut i16,
+    handles: &mut Vec<PpcHandleRecord>,
+    bytes: &[u8],
+) -> u32 {
+    if let Some(allocator) = allocator {
+        allocator.allocate_handle_with_bytes(memory, heap_cursor, last_mem_error, handles, bytes)
+    } else {
+        ppc_alloc_recyclable_handle_with_bytes(
+            memory,
+            heap_cursor,
+            heap_limit,
+            handles,
+            legacy_free_handle_blocks.expect("legacy menu allocation requires a free list"),
+            bytes,
+        )
+    }
+}
+
 pub(crate) fn ppc_ensure_menu_color_table_handle_with_allocator(
     allocator: Option<&mut PpcProcessAllocatorView<'_>>,
     legacy_free_handle_blocks: Option<&mut Vec<PpcHandleRecord>>,
@@ -4460,18 +4284,16 @@ pub(crate) fn ppc_ensure_menu_color_table_handle_with_allocator(
     if current != 0 {
         return current;
     }
-    let handle = if let Some(allocator) = allocator {
-        allocator.allocate_handle_with_bytes(memory, heap_cursor, last_mem_error, handles, &[])
-    } else {
-        ppc_alloc_recyclable_handle_with_bytes(
-            memory,
-            heap_cursor,
-            heap_limit,
-            handles,
-            legacy_free_handle_blocks.expect("legacy menu allocation requires a free list"),
-            &[],
-        )
-    };
+    let handle = ppc_allocate_menu_handle_bytes(
+        allocator,
+        legacy_free_handle_blocks,
+        memory,
+        heap_cursor,
+        heap_limit,
+        last_mem_error,
+        handles,
+        &[],
+    );
     if handle != 0 {
         let _ = memory.write_u32_be(crate::memory::globals::addr::MENU_C_INFO, handle);
     }
@@ -4694,18 +4516,16 @@ pub(crate) fn ppc_alloc_menu_list_definition_handle_with_allocator(
     handles: &mut Vec<PpcHandleRecord>,
 ) -> u32 {
     let bytes = ppc_menu_list_bytes(menu_list);
-    if let Some(allocator) = allocator {
-        allocator.allocate_handle_with_bytes(memory, heap_cursor, last_mem_error, handles, &bytes)
-    } else {
-        ppc_alloc_recyclable_handle_with_bytes(
-            memory,
-            heap_cursor,
-            heap_limit,
-            handles,
-            legacy_free_handle_blocks.expect("legacy menu allocation requires a free list"),
-            &bytes,
-        )
-    }
+    ppc_allocate_menu_handle_bytes(
+        allocator,
+        legacy_free_handle_blocks,
+        memory,
+        heap_cursor,
+        heap_limit,
+        last_mem_error,
+        handles,
+        &bytes,
+    )
 }
 
 #[cfg(test)]
@@ -5122,11 +4942,7 @@ pub(crate) fn ppc_get_menu_handle(memory: &mut PpcSectionMem, menu_list_handle: 
     };
     menu_list
         .find_handle_by_id(menu_id, |handle| {
-            memory
-                .read_u32_be(handle)
-                .filter(|menu| *menu != 0)
-                .and_then(|menu| memory.read_u16_be(menu))
-                .map(|id| id as i16)
+            ppc_menu_handle_id(memory, handle).map(|id| id as i16)
         })
         .unwrap_or(0)
 }
@@ -5140,12 +4956,7 @@ pub(crate) fn ppc_regular_menu_contains_id(
         return false;
     };
     let contains = menu_list.regular_handles().any(|menu_handle| {
-        memory
-            .read_u32_be(menu_handle)
-            .filter(|menu| *menu != 0)
-            .and_then(|menu| memory.read_u16_be(menu))
-            .map(|id| id as i16)
-            == Some(menu_id)
+        ppc_menu_handle_id(memory, menu_handle).map(|id| id as i16) == Some(menu_id)
     });
     contains
 }
@@ -5403,6 +5214,57 @@ pub(crate) fn ppc_apply_menu_title_dim_pattern(
     }
 }
 
+thread_local! {
+    static PPC_POPUP_MENU_FONT: std::cell::Cell<Option<(i16, i16)>> = const { std::cell::Cell::new(None) };
+    static PPC_MODAL_MENU_BAR_DIMMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `body` with the standard MDEF's item font redirected to `font`.
+///
+/// The standard pop-up CDEF opens a `popupUseWFont` menu in its window's
+/// font by stuffing SysFontFam/SysFontSize around PopUpMenuSelect, so the
+/// MDEF's system-font items, widths, and row heights follow that font for
+/// that one menu only (Macintosh Toolbox Essentials (1992), pp. 5-25--5-27;
+/// Mac OS 8.1 reference sheepshaver-ppc/36-popup-lists-scrolled.png shows
+/// Geneva 9 rows 12 pixels tall). `None` leaves the Chicago 12 default.
+pub(crate) fn with_ppc_popup_menu_font<T>(font: Option<(i16, i16)>, body: impl FnOnce() -> T) -> T {
+    let previous = PPC_POPUP_MENU_FONT.with(|cell| cell.replace(font));
+    let result = body();
+    PPC_POPUP_MENU_FONT.with(|cell| cell.set(previous));
+    result
+}
+
+/// The font the standard MDEF draws and measures menu items in.
+pub(crate) fn ppc_menu_item_font() -> (i16, i16) {
+    PPC_POPUP_MENU_FONT
+        .with(std::cell::Cell::get)
+        .unwrap_or((PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM))
+}
+
+/// Text row height for a menu item drawn in a substituted font: the font's
+/// line height (ascent + descent + leading), as the MDEF computes it.
+fn ppc_menu_item_text_row_height() -> Option<i16> {
+    let (font, size) = PPC_POPUP_MENU_FONT.with(std::cell::Cell::get)?;
+    let metrics = get_font_metrics(font, size);
+    Some(
+        metrics
+            .ascent
+            .saturating_add(metrics.descent)
+            .saturating_add(metrics.leading)
+            .max(1),
+    )
+}
+
+/// While set, the menu bar draws every application menu title dimmed, as
+/// Mac OS 8 does under a Standard File dialog. The Apple menu stays enabled.
+pub(crate) fn set_ppc_modal_menu_bar_dimmed(dimmed: bool) {
+    PPC_MODAL_MENU_BAR_DIMMED.with(|cell| cell.set(dimmed));
+}
+
+fn ppc_modal_menu_bar_dimmed() -> bool {
+    PPC_MODAL_MENU_BAR_DIMMED.with(std::cell::Cell::get)
+}
+
 pub(crate) fn ppc_draw_menu_bar_with_colors(
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
@@ -5527,13 +5389,14 @@ pub(crate) fn ppc_draw_menu_bar_with_colors(
         // but is drawn in gray. Match the 68k standard definition procedure:
         // use the GetGray midpoint when the device can represent it, otherwise
         // fall back to the shared 50% gray pattern (IM:V 1986 p. V-142).
-        let menu_enabled = memory.read_u32_be(menu + 10).unwrap_or(0) & 1 != 0;
         let title_ptr = menu.wrapping_add(14);
         let Some(title) = ppc_read_pascal_string(memory, title_ptr) else {
             continue;
         };
         let title_h = region.title_origin();
         let system_menu_mark = is_standard_system_menu_title(&title);
+        let menu_enabled = memory.read_u32_be(menu + 10).unwrap_or(0) & 1 != 0
+            && (system_menu_mark || !ppc_modal_menu_bar_dimmed());
         let (cell_top, cell_left, cell_bottom, cell_right) =
             region.highlighted_rect(menu_bar_height);
         for y in cell_top.max(0)..cell_bottom.min(ppc_u32_to_i16_saturating(front_buffer.height)) {
@@ -5549,6 +5412,8 @@ pub(crate) fn ppc_draw_menu_bar_with_colors(
         }
         if system_menu_mark {
             ppc_draw_system_menu_mark(memory, front_buffer, screen_clut, title_h);
+        } else if let Some(suite) = crate::menu_manager::icon_suite_menu_title_handle(&title) {
+            ppc_draw_icon_suite_menu_title(memory, front_buffer, screen_clut, title_h, suite);
         } else {
             let title_ink = if menu_enabled {
                 title_foreground
@@ -5704,6 +5569,108 @@ pub(crate) fn ppc_draw_menu_bar(
         screen_clut,
         MenuColorTable::new(&[]),
     )
+}
+
+/// Draw an icon menu title: the small (16 x 16) member of the icon suite
+/// whose handle follows the `$01` title marker, vertically centred in the
+/// menu bar. The deepest of `ics8`/`ics4` the screen can show is used, with
+/// `ics#` supplying the mask (and the 1-bit image as the fallback). Returns
+/// false when the handle does not name a readable icon suite.
+pub(crate) fn ppc_draw_icon_suite_menu_title(
+    memory: &mut PpcSectionMem,
+    front_buffer: PpcFrontBuffer,
+    screen_clut: &[[u16; 3]; 256],
+    left: i16,
+    suite: u32,
+) -> bool {
+    const SIZE: usize = 16;
+    let read = |memory: &mut PpcSectionMem, handle: u32, len: usize| -> Option<Vec<u8>> {
+        let ptr = memory.read_u32_be(handle).filter(|ptr| *ptr != 0)?;
+        (0..len as u32)
+            .map(|offset| memory.read_u8(ptr.checked_add(offset)?))
+            .collect()
+    };
+    let Some(header) = read(memory, suite, 10) else {
+        return false;
+    };
+    if &header[..4] != b"ISUT" {
+        return false;
+    }
+    let count = usize::from(u16::from_be_bytes([header[8], header[9]])).min(9);
+    let Some(table) = read(memory, suite, 10 + count * 8) else {
+        return false;
+    };
+    let member = |kind: &[u8; 4]| {
+        table[10..]
+            .chunks_exact(8)
+            .find(|entry| &entry[..4] == kind)
+            .map(|entry| u32::from_be_bytes([entry[4], entry[5], entry[6], entry[7]]))
+            .filter(|handle| *handle != 0)
+    };
+    let Some(mono) = member(b"ics#").and_then(|handle| read(memory, handle, SIZE * SIZE / 4))
+    else {
+        return false;
+    };
+    let mut color = None;
+    for (depth, kind) in [(8u16, b"ics8"), (4, b"ics4")] {
+        if u32::from(depth) > front_buffer.depth {
+            continue;
+        }
+        let Some(data) =
+            member(kind).and_then(|handle| read(memory, handle, SIZE * SIZE * usize::from(depth) / 8))
+        else {
+            continue;
+        };
+        if let Some((clut, _)) = crate::trap::TrapDispatcher::standard_mac_indexed_clut(depth) {
+            color = Some((depth, data, clut));
+            break;
+        }
+    }
+    let menu_bar_height = memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR).unwrap_or(20) as i16;
+    let top = (menu_bar_height.saturating_sub(SIZE as i16) / 2).max(0);
+    let menu_bar_bottom = menu_bar_height.saturating_sub(1).max(0);
+    let bit = |plane: &[u8], x: usize, y: usize| plane[y * 2 + x / 8] & (0x80 >> (x % 8)) != 0;
+    for y in 0..SIZE {
+        let row = top.saturating_add(y as i16);
+        if row >= menu_bar_bottom {
+            break;
+        }
+        for x in 0..SIZE {
+            if !bit(&mono[SIZE * 2..], x, y) {
+                continue;
+            }
+            let rgb = match &color {
+                Some((depth, data, clut)) => {
+                    let index = if *depth == 8 {
+                        data[y * SIZE + x]
+                    } else {
+                        (data[y * SIZE / 2 + x / 2] >> if x % 2 == 0 { 4 } else { 0 }) & 0x0F
+                    };
+                    clut[usize::from(index)]
+                }
+                None if bit(&mono, x, y) => [0, 0, 0],
+                None => [0xFFFF, 0xFFFF, 0xFFFF],
+            };
+            let Some(pixel) = ppc_physical_screen_color_pixel(
+                front_buffer,
+                PpcRgbColor {
+                    red: rgb[0],
+                    green: rgb[1],
+                    blue: rgb[2],
+                },
+                screen_clut,
+            ) else {
+                continue;
+            };
+            let _ = ppc_quickdraw_write_raw_pixel(
+                memory,
+                front_buffer,
+                (i32::from(left) + x as i32, i32::from(row)),
+                pixel,
+            );
+        }
+    }
+    true
 }
 
 pub(crate) fn ppc_draw_system_menu_mark(

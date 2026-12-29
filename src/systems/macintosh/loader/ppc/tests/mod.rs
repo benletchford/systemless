@@ -28,6 +28,17 @@ macro_rules! test_heap_limit {
     };
 }
 
+/// Main-device cell the Palette Manager assigned to a palette entry.
+pub(crate) fn ppc_test_palette_cell(loaded: &PpcLoadedApp, palette: u32, entry: usize) -> usize {
+    let allocation = loaded
+        .toolbox_startup
+        .palette_allocations
+        .iter()
+        .find(|allocation| allocation.palette == palette && allocation.gdevice == PPC_MAIN_GDEVICE)
+        .expect("palette allocation");
+    usize::from(allocation.entry_to_index[entry].expect("allocated entry"))
+}
+
 macro_rules! with_test_screen_clut {
     ($app:ident, |$screen:ident| $body:expr) => {{
         let screen_clut = $app.screen_clut.shared_handle();
@@ -223,6 +234,7 @@ mod c_string_glue;
 mod alias_relative;
 mod file_manager;
 mod file_manager_extras;
+mod standard_file_custom;
 mod fsref;
 mod opengl_memory;
 mod event_manager;
@@ -952,3 +964,8 @@ mod highlight_preferences;
 mod usb;
 
 mod theme_button;
+
+mod outline_glyph_spans;
+
+#[path = "gdevice_changed.rs"]
+mod gdevice_changed;

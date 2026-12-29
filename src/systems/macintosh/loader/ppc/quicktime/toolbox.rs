@@ -208,7 +208,7 @@ fn ppc_qt_track_movie_samples(
     ordinal: usize,
     track: &PpcQuickTimeTrackRecord,
 ) -> Vec<PpcQuickTimeMovieSample> {
-    let Some(samples) = ppc_qt_track_samples(&quicktime.movie_file_data, ordinal) else {
+    let Some(samples) = ppc_qt_track_samples(&quicktime.movie_data, ordinal) else {
         return Vec::new();
     };
     let movie_scale = i128::from(ppc_qt_creation_time_scale(quicktime));
@@ -292,7 +292,7 @@ pub(crate) fn ppc_qt_user_data_range(
     if quicktime.movie_disposed {
         return None;
     }
-    let data = &quicktime.movie_file_data;
+    let data = &quicktime.movie_data;
     if user_data == PPC_QT_MOVIE_USER_DATA {
         let (moov_start, moov_end) = ppc_qt_child_atom_range(data, 0, data.len(), b"moov")?;
         return ppc_qt_child_atom_range(data, moov_start, moov_end, b"udta");
@@ -479,7 +479,7 @@ fn write_matrix(memory: &mut PpcSectionMem, address: u32, matrix: &[u32; 9]) -> 
 /// The movie's natural bounds: the union of its track rectangles before the
 /// movie matrix is applied.
 fn natural_bounds(quicktime: &PpcQuickTimeState) -> Rect {
-    quicktime.movie_file_bounds.unwrap_or(quicktime.movie_box)
+    quicktime.movie_natural_bounds.unwrap_or(quicktime.movie_box)
 }
 
 /// The movie matrix. SetMovieBox adjusts the movie matrix so the natural
@@ -513,6 +513,38 @@ pub(super) fn movie_sample_point(inverse: &[f64; 9], x: f64, y: f64) -> Option<(
     (point.0.is_finite() && point.1.is_finite()).then_some(point)
 }
 
+/// Fit the movie into a controller's display rectangle. The hidden-controller
+/// case has no control strip to reserve. This does not draw controller chrome.
+/// IM: QuickTime Components (1993), pp. 2-29–2-30.
+pub(super) fn controller_movie_rect(movie: Rect, bounds: Rect, flags: u32) -> Option<Rect> {
+    let width = i64::from(movie.3) - i64::from(movie.1);
+    let height = i64::from(movie.2) - i64::from(movie.0);
+    let available_width = i64::from(bounds.3) - i64::from(bounds.1);
+    let available_height = i64::from(bounds.2) - i64::from(bounds.0);
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    if available_width <= 0 || available_height <= 0 {
+        // An empty rectangle gives nothing to fit or centre in: keep the
+        // movie's size at the rectangle's origin. Bad Mojo creates its
+        // invisible trailer controller this way, then plays through it.
+        let (top, left) = (i64::from(bounds.0), i64::from(bounds.1));
+        return Some((top as i16, left as i16, (top + height) as i16, (left + width) as i16));
+    }
+    let (width, height) = if available_width * height <= available_height * width {
+        (available_width, (height * available_width / width).max(1))
+    } else {
+        ((width * available_height / height).max(1), available_height)
+    };
+    let (top, left) = if flags & 1 != 0 {
+        (i64::from(bounds.0), i64::from(bounds.1))
+    } else {
+        (i64::from(bounds.0) + (available_height - height) / 2,
+         i64::from(bounds.1) + (available_width - width) / 2)
+    };
+    Some((top as i16, left as i16, (top + height) as i16, (left + width) as i16))
+}
+
 /// SetMovieBox composes a display-space resize with the current matrix,
 /// preserving any existing track rotation or shear.
 pub(crate) fn ppc_qt_resize_movie_matrix(quicktime: &mut PpcQuickTimeState, rect: Rect) -> bool {
@@ -531,7 +563,7 @@ pub(crate) fn ppc_qt_resize_movie_matrix(quicktime: &mut PpcQuickTimeState, rect
     // created movie has no parsed file bounds. Moving its box must not also
     // move the source pixels on the next draw or subsequent resize.
     quicktime
-        .movie_file_bounds
+        .movie_natural_bounds
         .get_or_insert(quicktime.movie_box);
     quicktime.movie_matrix = Some(result);
     true
@@ -916,7 +948,7 @@ pub(super) fn dispatch_movie_toolbox(
                 return PpcImportAction::Return(0);
             }
             let (poster, selection, selection_duration) =
-                ppc_qt_mvhd_times(&quicktime.movie_file_data).unwrap_or((0, 0, 0));
+                ppc_qt_mvhd_times(&quicktime.movie_data).unwrap_or((0, 0, 0));
             ppc_qt_record_error(quicktime, PPC_NO_ERR);
             if operation == Op::GetMoviePosterTime {
                 let poster = ppc_qt_to_movie_scale(quicktime, i64::from(poster));
@@ -1047,6 +1079,22 @@ pub(super) fn dispatch_movie_toolbox(
             );
             PpcImportAction::Return(region)
         }
+        Op::GetMovieDisplayClipRgn => {
+            if !movie_valid {
+                ppc_qt_record_error(quicktime, INVALID_MOVIE);
+                return PpcImportAction::Return(0);
+            }
+            let Some(storage) = quicktime.movie_display_clip.as_deref() else {
+                ppc_qt_record_error(quicktime, PPC_NO_ERR);
+                return PpcImportAction::Return(0);
+            };
+            let region = context.new_region(storage);
+            ppc_qt_record_error(
+                quicktime,
+                if region == 0 { PPC_MEM_FULL_ERR } else { PPC_NO_ERR },
+            );
+            PpcImportAction::Return(region)
+        }
         Op::SetMovieDisplayClipRgn => {
             if !movie_valid {
                 ppc_qt_record_error(quicktime, INVALID_MOVIE);
@@ -1099,7 +1147,7 @@ pub(super) fn dispatch_movie_toolbox(
             let pict = match frame {
                 Some(frame) => direct_bits_pict(&frame, quicktime.movie_box),
                 None if !has_video => Some(empty_pict(quicktime.movie_box)),
-                // Only Cinepak video is decoded by this runtime.
+                // An undecodable video cannot supply a movie picture.
                 None => None,
             };
             let Some(pict) = pict else {
@@ -1240,7 +1288,7 @@ pub(super) fn dispatch_movie_toolbox(
             let Some(range) = ppc_qt_user_data_range(quicktime, gpr[3]) else {
                 return PpcImportAction::Return(0);
             };
-            let count = ppc_qt_count_user_data_items(&quicktime.movie_file_data, range, gpr[4]);
+            let count = ppc_qt_count_user_data_items(&quicktime.movie_data, range, gpr[4]);
             PpcImportAction::Return(count.min(0x7fff))
         }
         Op::GetMediaHandler => {
@@ -1270,7 +1318,7 @@ pub(super) fn dispatch_movie_toolbox(
             };
             let media_type = quicktime.movie_tracks[ordinal].media_type;
             let (manufacturer, name) =
-                ppc_qt_media_handler_identity(&quicktime.movie_file_data, ordinal + 1)
+                ppc_qt_media_handler_identity(&quicktime.movie_data, ordinal + 1)
                     .unwrap_or((0, Vec::new()));
             if gpr[4] != 0 {
                 let _ = context.memory.write_u32_be(gpr[4], media_type);
@@ -1341,6 +1389,34 @@ pub(super) fn dispatch_movie_toolbox(
         }
         Op::SetIdentityMatrix => {
             let _ = write_matrix(context.memory, gpr[3], &IDENTITY_MATRIX);
+            PpcImportAction::ReturnPreserve
+        }
+        Op::ScaleMatrix | Op::TranslateMatrix => {
+            let Some(matrix) = read_matrix(context.memory, gpr[3]) else {
+                return PpcImportAction::ReturnPreserve;
+            };
+            let fixed = |value| f64::from(value as i32) / FIXED_ONE;
+            let (scale_x, scale_y, offset_x, offset_y) = if matches!(operation, Op::ScaleMatrix) {
+                let scale_x = fixed(gpr[4]);
+                let scale_y = fixed(gpr[5]);
+                (
+                    scale_x,
+                    scale_y,
+                    fixed(gpr[6]) * (1.0 - scale_x),
+                    fixed(gpr[7]) * (1.0 - scale_y),
+                )
+            } else {
+                (1.0, 1.0, fixed(gpr[4]), fixed(gpr[5]))
+            };
+            let mut matrix = matrix_to_f64(&matrix);
+            // Concatenate the scale and offset after the existing row-vector transform.
+            for row in matrix.chunks_exact_mut(3) {
+                row[0] = row[0] * scale_x + row[2] * offset_x;
+                row[1] = row[1] * scale_y + row[2] * offset_y;
+            }
+            if let Some(matrix) = matrix_from_f64(&matrix) {
+                let _ = write_matrix(context.memory, gpr[3], &matrix);
+            }
             PpcImportAction::ReturnPreserve
         }
         Op::InverseMatrix => {

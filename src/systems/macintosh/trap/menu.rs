@@ -854,16 +854,40 @@ impl super::TrapDispatcher {
             .selectable_result(menu_id, item_number)
     }
 
+    // A second press can restore both live button states before the
+    // retained trap resumes. Only a release preceding the next mouseDown
+    // belongs to this selection. Leave the queue intact across MDEF calls.
+    fn menu_tracking_release(&self) -> Option<(usize, (i16, i16))> {
+        self.event_queue
+            .iter()
+            .enumerate()
+            .find(|(_, event)| matches!(event.what, 1 | 2))
+            .filter(|(_, event)| event.what == 2)
+            .map(|(index, event)| (index, (event.where_v, event.where_h)))
+    }
+
+    // Once the final hit test is complete, the next tracker must not
+    // mistake this release for the end of the following press.
+    fn consume_menu_tracking_release(&mut self) {
+        if let Some((index, _)) = self.menu_tracking_release() {
+            self.event_queue.remove(index);
+        }
+    }
+
     fn menu_tracking_button_down(&self, bus: &MacMemoryBus) -> bool {
         // Menu tracking ends on mouse-up; MBState ($0172) is the documented
         // low-memory mouse button state (0=down, $80=up). Fold it in with
         // dispatcher state so guest callbacks that run during tracking can
         // release or hold the button between trap re-fires. Inside Macintosh
         // Volume II, p. II-371; Macintosh Toolbox Essentials 1992, p. 3-120.
-        self.input_state.mouse_button_pressed() || bus.read_byte(addr::MB_STATE) == 0x00
+        (self.input_state.mouse_button_pressed() || bus.read_byte(addr::MB_STATE) == 0x00)
+            && self.menu_tracking_release().is_none()
     }
 
     fn menu_tracking_mouse_pos(&self, bus: &MacMemoryBus) -> (i16, i16) {
+        if let Some((_, point)) = self.menu_tracking_release() {
+            return point;
+        }
         // Mouse ($0830) mirrors the current low-memory mouse Point used by
         // code that polls classic globals during tracking. Guest callbacks can
         // move this point between trap re-fires without going through the host
@@ -1382,7 +1406,7 @@ impl super::TrapDispatcher {
     }
 
     fn alloc_handle_with_bytes(&mut self, bus: &mut MacMemoryBus, bytes: &[u8]) -> u32 {
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         if handle == 0 {
             return 0;
         }
@@ -1419,7 +1443,7 @@ impl super::TrapDispatcher {
         }
 
         let menu_ptr = bus.alloc(256);
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         if menu_ptr == 0 || handle == 0 {
             return 0;
         }
@@ -1718,10 +1742,8 @@ impl super::TrapDispatcher {
             }
         }
         if requested_type == *b"FONT" {
-            for &(id, name) in crate::quickdraw::fonts::FONT_NAMES {
-                if id != crate::quickdraw::fonts::FONT_APPLICATION {
-                    names.push(encode_mac_roman_lossy(name));
-                }
+            for (_, name) in crate::quickdraw::fonts::system_font_families() {
+                names.push(encode_mac_roman_lossy(name));
             }
         }
         names
@@ -1912,6 +1934,54 @@ impl super::TrapDispatcher {
         Some(0xa800 | trap_num)
     }
 
+    /// MenuKey's selection: searches the current menu list for `ch`, leaves
+    /// the chosen menu ID in TheMenu and redraws the bar so the title
+    /// highlight follows. Shared by MenuKey ($A93E) and MenuEvent
+    /// (`_MenuDispatch` $A825 selector $0C), which Mac OS 8 implements by
+    /// handing the event's character to the same MenuKey search.
+    fn menu_key_selection_result(&mut self, bus: &mut MacMemoryBus, ch: u8) -> u32 {
+        let selection = self.current_menu_list(bus).and_then(|menu_list| {
+            menu_list.menu_key_selection(ch, |menu_handle| {
+                menu_key_menu_from_memory(bus, menu_handle)
+            })
+        });
+        let result = selection.map_or(0, |selection| selection.packed_result());
+        // The selected submenu ID remains in TheMenu while the
+        // shared hierarchy resolver redraws its owning regular title.
+        // A miss clears any prior command-key highlight, matching the
+        // native PowerPC gateway.
+        let (selected_menu_id, _) = crate::menu_manager::unpack_menu_choice(result);
+        bus.write_word(addr::THE_MENU, selected_menu_id as u16);
+        if !self.menus.is_empty() {
+            self.draw_menu_bar_to_fb(bus);
+        }
+
+        if std::env::var_os("SYSTEMLESS_TRACE_MENUKEY").is_some() {
+            eprintln!(
+                "[MENUKEY] MenuKey ch=${:02X} '{}' -> ${:08X}",
+                ch,
+                if ch.is_ascii_graphic() {
+                    ch as char
+                } else {
+                    '.'
+                },
+                result
+            );
+            for menu in &self.menus {
+                eprintln!(
+                    "[MENUKEY]   menu {} \"{}\" in_bar={} visible={} enabled={} items={}",
+                    menu.id,
+                    menu.title,
+                    menu.in_menu_bar,
+                    menu.visible_in_menu_bar,
+                    menu.enabled,
+                    menu.items.len()
+                );
+            }
+        }
+        result
+    }
+
     fn dispatch_menu_body<C: CpuOps>(
         &mut self, is_tool: bool, trap_num: u16, cpu: &mut C, bus: &mut MacMemoryBus,
     ) -> Option<Result<()>> {
@@ -1950,7 +2020,7 @@ impl super::TrapDispatcher {
                 };
                 let menu_record = new_standard_menu_record(menu_id, menu_proc, &title_bytes);
                 let menu_ptr = bus.alloc(menu_record.len().max(256) as u32);
-                let handle = bus.alloc(4);
+                let handle = bus.alloc_master_pointer();
                 bus.write_long(handle, menu_ptr);
                 self.track_handle_ptr(menu_ptr, handle);
                 bus.write_bytes(menu_ptr, &menu_record);
@@ -2220,7 +2290,7 @@ impl super::TrapDispatcher {
                     let list_bytes = menu_list.encode();
                     let list_block = bus.alloc(list_bytes.len() as u32);
                     bus.write_bytes(list_block, &list_bytes);
-                    let list_handle = bus.alloc(4);
+                    let list_handle = bus.alloc_master_pointer();
                     bus.write_long(list_handle, list_block);
                     if self.guest_calls.begin_menu_bar_build(
                         SharedMenuBarBuild::new(list_handle, menu_handles),
@@ -2460,6 +2530,7 @@ impl super::TrapDispatcher {
                         }
 
                         if !self.menu_tracking_button_down(bus) {
+                            self.consume_menu_tracking_release();
                             let definition = self.active_menu_definition().unwrap().clone();
                             let item = definition.which_item();
                             let menu_handle = definition.menu_handle();
@@ -2548,6 +2619,7 @@ impl super::TrapDispatcher {
                             }
                             return Some(Ok(()));
                         }
+                        self.consume_menu_tracking_release();
                         let result = self.menu_tracking_selection_result(bus);
                         if result != 0 {
                             let (active_menu, item_idx) = self
@@ -2720,7 +2792,26 @@ impl super::TrapDispatcher {
                     // supplied by the application; the Menu Manager uses it
                     // to choose the initial menu before it owns the tracking
                     // loop. Inside Macintosh Volume I, I-355.
-                    if let Some(menu_idx) = self.current_menu_title_hit_test(bus, pt_h) {
+                    //
+                    // A start point outside every title does not end the
+                    // call: the ROM's MSLoop (MenuMgr.a) leaves no menu down,
+                    // then keeps reading GetMouse while WaitMouseUp reports
+                    // the button held. Mahjong passes (0,0) for a click on
+                    // a title, so take the live pointer that loop would see.
+                    let live_title_hit = if self.menu_tracking_button_down(bus) {
+                        let (mouse_v, mouse_h) = self.menu_tracking_mouse_pos(bus);
+                        let mbar_height = bus.read_word(addr::MBAR_HEIGHT) as i16;
+                        if (0..mbar_height).contains(&mouse_v) {
+                            self.current_menu_title_hit_test(bus, mouse_h)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(menu_idx) =
+                        self.current_menu_title_hit_test(bus, pt_h).or(live_title_hit)
+                    {
                         self.record_menuselect_input_trace(
                             "start",
                             Some((pt_v, pt_h)),
@@ -2867,6 +2958,7 @@ impl super::TrapDispatcher {
                             return Some(Ok(()));
                         }
                         if !self.menu_tracking_button_down(bus) {
+                            self.consume_menu_tracking_release();
                             let definition = self.active_menu_definition().unwrap().clone();
                             let item = definition.which_item();
                             let menu_ptr = bus.read_long(definition.menu_handle());
@@ -2917,6 +3009,7 @@ impl super::TrapDispatcher {
                         // held-button tracking refire. IM:I I-355.
                         let (mv, mh) = self.menu_tracking_mouse_pos(bus);
                         self.update_menu_tracking_for_point(bus, mh, mv);
+                        self.consume_menu_tracking_release();
                         let result = self.menu_tracking_selection_result(bus);
                         if result != 0 {
                             let tick = bus.read_long(crate::memory::globals::addr::TICKS);
@@ -3075,6 +3168,110 @@ impl super::TrapDispatcher {
                 Ok(())
             }
 
+            // _MenuDispatch ($A825)
+            // Mac OS 8 Menu Manager dispatcher: D0's low byte is the
+            // selector and its high byte the parameter size in words.
+            // FUNCTION MenuEvent(inEvent: EventRecord): UInt32;
+            // Menus.h: THREEWORDINLINE(0x303C, 0x020C, 0xA825).
+            // Stack: SP+0 event pointer (4), SP+4 result (4). Pop 4.
+            // MenuEvent returns MenuKey's packed result for a keyDown or
+            // autoKey event with cmdKey held, and 0 for any other event.
+            (true, 0x025) if cpu.read_reg(Register::D0) & 0xFFFF == 0x020C => {
+                let sp = cpu.read_reg(Register::A7);
+                let result = match crate::menu_manager::evaluate_menu_event_parameters(
+                    bus.read_long(sp),
+                ) {
+                    Some(params) => {
+                        let event = params.event_ptr();
+                        match crate::menu_manager::evaluate_menu_event_candidate(
+                            bus.read_word(event),
+                            bus.read_long(event + 2),
+                            bus.read_word(event + 14),
+                        ) {
+                            Some(ch) => self.menu_key_selection_result(bus, ch),
+                            None => 0,
+                        }
+                    }
+                    None => 0,
+                };
+                bus.write_long(sp + 4, result);
+                cpu.write_reg(Register::A7, sp + 4);
+                Ok(())
+            }
+
+            // _MenuDispatch ($A825) item properties (Menus.h, Mac OS 8). The
+            // routine word in D0 is (argument words << 8) | routine; each
+            // takes a Pascal frame and returns an OSErr, paramErr for a NIL
+            // menu or an item outside the menu.
+            //   $0502 SetMenuItemCommandID(menu, item, commandID)
+            //   $0503 GetMenuItemCommandID(menu, item, VAR commandID)
+            //   $0404 SetMenuItemModifiers(menu, item, modifiers)
+            //   $0505 GetMenuItemModifiers(menu, item, VAR modifiers)
+            // Other routines pop their encoded arguments and return
+            // paramErr instead of halting.
+            (true, 0x025) => {
+                let sp = cpu.read_reg(Register::A7);
+                let routine = cpu.read_reg(Register::D0) as u16;
+                let argument_bytes = u32::from(routine >> 8) * 2;
+                let item_in_menu = |bus: &MacMemoryBus, menu: u32, item: u16| {
+                    menu != 0 && item >= 1 && item <= count_menu_items_from_memory(bus, menu)
+                };
+                let error: i16 = match routine {
+                    0x0502 | 0x0503 | 0x0505 => {
+                        let (item, menu) = (bus.read_word(sp + 4), bus.read_long(sp + 6));
+                        if !item_in_menu(bus, menu, item) {
+                            -50
+                        } else {
+                            let value = bus.read_long(sp);
+                            match routine {
+                                0x0502 => {
+                                    self.menu_item_command_ids.insert((menu, item), value);
+                                }
+                                0x0503 => {
+                                    let id = self
+                                        .menu_item_command_ids
+                                        .get(&(menu, item))
+                                        .copied()
+                                        .unwrap_or(0);
+                                    if value != 0 {
+                                        bus.write_long(value, id);
+                                    }
+                                }
+                                _ => {
+                                    let modifiers = self
+                                        .menu_item_modifiers
+                                        .get(&(menu, item))
+                                        .copied()
+                                        .unwrap_or(0);
+                                    if value != 0 {
+                                        bus.write_byte(value, modifiers);
+                                    }
+                                }
+                            }
+                            0
+                        }
+                    }
+                    0x0404 => {
+                        let (modifiers, item, menu) =
+                            (bus.read_word(sp) as u8, bus.read_word(sp + 2), bus.read_long(sp + 4));
+                        if item_in_menu(bus, menu, item) {
+                            self.menu_item_modifiers.insert((menu, item), modifiers);
+                            0
+                        } else {
+                            -50
+                        }
+                    }
+                    _ => {
+                        eprintln!("[MENU] Unsupported _MenuDispatch routine ${routine:04X}");
+                        -50
+                    }
+                };
+                bus.write_word(sp + argument_bytes, error as u16);
+                cpu.write_reg(Register::D0, error as i32 as u32);
+                cpu.write_reg(Register::A7, sp + argument_bytes);
+                Ok(())
+            }
+
             // MenuKey ($A93E)
             // Determines which menu item corresponds to a given keyboard equivalent.
             // FUNCTION MenuKey(ch: CHAR): LONGINT;
@@ -3087,48 +3284,7 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let params =
                     crate::menu_manager::evaluate_menu_key_parameters(bus.read_word(sp) as u32);
-                let ch = params.key_char();
-
-                let selection = self.current_menu_list(bus).and_then(|menu_list| {
-                    menu_list.menu_key_selection(ch, |menu_handle| {
-                        menu_key_menu_from_memory(bus, menu_handle)
-                    })
-                });
-                let result = selection.map_or(0, |selection| selection.packed_result());
-                // The selected submenu ID remains in TheMenu while the
-                // shared hierarchy resolver redraws its owning regular title.
-                // A miss clears any prior command-key highlight, matching the
-                // native PowerPC gateway.
-                let (selected_menu_id, _) = crate::menu_manager::unpack_menu_choice(result);
-                bus.write_word(addr::THE_MENU, selected_menu_id as u16);
-                if !self.menus.is_empty() {
-                    self.draw_menu_bar_to_fb(bus);
-                }
-
-                if std::env::var_os("SYSTEMLESS_TRACE_MENUKEY").is_some() {
-                    eprintln!(
-                        "[MENUKEY] MenuKey ch=${:02X} '{}' -> ${:08X}",
-                        ch,
-                        if ch.is_ascii_graphic() {
-                            ch as char
-                        } else {
-                            '.'
-                        },
-                        result
-                    );
-                    for menu in &self.menus {
-                        eprintln!(
-                            "[MENUKEY]   menu {} \"{}\" in_bar={} visible={} enabled={} items={}",
-                            menu.id,
-                            menu.title,
-                            menu.in_menu_bar,
-                            menu.visible_in_menu_bar,
-                            menu.enabled,
-                            menu.items.len()
-                        );
-                    }
-                }
-
+                let result = self.menu_key_selection_result(bus, params.key_char());
                 bus.write_long(sp + 2, result);
                 cpu.write_reg(Register::A7, sp + 2);
                 Ok(())
@@ -3424,7 +3580,7 @@ impl super::TrapDispatcher {
                         .and_then(|m| m.items.get((item - 1) as usize))
                         .map(|mi| mi.text.clone())
                     {
-                        bus.write_pstring(str_ptr, text.as_bytes());
+                        bus.write_pstring(str_ptr, &internal_menu_string_bytes(&text));
                     } else {
                         bus.write_byte(str_ptr, 0);
                     }
@@ -3909,7 +4065,7 @@ impl super::TrapDispatcher {
                 let bytes = menu_list.encode();
                 let block = bus.alloc(bytes.len() as u32);
                 bus.write_bytes(block, &bytes);
-                let handle = bus.alloc(4);
+                let handle = bus.alloc_master_pointer();
                 bus.write_long(handle, block);
                 bus.write_long(sp, handle);
                 Ok(())
@@ -5275,6 +5431,11 @@ impl super::TrapDispatcher {
         let font_id: i16 = 0;
         let font_size: i16 = 12;
         let metrics = crate::quickdraw::text::get_font_metrics(font_id, font_size);
+        let dialog_popup = self
+            .dialog_tracking
+            .as_ref()
+            .and_then(|tracking| tracking.active_popup.as_ref())
+            .filter(|popup| popup.active_menu == menu_idx && popup.dropdown_rect == rect);
         let (highlighted_item, content_top) = self
             .menu_tracking
             .as_ref()
@@ -5299,14 +5460,14 @@ impl super::TrapDispatcher {
                     })
                     .map(|tracking| (tracking.highlighted_item, tracking.popup_content_top))
             })
-            .or_else(|| {
-                self.dialog_tracking
-                    .as_ref()
-                    .and_then(|tracking| tracking.active_popup.as_ref())
-                    .filter(|popup| popup.active_menu == menu_idx && popup.dropdown_rect == rect)
-                    .map(|popup| (popup.highlighted_item, top))
-            })
+            .or_else(|| dialog_popup.map(|popup| (popup.highlighted_item, top)))
             .unwrap_or((0, top));
+        // A dialog popup's control value can change independently of its MENU.
+        // Move the check only for this draw so shared menu marks stay intact.
+        let popup_value = dialog_popup
+            .filter(|popup| popup.ctrl_ptr != 0)
+            .map(|popup| bus.read_word(popup.ctrl_ptr + 18) as i16)
+            .filter(|&value| value > 0 && value as usize <= menu.items.len());
         let rows = self.menu_rows(bus, &menu.items);
         let (scroll_up, scroll_down) = rows.scroll_indicators(rect, content_top);
         let visible_item_top = top.saturating_add(if scroll_up { MENU_ROW_HEIGHT } else { 0 });
@@ -5393,6 +5554,17 @@ impl super::TrapDispatcher {
                 || small_icon_ptr.is_some()
                 || normal_icon_ptr.is_some();
             let has_command_key = Self::menu_item_has_command_key(item);
+            let is_hierarchical = Self::is_hierarchical_item(item);
+            let mark = match popup_value {
+                Some(value) if !is_hierarchical && matches!(item.mark, 0 | 0x12) => {
+                    if value == item_no {
+                        0x12
+                    } else {
+                        0
+                    }
+                }
+                _ => item.mark,
+            };
             // MTE 1992, 3-12: standard menu items can carry an icon,
             // mark, command-key equivalent, text style, and dimmed state.
             // Keep provider row paint inside the Menu Manager-owned frame so
@@ -5408,7 +5580,7 @@ impl super::TrapDispatcher {
                 highlighted_item == i as i16 + 1,
                 is_separator,
                 item.icon != 0 && !has_app_icon_resource,
-                item.mark != 0,
+                mark != 0,
                 has_command_key,
             );
             let provider_selected_foreground = (provider_row_chrome
@@ -5420,7 +5592,7 @@ impl super::TrapDispatcher {
                 (left, right),
                 (item_top, item_height),
                 icon_kind,
-                item.mark != 0,
+                mark != 0,
                 (metrics.ascent, metrics.descent),
                 attached_pulldown,
             );
@@ -5511,18 +5683,16 @@ impl super::TrapDispatcher {
                 continue;
             }
 
-            let is_hierarchical = Self::is_hierarchical_item(item);
-
             // Draw mark character if present (0x12 = checkmark, others rendered as-is).
             // Inside Macintosh Volume I, I-358
             let text_left = layout.text_left;
-            if item.mark != 0 && !is_hierarchical {
+            if mark != 0 && !is_hierarchical {
                 // Map Mac Roman mark byte to a renderable string.
                 // Mac character 0x12 (18) is the standard checkmark in Chicago.
-                let mark_str: std::borrow::Cow<str> = if item.mark == 0x12 {
+                let mark_str: std::borrow::Cow<str> = if mark == 0x12 {
                     "\u{2713}".into() // ✓
                 } else {
-                    let s = String::from(item.mark as char);
+                    let s = String::from(mark as char);
                     s.into()
                 };
                 if let Some(pixel_index) = content_index(mark_pixel_index) {
@@ -6280,7 +6450,8 @@ impl super::TrapDispatcher {
     pub(crate) fn fb_measure_string(s: &str, font_id: i16, font_size: i16) -> i16 {
         let mut width: i16 = 0;
         for ch in s.chars() {
-            if let Some((glyph, _)) = crate::quickdraw::text::get_glyph(font_id, font_size, ch) {
+            let ch = super::framebuffer::chicago_dialog_code(font_id, font_size, ch).unwrap_or(ch);
+            if let Some((glyph, _)) = super::framebuffer::get_glyph(font_id, font_size, ch) {
                 width += glyph.advance as i16;
             } else {
                 width += 6;

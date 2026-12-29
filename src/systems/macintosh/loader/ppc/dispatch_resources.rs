@@ -14,7 +14,7 @@ pub(super) struct PpcResourceDispatchContext<'a> {
     pub(super) vfs_files: &'a mut ProcessVfsFileRecords,
     pub(super) resource_files: &'a mut Vec<PpcResourceFileRecord>,
     pub(super) vfs_resource_files: &'a mut ProcessVfsResourceFileRecords,
-    pub(super) vfs_resources: &'a mut Vec<PpcVfsResourceRecord>,
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) current_resource_refnum: &'a mut i16,
     pub(super) resource_policy: &'a SharedProcessResourcePolicy,
     pub(super) last_resource_error: &'a mut i16,
@@ -103,7 +103,7 @@ pub(super) fn dispatch_resource_import(
                 .iter()
                 .position(|resource| resource.handle == handle)
             {
-                let _ = ppc_materialize_vfs_resource_handle(
+                let _ = ppc_materialize_vfs_resource_handle_cached(
                     process_memory_manager,
                     memory,
                     heap_cursor,
@@ -129,7 +129,7 @@ pub(super) fn dispatch_resource_import(
                     *current_resource_refnum
                 );
             }
-            Some(PpcImportAction::Return(ppc_get_resource(
+            let handle = ppc_get_resource(
                 cpu,
                 process_memory_manager,
                 memory,
@@ -142,7 +142,8 @@ pub(super) fn dispatch_resource_import(
                 false,
                 resource_policy.res_load(),
                 last_resource_error,
-            )))
+            );
+            Some(PpcImportAction::Return(handle))
         }
         PpcImportDispatcherTarget::Get1Resource => {
             if ppc_hle_trace_enabled() {
@@ -169,10 +170,18 @@ pub(super) fn dispatch_resource_import(
             )))
         }
         PpcImportDispatcherTarget::GetNamedResource
-        | PpcImportDispatcherTarget::Get1NamedResource => {
+        | PpcImportDispatcherTarget::Get1NamedResource
+        | PpcImportDispatcherTarget::GetNamedResourceCString
+        | PpcImportDispatcherTarget::Get1NamedResourceCString => {
             let current_only = matches!(
                 binding.dispatcher_target,
                 PpcImportDispatcherTarget::Get1NamedResource
+                    | PpcImportDispatcherTarget::Get1NamedResourceCString
+            );
+            let c_string = matches!(
+                binding.dispatcher_target,
+                PpcImportDispatcherTarget::GetNamedResourceCString
+                    | PpcImportDispatcherTarget::Get1NamedResourceCString
             );
             Some(PpcImportAction::Return(ppc_get_named_resource(
                 cpu,
@@ -185,6 +194,7 @@ pub(super) fn dispatch_resource_import(
                 vfs_resources,
                 *current_resource_refnum,
                 current_only,
+                c_string,
                 resource_policy.res_load(),
                 last_resource_error,
             )))
@@ -209,34 +219,35 @@ pub(super) fn dispatch_resource_import(
                 last_resource_error,
             )))
         }
-        PpcImportDispatcherTarget::CountResources => Some(PpcImportAction::Return(ppc_i16_result(
-            ppc_count_resources(
-                cpu,
-                vfs_resources,
-                *current_resource_refnum,
-                false,
-                last_resource_error,
-            ),
-        ))),
-        PpcImportDispatcherTarget::Count1Resources => Some(PpcImportAction::Return(
-            ppc_i16_result(ppc_count_resources(
-                cpu,
-                vfs_resources,
-                *current_resource_refnum,
-                true,
-                last_resource_error,
-            )),
-        )),
+        PpcImportDispatcherTarget::CountResources | PpcImportDispatcherTarget::Count1Resources => {
+            let current_only = matches!(
+                binding.dispatcher_target,
+                PpcImportDispatcherTarget::Count1Resources
+            );
+            let system_refnum = ppc_system_resource_refnum(memory);
+            Some(PpcImportAction::Return(ppc_i16_result(
+                ppc_count_resources(
+                    cpu,
+                    vfs_resources,
+                    *current_resource_refnum,
+                    current_only,
+                    system_refnum,
+                    last_resource_error,
+                ),
+            )))
+        }
         PpcImportDispatcherTarget::CountTypes | PpcImportDispatcherTarget::Count1Types => {
             let current_only = matches!(
                 binding.dispatcher_target,
                 PpcImportDispatcherTarget::Count1Types
             );
+            let system_refnum = ppc_system_resource_refnum(memory);
             Some(PpcImportAction::Return(ppc_i16_result(
                 ppc_count_resource_types(
                     vfs_resources,
                     *current_resource_refnum,
                     current_only,
+                    system_refnum,
                     last_resource_error,
                 ),
             )))
@@ -297,8 +308,9 @@ pub(super) fn dispatch_resource_import(
             );
             Some(PpcImportAction::ReturnPreserve)
         }
-        PpcImportDispatcherTarget::GetIndString => {
-            ppc_get_ind_string(
+        PpcImportDispatcherTarget::GetIndString | PpcImportDispatcherTarget::GetIndCString => {
+            let string_ptr = cpu.gpr[3];
+            let written = ppc_get_ind_string(
                 cpu,
                 process_memory_manager,
                 memory,
@@ -310,6 +322,14 @@ pub(super) fn dispatch_resource_import(
                 *current_resource_refnum,
                 last_resource_error,
             );
+            // getindstring is the C glue for GetIndString: it converts the
+            // returned string to C form in place.
+            if written
+                && string_ptr != 0
+                && binding.dispatcher_target == PpcImportDispatcherTarget::GetIndCString
+            {
+                let _ = ppc_p2cstr_at(memory, string_ptr);
+            }
             Some(PpcImportAction::ReturnPreserve)
         }
         // FUNCTION GetString (stringID: Integer): StringHandle;
@@ -342,8 +362,12 @@ pub(super) fn dispatch_resource_import(
             ppc_set_res_attrs(cpu, vfs_resource_files, vfs_resources, last_resource_error);
             Some(PpcImportAction::ReturnPreserve)
         }
-        PpcImportDispatcherTarget::GetResInfo => {
-            ppc_get_res_info(cpu, memory, vfs_resources, last_resource_error);
+        PpcImportDispatcherTarget::GetResInfo | PpcImportDispatcherTarget::GetResInfoCString => {
+            let c_string = matches!(
+                binding.dispatcher_target,
+                PpcImportDispatcherTarget::GetResInfoCString
+            );
+            ppc_get_res_info(cpu, memory, vfs_resources, last_resource_error, c_string);
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::GetResourceSizeOnDisk => {
@@ -372,13 +396,8 @@ pub(super) fn dispatch_resource_import(
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::HomeResFile => {
-            let refnum = ppc_home_res_file(cpu, vfs_resources, last_resource_error);
-            let guest_refnum = if *last_resource_error == PPC_NO_ERR {
-                ppc_guest_resource_refnum(memory, refnum)
-            } else {
-                refnum
-            };
-            Some(PpcImportAction::Return(ppc_i16_result(guest_refnum)))
+            let refnum = ppc_home_res_file(cpu, memory, vfs_resources, last_resource_error);
+            Some(PpcImportAction::Return(ppc_i16_result(refnum)))
         }
         PpcImportDispatcherTarget::UpdateResFile => {
             ppc_update_res_file(
@@ -450,6 +469,11 @@ pub(super) fn dispatch_resource_import(
         }
         PpcImportDispatcherTarget::CloseResFile => {
             let guest_refnum = cpu.gpr[3] as u16 as i16;
+            let system_ref = memory.read_u16_be(crate::memory::globals::addr::SYS_MAP).unwrap_or(0) as i16;
+            if system_ref != 0 && (guest_refnum == 0 || guest_refnum == system_ref) {
+                *last_resource_error = PPC_NO_ERR;
+                return Some(PpcImportAction::ReturnPreserve);
+            }
             ppc_close_res_file(
                 cpu,
                 process_memory_manager,
@@ -468,7 +492,13 @@ pub(super) fn dispatch_resource_import(
                 && files.iter().any(|file| file.ref_num == guest_refnum)
             {
                 let _ = ppc_fs_close(
-                    cpu, files, writable_refnums, vfs_files, vfs_resource_files, vfs_resources,
+                    cpu,
+                    memory,
+                    files,
+                    writable_refnums,
+                    vfs_files,
+                    vfs_resource_files,
+                    vfs_resources,
                 );
             }
             Some(PpcImportAction::ReturnPreserve)
@@ -626,12 +656,12 @@ fn ppc_get_picture(
     last_mem_error: &mut i16,
     last_resource_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
-    vfs_resources: &mut [PpcVfsResourceRecord],
+    vfs_resources: &mut ProcessVfsResourceRecords,
     current_resource_refnum: i16,
 ) -> u32 {
     let picture_id = cpu.gpr[3] as u16 as i16;
     let pict_type = u32::from_be_bytes(*b"PICT");
-    if let Some(index) = ppc_vfs_resource_index(
+    if let Some(index) = ppc_vfs_resource_index_cached(
         vfs_resources,
         current_resource_refnum,
         pict_type,
@@ -653,7 +683,7 @@ fn ppc_get_picture(
                 *last_resource_error = PPC_RES_NOT_FOUND_ERR;
                 return 0;
             }
-            vfs_resources[index].handle = handle;
+            vfs_resources.set_handle(index, handle);
         }
         *last_mem_error = PPC_NO_ERR;
         *last_resource_error = PPC_NO_ERR;
@@ -687,7 +717,7 @@ fn ppc_get_picture(
 fn ppc_get_ind_pattern(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
-    vfs_resources: &[PpcVfsResourceRecord],
+    vfs_resources: &ProcessVfsResourceRecords,
     current_resource_refnum: i16,
     last_resource_error: &mut i16,
 ) {
@@ -699,7 +729,7 @@ fn ppc_get_ind_pattern(
         *last_resource_error = PPC_PARAM_ERR;
         return;
     }
-    let Some(resource_index) = ppc_vfs_resource_index(
+    let Some(resource_index) = ppc_vfs_resource_index_cached(
         vfs_resources,
         current_resource_refnum,
         u32::from_be_bytes(*b"PAT#"),
@@ -743,13 +773,13 @@ fn ppc_get_pix_pat(
     heap_cursor: &mut u32,
     last_mem_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
-    vfs_resources: &[PpcVfsResourceRecord],
+    vfs_resources: &ProcessVfsResourceRecords,
     current_resource_refnum: i16,
     last_resource_error: &mut i16,
 ) -> u32 {
     let pattern_id = cpu.gpr[3] as u16 as i16;
     let pattern_type = u32::from_be_bytes(*b"ppat");
-    let Some(index) = ppc_vfs_resource_index(
+    let Some(index) = ppc_vfs_resource_index_cached(
         vfs_resources,
         current_resource_refnum,
         pattern_type,
@@ -811,7 +841,7 @@ fn ppc_get_icon_suite(
     heap_limit: u32,
     last_mem_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
-    vfs_resources: &mut Vec<PpcVfsResourceRecord>,
+    vfs_resources: &mut ProcessVfsResourceRecords,
     current_resource_refnum: i16,
     resource_load_enabled: bool,
     last_resource_error: &mut i16,
@@ -890,4 +920,31 @@ fn ppc_get_icon_suite(
     *last_mem_error = PPC_NO_ERR;
     *last_resource_error = PPC_NO_ERR;
     PPC_NO_ERR
+}
+
+/// A FamRec with one 12-point association and no width, kerning or style tables.
+/// Every family gets the same fixed metrics rather than its built-in face's.
+pub(super) fn ppc_synthetic_fond_bytes(font_id: i16) -> Vec<u8> {
+    let mut fond = vec![0; 60];
+    fond[2..4].copy_from_slice(&font_id.to_be_bytes());
+    fond[6..8].copy_from_slice(&255i16.to_be_bytes());
+    fond[8..10].copy_from_slice(&0x0C00i16.to_be_bytes());
+    fond[10..12].copy_from_slice(&(-0x0400i16).to_be_bytes());
+    fond[14..16].copy_from_slice(&0x1000i16.to_be_bytes());
+    fond[50..52].copy_from_slice(&2i16.to_be_bytes());
+    fond[54..56].copy_from_slice(&12i16.to_be_bytes());
+    fond[58..60].copy_from_slice(&font_id.to_be_bytes());
+    fond
+}
+
+#[cfg(test)]
+mod synthetic_fond_tests {
+    #[test]
+    fn synthetic_fond_associates_the_family_with_one_strike() {
+        let fond = super::ppc_synthetic_fond_bytes(20);
+        let associations = crate::quickdraw::fonts::parse_fond_associations(20, &fond).unwrap();
+        assert_eq!(associations.len(), 1);
+        assert_eq!(associations[0].font_resource_id, 20);
+        assert_eq!(associations[0].size, 12);
+    }
 }

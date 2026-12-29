@@ -9,7 +9,7 @@ use super::{
     ppc_process_heap_alloc, ppc_quickdraw_read_pixel, ppc_quickdraw_write_raw_pixel,
     ppc_res_type_text, ppc_rgb555_to_clut_index, qd3d_collision_trace_enabled,
     qd3d_dump_frame_enabled, qd3d_text, qd3d_trace_enabled, qd3d_trimesh_trace_enabled, BLR,
-    PpcCpu, PpcImportAction, PpcSectionMem, PpcVfsDirectory, PpcVfsFileRecord,
+    PpcCpu, PpcImportAction, PpcSectionMem, PpcVfsDirectory, PpcVfsFileRecord, PpcVfsVolumeRecord,
     ppc_i16_result, PPC_MEM_FULL_ERR, PPC_NO_ERR, PPC_PARAM_ERR,
 };
 use crate::memory::GuestWritableSpan;
@@ -1135,7 +1135,7 @@ pub struct PpcQ3ShaderUvTransformRecord {
     pub matrix: [[f32; 3]; 3],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PpcQ3ShaderBoundaryRecord {
     pub shader: u32,
     pub u_boundary: u32,
@@ -1593,6 +1593,85 @@ impl PpcQ3SoftwareFrontBufferSurface {
     pub fn pixel_relative_offset(&self, point: (i32, i32)) -> Option<usize> {
         ppc_q3_front_buffer_pixel_relative_offset(self.front_buffer, point)
     }
+
+    /// `write_pixel`, with the report of a span store held in `run` while the
+    /// stores stay adjacent. The caller reports the last run with
+    /// [`PpcQ3UnreportedRun::finish`] before anything but this surface's own
+    /// pixel reads and writes can observe guest memory.
+    pub(crate) fn write_pixel_in_run(
+        &self,
+        memory: &mut PpcSectionMem,
+        point: (i32, i32),
+        color: u16,
+        run: &mut PpcQ3UnreportedRun,
+    ) -> bool {
+        if self.front_buffer.depth != 8 {
+            if let (Some(span), Some(offset)) = (self.span, self.pixel_relative_offset(point)) {
+                if run.words != 0
+                    && (run.first + run.words * 2 != offset
+                        || run.words == PpcSectionMem::SPAN_REPORT_CHUNK_WORDS)
+                {
+                    run.report(memory, span);
+                }
+                if memory
+                    .write_u16_be_in_span_unreported(span, offset, color)
+                    .is_none()
+                {
+                    return false;
+                }
+                if run.words == 0 {
+                    run.first = offset;
+                }
+                run.bytes[run.words * 2..run.words * 2 + 2].copy_from_slice(&color.to_be_bytes());
+                run.words += 1;
+                return true;
+            }
+        }
+        if let Some(span) = self.span {
+            run.report(memory, span);
+        }
+        self.write_pixel(memory, point, color)
+    }
+}
+
+/// Adjacent span words stored by a software primitive and not yet reported to
+/// the guest-memory observers, with the bytes stored. A run is reported once
+/// it reaches one observer report chunk, so its reports are the chunks
+/// `report_span_write` would make of the whole run.
+pub(crate) struct PpcQ3UnreportedRun {
+    first: usize,
+    words: usize,
+    bytes: [u8; PpcSectionMem::SPAN_REPORT_CHUNK_WORDS * 2],
+}
+
+impl Default for PpcQ3UnreportedRun {
+    fn default() -> Self {
+        Self {
+            first: 0,
+            words: 0,
+            bytes: [0; PpcSectionMem::SPAN_REPORT_CHUNK_WORDS * 2],
+        }
+    }
+}
+
+impl PpcQ3UnreportedRun {
+    fn report(&mut self, memory: &mut PpcSectionMem, span: GuestWritableSpan) {
+        if self.words != 0 {
+            memory.report_span_written_bytes(span, self.first, &self.bytes[..self.words * 2]);
+            self.words = 0;
+        }
+    }
+
+    /// Report whatever a finished fill of `surface` still holds.
+    pub(crate) fn finish(
+        &mut self,
+        memory: &mut PpcSectionMem,
+        surface: PpcQ3SoftwareFrontBufferSurface,
+    ) {
+        if let Some(span) = surface.span {
+            self.report(memory, span);
+        }
+    }
 }
 
 // --- QuickDraw 3D Software Rasterizer & Depth Buffer ---
@@ -1667,7 +1746,7 @@ pub fn ppc_q3_color_finite((red, green, blue): (f32, f32, f32)) -> bool {
     red.is_finite() && green.is_finite() && blue.is_finite()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PpcQ3SoftwareTexture {
     pub image_base: u32,
     pub valid_size: u32,
@@ -2014,12 +2093,42 @@ pub fn ppc_q3_software_apply_texture_and_fog(
     vertex_alpha: Option<f32>,
     output: PpcQ3SoftwareMaterialOutput,
 ) -> PpcQ3SoftwareMaterialOutput {
+    ppc_q3_software_apply_texture_and_fog_in(
+        memory,
+        sample,
+        None,
+        uv,
+        fog_depth,
+        vertex_alpha,
+        output,
+    )
+}
+
+/// [`ppc_q3_software_apply_texture_and_fog`], reading texels through
+/// `texture_span` when the caller holds one from
+/// [`ppc_q3_software_texture_span`].
+pub fn ppc_q3_software_apply_texture_and_fog_in(
+    memory: &mut PpcSectionMem,
+    sample: &PpcQ3SoftwareMaterialSample,
+    texture_span: Option<GuestWritableSpan>,
+    uv: Option<(f32, f32)>,
+    fog_depth: f32,
+    vertex_alpha: Option<f32>,
+    output: PpcQ3SoftwareMaterialOutput,
+) -> PpcQ3SoftwareMaterialOutput {
     let texture_sample = sample.texture.and_then(|texture| {
         uv.and_then(|uv| ppc_q3_software_transform_uv(uv, sample.uv_transform))
             .and_then(|uv| {
-                ppc_q3_software_texture_sample(memory, texture, sample.shader_boundary, uv.0, uv.1)
+                ppc_q3_software_texture_sample_in(
+                    memory,
+                    texture,
+                    texture_span,
+                    sample.shader_boundary,
+                    uv.0,
+                    uv.1,
+                )
             })
-            .or_else(|| ppc_q3_software_texture_pixel_at(memory, texture, 0, 0))
+            .or_else(|| ppc_q3_software_texture_pixel_at_in(memory, texture, texture_span, 0, 0))
     });
     let color = texture_sample
         .map(|texture| {
@@ -2075,13 +2184,19 @@ pub fn ppc_q3_software_geometric_normal(
     ppc_q3_vector3d_normalized_value(normal)
 }
 
-pub fn ppc_q3_software_transform_normal(
-    normal: (f32, f32, f32),
-    local_to_world: [[f32; 4]; 4],
-) -> Option<(f32, f32, f32)> {
-    let normal_matrix = ppc_q3_matrix4x4_invert_values(local_to_world)
+/// The matrix that carries normals from local to world space: the inverse
+/// transpose, or the matrix itself when it has no inverse. Callers with many
+/// normals under one transform compute it once.
+pub fn ppc_q3_software_normal_matrix(local_to_world: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    ppc_q3_matrix4x4_invert_values(local_to_world)
         .map(ppc_q3_matrix4x4_transpose_values)
-        .unwrap_or(local_to_world);
+        .unwrap_or(local_to_world)
+}
+
+pub fn ppc_q3_software_transform_normal_by(
+    normal: (f32, f32, f32),
+    normal_matrix: [[f32; 4]; 4],
+) -> Option<(f32, f32, f32)> {
     ppc_q3_vector3d_normalized_value(ppc_q3_vector3d_transform_values(normal, normal_matrix))
 }
 
@@ -2139,6 +2254,18 @@ pub fn ppc_q3_software_texture_sample(
     u: f32,
     v: f32,
 ) -> Option<PpcQ3SoftwareTextureSample> {
+    ppc_q3_software_texture_sample_in(memory, texture, None, shader_boundary, u, v)
+}
+
+/// [`ppc_q3_software_texture_sample`], reading through `texture_span` when given.
+pub fn ppc_q3_software_texture_sample_in(
+    memory: &mut PpcSectionMem,
+    texture: PpcQ3SoftwareTexture,
+    texture_span: Option<GuestWritableSpan>,
+    shader_boundary: Option<PpcQ3ShaderBoundaryRecord>,
+    u: f32,
+    v: f32,
+) -> Option<PpcQ3SoftwareTextureSample> {
     let u_boundary = shader_boundary
         .map(|record| record.u_boundary)
         .unwrap_or(PPC_Q3_SHADER_UV_BOUNDARY_WRAP);
@@ -2152,7 +2279,7 @@ pub fn ppc_q3_software_texture_sample(
     // edge of the standard pixmap parameterization.
     let y =
         (((1.0 - v) * texture.height as f32).floor() as u32).min(texture.height.saturating_sub(1));
-    ppc_q3_software_texture_pixel_at(memory, texture, x, y)
+    ppc_q3_software_texture_pixel_at_in(memory, texture, texture_span, x, y)
 }
 
 pub fn ppc_q3_software_texture_coordinate(value: f32, boundary: u32) -> Option<f32> {
@@ -2172,6 +2299,34 @@ pub fn ppc_q3_software_texture_pixel_at(
     x: u32,
     y: u32,
 ) -> Option<PpcQ3SoftwareTextureSample> {
+    ppc_q3_software_texture_pixel_at_in(memory, texture, None, x, y)
+}
+
+/// A span over `texture`'s whole storage, for texel reads during one
+/// primitive. `None` where a span may not be taken (an observed, shared or
+/// read-only range); readers then take the routed path. Regions can change
+/// between primitives, so a span is never kept beyond one.
+///
+/// Texels are only read through it, never written. A writable span is used
+/// because it is the span guest memory offers, and its conditions are stricter
+/// than a read needs: a range it accepts lies in one ordinary region, so a read
+/// through it returns the bytes the routed read would.
+pub fn ppc_q3_software_texture_span(
+    memory: &mut PpcSectionMem,
+    texture: PpcQ3SoftwareTexture,
+) -> Option<GuestWritableSpan> {
+    memory.writable_span(texture.image_base, usize::try_from(texture.valid_size).ok()?)
+}
+
+/// [`ppc_q3_software_texture_pixel_at`], reading through `texture_span`, a
+/// span over the texture's storage, when given.
+pub fn ppc_q3_software_texture_pixel_at_in(
+    memory: &mut PpcSectionMem,
+    texture: PpcQ3SoftwareTexture,
+    texture_span: Option<GuestWritableSpan>,
+    x: u32,
+    y: u32,
+) -> Option<PpcQ3SoftwareTextureSample> {
     if x >= texture.width || y >= texture.height {
         return None;
     }
@@ -2185,10 +2340,28 @@ pub fn ppc_q3_software_texture_pixel_at(
     if pixel_end > texture.valid_size {
         return None;
     }
-    let pixel_ptr = texture.image_base.checked_add(storage_offset)?;
     let mut pixel = [0u8; 4];
     let pixel_bytes = usize::try_from(texture.pixel_bytes).ok()?;
-    memory.read_bytes_into(pixel_ptr, pixel.get_mut(..pixel_bytes)?)?;
+    if let Some(span) = texture_span {
+        // The span covers `0..valid_size`, which holds the whole pixel.
+        let offset = usize::try_from(storage_offset).ok()?;
+        let word = |offset| memory.read_u16_be_in_span(span, offset).map(u16::to_be_bytes);
+        match pixel_bytes {
+            2 => pixel[..2].copy_from_slice(&word(offset)?),
+            3 => {
+                pixel[..2].copy_from_slice(&word(offset)?);
+                pixel[2] = word(offset + 1)?[1];
+            }
+            4 => {
+                pixel[..2].copy_from_slice(&word(offset)?);
+                pixel[2..].copy_from_slice(&word(offset + 2)?);
+            }
+            _ => return None,
+        }
+    } else {
+        let pixel_ptr = texture.image_base.checked_add(storage_offset)?;
+        memory.read_bytes_into(pixel_ptr, pixel.get_mut(..pixel_bytes)?)?;
+    }
     ppc_q3_software_texture_pixel_color(texture.pixel_type, texture.byte_order, &pixel)
 }
 
@@ -2201,8 +2374,7 @@ pub fn ppc_q3_gpu_texture_from_software(
     let mut rgba = Vec::with_capacity(pixel_count.checked_mul(4)?);
     for y in 0..texture.height {
         if let Some(row) = ppc_q3_gpu_texture_row(memory, texture, y) {
-            // Borrow only this conversion's visible row. Guest writes between
-            // frames remain observable; no texture cache or extra scratch copy.
+            // Borrow only this conversion's visible row, with no scratch copy.
             if !ppc_q3_gpu_texture_fast_16_row(&mut rgba, row, texture) {
                 for bytes in row.chunks_exact(texture.pixel_bytes as usize) {
                     let mut pixel = [0; 4];
@@ -2325,6 +2497,134 @@ fn q3_convert_16_row<const FORMAT: u8, const LITTLE: bool>(rgba: &mut Vec<u8>, r
             255
         };
     }
+}
+
+/// GPU textures converted in earlier frames. An entry is reused only while
+/// every source row it was converted from is a single ordinary readable slice
+/// holding the same bytes, so a cached conversion can never hide a guest write.
+#[derive(Debug, Default)]
+pub struct PpcQ3GpuTextureCache {
+    entries: HashMap<(PpcQ3SoftwareTexture, Option<PpcQ3ShaderBoundaryRecord>), PpcQ3GpuTextureCacheEntry>,
+    frame: u64,
+}
+
+// A clone converts afresh: the cache only saves work, and copying converted
+// textures with every application clone would cost more than it saves.
+impl Clone for PpcQ3GpuTextureCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+#[derive(Debug)]
+struct PpcQ3GpuTextureCacheEntry {
+    source: Vec<u8>,
+    texture: PpcQ3GpuTexture,
+    used: u64,
+}
+
+impl PpcQ3GpuTextureCache {
+    /// Start a frame, forgetting textures that the last two frames did not use.
+    pub fn begin_frame(&mut self) {
+        self.frame += 1;
+        let frame = self.frame;
+        self.entries.retain(|_, entry| entry.used + 2 >= frame);
+    }
+
+    /// The conversion `ppc_q3_gpu_texture_from_software` would return now.
+    pub fn texture(
+        &mut self,
+        memory: &mut PpcSectionMem,
+        texture: PpcQ3SoftwareTexture,
+        shader_boundary: Option<PpcQ3ShaderBoundaryRecord>,
+    ) -> Option<PpcQ3GpuTexture> {
+        let key = (texture, shader_boundary);
+        if let Some(entry) = self.entries.get_mut(&key) {
+            if ppc_q3_gpu_texture_source_matches(memory, texture, &entry.source) {
+                entry.used = self.frame;
+                return Some(entry.texture.clone());
+            }
+        }
+        let converted = ppc_q3_gpu_texture_from_software(memory, texture, shader_boundary);
+        match (&converted, ppc_q3_gpu_texture_source(memory, texture)) {
+            (Some(converted), Some(source)) => {
+                self.entries.insert(
+                    key,
+                    PpcQ3GpuTextureCacheEntry { source, texture: converted.clone(), used: self.frame },
+                );
+            }
+            _ => {
+                self.entries.remove(&key);
+            }
+        }
+        converted
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+/// Every row the conversion reads, when each is one ordinary readable slice:
+/// exactly the bytes that determine the converted texture.
+fn ppc_q3_gpu_texture_source(memory: &mut PpcSectionMem, texture: PpcQ3SoftwareTexture) -> Option<Vec<u8>> {
+    let mut source = Vec::new();
+    for y in 0..texture.height {
+        source.extend_from_slice(ppc_q3_gpu_texture_row(memory, texture, y)?);
+    }
+    Some(source)
+}
+
+fn ppc_q3_gpu_texture_source_matches(
+    memory: &mut PpcSectionMem,
+    texture: PpcQ3SoftwareTexture,
+    source: &[u8],
+) -> bool {
+    // One lookup for the whole image when it lies in a single mapping: each
+    // row is then a slice of these same bytes.
+    if let Some((image, row_len)) = ppc_q3_gpu_texture_image(memory, texture) {
+        let rows = image.chunks(texture.row_bytes as usize).map(|row| &row[..row_len]);
+        return source.len() == row_len * texture.height as usize
+            && rows.zip(source.chunks_exact(row_len)).all(|(row, stored)| row == stored);
+    }
+    let mut offset = 0;
+    for y in 0..texture.height {
+        let Some(row) = ppc_q3_gpu_texture_row(memory, texture, y) else {
+            return false;
+        };
+        if source.get(offset..offset + row.len()) != Some(row) {
+            return false;
+        }
+        offset += row.len();
+    }
+    offset == source.len()
+}
+
+/// Every row `ppc_q3_gpu_texture_row` would return, as one borrowed span from
+/// the first row's start to the last row's end, with the row length. `None`
+/// when any row would be refused or the span is not one readable slice.
+fn ppc_q3_gpu_texture_image(
+    memory: &mut PpcSectionMem,
+    texture: PpcQ3SoftwareTexture,
+) -> Option<(&[u8], usize)> {
+    if !(1..=4).contains(&texture.pixel_bytes) || texture.height == 0 {
+        return None;
+    }
+    let row_len = texture.width.checked_mul(texture.pixel_bytes)?;
+    if row_len == 0 || row_len > texture.row_bytes {
+        return None;
+    }
+    // Row starts grow with y, so the last row's bounds imply every row's.
+    let last = (texture.height - 1).checked_mul(texture.row_bytes)?;
+    let end = texture.image_offset.checked_add(last)?.checked_add(row_len)?;
+    if end > texture.valid_size {
+        return None;
+    }
+    let base = texture.image_base.checked_add(texture.image_offset)?;
+    base.checked_add(last)?.checked_add(row_len)?;
+    let image = memory.readable_bytes(base, usize::try_from(last.checked_add(row_len)?).ok()?)?;
+    Some((image, row_len as usize))
 }
 
 fn ppc_q3_gpu_texture_row(
@@ -3110,54 +3410,117 @@ impl PpcQ3SoftwareDepthBuffer {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct PpcQ3SoftwarePointProjector {
+    local_to_world: [[f32; 4]; 4],
+    camera: Option<Option<([[f32; 4]; 4], [[f32; 4]; 4])>>,
+    camera_record: Option<PpcQ3CameraRecord>,
+    screen_left: f32,
+    screen_top: f32,
+    screen_width: f32,
+    screen_height: f32,
+    include_view_direction: bool,
+}
+
+impl PpcQ3SoftwarePointProjector {
+    pub fn new(
+        command: &PpcQ3SceneTriMeshCommand,
+        front_buffer: PpcFrontBuffer,
+        viewport: PpcQ3ViewportRect,
+        include_view_direction: bool,
+    ) -> Self {
+        let camera = command.camera.map(|camera| {
+            let world_to_view = ppc_q3_camera_world_to_view_matrix(camera.placement)?;
+            let view_to_frustum = ppc_q3_camera_raster_projection_matrix(&camera)?;
+            Some((world_to_view, view_to_frustum))
+        });
+        let screen_viewport = if command.camera.is_some() {
+            viewport
+        } else {
+            PpcQ3ViewportRect::full(front_buffer)
+        };
+        let max_x = screen_viewport.right.saturating_sub(1) as f32;
+        let max_y = screen_viewport.bottom.saturating_sub(1) as f32;
+        Self {
+            local_to_world: command.local_to_world,
+            camera,
+            camera_record: command.camera,
+            screen_left: screen_viewport.left as f32,
+            screen_top: screen_viewport.top as f32,
+            screen_width: (max_x - screen_viewport.left as f32).max(0.0),
+            screen_height: (max_y - screen_viewport.top as f32).max(0.0),
+            include_view_direction,
+        }
+    }
+
+    pub fn project(&self, point: (f32, f32, f32)) -> Option<PpcQ3SoftwareProjectedVertex> {
+        let world = ppc_q3_point3d_transform_values(point, self.local_to_world);
+        let view_direction = self
+            .include_view_direction
+            .then(|| ppc_q3_software_view_direction(self.camera_record, world))
+            .flatten();
+        let (projected, fog_depth, clip) = match self.camera {
+            Some(Some((world_to_view, view_to_frustum))) => {
+                let view = ppc_q3_point3d_transform_values(world, world_to_view);
+                let mut clip = ppc_q3_point3d_transform_4d_values(view, view_to_frustum);
+                // QuickDraw 3D exposes frustum depth in [-1, 0], with the hither
+                // plane at 0.  Keep that guest-visible matrix authentic, then remap
+                // depth to the software rasterizer's OpenGL-style [-1, 1] interval.
+                clip.2 = (-2.0_f32).mul_add(clip.2, -clip.3);
+                (
+                    ppc_q3_software_clip_to_projected(clip)?,
+                    -view.2,
+                    Some(clip),
+                )
+            }
+            Some(None) => return None,
+            None => (world, world.2, None),
+        };
+        if !ppc_q3_point_finite(projected) || !fog_depth.is_finite() {
+            return None;
+        }
+
+        let (normalized_x, normalized_y) = if let Some(camera) = self.camera_record {
+            let viewport_x = (projected.0 + 1.0) * 0.5;
+            let viewport_y = (projected.1 + 1.0) * 0.5;
+            (
+                camera.viewport_origin.0 + viewport_x * camera.viewport_width,
+                // QD3D camera viewport origins are the upper-left corner of the pane.
+                camera.viewport_origin.1 - camera.viewport_height
+                    + viewport_y * camera.viewport_height,
+            )
+        } else {
+            (projected.0, projected.1)
+        };
+        let screen_x = self.screen_left + (normalized_x + 1.0) * 0.5 * self.screen_width;
+        let screen_y = self.screen_top + (1.0 - ((normalized_y + 1.0) * 0.5)) * self.screen_height;
+        Some(PpcQ3SoftwareProjectedVertex {
+            x: screen_x,
+            y: screen_y,
+            z: projected.2,
+            clip,
+            world,
+            view_direction,
+            fog_depth,
+            uv: None,
+            diffuse: None,
+            ambient_coefficient: None,
+            normal: None,
+            specular_color: None,
+            specular_control: None,
+            highlight_state: None,
+            vertex_alpha: None,
+        })
+    }
+}
+
 pub fn ppc_q3_software_project_point(
     command: &PpcQ3SceneTriMeshCommand,
     front_buffer: PpcFrontBuffer,
     viewport: PpcQ3ViewportRect,
     point: (f32, f32, f32),
 ) -> Option<PpcQ3SoftwareProjectedVertex> {
-    let world = ppc_q3_point3d_transform_values(point, command.local_to_world);
-    let view_direction = ppc_q3_software_view_direction(command.camera, world);
-    let (projected, fog_depth, clip) = if let Some(camera) = command.camera {
-        let world_to_view = ppc_q3_camera_world_to_view_matrix(camera.placement)?;
-        let view_to_frustum = ppc_q3_camera_raster_projection_matrix(&camera)?;
-        let view = ppc_q3_point3d_transform_values(world, world_to_view);
-        let mut clip = ppc_q3_point3d_transform_4d_values(view, view_to_frustum);
-        // QuickDraw 3D exposes frustum depth in [-1, 0], with the hither
-        // plane at 0.  Keep that guest-visible matrix authentic, then remap
-        // depth to the software rasterizer's OpenGL-style [-1, 1] interval.
-        clip.2 = (-2.0_f32).mul_add(clip.2, -clip.3);
-        (
-            ppc_q3_software_clip_to_projected(clip)?,
-            -view.2,
-            Some(clip),
-        )
-    } else {
-        (world, world.2, None)
-    };
-    if !ppc_q3_point_finite(projected) || !fog_depth.is_finite() {
-        return None;
-    }
-
-    let (screen_x, screen_y) =
-        ppc_q3_software_projected_to_screen(projected, command.camera, front_buffer, viewport);
-    Some(PpcQ3SoftwareProjectedVertex {
-        x: screen_x,
-        y: screen_y,
-        z: projected.2,
-        clip,
-        world,
-        view_direction,
-        fog_depth,
-        uv: None,
-        diffuse: None,
-        ambient_coefficient: None,
-        normal: None,
-        specular_color: None,
-        specular_control: None,
-        highlight_state: None,
-        vertex_alpha: None,
-    })
+    PpcQ3SoftwarePointProjector::new(command, front_buffer, viewport, true).project(point)
 }
 
 pub fn ppc_q3_software_view_direction(
@@ -3281,6 +3644,15 @@ pub fn ppc_q3_software_clip_projected_triangle(
             PPC_Q3_SOFTWARE_DEPTH_FAR,
             false,
         );
+    }
+
+    // A triangle inside every plane passes each clip below unchanged: no edge
+    // crosses a plane, so each pass keeps the three vertices in order.
+    if vertices
+        .iter()
+        .all(|vertex| vertex.clip.is_some_and(ppc_q3_software_clip_inside_frustum))
+    {
+        return vertices.to_vec();
     }
 
     let mut clipped = vertices.to_vec();
@@ -3944,6 +4316,43 @@ pub fn ppc_q3_write_software_depth_material_output_pixel(
     ppc_q3_write_software_material_output_pixel(memory, surface, point, material, output)
 }
 
+/// `ppc_q3_write_software_depth_material_output_pixel` for a fill that
+/// reports its span stores in runs.
+#[allow(clippy::too_many_arguments)]
+fn ppc_q3_write_software_depth_material_output_pixel_in_run(
+    memory: &mut PpcSectionMem,
+    surface: PpcQ3SoftwareFrontBufferSurface,
+    depth_buffer: &mut PpcQ3SoftwareDepthBuffer,
+    point: PpcQ3SoftwareProjectedPoint,
+    material: &PpcQ3SoftwareMaterialSample,
+    output: PpcQ3SoftwareMaterialOutput,
+    write_depth: bool,
+    run: &mut PpcQ3UnreportedRun,
+) -> bool {
+    if point.x < 0 || point.y < 0 {
+        return false;
+    }
+    let (x, y) = (point.x as u32, point.y as u32);
+    let depth_visible = if write_depth {
+        depth_buffer.test_and_update(x, y, point.z)
+    } else {
+        depth_buffer.test(x, y, point.z)
+    };
+    if !depth_visible {
+        return false;
+    }
+    let opacity = ppc_q3_software_blend_opacity(material, output.opacity, point.vertex_alpha);
+    let transparency = ppc_q3_software_effective_transparency(material.transparency, opacity);
+    let color = ppc_q3_software_material_output_pixel_color(
+        memory,
+        surface,
+        (point.x, point.y),
+        output.color,
+        transparency,
+    );
+    surface.write_pixel_in_run(memory, (point.x, point.y), color, run)
+}
+
 pub fn ppc_q3_write_software_material_output_pixel(
     memory: &mut PpcSectionMem,
     surface: PpcQ3SoftwareFrontBufferSurface,
@@ -4080,7 +4489,18 @@ pub fn ppc_q3_draw_software_triangle(
         None
     };
 
+    // Only the flat and vertex styles read texels through the span; the
+    // per-pixel style samples them inside its own shading.
+    let texture_span = match interpolation_style {
+        PPC_Q3_INTERPOLATION_STYLE_NONE | PPC_Q3_INTERPOLATION_STYLE_VERTEX => material
+            .texture
+            .and_then(|texture| ppc_q3_software_texture_span(memory, texture)),
+        _ => None,
+    };
     let mut pixels = 0usize;
+    // Nothing between two pixels of this fill observes guest memory except
+    // the fill's own reads, so adjacent stores are reported as one range.
+    let mut run = PpcQ3UnreportedRun::default();
     let area_f = area as f32;
     let (mut row_edge_weights, edge_x_steps, edge_y_steps) =
         ppc_q3_software_triangle_edge_walker(vertices, min_x, min_y);
@@ -4097,15 +4517,36 @@ pub fn ppc_q3_draw_software_triangle(
             let weight0 = w0 as f32 / area_f;
             let weight1 = w1 as f32 / area_f;
             let weight2 = w2 as f32 / area_f;
+            // Interpolation and shading only read guest memory, and every
+            // style writes at this position and depth, so a pixel the depth
+            // buffer already rejects is skipped before either.
+            let z = ppc_q3_software_interpolate_depth(&vertices, [weight0, weight1, weight2]);
+            if x < 0 || y < 0 || !depth_buffer.test(x as u32, y as u32, z) {
+                continue;
+            }
             let perspective_weights =
                 ppc_q3_software_perspective_weights(&vertices, [weight0, weight1, weight2]);
-            let point = ppc_q3_software_interpolate_projected_point_with_weights(
-                &vertices,
-                [weight0, weight1, weight2],
-                perspective_weights,
-                x,
-                y,
-            );
+            let point = match interpolation_style {
+                // Flat and vertex lighting were evaluated before the loop;
+                // a pixel reads only its texture coordinates and fog depth,
+                // and in the vertex style its alpha.
+                PPC_Q3_INTERPOLATION_STYLE_NONE | PPC_Q3_INTERPOLATION_STYLE_VERTEX => {
+                    ppc_q3_software_interpolate_texture_and_fog_point(
+                        &vertices,
+                        z,
+                        perspective_weights,
+                        x,
+                        y,
+                    )
+                }
+                _ => ppc_q3_software_interpolate_projected_point_with_weights(
+                    &vertices,
+                    [weight0, weight1, weight2],
+                    perspective_weights,
+                    x,
+                    y,
+                ),
+            };
             let (write_point, output, needs_texture_and_fog) = match interpolation_style {
                 PPC_Q3_INTERPOLATION_STYLE_NONE => {
                     let (flat_point, output) =
@@ -4156,9 +4597,10 @@ pub fn ppc_q3_draw_software_triangle(
                 ),
             };
             let output = if needs_texture_and_fog {
-                ppc_q3_software_apply_texture_and_fog(
+                ppc_q3_software_apply_texture_and_fog_in(
                     memory,
                     material,
+                    texture_span,
                     write_point.uv,
                     write_point.fog_depth,
                     write_point.vertex_alpha,
@@ -4167,7 +4609,7 @@ pub fn ppc_q3_draw_software_triangle(
             } else {
                 output
             };
-            if ppc_q3_write_software_depth_material_output_pixel(
+            if ppc_q3_write_software_depth_material_output_pixel_in_run(
                 memory,
                 surface,
                 depth_buffer,
@@ -4175,6 +4617,7 @@ pub fn ppc_q3_draw_software_triangle(
                 material,
                 output,
                 write_depth,
+                &mut run,
             ) {
                 pixels = pixels.saturating_add(1);
             }
@@ -4183,6 +4626,7 @@ pub fn ppc_q3_draw_software_triangle(
         row_edge_weights[1] += edge_y_steps[1];
         row_edge_weights[2] += edge_y_steps[2];
     }
+    run.finish(memory, surface);
     pixels
 }
 
@@ -4367,6 +4811,65 @@ pub fn ppc_q3_software_interpolate_projected_point_with_weights(
     }
 }
 
+/// The depth `ppc_q3_software_interpolate_projected_point_with_weights`
+/// gives a pixel, alone.
+#[inline]
+fn ppc_q3_software_interpolate_depth(
+    vertices: &[PpcQ3SoftwareProjectedPoint; 3],
+    weights: [f32; 3],
+) -> f32 {
+    let [a, b, c] = vertices;
+    let [affine_weight0, affine_weight1, affine_weight2] = weights;
+    affine_weight0.mul_add(a.z, affine_weight1.mul_add(b.z, affine_weight2 * c.z))
+}
+
+/// `ppc_q3_software_interpolate_projected_point_with_weights` for a pixel
+/// whose lighting is already known: the position, depth, texture
+/// coordinates, fog depth and alpha it would compute, and nothing else. The
+/// lighting inputs are left empty and must not be read.
+fn ppc_q3_software_interpolate_texture_and_fog_point(
+    vertices: &[PpcQ3SoftwareProjectedPoint; 3],
+    z: f32,
+    perspective_weights: [f32; 3],
+    x: i32,
+    y: i32,
+) -> PpcQ3SoftwareProjectedPoint {
+    let [a, b, c] = vertices;
+    let [weight0, weight1, weight2] = perspective_weights;
+    PpcQ3SoftwareProjectedPoint {
+        x,
+        y,
+        raster_position: None,
+        z,
+        reciprocal_w: 0.0,
+        world: (0.0, 0.0, 0.0),
+        view_direction: None,
+        fog_depth: weight0.mul_add(
+            a.fog_depth,
+            weight1.mul_add(b.fog_depth, weight2 * c.fog_depth),
+        ),
+        uv: match (a.uv, b.uv, c.uv) {
+            (Some(uv_a), Some(uv_b), Some(uv_c)) => Some((
+                weight0.mul_add(uv_a.0, weight1.mul_add(uv_b.0, weight2 * uv_c.0)),
+                weight0.mul_add(uv_a.1, weight1.mul_add(uv_b.1, weight2 * uv_c.1)),
+            )),
+            _ => None,
+        },
+        diffuse: None,
+        ambient_coefficient: None,
+        normal: None,
+        specular_color: None,
+        specular_control: None,
+        highlight_state: None,
+        vertex_alpha: match (a.vertex_alpha, b.vertex_alpha, c.vertex_alpha) {
+            (Some(alpha_a), Some(alpha_b), Some(alpha_c)) => {
+                Some(weight0.mul_add(alpha_a, weight1.mul_add(alpha_b, weight2 * alpha_c)))
+            }
+            _ => None,
+        },
+    }
+}
+
 pub fn ppc_q3_software_perspective_weights(
     vertices: &[PpcQ3SoftwareProjectedPoint; 3],
     weights: [f32; 3],
@@ -4471,12 +4974,12 @@ pub fn ppc_q3_software_is_backfacing(
 pub fn ppc_q3_software_triangle_is_backfacing(
     orientation_style: u32,
     camera: Option<PpcQ3CameraRecord>,
-    local_to_world: [[f32; 4]; 4],
+    normal_matrix: [[f32; 4]; 4],
     face_normal: Option<(f32, f32, f32)>,
     vertices: &[PpcQ3SoftwareProjectedPoint],
 ) -> bool {
     if let (Some(camera), Some(normal), Some(vertex)) = (camera, face_normal, vertices.first()) {
-        if let Some(normal) = ppc_q3_software_transform_normal(normal, local_to_world) {
+        if let Some(normal) = ppc_q3_software_transform_normal_by(normal, normal_matrix) {
             let toward_eye = if matches!(camera.projection, PpcQ3CameraProjection::Orthographic { .. }) {
                 ppc_q3_vector3d_sub(camera.placement.camera_location, camera.placement.point_of_interest)
             } else {
@@ -5897,6 +6400,9 @@ pub fn ppc_q3_copy_or_zero(
     if dest_ptr == 0 {
         return false;
     }
+    if ppc_q3_copy_or_zero_whole(memory, source_ptr, dest_ptr, byte_count) {
+        return true;
+    }
     for offset in 0..byte_count {
         let byte = if source_ptr == 0 {
             0
@@ -5906,6 +6412,56 @@ pub fn ppc_q3_copy_or_zero(
         if memory.write_u8(dest_ptr + offset, byte).is_none() {
             return false;
         }
+    }
+    true
+}
+
+/// Store the byte loop's result in bulk when it cannot differ: the destination
+/// is one ordinary mapping that accepts the whole range, and any source is one
+/// ordinary mapping disjoint from it, so no store can change a byte still to
+/// be read. Changes nothing and returns false otherwise.
+fn ppc_q3_copy_or_zero_whole(
+    memory: &mut PpcSectionMem,
+    source_ptr: u32,
+    dest_ptr: u32,
+    byte_count: u32,
+) -> bool {
+    let len = byte_count as usize;
+    let Some(dest_end) = dest_ptr.checked_add(byte_count) else {
+        return false;
+    };
+    // Ordinary mappings own their bytes, so with an ordinary source disjoint
+    // addresses cannot alias; shared mappings can, and keep the byte loop.
+    if memory.readable_bytes(dest_ptr, len).is_none() {
+        return false;
+    }
+    if source_ptr != 0 {
+        let Some(source_end) = source_ptr.checked_add(byte_count) else {
+            return false;
+        };
+        if (source_ptr < dest_end && dest_ptr < source_end)
+            || memory.readable_bytes(source_ptr, len).is_none()
+        {
+            return false;
+        }
+    }
+    // One destination region is writable throughout or not at all, so either
+    // the first chunk is refused, changing nothing, or every chunk is stored.
+    let mut chunk = [0u8; 4096];
+    let mut offset = 0;
+    while offset < len {
+        let size = (len - offset).min(chunk.len());
+        if source_ptr != 0 {
+            let Some(bytes) = memory.readable_bytes(source_ptr + offset as u32, size) else {
+                return false;
+            };
+            chunk[..size].copy_from_slice(bytes);
+        }
+        if memory.write_bytes(dest_ptr + offset as u32, &chunk[..size]).is_none() {
+            debug_assert_eq!(offset, 0, "a destination region refused a later chunk");
+            return false;
+        }
+        offset += size;
     }
     true
 }
@@ -6271,36 +6827,10 @@ pub fn ppc_q3_trimesh_set_data(
     q3_cameras: &mut Vec<PpcQ3CameraRecord>,
     q3_lights: &mut Vec<PpcQ3LightRecord>,
 ) -> bool {
-    let trimesh = cpu.gpr[3];
-    let data_ptr = cpu.gpr[4];
-    if trimesh == 0 || data_ptr == 0 {
-        return false;
-    }
-    let Some(data) = ppc_q3_read_bytes(memory, data_ptr, PPC_Q3_TRIMESH_DATA_SIZE) else {
-        return false;
-    };
-    ppc_q3_trace_trimesh_header("SetData input", cpu, trimesh, &data);
-    if !ppc_q3_validate_trimesh_handle(q3_objects, q3_error_state, trimesh) {
-        return false;
-    }
-    let Some(record) = q3_objects
-        .iter_mut()
-        .find(|record| record.object == trimesh)
-    else {
-        return false;
-    };
-    record.object_type = PPC_Q3_TYPE_TRIMESH;
-    record.data_ptr = 0;
-    record.data_size = PPC_Q3_TRIMESH_DATA_SIZE;
-    let old_triangle_attribute_sets = q3_trimeshes
-        .iter()
-        .find(|record| record.trimesh == trimesh)
-        .map(|record| record.triangle_attribute_sets.clone())
-        .unwrap_or_default();
-    let triangle_attribute_sets =
-        ppc_q3_trimesh_retain_triangle_attribute_sets(memory, q3_objects, q3_object_refs, &data);
-    {
-        let mut stores = PpcQ3ObjectStores {
+    ppc_q3_trimesh_set_data_with_stores(
+        cpu,
+        memory,
+        &mut PpcQ3ObjectStores {
             q3_objects,
             q3_object_refs,
             q3_renderer_preferences,
@@ -6329,12 +6859,55 @@ pub fn ppc_q3_trimesh_set_data(
             q3_styles,
             q3_cameras,
             q3_lights,
-        };
-        for attribute_set in old_triangle_attribute_sets {
-            let _ = ppc_q3_object_release_reference(&mut stores, attribute_set);
-        }
+        },
+        q3_error_state,
+    )
+}
+
+pub(crate) fn ppc_q3_trimesh_set_data_with_stores(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    stores: &mut PpcQ3ObjectStores<'_>,
+    q3_error_state: &mut PpcQ3ErrorState,
+) -> bool {
+    let trimesh = cpu.gpr[3];
+    let data_ptr = cpu.gpr[4];
+    if trimesh == 0 || data_ptr == 0 {
+        return false;
     }
-    ppc_q3_trimesh_store_data(q3_trimeshes, trimesh, data, triangle_attribute_sets);
+    let Some(data) = ppc_q3_read_bytes(memory, data_ptr, PPC_Q3_TRIMESH_DATA_SIZE) else {
+        return false;
+    };
+    ppc_q3_trace_trimesh_header("SetData input", cpu, trimesh, &data);
+    if !ppc_q3_validate_trimesh_handle(stores.q3_objects, q3_error_state, trimesh) {
+        return false;
+    }
+    let Some(record) = stores
+        .q3_objects
+        .iter_mut()
+        .find(|record| record.object == trimesh)
+    else {
+        return false;
+    };
+    record.object_type = PPC_Q3_TYPE_TRIMESH;
+    record.data_ptr = 0;
+    record.data_size = PPC_Q3_TRIMESH_DATA_SIZE;
+    let old_triangle_attribute_sets = stores
+        .q3_trimeshes
+        .iter()
+        .find(|record| record.trimesh == trimesh)
+        .map(|record| record.triangle_attribute_sets.clone())
+        .unwrap_or_default();
+    let triangle_attribute_sets = ppc_q3_trimesh_retain_triangle_attribute_sets(
+        memory,
+        stores.q3_objects,
+        stores.q3_object_refs,
+        &data,
+    );
+    for attribute_set in old_triangle_attribute_sets {
+        let _ = ppc_q3_object_release_reference(stores, attribute_set);
+    }
+    ppc_q3_trimesh_store_data(stores.q3_trimeshes, trimesh, data, triangle_attribute_sets);
     true
 }
 
@@ -7598,7 +8171,9 @@ pub fn ppc_q3_camera_view_to_frustum_matrix(record: &PpcQ3CameraRecord) -> Optio
 // Keep the rasterizer's clip coordinates at w = -view_z. Its clipping
 // tolerances and interpolation already use this scale; guest API getters
 // separately preserve Apple's 1/yon normalization above.
-fn ppc_q3_camera_raster_projection_matrix(record: &PpcQ3CameraRecord) -> Option<[[f32; 4]; 4]> {
+pub(super) fn ppc_q3_camera_raster_projection_matrix(
+    record: &PpcQ3CameraRecord,
+) -> Option<[[f32; 4]; 4]> {
     if !ppc_q3_camera_record_valid(record) {
         return None;
     }
@@ -7987,6 +8562,199 @@ pub fn ppc_q3_validate_typed_light_handle(
     }
 }
 
+fn ppc_q3_find_typed_light<'a>(
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_lights: &'a [PpcQ3LightRecord],
+    light: u32,
+    light_type: u32,
+) -> Option<&'a PpcQ3LightRecord> {
+    if !ppc_q3_validate_typed_light_handle(q3_objects, q3_error_state, light, light_type) {
+        return None;
+    }
+    q3_lights.iter().find(|record| record.light == light)
+}
+
+fn ppc_q3_find_typed_light_mut<'a>(
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_lights: &'a mut [PpcQ3LightRecord],
+    light: u32,
+    light_type: u32,
+) -> Option<&'a mut PpcQ3LightRecord> {
+    if !ppc_q3_validate_typed_light_handle(q3_objects, q3_error_state, light, light_type) {
+        return None;
+    }
+    q3_lights.iter_mut().find(|record| record.light == light)
+}
+
+fn ppc_q3_typed_light_get_u32(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_lights: &[PpcQ3LightRecord],
+    light_type: u32,
+    extract: fn(&PpcQ3LightKind) -> Option<u32>,
+) -> bool {
+    let light = cpu.gpr[3];
+    let out_ptr = cpu.gpr[4];
+    if out_ptr == 0 || !ppc_memory_can_write_bytes(memory, out_ptr, 4) {
+        return false;
+    }
+    let Some(record) =
+        ppc_q3_find_typed_light(q3_objects, q3_error_state, q3_lights, light, light_type)
+    else {
+        return false;
+    };
+    let Some(value) = extract(&record.kind) else {
+        return false;
+    };
+    memory.write_u32_be(out_ptr, value).is_some()
+}
+
+fn ppc_q3_typed_light_set_u32(
+    cpu: &PpcCpu,
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_lights: &mut [PpcQ3LightRecord],
+    light_type: u32,
+    valid: fn(u32) -> bool,
+    field: fn(&mut PpcQ3LightKind) -> Option<&mut u32>,
+) -> bool {
+    let light = cpu.gpr[3];
+    let value = cpu.gpr[4];
+    if !valid(value) {
+        return false;
+    }
+    let Some(record) =
+        ppc_q3_find_typed_light_mut(q3_objects, q3_error_state, q3_lights, light, light_type)
+    else {
+        return false;
+    };
+    let Some(slot) = field(&mut record.kind) else {
+        return false;
+    };
+    *slot = value;
+    true
+}
+
+fn ppc_q3_typed_light_get_f32(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_lights: &[PpcQ3LightRecord],
+    light_type: u32,
+    extract: fn(&PpcQ3LightKind) -> Option<f32>,
+) -> bool {
+    let light = cpu.gpr[3];
+    let out_ptr = cpu.gpr[4];
+    if out_ptr == 0 || !ppc_memory_can_write_bytes(memory, out_ptr, 4) {
+        return false;
+    }
+    let Some(record) =
+        ppc_q3_find_typed_light(q3_objects, q3_error_state, q3_lights, light, light_type)
+    else {
+        return false;
+    };
+    let Some(value) = extract(&record.kind) else {
+        return false;
+    };
+    ppc_write_f32_be(memory, out_ptr, value).is_some()
+}
+
+fn ppc_q3_typed_light_get_vector3d(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_lights: &[PpcQ3LightRecord],
+    light_type: u32,
+    extract: fn(&PpcQ3LightKind) -> Option<(f32, f32, f32)>,
+) -> bool {
+    let light = cpu.gpr[3];
+    let out_ptr = cpu.gpr[4];
+    if out_ptr == 0 || !ppc_memory_can_write_bytes(memory, out_ptr, PPC_Q3_VECTOR3D_SIZE) {
+        return false;
+    }
+    let Some(record) =
+        ppc_q3_find_typed_light(q3_objects, q3_error_state, q3_lights, light, light_type)
+    else {
+        return false;
+    };
+    let Some(vector) = extract(&record.kind) else {
+        return false;
+    };
+    ppc_write_q3_vector3d(memory, out_ptr, vector).is_some()
+}
+
+fn ppc_q3_typed_light_set_vector3d(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_lights: &mut [PpcQ3LightRecord],
+    light_type: u32,
+    valid: fn((f32, f32, f32)) -> bool,
+    field: fn(&mut PpcQ3LightKind) -> Option<&mut (f32, f32, f32)>,
+) -> bool {
+    let light = cpu.gpr[3];
+    let vector_ptr = cpu.gpr[4];
+    if vector_ptr == 0 {
+        return false;
+    }
+    let Some(vector) = ppc_read_q3_vector3d(memory, vector_ptr) else {
+        return false;
+    };
+    if !valid(vector) {
+        return false;
+    }
+    let Some(record) =
+        ppc_q3_find_typed_light_mut(q3_objects, q3_error_state, q3_lights, light, light_type)
+    else {
+        return false;
+    };
+    let Some(slot) = field(&mut record.kind) else {
+        return false;
+    };
+    *slot = vector;
+    true
+}
+
+fn ppc_q3_typed_light_set_data(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_lights: &mut [PpcQ3LightRecord],
+    light_type: u32,
+    read_and_validate: fn(&mut PpcSectionMem, u32) -> Option<(PpcQ3LightData, Option<PpcQ3LightKind>)>,
+) -> bool {
+    let light = cpu.gpr[3];
+    let data_ptr = cpu.gpr[4];
+    if data_ptr == 0 {
+        return false;
+    }
+    let Some((data, kind)) = read_and_validate(memory, data_ptr) else {
+        return false;
+    };
+    if !ppc_q3_validate_typed_light_handle(q3_objects, q3_error_state, light, light_type) {
+        return false;
+    }
+    let Some(record) = q3_lights
+        .iter_mut()
+        .find(|record| record.light == light && record.light_type == light_type)
+    else {
+        return false;
+    };
+    record.data = data;
+    if let Some(kind) = kind {
+        record.kind = kind;
+    }
+    true
+}
+
 pub fn ppc_q3_ambient_light_get_data(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
@@ -8012,33 +8780,18 @@ pub fn ppc_q3_ambient_light_set_data(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let data_ptr = cpu.gpr[4];
-    if data_ptr == 0 {
-        return false;
-    }
-    let Some(data) = ppc_read_q3_light_data(memory, data_ptr) else {
-        return false;
-    };
-    if !ppc_q3_light_data_valid(data) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_data(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_AMBIENT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights
-        .iter_mut()
-        .find(|record| record.light == light && record.light_type == PPC_Q3_LIGHT_TYPE_AMBIENT)
-    else {
-        return false;
-    };
-    record.data = data;
-    true
+        |memory, data_ptr| {
+            let data = ppc_read_q3_light_data(memory, data_ptr)?;
+            ppc_q3_light_data_valid(data).then_some((data, None))
+        },
+    )
 }
 
 pub fn ppc_q3_directional_light_get_cast_shadows_state(
@@ -8048,26 +8801,18 @@ pub fn ppc_q3_directional_light_get_cast_shadows_state(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let casts_out_ptr = cpu.gpr[4];
-    if casts_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, casts_out_ptr, 4) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_u32(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_DIRECTIONAL,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Directional { casts_shadows, .. } = record.kind else {
-        return false;
-    };
-    memory.write_u32_be(casts_out_ptr, casts_shadows).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Directional { casts_shadows, .. } => Some(casts_shadows),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_directional_light_set_cast_shadows_state(
@@ -8076,31 +8821,18 @@ pub fn ppc_q3_directional_light_set_cast_shadows_state(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let casts_shadows = cpu.gpr[4];
-    if !ppc_q3_boolean_valid(casts_shadows) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_u32(
+        cpu,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_DIRECTIONAL,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Directional {
-        casts_shadows: record_casts_shadows,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_casts_shadows = casts_shadows;
-    true
+        ppc_q3_boolean_valid,
+        |kind| match kind {
+            PpcQ3LightKind::Directional { casts_shadows, .. } => Some(casts_shadows),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_directional_light_get_direction(
@@ -8110,28 +8842,18 @@ pub fn ppc_q3_directional_light_get_direction(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let direction_out_ptr = cpu.gpr[4];
-    if direction_out_ptr == 0
-        || !ppc_memory_can_write_bytes(memory, direction_out_ptr, PPC_Q3_VECTOR3D_SIZE)
-    {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_vector3d(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_DIRECTIONAL,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Directional { direction, .. } = record.kind else {
-        return false;
-    };
-    ppc_write_q3_vector3d(memory, direction_out_ptr, direction).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Directional { direction, .. } => Some(direction),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_directional_light_set_direction(
@@ -8141,37 +8863,19 @@ pub fn ppc_q3_directional_light_set_direction(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let direction_ptr = cpu.gpr[4];
-    if direction_ptr == 0 {
-        return false;
-    }
-    let Some(direction) = ppc_read_q3_vector3d(memory, direction_ptr) else {
-        return false;
-    };
-    if ppc_q3_vector3d_normalized_value(direction).is_none() {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_vector3d(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_DIRECTIONAL,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Directional {
-        direction: record_direction,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_direction = direction;
-    true
+        |direction| ppc_q3_vector3d_normalized_value(direction).is_some(),
+        |kind| match kind {
+            PpcQ3LightKind::Directional { direction, .. } => Some(direction),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_directional_light_get_data(
@@ -8199,42 +8903,28 @@ pub fn ppc_q3_directional_light_set_data(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let data_ptr = cpu.gpr[4];
-    if data_ptr == 0 {
-        return false;
-    }
-    let Some((data, casts_shadows, direction)) =
-        ppc_read_q3_directional_light_data(memory, data_ptr)
-    else {
-        return false;
-    };
-    if !ppc_q3_light_data_valid(data)
-        || !ppc_q3_boolean_valid(casts_shadows)
-        || ppc_q3_vector3d_normalized_value(direction).is_none()
-    {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_data(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_DIRECTIONAL,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights
-        .iter_mut()
-        .find(|record| record.light == light && record.light_type == PPC_Q3_LIGHT_TYPE_DIRECTIONAL)
-    else {
-        return false;
-    };
-    record.data = data;
-    record.kind = PpcQ3LightKind::Directional {
-        casts_shadows,
-        direction,
-    };
-    true
+        |memory, data_ptr| {
+            let (data, casts_shadows, direction) =
+                ppc_read_q3_directional_light_data(memory, data_ptr)?;
+            (ppc_q3_light_data_valid(data)
+                && ppc_q3_boolean_valid(casts_shadows)
+                && ppc_q3_vector3d_normalized_value(direction).is_some())
+            .then_some((
+                data,
+                Some(PpcQ3LightKind::Directional {
+                    casts_shadows,
+                    direction,
+                }),
+            ))
+        },
+    )
 }
 
 pub fn ppc_q3_point_light_new(
@@ -8286,26 +8976,18 @@ pub fn ppc_q3_point_light_get_cast_shadows_state(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let casts_out_ptr = cpu.gpr[4];
-    if casts_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, casts_out_ptr, 4) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_u32(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_POINT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Point { casts_shadows, .. } = record.kind else {
-        return false;
-    };
-    memory.write_u32_be(casts_out_ptr, casts_shadows).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Point { casts_shadows, .. } => Some(casts_shadows),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_point_light_set_cast_shadows_state(
@@ -8314,31 +8996,18 @@ pub fn ppc_q3_point_light_set_cast_shadows_state(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let casts_shadows = cpu.gpr[4];
-    if !ppc_q3_boolean_valid(casts_shadows) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_u32(
+        cpu,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_POINT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Point {
-        casts_shadows: record_casts_shadows,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_casts_shadows = casts_shadows;
-    true
+        ppc_q3_boolean_valid,
+        |kind| match kind {
+            PpcQ3LightKind::Point { casts_shadows, .. } => Some(casts_shadows),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_point_light_get_attenuation(
@@ -8348,28 +9017,18 @@ pub fn ppc_q3_point_light_get_attenuation(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let attenuation_out_ptr = cpu.gpr[4];
-    if attenuation_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, attenuation_out_ptr, 4) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_u32(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_POINT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Point { attenuation, .. } = record.kind else {
-        return false;
-    };
-    memory
-        .write_u32_be(attenuation_out_ptr, attenuation)
-        .is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Point { attenuation, .. } => Some(attenuation),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_point_light_set_attenuation(
@@ -8378,31 +9037,18 @@ pub fn ppc_q3_point_light_set_attenuation(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let attenuation = cpu.gpr[4];
-    if !ppc_q3_attenuation_type_valid(attenuation) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_u32(
+        cpu,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_POINT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Point {
-        attenuation: record_attenuation,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_attenuation = attenuation;
-    true
+        ppc_q3_attenuation_type_valid,
+        |kind| match kind {
+            PpcQ3LightKind::Point { attenuation, .. } => Some(attenuation),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_point_light_get_location(
@@ -8412,28 +9058,18 @@ pub fn ppc_q3_point_light_get_location(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let location_out_ptr = cpu.gpr[4];
-    if location_out_ptr == 0
-        || !ppc_memory_can_write_bytes(memory, location_out_ptr, PPC_Q3_VECTOR3D_SIZE)
-    {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_vector3d(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_POINT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Point { location, .. } = record.kind else {
-        return false;
-    };
-    ppc_write_q3_vector3d(memory, location_out_ptr, location).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Point { location, .. } => Some(location),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_point_light_set_location(
@@ -8443,37 +9079,19 @@ pub fn ppc_q3_point_light_set_location(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let location_ptr = cpu.gpr[4];
-    if location_ptr == 0 {
-        return false;
-    }
-    let Some(location) = ppc_read_q3_vector3d(memory, location_ptr) else {
-        return false;
-    };
-    if !ppc_q3_triplet_valid(location) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_vector3d(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_POINT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Point {
-        location: record_location,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_location = location;
-    true
+        ppc_q3_triplet_valid,
+        |kind| match kind {
+            PpcQ3LightKind::Point { location, .. } => Some(location),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_point_light_get_data(
@@ -8501,40 +9119,26 @@ pub fn ppc_q3_point_light_set_data(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let data_ptr = cpu.gpr[4];
-    if data_ptr == 0 {
-        return false;
-    }
-    let Some((data, casts_shadows, attenuation, location)) =
-        ppc_read_q3_point_light_data(memory, data_ptr)
-    else {
-        return false;
-    };
-    if !ppc_q3_point_light_data_valid(data, casts_shadows, attenuation, location) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_data(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_POINT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights
-        .iter_mut()
-        .find(|record| record.light == light && record.light_type == PPC_Q3_LIGHT_TYPE_POINT)
-    else {
-        return false;
-    };
-    record.data = data;
-    record.kind = PpcQ3LightKind::Point {
-        casts_shadows,
-        attenuation,
-        location,
-    };
-    true
+        |memory, data_ptr| {
+            let (data, casts_shadows, attenuation, location) =
+                ppc_read_q3_point_light_data(memory, data_ptr)?;
+            ppc_q3_point_light_data_valid(data, casts_shadows, attenuation, location).then_some((
+                data,
+                Some(PpcQ3LightKind::Point {
+                    casts_shadows,
+                    attenuation,
+                    location,
+                }),
+            ))
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_new(
@@ -8607,26 +9211,18 @@ pub fn ppc_q3_spot_light_get_cast_shadows_state(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let casts_out_ptr = cpu.gpr[4];
-    if casts_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, casts_out_ptr, 4) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_u32(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot { casts_shadows, .. } = record.kind else {
-        return false;
-    };
-    memory.write_u32_be(casts_out_ptr, casts_shadows).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Spot { casts_shadows, .. } => Some(casts_shadows),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_set_cast_shadows_state(
@@ -8635,31 +9231,18 @@ pub fn ppc_q3_spot_light_set_cast_shadows_state(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let casts_shadows = cpu.gpr[4];
-    if !ppc_q3_boolean_valid(casts_shadows) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_u32(
+        cpu,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot {
-        casts_shadows: record_casts_shadows,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_casts_shadows = casts_shadows;
-    true
+        ppc_q3_boolean_valid,
+        |kind| match kind {
+            PpcQ3LightKind::Spot { casts_shadows, .. } => Some(casts_shadows),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_get_attenuation(
@@ -8669,28 +9252,18 @@ pub fn ppc_q3_spot_light_get_attenuation(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let attenuation_out_ptr = cpu.gpr[4];
-    if attenuation_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, attenuation_out_ptr, 4) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_u32(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot { attenuation, .. } = record.kind else {
-        return false;
-    };
-    memory
-        .write_u32_be(attenuation_out_ptr, attenuation)
-        .is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Spot { attenuation, .. } => Some(attenuation),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_set_attenuation(
@@ -8699,31 +9272,18 @@ pub fn ppc_q3_spot_light_set_attenuation(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let attenuation = cpu.gpr[4];
-    if !ppc_q3_attenuation_type_valid(attenuation) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_u32(
+        cpu,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot {
-        attenuation: record_attenuation,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_attenuation = attenuation;
-    true
+        ppc_q3_attenuation_type_valid,
+        |kind| match kind {
+            PpcQ3LightKind::Spot { attenuation, .. } => Some(attenuation),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_get_location(
@@ -8733,28 +9293,18 @@ pub fn ppc_q3_spot_light_get_location(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let location_out_ptr = cpu.gpr[4];
-    if location_out_ptr == 0
-        || !ppc_memory_can_write_bytes(memory, location_out_ptr, PPC_Q3_VECTOR3D_SIZE)
-    {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_vector3d(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot { location, .. } = record.kind else {
-        return false;
-    };
-    ppc_write_q3_vector3d(memory, location_out_ptr, location).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Spot { location, .. } => Some(location),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_set_location(
@@ -8764,37 +9314,19 @@ pub fn ppc_q3_spot_light_set_location(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let location_ptr = cpu.gpr[4];
-    if location_ptr == 0 {
-        return false;
-    }
-    let Some(location) = ppc_read_q3_vector3d(memory, location_ptr) else {
-        return false;
-    };
-    if !ppc_q3_triplet_valid(location) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_vector3d(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot {
-        location: record_location,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_location = location;
-    true
+        ppc_q3_triplet_valid,
+        |kind| match kind {
+            PpcQ3LightKind::Spot { location, .. } => Some(location),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_get_direction(
@@ -8804,28 +9336,18 @@ pub fn ppc_q3_spot_light_get_direction(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let direction_out_ptr = cpu.gpr[4];
-    if direction_out_ptr == 0
-        || !ppc_memory_can_write_bytes(memory, direction_out_ptr, PPC_Q3_VECTOR3D_SIZE)
-    {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_vector3d(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot { direction, .. } = record.kind else {
-        return false;
-    };
-    ppc_write_q3_vector3d(memory, direction_out_ptr, direction).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Spot { direction, .. } => Some(direction),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_set_direction(
@@ -8835,37 +9357,19 @@ pub fn ppc_q3_spot_light_set_direction(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let direction_ptr = cpu.gpr[4];
-    if direction_ptr == 0 {
-        return false;
-    }
-    let Some(direction) = ppc_read_q3_vector3d(memory, direction_ptr) else {
-        return false;
-    };
-    if ppc_q3_vector3d_normalized_value(direction).is_none() {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_vector3d(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot {
-        direction: record_direction,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_direction = direction;
-    true
+        |direction| ppc_q3_vector3d_normalized_value(direction).is_some(),
+        |kind| match kind {
+            PpcQ3LightKind::Spot { direction, .. } => Some(direction),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_get_hot_angle(
@@ -8875,26 +9379,18 @@ pub fn ppc_q3_spot_light_get_hot_angle(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let angle_out_ptr = cpu.gpr[4];
-    if angle_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, angle_out_ptr, 4) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_f32(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot { hot_angle, .. } = record.kind else {
-        return false;
-    };
-    ppc_write_f32_be(memory, angle_out_ptr, hot_angle).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Spot { hot_angle, .. } => Some(hot_angle),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_set_hot_angle(
@@ -8907,16 +9403,13 @@ pub fn ppc_q3_spot_light_set_hot_angle(
     if !ppc_q3_light_angle_valid(hot_angle) {
         return false;
     }
-    let light = cpu.gpr[3];
-    if !ppc_q3_validate_typed_light_handle(
+    let Some(record) = ppc_q3_find_typed_light_mut(
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
+        cpu.gpr[3],
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
+    ) else {
         return false;
     };
     let PpcQ3LightKind::Spot {
@@ -8941,26 +9434,18 @@ pub fn ppc_q3_spot_light_get_outer_angle(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let angle_out_ptr = cpu.gpr[4];
-    if angle_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, angle_out_ptr, 4) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_f32(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot { outer_angle, .. } = record.kind else {
-        return false;
-    };
-    ppc_write_f32_be(memory, angle_out_ptr, outer_angle).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Spot { outer_angle, .. } => Some(outer_angle),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_set_outer_angle(
@@ -8973,16 +9458,13 @@ pub fn ppc_q3_spot_light_set_outer_angle(
     if !ppc_q3_light_angle_valid(outer_angle) {
         return false;
     }
-    let light = cpu.gpr[3];
-    if !ppc_q3_validate_typed_light_handle(
+    let Some(record) = ppc_q3_find_typed_light_mut(
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
+        cpu.gpr[3],
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
+    ) else {
         return false;
     };
     let PpcQ3LightKind::Spot {
@@ -9007,26 +9489,18 @@ pub fn ppc_q3_spot_light_get_fall_off(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let fall_off_out_ptr = cpu.gpr[4];
-    if fall_off_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, fall_off_out_ptr, 4) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_u32(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot { fall_off, .. } = record.kind else {
-        return false;
-    };
-    memory.write_u32_be(fall_off_out_ptr, fall_off).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Spot { fall_off, .. } => Some(fall_off),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_set_fall_off(
@@ -9035,31 +9509,18 @@ pub fn ppc_q3_spot_light_set_fall_off(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let fall_off = cpu.gpr[4];
-    if !ppc_q3_fall_off_type_valid(fall_off) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_u32(
+        cpu,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot {
-        fall_off: record_fall_off,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_fall_off = fall_off;
-    true
+        ppc_q3_fall_off_type_valid,
+        |kind| match kind {
+            PpcQ3LightKind::Spot { fall_off, .. } => Some(fall_off),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_get_data(
@@ -9087,61 +9548,48 @@ pub fn ppc_q3_spot_light_set_data(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let data_ptr = cpu.gpr[4];
-    if data_ptr == 0 {
-        return false;
-    }
-    let Some((
-        data,
-        casts_shadows,
-        attenuation,
-        location,
-        direction,
-        hot_angle,
-        outer_angle,
-        fall_off,
-    )) = ppc_read_q3_spot_light_data(memory, data_ptr)
-    else {
-        return false;
-    };
-    if !ppc_q3_spot_light_data_valid(
-        data,
-        casts_shadows,
-        attenuation,
-        location,
-        direction,
-        hot_angle,
-        outer_angle,
-        fall_off,
-    ) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_data(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights
-        .iter_mut()
-        .find(|record| record.light == light && record.light_type == PPC_Q3_LIGHT_TYPE_SPOT)
-    else {
-        return false;
-    };
-    record.data = data;
-    record.kind = PpcQ3LightKind::Spot {
-        casts_shadows,
-        attenuation,
-        location,
-        direction,
-        hot_angle,
-        outer_angle,
-        fall_off,
-    };
-    true
+        |memory, data_ptr| {
+            let (
+                data,
+                casts_shadows,
+                attenuation,
+                location,
+                direction,
+                hot_angle,
+                outer_angle,
+                fall_off,
+            ) = ppc_read_q3_spot_light_data(memory, data_ptr)?;
+            ppc_q3_spot_light_data_valid(
+                data,
+                casts_shadows,
+                attenuation,
+                location,
+                direction,
+                hot_angle,
+                outer_angle,
+                fall_off,
+            )
+            .then_some((
+                data,
+                Some(PpcQ3LightKind::Spot {
+                    casts_shadows,
+                    attenuation,
+                    location,
+                    direction,
+                    hot_angle,
+                    outer_angle,
+                    fall_off,
+                }),
+            ))
+        },
+    )
 }
 
 pub fn ppc_q3_typed_light_get_data(
@@ -9686,49 +10134,14 @@ pub fn ppc_q3_attribute_set_add(
     q3_cameras: &mut Vec<PpcQ3CameraRecord>,
     q3_lights: &mut Vec<PpcQ3LightRecord>,
 ) -> bool {
-    let attribute_set = cpu.gpr[3];
-    let attribute_type = cpu.gpr[4];
-    let data_ptr = cpu.gpr[5];
-    if data_ptr == 0 {
-        return false;
-    }
-    let Some(data_size) = ppc_q3_attribute_data_size(attribute_type) else {
-        return false;
-    };
-    let Some(data) = ppc_q3_read_bytes(memory, data_ptr, data_size) else {
-        return false;
-    };
-    if !ppc_q3_validate_attribute_set_handle(q3_objects, q3_error_state, attribute_set) {
-        return false;
-    }
-    let Some(surface_shader) =
-        ppc_q3_attribute_surface_shader_handle_for_data(attribute_type, &data)
-    else {
-        ppc_q3_attribute_store_data(q3_attributes, attribute_set, attribute_type, data);
-        return true;
-    };
-    if !ppc_q3_attribute_surface_shader_accepts_object(q3_objects, q3_error_state, surface_shader) {
-        return false;
-    }
-    let old_surface_shader = q3_attributes
-        .iter()
-        .find(|record| {
-            record.attribute_set == attribute_set && record.attribute_type == attribute_type
-        })
-        .and_then(ppc_q3_attribute_surface_shader_handle)
-        .unwrap_or(0);
-    if old_surface_shader == surface_shader {
-        ppc_q3_attribute_store_data(q3_attributes, attribute_set, attribute_type, data);
-        return true;
-    }
-    let surface_shader_exists = ppc_q3_object_exists(q3_objects, surface_shader);
-    let retained = ppc_q3_object_retain(q3_objects, q3_object_refs, surface_shader);
-    ppc_q3_attribute_store_data(q3_attributes, attribute_set, attribute_type, data);
-    if old_surface_shader != 0 && old_surface_shader != surface_shader {
-        let mut stores = PpcQ3ObjectStores {
+    ppc_q3_attribute_set_add_with_stores(
+        cpu,
+        memory,
+        &mut PpcQ3ObjectStores {
             q3_objects,
             q3_object_refs,
             q3_renderer_preferences,
+            q3_attributes,
             q3_files,
             q3_group_memberships,
             q3_file_groups,
@@ -9744,7 +10157,6 @@ pub fn ppc_q3_attribute_set_add(
             q3_retained_frames,
             q3_fog_styles,
             q3_memory_storages,
-            q3_attributes,
             q3_shader_uv_transforms,
             q3_shader_boundaries,
             q3_mipmap_textures,
@@ -9754,8 +10166,62 @@ pub fn ppc_q3_attribute_set_add(
             q3_styles,
             q3_cameras,
             q3_lights,
-        };
-        let _ = ppc_q3_object_release_reference(&mut stores, old_surface_shader);
+        },
+        q3_error_state,
+    )
+}
+
+pub(crate) fn ppc_q3_attribute_set_add_with_stores(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    stores: &mut PpcQ3ObjectStores<'_>,
+    q3_error_state: &mut PpcQ3ErrorState,
+) -> bool {
+    let attribute_set = cpu.gpr[3];
+    let attribute_type = cpu.gpr[4];
+    let data_ptr = cpu.gpr[5];
+    if data_ptr == 0 {
+        return false;
+    }
+    let Some(data_size) = ppc_q3_attribute_data_size(attribute_type) else {
+        return false;
+    };
+    let Some(data) = ppc_q3_read_bytes(memory, data_ptr, data_size) else {
+        return false;
+    };
+    if !ppc_q3_validate_attribute_set_handle(stores.q3_objects, q3_error_state, attribute_set) {
+        return false;
+    }
+    let Some(surface_shader) =
+        ppc_q3_attribute_surface_shader_handle_for_data(attribute_type, &data)
+    else {
+        ppc_q3_attribute_store_data(stores.q3_attributes, attribute_set, attribute_type, data);
+        return true;
+    };
+    if !ppc_q3_attribute_surface_shader_accepts_object(
+        stores.q3_objects,
+        q3_error_state,
+        surface_shader,
+    ) {
+        return false;
+    }
+    let old_surface_shader = stores
+        .q3_attributes
+        .iter()
+        .find(|record| {
+            record.attribute_set == attribute_set && record.attribute_type == attribute_type
+        })
+        .and_then(ppc_q3_attribute_surface_shader_handle)
+        .unwrap_or(0);
+    if old_surface_shader == surface_shader {
+        ppc_q3_attribute_store_data(stores.q3_attributes, attribute_set, attribute_type, data);
+        return true;
+    }
+    let surface_shader_exists = ppc_q3_object_exists(stores.q3_objects, surface_shader);
+    let retained = ppc_q3_object_retain(stores.q3_objects, stores.q3_object_refs, surface_shader);
+    ppc_q3_attribute_store_data(stores.q3_attributes, attribute_set, attribute_type, data);
+    if old_surface_shader != 0 && old_surface_shader != surface_shader {
+        let _ = ppc_q3_object_release_reference(stores, old_surface_shader);
     }
     retained || !surface_shader_exists
 }
@@ -9894,29 +10360,13 @@ pub fn ppc_q3_attribute_set_clear(
     q3_cameras: &mut Vec<PpcQ3CameraRecord>,
     q3_lights: &mut Vec<PpcQ3LightRecord>,
 ) -> bool {
-    let attribute_set = cpu.gpr[3];
-    let attribute_type = cpu.gpr[4];
-    if attribute_type == PPC_Q3_ATTRIBUTE_TYPE_NONE {
-        return false;
-    }
-    if !ppc_q3_validate_attribute_set_handle(q3_objects, q3_error_state, attribute_set) {
-        return false;
-    }
-    let released_surface_shaders: Vec<u32> = q3_attributes
-        .iter()
-        .filter(|record| {
-            record.attribute_set == attribute_set && record.attribute_type == attribute_type
-        })
-        .filter_map(ppc_q3_attribute_surface_shader_handle)
-        .collect();
-    q3_attributes.retain(|record| {
-        !(record.attribute_set == attribute_set && record.attribute_type == attribute_type)
-    });
-    if !released_surface_shaders.is_empty() {
-        let mut stores = PpcQ3ObjectStores {
+    ppc_q3_attribute_set_clear_with_stores(
+        cpu,
+        &mut PpcQ3ObjectStores {
             q3_objects,
             q3_object_refs,
             q3_renderer_preferences,
+            q3_attributes,
             q3_files,
             q3_group_memberships,
             q3_file_groups,
@@ -9932,7 +10382,6 @@ pub fn ppc_q3_attribute_set_clear(
             q3_retained_frames,
             q3_fog_styles,
             q3_memory_storages,
-            q3_attributes,
             q3_shader_uv_transforms,
             q3_shader_boundaries,
             q3_mipmap_textures,
@@ -9942,10 +10391,37 @@ pub fn ppc_q3_attribute_set_clear(
             q3_styles,
             q3_cameras,
             q3_lights,
-        };
-        for surface_shader in released_surface_shaders {
-            let _ = ppc_q3_object_release_reference(&mut stores, surface_shader);
-        }
+        },
+        q3_error_state,
+    )
+}
+
+pub(crate) fn ppc_q3_attribute_set_clear_with_stores(
+    cpu: &PpcCpu,
+    stores: &mut PpcQ3ObjectStores<'_>,
+    q3_error_state: &mut PpcQ3ErrorState,
+) -> bool {
+    let attribute_set = cpu.gpr[3];
+    let attribute_type = cpu.gpr[4];
+    if attribute_type == PPC_Q3_ATTRIBUTE_TYPE_NONE {
+        return false;
+    }
+    if !ppc_q3_validate_attribute_set_handle(stores.q3_objects, q3_error_state, attribute_set) {
+        return false;
+    }
+    let released_surface_shaders: Vec<u32> = stores
+        .q3_attributes
+        .iter()
+        .filter(|record| {
+            record.attribute_set == attribute_set && record.attribute_type == attribute_type
+        })
+        .filter_map(ppc_q3_attribute_surface_shader_handle)
+        .collect();
+    stores.q3_attributes.retain(|record| {
+        !(record.attribute_set == attribute_set && record.attribute_type == attribute_type)
+    });
+    for surface_shader in released_surface_shaders {
+        let _ = ppc_q3_object_release_reference(stores, surface_shader);
     }
     true
 }
@@ -10029,6 +10505,154 @@ pub fn ppc_q3_attribute_data_size(attribute_type: u32) -> Option<u32> {
 
 pub fn ppc_q3_object_exists(q3_objects: &[PpcQ3ObjectRecord], object: u32) -> bool {
     object != 0 && q3_objects.iter().any(|record| record.object == object)
+}
+
+/// Private dispatch-time borrow bundle grouping the public QuickDraw 3D fields
+/// on `PpcLoadedApp` without changing the public struct layout.
+pub(crate) struct PpcQd3dDispatchState<'a> {
+    pub(crate) objects: &'a mut Vec<PpcQ3ObjectRecord>,
+    pub(crate) object_refs: &'a mut Vec<PpcQ3ObjectReferenceRecord>,
+    pub(crate) next_object: &'a mut u32,
+    pub(crate) error_state: &'a mut PpcQ3ErrorState,
+    pub(crate) lifecycle: &'a mut PpcQ3LifecycleState,
+    pub(crate) memory_storages: &'a mut Vec<PpcQ3MemoryStorageRecord>,
+    pub(crate) files: &'a mut Vec<PpcQ3FileRecord>,
+    pub(crate) group_memberships: &'a mut Vec<PpcQ3GroupMembershipRecord>,
+    pub(crate) file_groups: &'a mut Vec<PpcQ3FileGroupRecord>,
+    pub(crate) views: &'a mut Vec<PpcQ3ViewStateRecord>,
+    pub(crate) submissions: &'a mut Vec<PpcQ3SubmissionRecord>,
+    pub(crate) view_transforms: &'a mut Vec<PpcQ3ViewTransformRecord>,
+    pub(crate) submission_transforms: &'a mut Vec<PpcQ3SubmissionTransformRecord>,
+    pub(crate) view_materials: &'a mut Vec<PpcQ3ViewMaterialRecord>,
+    pub(crate) submission_materials: &'a mut Vec<PpcQ3SubmissionMaterialRecord>,
+    pub(crate) submission_lights: &'a mut Vec<PpcQ3SubmissionLightRecord>,
+    pub(crate) view_state_stack: &'a mut Vec<PpcQ3ViewStateSnapshotRecord>,
+    pub(crate) completed_frames: &'a mut Vec<PpcQ3CompletedFrameRecord>,
+    pub(crate) retained_frames: &'a mut Vec<PpcQ3RetainedFrameRecord>,
+    pub(crate) state_only_completed_frame_batches: &'a mut Vec<PpcQ3StateOnlyCompletedFrameBatch>,
+    pub(crate) fog_styles: &'a mut Vec<PpcQ3FogStyleRecord>,
+    pub(crate) immediate_trimeshes: &'a mut PpcQ3ImmediateTriMeshStore,
+    pub(crate) attributes: &'a mut Vec<PpcQ3AttributeRecord>,
+    pub(crate) shader_uv_transforms: &'a mut Vec<PpcQ3ShaderUvTransformRecord>,
+    pub(crate) shader_boundaries: &'a mut Vec<PpcQ3ShaderBoundaryRecord>,
+    pub(crate) mipmap_textures: &'a mut Vec<PpcQ3MipmapTextureRecord>,
+    pub(crate) texture_shaders: &'a mut Vec<PpcQ3TextureShaderRecord>,
+    pub(crate) renderer_preferences: &'a mut Vec<PpcQ3RendererPreferenceRecord>,
+    pub(crate) draw_contexts: &'a mut Vec<PpcQ3DrawContextRecord>,
+    pub(crate) trimeshes: &'a mut Vec<PpcQ3TriMeshRecord>,
+    pub(crate) styles: &'a mut Vec<PpcQ3StyleRecord>,
+    pub(crate) cameras: &'a mut Vec<PpcQ3CameraRecord>,
+    pub(crate) lights: &'a mut Vec<PpcQ3LightRecord>,
+    /// Retrace pacing of QuickDraw 3D window presents.
+    pub(crate) present_pacing: &'a mut PpcQ3PresentPacingState,
+}
+
+impl PpcQd3dDispatchState<'_> {
+    pub(crate) fn reborrow(&mut self) -> PpcQd3dDispatchState<'_> {
+        PpcQd3dDispatchState {
+            objects: self.objects,
+            object_refs: self.object_refs,
+            next_object: self.next_object,
+            error_state: self.error_state,
+            lifecycle: self.lifecycle,
+            memory_storages: self.memory_storages,
+            files: self.files,
+            group_memberships: self.group_memberships,
+            file_groups: self.file_groups,
+            views: self.views,
+            submissions: self.submissions,
+            view_transforms: self.view_transforms,
+            submission_transforms: self.submission_transforms,
+            view_materials: self.view_materials,
+            submission_materials: self.submission_materials,
+            submission_lights: self.submission_lights,
+            view_state_stack: self.view_state_stack,
+            completed_frames: self.completed_frames,
+            retained_frames: self.retained_frames,
+            state_only_completed_frame_batches: self.state_only_completed_frame_batches,
+            fog_styles: self.fog_styles,
+            immediate_trimeshes: self.immediate_trimeshes,
+            attributes: self.attributes,
+            shader_uv_transforms: self.shader_uv_transforms,
+            shader_boundaries: self.shader_boundaries,
+            mipmap_textures: self.mipmap_textures,
+            texture_shaders: self.texture_shaders,
+            renderer_preferences: self.renderer_preferences,
+            draw_contexts: self.draw_contexts,
+            trimeshes: self.trimeshes,
+            styles: self.styles,
+            cameras: self.cameras,
+            lights: self.lights,
+            present_pacing: self.present_pacing,
+        }
+    }
+
+    pub(crate) fn trace_snapshot(&self) -> super::diagnostics::Qd3dTraceSnapshot {
+        super::diagnostics::qd3d_trace_snapshot(
+            self.objects,
+            self.views,
+            self.submissions,
+            self.completed_frames,
+            self.state_only_completed_frame_batches,
+            self.memory_storages,
+            self.files,
+            self.group_memberships,
+            self.trimeshes,
+            self.draw_contexts,
+            self.mipmap_textures,
+            self.texture_shaders,
+            self.styles,
+            self.cameras,
+            self.lights,
+        )
+    }
+
+    pub(crate) fn split_stores_mut(
+        &mut self,
+    ) -> (
+        PpcQ3ObjectStores<'_>,
+        &mut u32,
+        &mut PpcQ3ErrorState,
+        &mut Vec<PpcQ3StateOnlyCompletedFrameBatch>,
+        &mut PpcQ3PresentPacingState,
+    ) {
+        (
+            PpcQ3ObjectStores {
+                q3_objects: self.objects,
+                q3_object_refs: self.object_refs,
+                q3_renderer_preferences: self.renderer_preferences,
+                q3_files: self.files,
+                q3_group_memberships: self.group_memberships,
+                q3_file_groups: self.file_groups,
+                q3_views: self.views,
+                q3_submissions: self.submissions,
+                q3_view_transforms: self.view_transforms,
+                q3_submission_transforms: self.submission_transforms,
+                q3_view_materials: self.view_materials,
+                q3_submission_materials: self.submission_materials,
+                q3_submission_lights: self.submission_lights,
+                q3_view_state_stack: self.view_state_stack,
+                q3_completed_frames: self.completed_frames,
+                q3_retained_frames: self.retained_frames,
+                q3_fog_styles: self.fog_styles,
+                q3_memory_storages: self.memory_storages,
+                q3_attributes: self.attributes,
+                q3_shader_uv_transforms: self.shader_uv_transforms,
+                q3_shader_boundaries: self.shader_boundaries,
+                q3_mipmap_textures: self.mipmap_textures,
+                q3_texture_shaders: self.texture_shaders,
+                q3_draw_contexts: self.draw_contexts,
+                q3_trimeshes: self.trimeshes,
+                q3_styles: self.styles,
+                q3_cameras: self.cameras,
+                q3_lights: self.lights,
+            },
+            self.next_object,
+            self.error_state,
+            self.state_only_completed_frame_batches,
+            self.present_pacing,
+        )
+    }
 }
 
 pub struct PpcQ3ObjectStores<'a> {
@@ -10473,10 +11097,17 @@ pub(crate) fn ppc_q3_fsspec_storage_new(
     vfs_files: &[PpcVfsFileRecord],
     heap_cursor: &mut u32,
     last_mem_error: &mut i16,
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> u32 {
     let spec_ptr = cpu.gpr[3];
-    let Ok(path) = ppc_existing_path_for_fsspec(memory, vfs_directories, vfs_files, &[], spec_ptr)
-    else {
+    let Ok(path) = ppc_existing_path_for_fsspec(
+        memory,
+        vfs_directories,
+        vfs_files,
+        &[],
+        spec_ptr,
+        vfs_volumes,
+    ) else {
         *last_mem_error = PPC_NO_ERR;
         return 0;
     };
@@ -11146,65 +11777,13 @@ pub fn ppc_q3_file_set_storage(
     q3_cameras: &mut Vec<PpcQ3CameraRecord>,
     q3_lights: &mut Vec<PpcQ3LightRecord>,
 ) -> bool {
-    let file = cpu.gpr[3];
-    let storage = cpu.gpr[4];
-    if !ppc_q3_validate_file_handle(q3_objects, q3_error_state, file)
-        || !ppc_q3_validate_storage_handle(q3_objects, q3_error_state, storage)
-    {
-        return false;
-    }
-    let old_storage = q3_files
-        .iter()
-        .find(|record| record.file == file)
-        .map(|record| record.storage)
-        .unwrap_or(0);
-    if old_storage == storage {
-        return true;
-    }
-    let retained = ppc_q3_object_retain(q3_objects, q3_object_refs, storage);
-    let Some(record) = ppc_q3_file_mut(q3_files, file) else {
-        if retained {
-            let mut stores = PpcQ3ObjectStores {
-                q3_objects,
-                q3_object_refs,
-                q3_renderer_preferences,
-                q3_files,
-                q3_group_memberships,
-                q3_file_groups,
-                q3_views,
-                q3_submissions,
-                q3_view_transforms,
-                q3_submission_transforms,
-                q3_view_materials,
-                q3_submission_materials,
-                q3_submission_lights,
-                q3_view_state_stack,
-                q3_completed_frames,
-                q3_retained_frames,
-                q3_fog_styles,
-                q3_memory_storages,
-                q3_attributes,
-                q3_shader_uv_transforms,
-                q3_shader_boundaries,
-                q3_mipmap_textures,
-                q3_texture_shaders,
-                q3_draw_contexts,
-                q3_trimeshes,
-                q3_styles,
-                q3_cameras,
-                q3_lights,
-            };
-            let _ = ppc_q3_object_release_reference(&mut stores, storage);
-        }
-        return false;
-    };
-    record.storage = storage;
-    if old_storage != 0 {
-        let mut stores = PpcQ3ObjectStores {
+    ppc_q3_file_set_storage_with_stores(
+        cpu,
+        &mut PpcQ3ObjectStores {
+            q3_files,
             q3_objects,
             q3_object_refs,
             q3_renderer_preferences,
-            q3_files,
             q3_group_memberships,
             q3_file_groups,
             q3_views,
@@ -11229,8 +11808,42 @@ pub fn ppc_q3_file_set_storage(
             q3_styles,
             q3_cameras,
             q3_lights,
-        };
-        let _ = ppc_q3_object_release_reference(&mut stores, old_storage);
+        },
+        q3_error_state,
+    )
+}
+
+pub(crate) fn ppc_q3_file_set_storage_with_stores(
+    cpu: &PpcCpu,
+    stores: &mut PpcQ3ObjectStores<'_>,
+    q3_error_state: &mut PpcQ3ErrorState,
+) -> bool {
+    let file = cpu.gpr[3];
+    let storage = cpu.gpr[4];
+    if !ppc_q3_validate_file_handle(stores.q3_objects, q3_error_state, file)
+        || !ppc_q3_validate_storage_handle(stores.q3_objects, q3_error_state, storage)
+    {
+        return false;
+    }
+    let old_storage = stores
+        .q3_files
+        .iter()
+        .find(|record| record.file == file)
+        .map(|record| record.storage)
+        .unwrap_or(0);
+    if old_storage == storage {
+        return true;
+    }
+    let retained = ppc_q3_object_retain(stores.q3_objects, stores.q3_object_refs, storage);
+    let Some(record) = ppc_q3_file_mut(stores.q3_files, file) else {
+        if retained {
+            let _ = ppc_q3_object_release_reference(stores, storage);
+        }
+        return false;
+    };
+    record.storage = storage;
+    if old_storage != 0 {
+        let _ = ppc_q3_object_release_reference(stores, old_storage);
     }
     retained
 }
@@ -11269,42 +11882,34 @@ pub fn ppc_q3_file_open_read(
             .is_some()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn ppc_q3_file_read_object(
     cpu: &PpcCpu,
     process_memory_manager: &mut ProcessNativeMemoryManager,
     memory: &mut PpcSectionMem,
-    q3_objects: &mut Vec<PpcQ3ObjectRecord>,
-    q3_object_refs: &mut Vec<PpcQ3ObjectReferenceRecord>,
+    stores: &mut PpcQ3ObjectStores<'_>,
     next_q3_object: &mut u32,
     heap_cursor: &mut u32,
     heap_limit: u32,
     last_mem_error: &mut i16,
     q3_error_state: &mut PpcQ3ErrorState,
-    q3_files: &mut [PpcQ3FileRecord],
-    q3_memory_storages: &mut Vec<PpcQ3MemoryStorageRecord>,
-    q3_group_memberships: &mut Vec<PpcQ3GroupMembershipRecord>,
-    q3_file_groups: &mut Vec<PpcQ3FileGroupRecord>,
-    q3_attributes: &mut Vec<PpcQ3AttributeRecord>,
-    q3_trimeshes: &mut Vec<PpcQ3TriMeshRecord>,
-    q3_mipmap_textures: &mut Vec<PpcQ3MipmapTextureRecord>,
-    q3_texture_shaders: &mut Vec<PpcQ3TextureShaderRecord>,
-    q3_styles: &mut Vec<PpcQ3StyleRecord>,
 ) -> u32 {
     let file = cpu.gpr[3];
-    if !ppc_q3_validate_file_handle(q3_objects, q3_error_state, file) {
+    if !ppc_q3_validate_file_handle(stores.q3_objects, q3_error_state, file) {
         return 0;
     }
-    let Some(file_index) = q3_files.iter().position(|record| record.file == file) else {
+    let Some(file_index) = stores.q3_files.iter().position(|record| record.file == file) else {
         return 0;
     };
-    let file_record = q3_files[file_index];
+    let file_record = stores.q3_files[file_index];
     if !file_record.is_open || file_record.storage == 0 {
         return 0;
     }
-    if !ppc_q3_validate_storage_handle(q3_objects, q3_error_state, file_record.storage) {
+    if !ppc_q3_validate_storage_handle(stores.q3_objects, q3_error_state, file_record.storage) {
         return 0;
     }
-    let Some(storage_record) = q3_objects
+    let Some(storage_record) = stores
+        .q3_objects
         .iter()
         .find(|record| record.object == file_record.storage)
         .copied()
@@ -11314,15 +11919,15 @@ pub(crate) fn ppc_q3_file_read_object(
     let Some(chunk) =
         ppc_q3_file_next_object_chunk(memory, storage_record, file_record.read_offset)
     else {
-        q3_files[file_index].read_offset = storage_record.data_size;
+        stores.q3_files[file_index].read_offset = storage_record.data_size;
         return 0;
     };
     let Some(data_ptr) = storage_record.data_ptr.checked_add(chunk.offset) else {
-        q3_files[file_index].read_offset = storage_record.data_size;
+        stores.q3_files[file_index].read_offset = storage_record.data_size;
         return 0;
     };
     let object = ppc_q3_alloc_object(
-        q3_objects,
+        stores.q3_objects,
         next_q3_object,
         PpcQ3ObjectKind::Generic,
         chunk.object_type,
@@ -11343,7 +11948,11 @@ pub(crate) fn ppc_q3_file_read_object(
                 chunk.group_depth
             );
         }
-        if let Some(record) = q3_objects.iter_mut().find(|record| record.object == object) {
+        if let Some(record) = stores
+            .q3_objects
+            .iter_mut()
+            .find(|record| record.object == object)
+        {
             record.source = PpcQ3ObjectSource {
                 file,
                 offset: chunk.offset,
@@ -11352,25 +11961,29 @@ pub(crate) fn ppc_q3_file_read_object(
             };
         }
         let parent_group = ppc_q3_file_ensure_group_stack(
-            q3_objects,
-            q3_object_refs,
+            stores.q3_objects,
+            stores.q3_object_refs,
             next_q3_object,
-            q3_group_memberships,
-            q3_file_groups,
+            stores.q3_group_memberships,
+            stores.q3_file_groups,
             file,
             storage_record,
             &chunk.group_stack,
         );
         if let Some(parent_group) = parent_group {
             ppc_q3_file_group_add_member(
-                q3_objects, q3_object_refs, q3_group_memberships, q3_file_groups,
-                parent_group, object,
+                stores.q3_objects,
+                stores.q3_object_refs,
+                stores.q3_group_memberships,
+                stores.q3_file_groups,
+                parent_group,
+                object,
             );
         }
         ppc_q3_file_record_object_body(
             process_memory_manager,
             memory,
-            q3_objects,
+            stores.q3_objects,
             next_q3_object,
             object,
             chunk.object_type,
@@ -11379,24 +11992,24 @@ pub(crate) fn ppc_q3_file_read_object(
             heap_cursor,
             heap_limit,
             last_mem_error,
-            q3_memory_storages,
-            q3_trimeshes,
-            q3_mipmap_textures,
-            q3_styles,
+            stores.q3_memory_storages,
+            stores.q3_trimeshes,
+            stores.q3_mipmap_textures,
+            stores.q3_styles,
         );
         if chunk.object_type == PPC_Q3_TYPE_CONTAINER {
             let container_state = ppc_q3_file_record_container_children(
                 process_memory_manager,
                 memory,
-                q3_objects,
+                stores.q3_objects,
                 next_q3_object,
-                q3_memory_storages,
-                q3_group_memberships,
-                q3_attributes,
-                q3_trimeshes,
-                q3_mipmap_textures,
-                q3_texture_shaders,
-                q3_styles,
+                stores.q3_memory_storages,
+                stores.q3_group_memberships,
+                stores.q3_attributes,
+                stores.q3_trimeshes,
+                stores.q3_mipmap_textures,
+                stores.q3_texture_shaders,
+                stores.q3_styles,
                 heap_cursor,
                 heap_limit,
                 last_mem_error,
@@ -11411,12 +12024,12 @@ pub(crate) fn ppc_q3_file_read_object(
             if chunk.parent_group_type == PPC_Q3_TYPE_NONE && chunk.group_depth == 0 {
                 if let Some(root_child) = container_state.root_child {
                     ppc_q3_file_promote_container_root_object(
-                        q3_objects,
-                        q3_attributes,
-                        q3_trimeshes,
-                        q3_mipmap_textures,
-                        q3_texture_shaders,
-                        q3_styles,
+                        stores.q3_objects,
+                        stores.q3_attributes,
+                        stores.q3_trimeshes,
+                        stores.q3_mipmap_textures,
+                        stores.q3_texture_shaders,
+                        stores.q3_styles,
                         object,
                         root_child,
                     );
@@ -11424,17 +12037,17 @@ pub(crate) fn ppc_q3_file_read_object(
             }
             if let Some(parent_group) = parent_group {
                 ppc_q3_file_mirror_container_geometry_into_group(
-                    q3_group_memberships,
-                    q3_objects,
-                    q3_object_refs,
-                    q3_file_groups,
+                    stores.q3_group_memberships,
+                    stores.q3_objects,
+                    stores.q3_object_refs,
+                    stores.q3_file_groups,
                     parent_group,
                     object,
                 );
             }
         }
-        q3_files[file_index].read_offset = chunk.next_offset;
-        q3_files[file_index].read_object = object;
+        stores.q3_files[file_index].read_offset = chunk.next_offset;
+        stores.q3_files[file_index].read_object = object;
     }
     object
 }
@@ -13611,103 +14224,39 @@ pub fn ppc_q3_view_set_light_group(
     q3_lights: &mut Vec<PpcQ3LightRecord>,
     q3_error_state: &mut PpcQ3ErrorState,
 ) -> bool {
-    let view = cpu.gpr[3];
-    let light_group = cpu.gpr[4];
-    if view == 0 || light_group == 0 {
-        q3_error_state.post(PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER);
-        return false;
-    }
-    if !ppc_q3_validate_view_handle(q3_objects, q3_error_state, view)
-        || !ppc_q3_view_slot_accepts_object(
-            q3_objects,
-            q3_error_state,
-            PpcQ3ViewSlot::LightGroup,
-            light_group,
-        )
-    {
-        return false;
-    }
-    let old_light_group = q3_views
-        .iter()
-        .find(|record| record.view == view)
-        .map(|record| record.light_group)
-        .unwrap_or(0);
-    if old_light_group == light_group {
-        return true;
-    }
-    let retained = ppc_q3_object_retain(q3_objects, q3_object_refs, light_group);
-    if !retained {
-        q3_error_state.post(PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER);
-        return false;
-    }
-    if !ppc_q3_view_set_slot(cpu, q3_views, PpcQ3ViewSlot::LightGroup) {
-        let mut stores = PpcQ3ObjectStores {
-            q3_objects,
-            q3_object_refs,
-            q3_renderer_preferences,
-            q3_files,
-            q3_group_memberships,
-            q3_file_groups,
-            q3_views,
-            q3_submissions,
-            q3_view_transforms,
-            q3_submission_transforms,
-            q3_view_materials,
-            q3_submission_materials,
-            q3_submission_lights,
-            q3_view_state_stack,
-            q3_completed_frames,
-            q3_retained_frames,
-            q3_fog_styles,
-            q3_memory_storages,
-            q3_attributes,
-            q3_shader_uv_transforms,
-            q3_shader_boundaries,
-            q3_mipmap_textures,
-            q3_texture_shaders,
-            q3_draw_contexts,
-            q3_trimeshes,
-            q3_styles,
-            q3_cameras,
-            q3_lights,
-        };
-        let _ = ppc_q3_object_release_reference(&mut stores, light_group);
-        return false;
-    }
-    if old_light_group != 0 {
-        let mut stores = PpcQ3ObjectStores {
-            q3_objects,
-            q3_object_refs,
-            q3_renderer_preferences,
-            q3_files,
-            q3_group_memberships,
-            q3_file_groups,
-            q3_views,
-            q3_submissions,
-            q3_view_transforms,
-            q3_submission_transforms,
-            q3_view_materials,
-            q3_submission_materials,
-            q3_submission_lights,
-            q3_view_state_stack,
-            q3_completed_frames,
-            q3_retained_frames,
-            q3_fog_styles,
-            q3_memory_storages,
-            q3_attributes,
-            q3_shader_uv_transforms,
-            q3_shader_boundaries,
-            q3_mipmap_textures,
-            q3_texture_shaders,
-            q3_draw_contexts,
-            q3_trimeshes,
-            q3_styles,
-            q3_cameras,
-            q3_lights,
-        };
-        let _ = ppc_q3_object_release_reference(&mut stores, old_light_group);
-    }
-    true
+    ppc_q3_view_set_owned_slot(
+        cpu,
+        q3_views,
+        q3_objects,
+        q3_object_refs,
+        q3_renderer_preferences,
+        q3_files,
+        q3_group_memberships,
+        q3_file_groups,
+        q3_submissions,
+        q3_view_transforms,
+        q3_submission_transforms,
+        q3_view_materials,
+        q3_submission_materials,
+        q3_submission_lights,
+        q3_view_state_stack,
+        q3_completed_frames,
+        q3_retained_frames,
+        q3_fog_styles,
+        q3_memory_storages,
+        q3_attributes,
+        q3_shader_uv_transforms,
+        q3_shader_boundaries,
+        q3_mipmap_textures,
+        q3_texture_shaders,
+        q3_draw_contexts,
+        q3_trimeshes,
+        q3_styles,
+        q3_cameras,
+        q3_lights,
+        PpcQ3ViewSlot::LightGroup,
+        q3_error_state,
+    )
 }
 
 pub fn ppc_q3_view_set_owned_slot(
@@ -13743,18 +14292,62 @@ pub fn ppc_q3_view_set_owned_slot(
     slot: PpcQ3ViewSlot,
     q3_error_state: &mut PpcQ3ErrorState,
 ) -> bool {
+    ppc_q3_view_set_owned_slot_with_stores(
+        cpu,
+        &mut PpcQ3ObjectStores {
+            q3_views,
+            q3_objects,
+            q3_object_refs,
+            q3_renderer_preferences,
+            q3_files,
+            q3_group_memberships,
+            q3_file_groups,
+            q3_submissions,
+            q3_view_transforms,
+            q3_submission_transforms,
+            q3_view_materials,
+            q3_submission_materials,
+            q3_submission_lights,
+            q3_view_state_stack,
+            q3_completed_frames,
+            q3_retained_frames,
+            q3_fog_styles,
+            q3_memory_storages,
+            q3_attributes,
+            q3_shader_uv_transforms,
+            q3_shader_boundaries,
+            q3_mipmap_textures,
+            q3_texture_shaders,
+            q3_draw_contexts,
+            q3_trimeshes,
+            q3_styles,
+            q3_cameras,
+            q3_lights,
+        },
+        slot,
+        q3_error_state,
+    )
+}
+
+pub(crate) fn ppc_q3_view_set_owned_slot_with_stores(
+    cpu: &PpcCpu,
+    stores: &mut PpcQ3ObjectStores<'_>,
+    slot: PpcQ3ViewSlot,
+    q3_error_state: &mut PpcQ3ErrorState,
+) -> bool {
     let view = cpu.gpr[3];
     let value = cpu.gpr[4];
     if view == 0 || value == 0 {
         q3_error_state.post(PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER);
         return false;
     }
-    if !ppc_q3_validate_view_handle(q3_objects, q3_error_state, view)
-        || !ppc_q3_view_slot_accepts_object(q3_objects, q3_error_state, slot, value)
+    if !ppc_q3_validate_view_handle(stores.q3_objects, q3_error_state, view)
+        || !ppc_q3_view_slot_accepts_object(stores.q3_objects, q3_error_state, slot, value)
     {
         return false;
     }
-    let old_value = q3_views
+    let old_value = stores
+        .q3_views
         .iter()
         .find(|record| record.view == view)
         .map(|record| ppc_q3_view_slot_value(record, slot))
@@ -13762,77 +14355,17 @@ pub fn ppc_q3_view_set_owned_slot(
     if old_value == value {
         return true;
     }
-    let retained = ppc_q3_object_retain(q3_objects, q3_object_refs, value);
+    let retained = ppc_q3_object_retain(stores.q3_objects, stores.q3_object_refs, value);
     if !retained {
         q3_error_state.post(PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER);
         return false;
     }
-    if !ppc_q3_view_set_slot(cpu, q3_views, slot) {
-        let mut stores = PpcQ3ObjectStores {
-            q3_objects,
-            q3_object_refs,
-            q3_renderer_preferences,
-            q3_files,
-            q3_group_memberships,
-            q3_file_groups,
-            q3_views,
-            q3_submissions,
-            q3_view_transforms,
-            q3_submission_transforms,
-            q3_view_materials,
-            q3_submission_materials,
-            q3_submission_lights,
-            q3_view_state_stack,
-            q3_completed_frames,
-            q3_retained_frames,
-            q3_fog_styles,
-            q3_memory_storages,
-            q3_attributes,
-            q3_shader_uv_transforms,
-            q3_shader_boundaries,
-            q3_mipmap_textures,
-            q3_texture_shaders,
-            q3_draw_contexts,
-            q3_trimeshes,
-            q3_styles,
-            q3_cameras,
-            q3_lights,
-        };
-        let _ = ppc_q3_object_release_reference(&mut stores, value);
+    if !ppc_q3_view_set_slot(cpu, stores.q3_views, slot) {
+        let _ = ppc_q3_object_release_reference(stores, value);
         return false;
     }
     if old_value != 0 {
-        let mut stores = PpcQ3ObjectStores {
-            q3_objects,
-            q3_object_refs,
-            q3_renderer_preferences,
-            q3_files,
-            q3_group_memberships,
-            q3_file_groups,
-            q3_views,
-            q3_submissions,
-            q3_view_transforms,
-            q3_submission_transforms,
-            q3_view_materials,
-            q3_submission_materials,
-            q3_submission_lights,
-            q3_view_state_stack,
-            q3_completed_frames,
-            q3_retained_frames,
-            q3_fog_styles,
-            q3_memory_storages,
-            q3_attributes,
-            q3_shader_uv_transforms,
-            q3_shader_boundaries,
-            q3_mipmap_textures,
-            q3_texture_shaders,
-            q3_draw_contexts,
-            q3_trimeshes,
-            q3_styles,
-            q3_cameras,
-            q3_lights,
-        };
-        let _ = ppc_q3_object_release_reference(&mut stores, old_value);
+        let _ = ppc_q3_object_release_reference(stores, old_value);
     }
     true
 }
@@ -14093,7 +14626,27 @@ pub fn dispatch_q3_view_end_rendering_import(
     current_gworld: u32,
     q3_error_state: &mut PpcQ3ErrorState,
     allow_idle_state_only_fast_forward: bool,
+    present_pacing: Option<PpcQ3PresentPacing<'_>>,
 ) -> PpcImportAction {
+    let view = cpu.gpr[3];
+    // Only the outermost EndRendering of an uncancelled frame presents.
+    let completes_frame = q3_views
+        .iter()
+        .find(|record| record.view == view)
+        .is_some_and(|record| record.rendering_depth == 1 && !record.cancelled);
+    let draw_context = view_draw_context(q3_views, view);
+    let present_pacing = present_pacing.filter(|_| completes_frame);
+    let present_kind = present_pacing.as_ref().map(|pacing| {
+        ppc_q3_present_kind(q3_views, q3_draw_contexts, view, pacing.is_window_port)
+    });
+    let mut present_pacing = present_pacing;
+    if let (Some(pacing), Some(kind)) = (present_pacing.as_mut(), present_kind) {
+        if let Some(wait) = ppc_q3_present_wait(pacing, draw_context, kind) {
+            // Block in EndRendering, before the frame is consumed: the
+            // runner re-enters this import when the clock resumes.
+            return PpcImportAction::Yield(wait);
+        }
+    }
     let completed_frames_before = q3_completed_frames.len();
     let state_only_batches_before = q3_state_only_completed_frame_batches.len();
     let state_only_last_batch_frames_before = q3_state_only_completed_frame_batches
@@ -14117,6 +14670,13 @@ pub fn dispatch_q3_view_end_rendering_import(
         current_gworld,
         q3_error_state,
     );
+    // Only a completed frame is a present; any other status leaves the frame
+    // unpresented.
+    if let (Some(pacing), Some(kind)) = (present_pacing, present_kind) {
+        if result == PPC_Q3_VIEW_STATUS_DONE {
+            ppc_q3_record_present(pacing, draw_context, kind);
+        }
+    }
     if result == PPC_Q3_VIEW_STATUS_DONE && q3_completed_frames.len() > completed_frames_before {
         // Complete the import, then let the host commit the frame before guest
         // code can dispose its resources, reuse immediate arrays, or read pixels.
@@ -14137,6 +14697,223 @@ pub fn dispatch_q3_view_end_rendering_import(
         PpcImportAction::ReturnWithExtraCycles(result, PPC_Q3_IDLE_STATE_ONLY_FRAME_EXTRA_CYCLES)
     } else {
         PpcImportAction::Return(result)
+    }
+}
+
+fn view_draw_context(q3_views: &[PpcQ3ViewStateRecord], view: u32) -> u32 {
+    q3_views
+        .iter()
+        .find(|record| record.view == view)
+        .map(|record| record.draw_context)
+        .unwrap_or(0)
+}
+
+/// Offset of `doubleBufferState` in TQ3DrawContextData: clearImageMethod,
+/// clearImageColor (ARGB), pane, paneState, mask (TQ3Bitmap), maskState,
+/// doubleBufferState. QuickDraw 3D 1.5.4 Reference, "Draw Context Data".
+pub const PPC_Q3_DRAW_CONTEXT_DOUBLE_BUFFER_STATE_OFFSET: u32 = 64;
+
+/// How a view's draw context presents a completed frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PpcQ3PresentKind {
+    /// A double-buffered Macintosh draw context on a visible window or the
+    /// screen front buffer: EndRendering copies the back buffer to the screen.
+    Window,
+    /// A double-buffered Macintosh draw context on an offscreen port.
+    Offscreen,
+    /// A single-buffered Macintosh draw context.
+    SingleBuffered,
+    /// A pixmap draw context (always offscreen memory).
+    Pixmap,
+    /// No draw context, or one this model does not recognize.
+    Unknown,
+}
+
+impl PpcQ3PresentKind {
+    pub const ALL: [Self; 5] = [
+        Self::Window,
+        Self::Offscreen,
+        Self::SingleBuffered,
+        Self::Pixmap,
+        Self::Unknown,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::Offscreen => "offscreen",
+            Self::SingleBuffered => "single",
+            Self::Pixmap => "pixmap",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Per-process state for the "present waits for the next tick" model.
+///
+/// QuickDraw 3D itself defines no vertical-retrace wait: a double-buffered
+/// EndRendering updates the front buffer and only Q3View_Sync blocks
+/// (QuickDraw 3D 1.5.4 Reference, Q3View_EndRendering / Q3View_Sync). Guest
+/// time here advances by executed instructions while the renderer is host
+/// work, so an uncapped render loop completes several frames per tick. This
+/// state lets the runner model a retrace-locked accelerator instead: a
+/// window present to a draw context that already presented in the current
+/// tick blocks in EndRendering until the next tick, then presents. The model
+/// is opt-in: with `enabled` false (the default) EndRendering neither waits
+/// nor records presents.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PpcQ3PresentPacingState {
+    /// Whether window presents are paced. Set at launch from
+    /// `SYSTEMLESS_QD3D_PRESENT_VSYNC`.
+    pub enabled: bool,
+    /// Draw context and the tick of its most recent present.
+    pub last_present_ticks: Vec<(u32, u32)>,
+    /// Draw context whose present is blocked waiting for the next tick.
+    pub waiting: Option<u32>,
+    /// Completed presents by [`PpcQ3PresentKind`].
+    pub presents: [u64; 5],
+    /// Presents that waited for a tick boundary, by [`PpcQ3PresentKind`].
+    pub parks: [u64; 5],
+}
+
+impl PpcQ3PresentPacingState {
+    pub fn presents_of(&self, kind: PpcQ3PresentKind) -> u64 {
+        self.presents[kind.index()]
+    }
+
+    pub fn parks_of(&self, kind: PpcQ3PresentKind) -> u64 {
+        self.parks[kind.index()]
+    }
+}
+
+/// Clock and policy parameters for present pacing without borrowing
+/// [`PpcQ3PresentPacingState`] separately from [`PpcQd3dDispatchState`].
+#[derive(Clone, Copy)]
+pub(crate) struct PpcQ3PresentClock<'a> {
+    /// When false, presents are counted but never wait.
+    pub park_enabled: bool,
+    /// Virtual TickCount at this import.
+    pub tick: u32,
+    /// Guest cycles from this import to the next tick boundary.
+    pub cycles_until_next_tick: u64,
+    pub is_window_port: &'a dyn Fn(u32) -> bool,
+}
+
+impl<'a> PpcQ3PresentClock<'a> {
+    pub fn with_state<'b>(self, state: &'b mut PpcQ3PresentPacingState) -> PpcQ3PresentPacing<'b>
+    where
+        'a: 'b,
+    {
+        PpcQ3PresentPacing {
+            state,
+            park_enabled: self.park_enabled,
+            tick: self.tick,
+            cycles_until_next_tick: self.cycles_until_next_tick,
+            is_window_port: self.is_window_port,
+        }
+    }
+}
+
+/// Clock and policy for one EndRendering call under present pacing.
+pub struct PpcQ3PresentPacing<'a> {
+    pub state: &'a mut PpcQ3PresentPacingState,
+    /// When false, presents are counted but never wait.
+    pub park_enabled: bool,
+    /// Virtual TickCount at this import.
+    pub tick: u32,
+    /// Guest cycles from this import to the next tick boundary.
+    pub cycles_until_next_tick: u64,
+    pub is_window_port: &'a dyn Fn(u32) -> bool,
+}
+
+pub fn ppc_q3_present_kind(
+    q3_views: &[PpcQ3ViewStateRecord],
+    q3_draw_contexts: &[PpcQ3DrawContextRecord],
+    view: u32,
+    is_window_port: &dyn Fn(u32) -> bool,
+) -> PpcQ3PresentKind {
+    let draw_context = view_draw_context(q3_views, view);
+    let Some(record) = q3_draw_contexts
+        .iter()
+        .find(|record| draw_context != 0 && record.draw_context == draw_context)
+    else {
+        return PpcQ3PresentKind::Unknown;
+    };
+    match record.draw_context_type {
+        PPC_Q3_DRAW_CONTEXT_TYPE_PIXMAP => PpcQ3PresentKind::Pixmap,
+        PPC_Q3_DRAW_CONTEXT_TYPE_MACINTOSH => {
+            let double_buffered = ppc_q3_read_u32_from_slice(
+                &record.data,
+                PPC_Q3_DRAW_CONTEXT_DOUBLE_BUFFER_STATE_OFFSET,
+            )
+            .is_some_and(|state| state != 0);
+            if !double_buffered {
+                return PpcQ3PresentKind::SingleBuffered;
+            }
+            match ppc_q3_read_u32_from_slice(&record.data, PPC_Q3_MAC_DRAW_CONTEXT_PORT_OFFSET) {
+                Some(port) if port != 0 && is_window_port(port) => PpcQ3PresentKind::Window,
+                Some(port) if port != 0 => PpcQ3PresentKind::Offscreen,
+                _ => PpcQ3PresentKind::Unknown,
+            }
+        }
+        _ => PpcQ3PresentKind::Unknown,
+    }
+}
+
+/// Returns the guest cycles a completing present must block before it may
+/// present, if any. Only a window present to a draw context that already
+/// presented in the current tick waits; the first present in a tick never
+/// does. The caller yields with the result: the runner ends the slice at the
+/// tick boundary (or earlier, at the slice limit) and re-enters the import,
+/// which asks again.
+pub fn ppc_q3_present_wait(
+    pacing: &mut PpcQ3PresentPacing<'_>,
+    draw_context: u32,
+    kind: PpcQ3PresentKind,
+) -> Option<u64> {
+    if !pacing.park_enabled || kind != PpcQ3PresentKind::Window {
+        return None;
+    }
+    let state = &mut *pacing.state;
+    let presented_this_tick = state
+        .last_present_ticks
+        .iter()
+        .any(|(context, tick)| *context == draw_context && *tick == pacing.tick);
+    if !presented_this_tick {
+        return None;
+    }
+    if state.waiting != Some(draw_context) {
+        state.waiting = Some(draw_context);
+        state.parks[kind.index()] = state.parks[kind.index()].saturating_add(1);
+    }
+    Some(pacing.cycles_until_next_tick.max(1))
+}
+
+/// Records one completed present.
+pub fn ppc_q3_record_present(
+    pacing: PpcQ3PresentPacing<'_>,
+    draw_context: u32,
+    kind: PpcQ3PresentKind,
+) {
+    let state = pacing.state;
+    state.presents[kind.index()] = state.presents[kind.index()].saturating_add(1);
+    if state.waiting == Some(draw_context) {
+        state.waiting = None;
+    }
+    if kind != PpcQ3PresentKind::Window {
+        return;
+    }
+    match state
+        .last_present_ticks
+        .iter_mut()
+        .find(|(context, _)| *context == draw_context)
+    {
+        Some(entry) => entry.1 = pacing.tick,
+        None => state.last_present_ticks.push((draw_context, pacing.tick)),
     }
 }
 
@@ -16976,3 +17753,81 @@ fn ppc_write_c_string(memory: &mut PpcSectionMem, ptr: u32, bytes: &[u8]) -> Opt
     Some(())
 }
 
+#[cfg(test)]
+mod reduced_interpolation_tests {
+    use super::*;
+
+    /// The reduced interpolation gives a pixel the same depth, texture
+    /// coordinates, fog depth and alpha as the full one, bit for bit, with
+    /// and without the optional vertex attributes.
+    #[test]
+    fn texture_and_fog_point_matches_the_full_interpolation() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut unit = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f32 / (1u64 << 24) as f32
+        };
+        for case in 0..20_000 {
+            let with_uv = case % 2 == 0;
+            let with_alpha = case % 3 != 0;
+            let mut vertex = || PpcQ3SoftwareProjectedPoint {
+                x: 0,
+                y: 0,
+                raster_position: None,
+                z: unit(),
+                reciprocal_w: 0.01 + unit(),
+                world: (unit() * 900.0, unit() * 900.0, unit() * 900.0),
+                view_direction: Some((unit(), unit(), 0.1 + unit())),
+                fog_depth: unit() * 2000.0,
+                uv: with_uv.then(|| (unit() * 4.0 - 2.0, unit() * 4.0 - 2.0)),
+                diffuse: Some((unit(), unit(), unit())),
+                ambient_coefficient: Some(unit()),
+                normal: Some((unit(), unit(), 0.1 + unit())),
+                specular_color: Some((unit(), unit(), unit())),
+                specular_control: Some(unit() * 40.0),
+                highlight_state: Some(true),
+                vertex_alpha: with_alpha.then(|| unit()),
+            };
+            let vertices = [vertex(), vertex(), vertex()];
+            let (first, second) = (unit(), unit());
+            let weights = [first * second, first * (1.0 - second), 1.0 - first];
+            let perspective = ppc_q3_software_perspective_weights(&vertices, weights);
+            let (x, y) = (case % 640, case % 480);
+
+            let full = ppc_q3_software_interpolate_projected_point_with_weights(
+                &vertices,
+                weights,
+                perspective,
+                x,
+                y,
+            );
+            let z = ppc_q3_software_interpolate_depth(&vertices, weights);
+            let reduced = ppc_q3_software_interpolate_texture_and_fog_point(
+                &vertices,
+                z,
+                perspective,
+                x,
+                y,
+            );
+
+            assert_eq!(z.to_bits(), full.z.to_bits(), "case {case}");
+            assert_eq!((reduced.x, reduced.y), (full.x, full.y));
+            assert_eq!(reduced.z.to_bits(), full.z.to_bits());
+            assert_eq!(reduced.fog_depth.to_bits(), full.fog_depth.to_bits(), "case {case}");
+            assert_eq!(
+                reduced.uv.map(|(u, v)| (u.to_bits(), v.to_bits())),
+                full.uv.map(|(u, v)| (u.to_bits(), v.to_bits())),
+                "case {case}"
+            );
+            assert_eq!(
+                reduced.vertex_alpha.map(f32::to_bits),
+                full.vertex_alpha.map(f32::to_bits),
+                "case {case}"
+            );
+            assert_eq!(reduced.uv.is_some(), with_uv);
+            assert_eq!(reduced.vertex_alpha.is_some(), with_alpha);
+        }
+    }
+}

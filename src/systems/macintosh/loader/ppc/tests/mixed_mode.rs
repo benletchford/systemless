@@ -1670,6 +1670,54 @@ fn hle_import_runner_call_universal_proc_rejects_m68k_only_descriptor() {
 }
 
 #[test]
+fn hle_import_runner_call_universal_proc_enters_descriptor_wrapped_by_m68k_record() {
+    let pef = synthetic_pef_with_import(b"CallUniversalProc");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let wrapper = PPC_HEAP_BASE + 0x1000;
+    let inner = wrapper + 0x40;
+    let vector = wrapper + 0x80;
+    let code = wrapper + 0x90;
+    let proc_info = test_stack_proc_info(PPC_PROCINFO_SIZE_FOUR, &[]);
+    loaded.memory.add_region(wrapper, vec![0; 0x100]);
+    for (descriptor, isa, target) in [
+        (wrapper, PPC_ROUTINE_RECORD_M68K_ISA, inner),
+        (inner, PPC_ROUTINE_RECORD_POWERPC_ISA, vector),
+    ] {
+        loaded
+            .memory
+            .write_u16_be(descriptor, PPC_MIXED_MODE_TRAP)
+            .unwrap();
+        loaded
+            .memory
+            .write_u8(descriptor + 2, PPC_ROUTINE_DESCRIPTOR_VERSION)
+            .unwrap();
+        assert!(ppc_write_routine_record(
+            &mut loaded.memory,
+            descriptor + PPC_ROUTINE_DESCRIPTOR_HEADER_SIZE,
+            proc_info,
+            isa,
+            0,
+            target,
+        ));
+    }
+    loaded.memory.write_u32_be(vector, code).unwrap();
+    loaded.memory.write_u32_be(vector + 4, PPC_DATA_BASE).unwrap();
+    loaded
+        .memory
+        .write_u32_be(code, d_form_u(14, 3, 0, 0x55))
+        .unwrap();
+    loaded.memory.write_u32_be(code + 4, BLR).unwrap();
+
+    loaded.cpu.gpr[3] = wrapper;
+    loaded.cpu.gpr[4] = proc_info;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], 0x55);
+}
+
+#[test]
 fn hle_import_runner_call_universal_proc_rejects_fake_trap_addresses() {
     // Inside Macintosh: PowerPC System Software (1994), pp. 1-67--1-68
     // and 2-42--2-43: CallUniversalProc accepts an actual universal
@@ -2023,8 +2071,9 @@ fn hle_import_runner_call_universal_proc_lays_out_m68k_pascal_stack_sizes() {
     assert_eq!(loaded.memory.read_u32_be(frame), Some(pending.return_pc));
     assert_eq!(loaded.memory.read_u32_be(frame + 4), Some(0xcafe_babe));
     assert_eq!(loaded.memory.read_u16_be(frame + 8), Some(0x4321));
-    assert_eq!(loaded.memory.read_u8(frame + 10), Some(0));
-    assert_eq!(loaded.memory.read_u8(frame + 11), Some(0x78));
+    // A Pascal Boolean or Char is the high-order byte of its stack word.
+    assert_eq!(loaded.memory.read_u8(frame + 10), Some(0x78));
+    assert_eq!(loaded.memory.read_u8(frame + 11), Some(0));
     assert_eq!(pending.final_sp, frame + 12);
     drain_test_m68k_guest_calls(&mut loaded);
 }
@@ -2173,6 +2222,49 @@ fn hle_import_runner_call_universal_proc_places_m68k_dispatched_selectors() {
         }
         drain_test_m68k_guest_calls(&mut loaded);
     }
+}
+
+#[test]
+fn hle_import_runner_call_universal_proc_converts_with_the_m68k_routine_record_procinfo() {
+    // ShadowWraith passes plain Pascal procInfo $E620 for a static descriptor
+    // whose 68K record is D0-dispatched $E6A8; the selector arrives as the
+    // first PowerPC argument and must reach D0 with the remaining arguments
+    // on the 68K stack.
+    let pef = synthetic_pef_with_import(b"CallUniversalProc");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let descriptor = PPC_HEAP_BASE + 0x1000;
+    let callback_entry = PPC_HEAP_BASE + 0x2000;
+    let record_proc_info = test_dispatched_stack_proc_info(
+        PPC_PROCINFO_D0_DISPATCHED_PASCAL_STACK_BASED,
+        PPC_PROCINFO_SIZE_NONE,
+        PPC_PROCINFO_SIZE_TWO,
+        &[PPC_PROCINFO_SIZE_FOUR],
+    );
+    let caller_proc_info = record_proc_info & !0x0000_00cf;
+    install_test_m68k_callback(
+        &mut loaded,
+        descriptor,
+        callback_entry,
+        record_proc_info,
+        0,
+        &[0x4e74, 4],
+    );
+    loaded.cpu.gpr[3] = descriptor;
+    loaded.cpu.gpr[4] = caller_proc_info;
+    loaded.cpu.gpr[5] = 0x1234_5678;
+    loaded.cpu.gpr[6] = 0xcafe_babe;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.handled_import_count, 1);
+    let pending = loaded.guest_calls().activate_m68k().unwrap();
+    assert_eq!(pending.registers.data[0], 0x5678);
+    assert_eq!(
+        loaded.memory.read_u32_be(pending.initial_sp + 4),
+        Some(0xcafe_babe)
+    );
+    assert_eq!(pending.final_sp, pending.initial_sp + 8);
+    drain_test_m68k_guest_calls(&mut loaded);
 }
 
 #[test]
@@ -3792,6 +3884,202 @@ fn native_universal_proc_prepares_resources_runs_initializers_and_retries_failur
 }
 
 #[test]
+fn parked_m68k_caller_prepares_a_resource_fragment_and_receives_main_s_result() {
+    // The CCR-result case checks that main's r3 reaches the classic caller
+    // unmodified on both the preparing and the direct call; the
+    // M68kResultTarget performs the flag conversion.
+    for (initialization, ccr_result) in [
+        (None, false),
+        (Some(0u16), false),
+        (Some(1u16), false),
+        (None, true),
+    ] {
+        let mut loader =
+            synthetic_loader_with_chunks(b"InterfaceLib", b"TestImport", &[run_reloc(0x23, 2)]);
+        if initialization.is_some() {
+            write_i32(&mut loader, 8, 1);
+            write_u32(&mut loader, 12, 8);
+        }
+        let mut data = vec![0; 16];
+        write_u32(&mut data, 8, 12);
+        let mut fragment = synthetic_pef_with_loader_and_data(loader, &data);
+        let code_offset = parse_pef_sections(&fragment).unwrap()[0].container_offset as usize;
+        for (index, word) in [
+            d_form_u(32, 11, 1, 56), // ninth argument
+            0x7c63_5a14,             // add r3,r3,r11
+            BLR,
+            d_form_u(14, 3, 0, initialization.unwrap_or(0)),
+            d_form_u(14, 4, 0, 0xBAD), // initializer clobbers argument registers
+            BLR,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            write_u32(&mut fragment, code_offset + index * 4, word);
+        }
+        let mut loaded =
+            load_pef_application(&synthetic_pef_with_import(b"CallUniversalProc")).unwrap();
+        let descriptor = PPC_HEAP_BASE + 0x1000;
+        let fragment_address = descriptor + 0x100;
+        loaded
+            .memory
+            .add_region(descriptor, vec![0; 0x100 + fragment.len()]);
+        loaded
+            .memory
+            .write_bytes(fragment_address, &fragment)
+            .unwrap();
+        loaded.set_heap_cursor(descriptor + 0x100 + fragment.len() as u32 + 0x100);
+        loaded
+            .memory
+            .write_u16_be(descriptor, PPC_MIXED_MODE_TRAP)
+            .unwrap();
+        loaded
+            .memory
+            .write_u8(descriptor + 2, PPC_ROUTINE_DESCRIPTOR_VERSION)
+            .unwrap();
+        loaded.memory.write_u16_be(descriptor + 10, 0).unwrap();
+        let record = descriptor + PPC_ROUTINE_DESCRIPTOR_HEADER_SIZE;
+        let proc_info = if ccr_result {
+            PPC_PROCINFO_REGISTER_BASED
+                | (PPC_PROCINFO_REGISTER_CCR_Z << PPC_PROCINFO_REGISTER_RESULT_LOCATION_PHASE)
+        } else {
+            test_stack_proc_info(PPC_PROCINFO_SIZE_FOUR, &[PPC_PROCINFO_SIZE_FOUR; 9])
+        };
+        let result_target = if ccr_result {
+            crate::guest_call::M68kResultTarget::Ccr { mask: 4 }
+        } else {
+            crate::guest_call::M68kResultTarget::Data { index: 0, size: 4 }
+        };
+        assert!(ppc_write_routine_record(
+            &mut loaded.memory,
+            record,
+            proc_info,
+            PPC_ROUTINE_RECORD_POWERPC_ISA,
+            3,
+            0x100
+        ));
+        let request = match crate::guest_procedure::inspect_guest_procedure(
+            &mut loaded.memory,
+            descriptor,
+            loaded.cpu.gpr[2],
+            None,
+            GuestIsa::M68k,
+            GuestIsa::M68k,
+        )
+        .unwrap()
+        {
+            crate::guest_procedure::GuestProcedureResolution::Prepare(request) => request,
+            _ => panic!("unprepared resource became callable"),
+        };
+        let arguments: Vec<u32> = (1..=9).map(|index| index * 0x10).collect();
+        let return_pc = 0x0010_0000;
+        let final_sp = 0x0010_1000;
+        let first_id = loaded.cfm.as_ref().unwrap().next_connection_id;
+        // Hand the completed call back to its classic caller, restoring the
+        // caller's parked context.
+        let finish_m68k_call = |loaded: &PpcLoadedApp| {
+            let mut resume = None;
+            loaded
+                .guest_calls()
+                .commit_m68k_resume(|completed, _| {
+                    resume = Some(completed);
+                    true
+                })
+                .unwrap();
+            resume.unwrap()
+        };
+        let call_from_m68k = |loaded: &mut PpcLoadedApp| {
+            assert!(loaded.guest_calls().begin_m68k_to_powerpc_preparing(
+                request,
+                crate::guest_call::PowerPcArguments::from_slice(&arguments).unwrap(),
+                return_pc,
+                final_sp,
+                Some(result_target),
+            ));
+            loaded
+                .activate_powerpc_from_m68k(&mut crate::cpu::M68kCpu::new())
+                .unwrap();
+            assert_eq!(loaded.cpu.pc, PPC_GUEST_CALL_PREPARE_PC);
+            assert_eq!(loaded.cpu.lr, PPC_GUEST_CALL_RETURN_PC);
+        };
+
+        call_from_m68k(&mut loaded);
+        let result = loaded.run_with_hle_imports(128);
+        assert_eq!(result.unsupported_import_index, None);
+        // The classic caller is handed back once main (or a failed
+        // preparation) returns through the guest-call return trap.
+        assert!(loaded.guest_calls().pending_m68k_resume_owner().is_some());
+        let resume = finish_m68k_call(&loaded);
+        assert_eq!(resume.return_pc, return_pc);
+        assert_eq!(resume.final_sp, final_sp);
+        assert!(!loaded.guest_calls().is_resource_preparation_pending(record));
+        if initialization == Some(1) {
+            // A failed initialization returns its error to the caller and
+            // leaves the descriptor unprepared.
+            assert_eq!(
+                resume.powerpc.gpr3,
+                ppc_i16_result(PPC_FRAG_USER_INIT_PROC_ERR)
+            );
+            assert_eq!(loaded.memory.read_u16_be(record + 6), Some(3));
+            assert_eq!(loaded.memory.read_u32_be(record + 8), Some(0x100));
+            assert!(!loaded
+                .cfm
+                .as_ref()
+                .unwrap()
+                .connections
+                .iter()
+                .any(|connection| connection.id == first_id));
+            continue;
+        }
+        // Main adds the ninth argument to the first.
+        assert_eq!(resume.powerpc.gpr3, 0xA0);
+        assert_eq!(loaded.memory.read_u16_be(record + 6), Some(0));
+        let prepared_target = loaded.memory.read_u32_be(record + 8).unwrap();
+        assert_ne!(prepared_target, 0x100);
+
+        // The record now names prepared code, so a second 68K entry calls it
+        // directly without preparing the fragment again.
+        let cursor = loaded.heap_cursor();
+        let next = loaded.cfm.as_ref().unwrap().next_connection_id;
+        let prepared = match crate::guest_procedure::inspect_guest_procedure(
+            &mut loaded.memory,
+            descriptor,
+            loaded.cpu.gpr[2],
+            None,
+            GuestIsa::M68k,
+            GuestIsa::M68k,
+        )
+        .unwrap()
+        {
+            crate::guest_procedure::GuestProcedureResolution::Callable(procedure) => procedure,
+            _ => panic!("prepared resource still needs preparing"),
+        };
+        assert_eq!(prepared.isa, GuestIsa::PowerPc);
+        assert!(loaded.guest_calls().begin_m68k_to_powerpc(
+            crate::guest_call::GuestCallTarget {
+                isa: prepared.isa,
+                entry: prepared.entry,
+                rtoc: prepared.rtoc,
+            },
+            crate::guest_call::PowerPcArguments::from_slice(&arguments).unwrap(),
+            return_pc,
+            final_sp,
+            Some(result_target),
+        ));
+        assert!(loaded.guest_calls().pending_resource_preparation().is_none());
+        loaded
+            .activate_powerpc_from_m68k(&mut crate::cpu::M68kCpu::new())
+            .unwrap();
+        assert_eq!(loaded.cpu.pc, prepared.entry);
+        let again = loaded.run_with_hle_imports(128);
+        assert_eq!(again.unsupported_import_index, None);
+        assert_eq!(finish_m68k_call(&loaded).powerpc.gpr3, 0xA0);
+        assert_eq!(loaded.cfm.as_ref().unwrap().next_connection_id, next);
+        assert_eq!(loaded.heap_cursor(), cursor);
+    }
+}
+
+#[test]
 fn tick_count_import_calls_live_native_trap_patch_with_and_without_tracing() {
     const DESCRIPTOR: u32 = PPC_HEAP_BASE + 0x1000;
     const TVECTOR: u32 = PPC_HEAP_BASE + 0x1080;
@@ -4325,4 +4613,43 @@ fn theme_callback_upps_bind_weak_imports_and_own_typed_descriptors() {
             Some(original_code)
         );
     }
+}
+
+#[test]
+fn call_component_upp_data_import_names_a_routine_call_universal_proc_answers() {
+    // Components.h: `extern UniversalProcPtr CallComponentUPP`. Internet
+    // Config glue (Hangaroo's ICStart/ICStop) loads the UPP from this data
+    // export and passes it to CallUniversalProc with a ComponentParameters
+    // block; a nil value made CallUniversalProc halt the application.
+    let pef = synthetic_pef_with_loader(synthetic_loader_with_symbol_class(
+        b"InterfaceLib",
+        b"CallComponentUPP",
+        1,
+        &[sm_index_reloc(0x30, 0)],
+    ));
+    let mut loaded = load_pef_application(&pef).unwrap();
+    assert_eq!(loaded.imports[0].address, PPC_IMPORT_CALL_COMPONENT_UPP);
+    assert_eq!(loaded.imports[0].tvector_address, None);
+    let upp = loaded
+        .memory
+        .read_u32_be(PPC_IMPORT_CALL_COMPONENT_UPP)
+        .unwrap();
+    assert_ne!(upp, 0);
+
+    let pef = synthetic_pef_with_import(b"CallUniversalProc");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let params = PPC_HEAP_BASE + 0x1000;
+    loaded.memory.add_region(params, vec![0; 0x10]);
+    // flags 0, paramSize 0, what 1, then the (nil) ComponentInstance.
+    loaded.memory.write_u16_be(params + 2, 1).unwrap();
+    loaded.cpu.gpr[3] = upp;
+    loaded.cpu.gpr[4] = 0xF0;
+    loaded.cpu.gpr[5] = params;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    // badComponentInstance (Components.h).
+    assert_eq!(loaded.cpu.gpr[3], 0x8000_8001);
 }

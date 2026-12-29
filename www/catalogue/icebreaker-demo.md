@@ -50,6 +50,8 @@ compatibility:
       audio fidelity and unmodified public deployment remain unverified.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/5504
+runtime:
+  screen_size: [640, 540]
 controls:
   arrows_as_numpad: true
 artifacts:

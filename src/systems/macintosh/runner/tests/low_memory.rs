@@ -563,6 +563,23 @@ fn ppc_slice_shares_rnd_seed_in_both_directions() {
 }
 
 #[test]
+fn native_launch_publishes_a_system_resource_fcb_on_the_boot_volume() {
+    let mut app = halted_ppc_app_with_sound(PpcSoundState::default());
+    app.ppc.as_mut().unwrap().set_launched_app_path("Games/Test");
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.dispatcher.set_launched_app_path("Games/Test");
+    runner.init_app(&app);
+    let reference = runner.bus.read_word(addr::SYS_MAP);
+    assert_ne!(reference, 0);
+    assert_ne!(reference, runner.bus.read_word(addr::CUR_APREF_NUM));
+    let native = runner.native.application_mut().unwrap();
+    assert_eq!(native.memory.read_u16_be(addr::SYS_MAP), Some(reference));
+    let buffer = native.memory.read_u32_be(addr::FCB_S_PTR).unwrap();
+    let vcb = native.memory.read_u32_be(buffer + u32::from(reference) + 20).unwrap();
+    assert_eq!(native.memory.read_u16_be(vcb + 78), Some(crate::trap::dispatch::BOOT_VOLUME_REF_NUM as u16));
+}
+
+#[test]
 fn ppc_process_low_memory_has_immediate_bidirectional_visibility() {
     let mut app = halted_ppc_app_with_sound(PpcSoundState::default());
     app.ppc
@@ -796,4 +813,25 @@ fn ppc_input_globals_have_immediate_bidirectional_visibility() {
         ppc_app.memory.read_u32_be(addr::THE_ZONE),
         Some(0x5566_7788)
     );
+}
+
+#[test]
+fn settings_revision_tracks_configuration_independently_of_guest_time() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let initial = runner.system_settings();
+    assert_eq!(initial.pram, None);
+    assert_eq!(initial.revision, 0);
+    runner.bus.write_long(addr::TIME, 123456);
+    runner.bus.write_byte(addr::SD_VOLUME, (initial.speaker_volume + 1) & 7);
+    let changed = runner.system_settings();
+    assert_eq!(changed.speaker_volume, (initial.speaker_volume + 1) & 7);
+    assert_eq!(changed.system_time, 123456);
+    assert_eq!(changed.revision, 1);
+    runner.bus.write_long(addr::TIME, 123457);
+    assert_eq!(runner.system_settings_revision(), 1);
+    runner.set_extended_pram(Some([0; 256]));
+    runner.set_extended_pram(Some([0; 256]));
+    assert_eq!(runner.system_settings().revision, 2);
+    runner.set_extended_pram(None);
+    assert_eq!(runner.system_settings_revision(), 3);
 }

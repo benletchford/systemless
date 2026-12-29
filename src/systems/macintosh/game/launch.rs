@@ -16,6 +16,7 @@ use crate::loader::ppc::{
 use crate::loader::LoadedApp;
 use crate::managers::resource::ResourceFork;
 use crate::runner::{FixtureRunner, FixtureRunnerConfig};
+use crate::systems::macintosh::process_context::{ProcessForkBytes, SharedImageRange};
 use std::io::{Cursor, Read};
 use std::path::Component;
 use stuffit::{SitArchive, SitEntry};
@@ -107,16 +108,17 @@ pub fn new_runner_with_display(addressing_32_bit: bool, screen_depth: u16, scree
 /// Handles StuffIt archives (populates VFS with all entries, finds executable),
 /// MacBinary files, and macOS resource fork paths. Returns the LoadedApp on success.
 pub fn load_game(runner: &mut FixtureRunner, file_data: &[u8]) -> Result<LoadedApp, String> {
+    runner.clear_executable_candidates();
     if is_web_pack(file_data) {
         load_web_pack(runner, file_data)
     } else if is_stuffit_archive(file_data) {
         load_stuffit(runner, file_data)
+    } else if is_zip_archive(file_data) {
+        load_zip(runner, file_data)
     } else if crate::binhex::looks_like_binhex(file_data) {
         load_binhex(runner, file_data)
     } else if crate::disk_image::looks_like_dc42_or_hfs(file_data) {
         load_disk_image(runner, file_data)
-    } else if is_zip_archive(file_data) {
-        load_zip(runner, file_data)
     } else {
         load_macbinary(runner, file_data)
     }
@@ -149,6 +151,7 @@ pub fn pack_game_sources_for_web(
         volumes: Vec::new(),
         installer_roots: Vec::new(),
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
     for source in sources {
         let source_payload = if is_stuffit_archive(source) {
@@ -232,8 +235,10 @@ fn pack_payload_files_for_web(file_entries: Vec<PayloadFile>) -> Result<Vec<u8>,
 }
 
 fn pack_payload_for_web(mut payload: Payload) -> Result<Vec<u8>, String> {
-    stage_bbkr_installer_files(&mut payload);
-    place_installer_outputs_on_boot_volume(&mut payload);
+    let output_directory = installer_output_directory(&payload);
+    stage_bbkr_installer_files(&mut payload, &output_directory);
+    place_installer_outputs_on_boot_volume(&mut payload, &output_directory);
+    keep_media_packed_for_installer(&mut payload, None);
     if payload.volumes.is_empty() {
         return pack_payload_files_for_web(payload.files);
     }
@@ -294,12 +299,74 @@ fn append_web_pack_files(out: &mut Vec<u8>, file_entries: Vec<PayloadFile>) -> R
     Ok(())
 }
 
+/// A host file's bytes, memory-mapped where the platform allows.
+///
+/// Disk images can be hundreds of megabytes. Their contents are copied into
+/// the VFS while they are parsed, so a heap copy of the whole image would only
+/// add a transient buffer the size of the image, which the allocator may keep
+/// resident after it is freed. Mapped pages are file-backed and clean, and
+/// leave with the mapping.
+enum HostFileBytes {
+    #[cfg(not(target_arch = "wasm32"))]
+    Mapped(memmap2::Mmap),
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    Read(Vec<u8>),
+}
+
+impl AsRef<[u8]> for HostFileBytes {
+    fn as_ref(&self) -> &[u8] {
+        self
+    }
+}
+
+impl std::ops::Deref for HostFileBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Mapped(map) => map,
+            Self::Read(bytes) => bytes,
+        }
+    }
+}
+
+fn read_host_file(path: &std::path::Path) -> Result<HostFileBytes, String> {
+    let error = |e: std::io::Error| format!("Failed to read {}: {e}", path.display());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let file = std::fs::File::open(path).map_err(error)?;
+        // An empty file cannot be mapped; read it instead.
+        if file.metadata().map_err(error)?.len() > 0 {
+            // SAFETY: `Mmap::map` is unsafe because the mapped file can change
+            // underneath the returned slice. The mapping is read-only. A disk
+            // image launched or mounted from it can keep it for the session,
+            // serving contiguous file data from it, so borrows of the mapping
+            // can outlive the load. If another host process truncates or
+            // rewrites the image meanwhile, reads can observe changed bytes or
+            // fault (SIGBUS on Unix); a user replacing a disk image while it is
+            // in use is not supported.
+            if let Ok(map) = unsafe { memmap2::Mmap::map(&file) } {
+                return Ok(HostFileBytes::Mapped(map));
+            }
+        }
+    }
+    std::fs::read(path).map(HostFileBytes::Read).map_err(error)
+}
+
 /// Load a game from a file or an extracted host directory, trying explicit
 /// containers before macOS resource forks.
 pub fn load_game_from_path(
     runner: &mut FixtureRunner,
     path: &std::path::Path,
 ) -> Result<LoadedApp, String> {
+    runner.clear_executable_candidates();
+    if let Ok(folder) = std::env::var("SYSTEMLESS_INSTALL_FOLDER") {
+        let image = std::rc::Rc::new(read_host_file(path)?);
+        let (contents, shared) = extract_shared_disk_image(image)?
+            .ok_or_else(|| "--install-folder requires an HFS disk image".to_owned())?;
+        return launch_installed_disc_folder(runner, contents, shared, &folder);
+    }
     // A directory is an extracted host tree: load the whole folder, taking
     // resource forks from macOS extended attributes (or sidecars) and decoding
     // any MacBinary members.
@@ -307,19 +374,20 @@ pub fn load_game_from_path(
         return load_game_directory(runner, path);
     }
 
-    let file_data =
-        std::fs::read(path).map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+    let file_data = read_host_file(path)?;
 
     // Explicit containers in the data fork win over any host macOS resource
     // fork. DiskCopy images extracted by unar, for example, can carry a small
     // Finder metadata resource fork on the host; that is not the launchable app.
     if is_web_pack(&file_data)
         || is_stuffit_archive(&file_data)
-        || crate::binhex::looks_like_binhex(&file_data)
-        || crate::disk_image::looks_like_dc42_or_hfs(&file_data)
         || is_zip_archive(&file_data)
+        || crate::binhex::looks_like_binhex(&file_data)
     {
         return load_game(runner, &file_data);
+    }
+    if crate::disk_image::looks_like_dc42_or_hfs(&file_data) {
+        return load_shared_disk_image(runner, std::rc::Rc::new(file_data));
     }
 
     // Try loading resource fork from macOS extended attribute path first
@@ -349,11 +417,310 @@ pub fn load_game_from_path(
                 app_rel
             );
         }
-        return load_exported_host_tree(runner, &root, &app_rel, file_data, rsrc_data);
+        return load_exported_host_tree(runner, &root, &app_rel, file_data.to_vec(), rsrc_data);
     }
 
     // Fall back to detecting MacBinary/raw resource-fork style payloads.
     load_game(runner, &file_data)
+}
+
+/// `ioVAtrb` bit 7: the volume is locked by hardware, as a CD-ROM is. File
+/// Manager mutations on such a volume fail with `wPrErr` rather than the
+/// software-lock `vLckdErr`. Inside Macintosh: Files (1992), pp. 2-127 and 2-144.
+const VOLUME_HARDWARE_LOCK: u16 = 0x0080;
+
+/// A volume mounted beside the launched application's own media.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MountedVolume {
+    /// Volume name reported by the File Manager and used in full pathnames.
+    pub name: String,
+    /// File Manager volume reference number (negative, unique per volume).
+    pub ref_num: i16,
+    /// Number of files mounted on the volume.
+    pub file_count: usize,
+}
+
+/// Load a game from `path` with additional media mounted as separate volumes.
+///
+/// Each entry of `volumes` is mounted, in order, as a hardware-locked volume
+/// with [`mount_locked_volume_from_path`] before the game is loaded, so both
+/// 68K and PowerPC File Managers see them. The game's own media is loaded and
+/// its executable chosen exactly as by [`load_game_from_path`]; applications on
+/// the additional volumes are never launch candidates. A volume whose name is
+/// also used by the game's media is rejected rather than merged.
+pub fn load_game_from_path_with_volumes<P: AsRef<std::path::Path>>(
+    runner: &mut FixtureRunner,
+    path: &std::path::Path,
+    volumes: &[P],
+) -> Result<(LoadedApp, Vec<MountedVolume>), String> {
+    let mut mounted = Vec::with_capacity(volumes.len());
+    for volume in volumes {
+        let volume = volume.as_ref();
+        let entry = mount_locked_volume_from_path(runner, volume)
+            .map_err(|error| format!("Cannot mount {}: {error}", volume.display()))?;
+        let forks = vfs_forks_on_volume(runner, &entry.name);
+        mounted.push((entry, forks));
+    }
+
+    let app = load_game_from_path(runner, path)?;
+
+    for (volume, forks) in &mounted {
+        let launched_from_volume = runner
+            .dispatcher()
+            .launched_app_path()
+            .is_some_and(|app| vfs_path_matches_remove(app, &volume.name));
+        if launched_from_volume || vfs_forks_on_volume(runner, &volume.name) != *forks {
+            return Err(format!(
+                "{} and an additional volume both use the volume name {:?}",
+                path.display(),
+                volume.name
+            ));
+        }
+    }
+    Ok((app, mounted.into_iter().map(|(volume, _)| volume).collect()))
+}
+
+/// Mount a disk image or host folder as an additional hardware-locked volume.
+///
+/// Disk images are those accepted by [`mount_locked_volume_image`]. A folder
+/// becomes a volume named after the folder; its files keep both forks and
+/// Finder metadata (read as for a folder passed to [`load_game_from_path`]),
+/// but archives, installers and disk images inside it are mounted as files,
+/// not expanded.
+pub fn mount_locked_volume_from_path(
+    runner: &mut FixtureRunner,
+    path: &std::path::Path,
+) -> Result<MountedVolume, String> {
+    if !path.is_dir() {
+        let image: std::rc::Rc<dyn AsRef<[u8]>> = std::rc::Rc::new(read_host_file(path)?);
+        return mount_locked_volume_shared_image(runner, image);
+    }
+
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|e| format!("Failed to resolve {}: {e}", path.display()))?;
+    let name = canonical
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| {
+            format!(
+                "{} has no folder name to use as a volume name",
+                path.display()
+            )
+        })?;
+    let mut payload = Payload {
+        dirs: Vec::new(),
+        files: Vec::new(),
+        volumes: Vec::new(),
+        installer_roots: Vec::new(),
+        skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
+    };
+    collect_host_directory(path, path, &mut payload, HostContainers::Preserve)?;
+    let bytes: u64 = payload
+        .files
+        .iter()
+        .map(|file| (file.data.len() + file.rsrc.len()) as u64)
+        .sum();
+    // A folder has no volume header. Describe a full, read-only volume large
+    // enough for its contents, using allocation blocks that keep the 16-bit
+    // block count in range (Inside Macintosh: Files (1992), p. 2-144).
+    let allocation_block_size = u32::try_from(bytes.div_ceil(u64::from(u16::MAX)))
+        .unwrap_or(u32::MAX)
+        .max(512)
+        .next_multiple_of(512);
+    let info = crate::disk_image::DiskImageVolumeInfo {
+        attributes: VOLUME_HARDWARE_LOCK,
+        file_count: payload.files.len().min(usize::from(u16::MAX)) as u16,
+        allocation_block_count: bytes
+            .div_ceil(u64::from(allocation_block_size))
+            .min(u64::from(u16::MAX)) as u16,
+        allocation_block_size,
+        clump_size: allocation_block_size,
+        ..Default::default()
+    };
+    let prefix = |relative: &str| format!("{name}/{relative}");
+    let dirs = std::iter::once(name.clone())
+        .chain(payload.dirs.iter().map(|dir| prefix(dir)))
+        .collect();
+    let files = payload
+        .files
+        .into_iter()
+        .map(|file| crate::disk_image::DiskImageFile {
+            path: prefix(&file.name),
+            data: file.data.into_vec(),
+            rsrc: file.rsrc,
+            file_type: file.file_type,
+            creator: file.creator,
+            finder_flags: file.finder_flags,
+            created_date: 0,
+            modified_date: 0,
+        })
+        .collect();
+    mount_locked_volume_contents(
+        runner,
+        crate::disk_image::DiskImageContents {
+            volume_name: name,
+            volume_info: info,
+            dirs,
+            files,
+        },
+    )
+}
+
+/// Mount a DiskCopy 4.2, raw HFS/HFS+, Apple-partitioned (including hybrid
+/// CD-ROM) or UDIF disk image as an additional hardware-locked volume.
+///
+/// The volume keeps its own name and header fields, and every file keeps both
+/// forks and its Finder metadata. Contents are mounted as they are on the
+/// disk: archives and installers are not expanded. The volume is reported
+/// locked by hardware whatever its header says, as for a mounted CD-ROM.
+pub fn mount_locked_volume_image(
+    runner: &mut FixtureRunner,
+    bytes: &[u8],
+) -> Result<MountedVolume, String> {
+    let image = crate::disk_image::extract_dc42_or_hfs(bytes)?.ok_or_else(|| {
+        "not a supported disk image (DiskCopy 4.2, raw HFS or HFS+, Apple partition map, or UDIF)"
+            .to_string()
+    })?;
+    mount_locked_volume_contents(runner, image)
+}
+
+/// Mount a disk image that stays alive for the session, as
+/// [`mount_locked_volume_image`] does, but serve each data fork held whole in
+/// one extent straight from `image` instead of copying it. The volume is
+/// locked, so those forks are only copied if a program writes to one anyway.
+fn mount_locked_volume_shared_image(
+    runner: &mut FixtureRunner,
+    image: std::rc::Rc<dyn AsRef<[u8]>>,
+) -> Result<MountedVolume, String> {
+    let (contents, shared) = extract_shared_disk_image(image)?.ok_or_else(|| {
+        "not a supported disk image (DiskCopy 4.2, raw HFS or HFS+, Apple partition map, or UDIF)"
+            .to_string()
+    })?;
+    mount_locked_volume_contents_with_shared_data(runner, contents, shared)
+}
+
+fn mount_locked_volume_contents(
+    runner: &mut FixtureRunner,
+    image: crate::disk_image::DiskImageContents,
+) -> Result<MountedVolume, String> {
+    let shared = std::iter::repeat_with(|| None)
+        .take(image.files.len())
+        .collect();
+    mount_locked_volume_contents_with_shared_data(runner, image, shared)
+}
+
+fn mount_locked_volume_contents_with_shared_data(
+    runner: &mut FixtureRunner,
+    image: crate::disk_image::DiskImageContents,
+    shared_data: Vec<Option<SharedImageRange>>,
+) -> Result<MountedVolume, String> {
+    use crate::trap::dispatch::TrapDispatcher;
+
+    let crate::disk_image::DiskImageContents {
+        volume_name,
+        volume_info: info,
+        dirs,
+        files,
+    } = image;
+    let name = TrapDispatcher::normalize_vfs_path(&volume_name);
+    if name.is_empty() || name.contains('/') {
+        return Err(format!("invalid volume name {volume_name:?}"));
+    }
+    // Volumes are top-level VFS directories, so any existing volume, folder or
+    // file of the same name would merge with this one.
+    let dispatcher = runner.dispatcher();
+    let in_use = name.eq_ignore_ascii_case(TrapDispatcher::boot_volume_name())
+        || dispatcher.vfs_volume_by_name(&name).is_some()
+        || dispatcher
+            .vfs_directories
+            .iter()
+            .any(|directory| vfs_path_matches_remove(&directory.path, &name))
+        || !vfs_files_on_volume(runner, &name).is_empty();
+    if in_use {
+        return Err(format!("volume name {name:?} is already in use"));
+    }
+
+    let dispatcher = runner.dispatcher_mut();
+    for dir in &dirs {
+        dispatcher.ensure_vfs_directory(&TrapDispatcher::normalize_vfs_path(dir));
+    }
+    let ref_num = dispatcher.mount_vfs_volume(
+        &name,
+        info.attributes | VOLUME_HARDWARE_LOCK,
+        info.file_count,
+        info.allocation_block_count,
+        info.allocation_block_size,
+        info.clump_size,
+        info.free_blocks,
+        info.bitmap_start,
+        info.allocation_pointer,
+        info.allocation_start,
+        info.next_catalog_id,
+        info.created_date,
+        info.modified_date,
+    );
+    let file_count = files.len();
+    for (file, shared) in files.into_iter().zip(shared_data) {
+        let path = TrapDispatcher::normalize_vfs_path(&file.path);
+        if !file.rsrc.is_empty() {
+            dispatcher.vfs_rsrc.insert(path.clone(), file.rsrc);
+        }
+        match shared {
+            Some(range) => {
+                dispatcher.vfs.insert(path.clone(), ProcessForkBytes::from(range));
+            }
+            None => {
+                dispatcher.vfs.insert(path.clone(), file.data);
+            }
+        }
+        dispatcher.set_vfs_entry_metadata(&path, file.file_type, file.creator, file.finder_flags);
+        if file.created_date != 0 || file.modified_date != 0 {
+            dispatcher.set_vfs_entry_dates(&path, file.created_date, file.modified_date);
+        }
+    }
+    Ok(MountedVolume {
+        name,
+        ref_num,
+        file_count,
+    })
+}
+
+/// Normalized paths of every data or resource fork stored under `volume`.
+/// Both forks of every file on one volume, keyed by (is resource fork, path).
+type VolumeForks = std::collections::BTreeMap<
+    (bool, String),
+    crate::systems::macintosh::process_context::ProcessForkBytes,
+>;
+
+/// Snapshot both forks of every file on `volume`, keyed by fork and path.
+///
+/// Fork bytes share their backing store, so the snapshot is cheap. Comparing
+/// it after GAME loads catches a same-named volume whose files were replaced,
+/// not only one whose file set changed.
+fn vfs_forks_on_volume(runner: &FixtureRunner, volume: &str) -> VolumeForks {
+    let dispatcher = runner.dispatcher();
+    let data = dispatcher.vfs.iter().map(|(path, fork)| (false, path, fork));
+    let rsrc = dispatcher.vfs_rsrc.iter().map(|(path, fork)| (true, path, fork));
+    data.chain(rsrc)
+        .map(|(is_rsrc, path, fork)| {
+            let path = crate::trap::dispatch::TrapDispatcher::normalize_vfs_path(path);
+            ((is_rsrc, path), fork.clone())
+        })
+        .filter(|((_, path), _)| vfs_path_matches_remove(path, volume))
+        .collect()
+}
+
+fn vfs_files_on_volume(runner: &FixtureRunner, volume: &str) -> std::collections::BTreeSet<String> {
+    let dispatcher = runner.dispatcher();
+    dispatcher
+        .vfs
+        .keys()
+        .chain(dispatcher.vfs_rsrc.keys())
+        .map(|path| crate::trap::dispatch::TrapDispatcher::normalize_vfs_path(path))
+        .filter(|path| vfs_path_matches_remove(path, volume))
+        .collect()
 }
 
 /// Initialize a runner after loading: run init_app then clear the
@@ -443,6 +810,7 @@ fn load_stuffit(runner: &mut FixtureRunner, file_data: &[u8]) -> Result<LoadedAp
         volumes: Vec::new(),
         installer_roots: Vec::new(),
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
 
     for entry in &archive.entries {
@@ -474,11 +842,22 @@ fn load_stuffit(runner: &mut FixtureRunner, file_data: &[u8]) -> Result<LoadedAp
         payload
             .skipped_disk_image_errors
             .extend(entry_payload.skipped_disk_image_errors);
+        payload
+            .packed_originals
+            .extend(entry_payload.packed_originals);
     }
     let payload = expand_split_vise_payloads(payload)?;
     reject_filter_suite_without_host(&payload, runner)?;
     skipped_disk_image_errors.extend(payload.skipped_disk_image_errors.iter().cloned());
     insert_payload_into_vfs(runner, payload, &mut executable_entry);
+    // StuffIt records each file's Finder dates; keep them for the catalog.
+    for entry in archive.entries.iter().filter(|entry| !entry.is_folder) {
+        runner.dispatcher_mut().set_vfs_entry_dates(
+            &entry.name,
+            entry.creation_date,
+            entry.modification_date,
+        );
+    }
 
     log_vfs(runner);
 
@@ -585,9 +964,135 @@ fn no_executable_archive_error(skipped_disk_image_errors: &[String]) -> String {
 fn load_disk_image(runner: &mut FixtureRunner, file_data: &[u8]) -> Result<LoadedApp, String> {
     let image = crate::disk_image::extract_dc42_or_hfs(file_data)?
         .ok_or_else(|| "Not a DC42/raw HFS disk image".to_string())?;
+    load_disk_image_payload(runner, payload_from_disk_image(image, 1)?)
+}
 
+/// Load a disk image that stays alive for the session, as [`load_disk_image`]
+/// does, but serve each data fork held whole in one extent straight from
+/// `image` instead of copying it. A program that writes to one of those forks
+/// gets its own copy first.
+fn load_shared_disk_image(
+    runner: &mut FixtureRunner,
+    image: std::rc::Rc<dyn AsRef<[u8]>>,
+) -> Result<LoadedApp, String> {
+    let (contents, shared) = extract_shared_disk_image(image)?
+        .ok_or_else(|| "Not a DC42/raw HFS disk image".to_string())?;
+    load_disk_image_payload(
+        runner,
+        payload_from_disk_image_with_shared_data(contents, shared, 1)?,
+    )
+}
+
+/// Copy just the selected directory to the startup volume. Mount the original
+/// media as data so helpers elsewhere on the CD never enter executable selection.
+fn launch_installed_disc_folder(
+    runner: &mut FixtureRunner,
+    image: crate::disk_image::DiskImageContents,
+    shared_data: Vec<Option<SharedImageRange>>,
+    requested: &str,
+) -> Result<LoadedApp, String> {
+    use crate::trap::dispatch::TrapDispatcher;
+    let normalize = TrapDispatcher::normalize_vfs_path;
+    let requested = normalize(requested);
+    let folder = image
+        .dirs
+        .iter()
+        .map(|dir| normalize(dir))
+        .find(|dir| dir.eq_ignore_ascii_case(&requested))
+        .ok_or_else(|| format!("No directory {requested:?} in {:?}", image.volume_name))?;
+    let (volume, _) = folder
+        .split_once('/')
+        .ok_or("Select a directory inside the disc")?;
+    if !volume.eq_ignore_ascii_case(&image.volume_name)
+        || folder.split('/').any(|part| part == "..")
+    {
+        return Err(format!("Invalid installation folder {folder:?}"));
+    }
+    let root = "Installed Applications";
+    if image.volume_name.eq_ignore_ascii_case(root)
+        || runner.dispatcher().vfs_volume_by_name(root).is_some()
+    {
+        return Err(format!(
+            "A mounted volume already uses the installation directory name {root:?}"
+        ));
+    }
+    let destination = format!("{root}/{}", folder.rsplit('/').next().unwrap());
+    let installed_path = |name: &str| {
+        let path = normalize(name);
+        (vfs_path_matches_remove(&path, &folder) && !path.split('/').any(|p| p == ".."))
+            .then(|| format!("{destination}{}", &path[folder.len()..]))
+    };
+    let dirs = image
+        .dirs
+        .iter()
+        .filter_map(|dir| installed_path(dir))
+        .collect();
+    let files = image
+        .files
+        .iter()
+        .zip(&shared_data)
+        .filter_map(|(file, shared)| {
+            let name = installed_path(&file.path)?;
+            Some(PayloadFile {
+                name,
+                data: shared.clone().map_or_else(
+                    || ProcessForkBytes::from(file.data.as_slice()),
+                    ProcessForkBytes::from,
+                ),
+                rsrc: file.rsrc.clone(),
+                file_type: file.file_type,
+                creator: file.creator,
+                finder_flags: file.finder_flags,
+                executable_priority: 1,
+                created_date: file.created_date,
+                modified_date: file.modified_date,
+            })
+        })
+        .collect();
+    let payload = Payload {
+        dirs,
+        files,
+        volumes: Vec::new(),
+        installer_roots: Vec::new(),
+        skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
+    };
+    mount_locked_volume_contents_with_shared_data(runner, image, shared_data)?;
+    load_disk_image_payload(runner, payload)
+}
+
+/// Parse `image`, leaving each data fork held whole in one extent unread and
+/// returning, per file, the range of `image` that holds it.
+fn extract_shared_disk_image(
+    image: std::rc::Rc<dyn AsRef<[u8]>>,
+) -> Result<
+    Option<(
+        crate::disk_image::DiskImageContents,
+        Vec<Option<SharedImageRange>>,
+    )>,
+    String,
+> {
+    let Some((contents, ranges)) =
+        crate::disk_image::extract_dc42_or_hfs_deferring_data((*image).as_ref())?
+    else {
+        return Ok(None);
+    };
+    let shared = ranges
+        .into_iter()
+        .map(|range| {
+            range
+                .map(|range| {
+                    SharedImageRange::new(std::rc::Rc::clone(&image), range.start, range.len())
+                        .ok_or_else(|| format!("data fork range {range:?} lies outside the image"))
+                })
+                .transpose()
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(Some((contents, shared)))
+}
+
+fn load_disk_image_payload(runner: &mut FixtureRunner, payload: Payload) -> Result<LoadedApp, String> {
     let mut executable_entry: Option<ExecutableCandidate> = None;
-    let payload = payload_from_disk_image(image, 1)?;
     reject_filter_suite_without_host(&payload, runner)?;
     insert_payload_into_vfs(runner, payload, &mut executable_entry);
     log_vfs(runner);
@@ -636,6 +1141,7 @@ impl<'a> WebPackLoader<'a> {
         if !is_web_pack(file_data) {
             return Ok(None);
         }
+        runner.clear_executable_candidates();
 
         let mut offset = WEB_PACK_MAGIC.len();
         let has_volumes = file_data.starts_with(VOLUME_WEB_PACK_MAGIC);
@@ -760,8 +1266,8 @@ impl<'a> WebPackLoader<'a> {
             {
                 let pending = self.pending.take().expect("complete web-pack entry");
                 self.filter_suite
-                    .record(pending.file_type_code, pending.creator_code);
-                maybe_select_executable_with_preference(
+                    .record(&pending.name, pending.file_type_code, pending.creator_code);
+                if maybe_select_executable_with_preference(
                     &mut self.executable_entry,
                     &pending.name,
                     &pending.data,
@@ -772,7 +1278,9 @@ impl<'a> WebPackLoader<'a> {
                     1,
                     runner.prefers_powerpc_executables() || prefer_powerpc(),
                     runner.preferred_executable_path(),
-                );
+                ) {
+                    runner.record_executable_candidate(&pending.name);
+                }
                 insert_forks_into_vfs(
                     runner,
                     &pending.name,
@@ -986,12 +1494,13 @@ fn initial_web_pack_fork_capacity(len: usize) -> usize {
 fn insert_forks_into_vfs(
     runner: &mut FixtureRunner,
     name: &str,
-    data: Vec<u8>,
+    data: impl Into<ProcessForkBytes>,
     rsrc: Vec<u8>,
     file_type: [u8; 4],
     creator: [u8; 4],
     finder_flags: u16,
 ) {
+    let data = data.into();
     let normalized_name = crate::trap::dispatch::TrapDispatcher::normalize_vfs_path(name);
     // If data fork is empty but resource fork doesn't parse as a resource fork,
     // use resource fork bytes as data fork (some archives have forks swapped).
@@ -1018,7 +1527,7 @@ fn insert_forks_into_vfs(
                 .dispatcher()
                 .vfs
                 .get(&normalized_name)
-                .map_or(&[][..], |bytes| bytes.as_slice()),
+                .map_or(&[][..], |bytes| bytes.as_ref()),
         );
 
     if !rsrc.is_empty() {
@@ -1031,7 +1540,7 @@ fn insert_forks_into_vfs(
             .dispatcher()
             .vfs
             .get(&normalized_name)
-            .cloned()
+            .map(<[u8]>::to_vec)
             .unwrap_or_default();
         runner
             .dispatcher_mut()
@@ -1138,12 +1647,14 @@ fn load_exported_host_tree(
         }
         None => payload.files.push(PayloadFile {
             name: app_rel.to_string(),
-            data: app_data,
+            data: app_data.into(),
             rsrc: app_rsrc,
             file_type: *b"APPL",
             creator: *b"????",
             finder_flags: 0,
             executable_priority: 2,
+            created_date: 0,
+            modified_date: 0,
         }),
     }
     load_host_payload(runner, payload, "exported host tree")
@@ -1172,9 +1683,18 @@ fn payload_from_host_directory(root: &std::path::Path) -> Result<Payload, String
         volumes: Vec::new(),
         installer_roots: Vec::new(),
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
-    collect_host_directory(root, root, &mut payload)?;
+    collect_host_directory(root, root, &mut payload, HostContainers::Expand)?;
     Ok(payload)
+}
+
+/// Whether archives, installers and disk images found in a host tree are
+/// expanded (launch media) or mounted as the files they are (a data volume).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostContainers {
+    Expand,
+    Preserve,
 }
 
 // Host paths use platform separators; payload paths always use `/`. Convert
@@ -1191,6 +1711,7 @@ fn collect_host_directory(
     root: &std::path::Path,
     dir: &std::path::Path,
     payload: &mut Payload,
+    containers: HostContainers,
 ) -> Result<(), String> {
     let entries = std::fs::read_dir(dir)
         .map_err(|err| format!("read host directory {}: {}", dir.display(), err))?;
@@ -1214,7 +1735,7 @@ fn collect_host_directory(
             .map_err(|err| format!("stat host directory entry {}: {}", path.display(), err))?;
         if file_type.is_dir() {
             payload.dirs.push(rel_name.clone());
-            collect_host_directory(root, &path, payload)?;
+            collect_host_directory(root, &path, payload, containers)?;
             continue;
         }
         if !file_type.is_file() || exported_host_file_is_harness_artifact(&rel_name) {
@@ -1265,6 +1786,20 @@ fn collect_host_directory(
             );
         }
 
+        if containers == HostContainers::Preserve {
+            payload.files.push(PayloadFile {
+                name: rel_name,
+                data: data.into(),
+                rsrc,
+                file_type,
+                creator,
+                finder_flags,
+                executable_priority: 0,
+                created_date: 0,
+                modified_date: 0,
+            });
+            continue;
+        }
         let entry_payload =
             payload_from_forks(&rel_name, data, rsrc, file_type, creator, finder_flags, 1)?;
         merge_payload(payload, entry_payload);
@@ -1364,6 +1899,9 @@ struct Payload {
     /// Directories produced by expanding installers, rather than source media.
     installer_roots: Vec<String>,
     skipped_disk_image_errors: Vec<String>,
+    /// 'SQUZ' files as they are on their media, by name, for files expanded
+    /// on load. Installer staging puts these back on the source volumes.
+    packed_originals: Vec<PayloadFile>,
 }
 
 fn merge_payload(target: &mut Payload, source: Payload) {
@@ -1383,17 +1921,23 @@ fn merge_payload(target: &mut Payload, source: Payload) {
     target
         .skipped_disk_image_errors
         .extend(source.skipped_disk_image_errors);
+    target.packed_originals.extend(source.packed_originals);
 }
 
 #[derive(Clone, Debug)]
 struct PayloadFile {
     name: String,
-    data: Vec<u8>,
+    /// Owned bytes, or a range of a launch image kept alive for the session.
+    data: ProcessForkBytes,
     rsrc: Vec<u8>,
     file_type: [u8; 4],
     creator: [u8; 4],
     finder_flags: u16,
     executable_priority: u8,
+    /// Catalog creation and modification dates (seconds since 1904), or 0
+    /// when the source does not record them.
+    created_date: u32,
+    modified_date: u32,
 }
 
 /// A filter suite can also contain registration tools, previewers, and sample
@@ -1401,27 +1945,44 @@ struct PayloadFile {
 /// filter suite itself is a standalone application.
 #[derive(Default)]
 struct FilterSuiteContents {
-    filter_creators: std::collections::BTreeMap<[u8; 4], usize>,
-    application_creators: std::collections::BTreeSet<[u8; 4]>,
+    filters: Vec<(String, [u8; 4])>,
+    applications: Vec<(String, [u8; 4])>,
 }
 
 impl FilterSuiteContents {
-    fn record(&mut self, file_type: [u8; 4], creator: [u8; 4]) {
+    fn record(&mut self, name: &str, file_type: [u8; 4], creator: [u8; 4]) {
         if file_type == *b"8BFM" {
-            *self.filter_creators.entry(creator).or_default() += 1;
+            self.filters.push((name.to_string(), creator));
         } else if file_type == *b"APPL" {
-            self.application_creators.insert(creator);
+            self.applications.push((name.to_string(), creator));
         }
+    }
+
+    /// A filter in a subfolder of an application's folder is that host's plug-in.
+    fn has_host_folder(&self, filter: &str) -> bool {
+        self.applications.iter().any(|(application, _)| {
+            application.rsplit_once('/').is_some_and(|(folder, _)| {
+                filter
+                    .strip_prefix(folder)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .is_some_and(|rest| rest.contains('/'))
+            })
+        })
     }
 
     fn reject_without_host(&self, runner: &FixtureRunner) -> Result<(), String> {
         if runner.preferred_executable_path().is_some() || executable_name_override().is_some() {
             return Ok(());
         }
-        let plugin_suite_without_host = self
-            .filter_creators
-            .iter()
-            .any(|(creator, count)| *count >= 2 && !self.application_creators.contains(creator));
+        let mut filter_creators = std::collections::BTreeMap::<[u8; 4], usize>::new();
+        for (filter, creator) in &self.filters {
+            if !self.has_host_folder(filter) {
+                *filter_creators.entry(*creator).or_default() += 1;
+            }
+        }
+        let plugin_suite_without_host = filter_creators.iter().any(|(creator, count)| {
+            *count >= 2 && !self.applications.iter().any(|(_, other)| other == creator)
+        });
         if plugin_suite_without_host {
             return Err("Archive contains Photoshop-compatible filters but no standalone application for the suite; open the filters with a compatible image editor".to_string());
         }
@@ -1435,9 +1996,125 @@ fn reject_filter_suite_without_host(
 ) -> Result<(), String> {
     let mut contents = FilterSuiteContents::default();
     for file in &payload.files {
-        contents.record(file.file_type, file.creator);
+        contents.record(&file.name, file.file_type, file.creator);
     }
     contents.reject_without_host(runner)
+}
+
+#[derive(Default)]
+struct ZipAppleDouble {
+    resource_fork: Vec<u8>,
+    finder_info: Option<([u8; 4], [u8; 4], u16)>,
+}
+
+// AppleDouble v2 (RFC 1740, Appendix B): resource fork entry 2 and
+// Finder information entry 9 accompany, rather than replace, the data file.
+fn parse_zip_appledouble(bytes: &[u8]) -> Result<ZipAppleDouble, String> {
+    if bytes.len() < 26 || bytes[..4] != [0, 5, 22, 7] {
+        return Err("Invalid AppleDouble header".to_string());
+    }
+    if bytes[4..8] != [0, 2, 0, 0] {
+        return Err("Unsupported AppleDouble version".to_string());
+    }
+    let count = u16::from_be_bytes(bytes[24..26].try_into().unwrap()) as usize;
+    let table_end = 26 + count * 12;
+    if table_end > bytes.len() {
+        return Err("Truncated AppleDouble entry table".to_string());
+    }
+    let mut metadata = ZipAppleDouble::default();
+    let mut resource_seen = false;
+    let mut spans = Vec::new();
+    for descriptor in bytes[26..table_end].chunks_exact(12) {
+        let id = u32::from_be_bytes(descriptor[..4].try_into().unwrap());
+        let offset = u32::from_be_bytes(descriptor[4..8].try_into().unwrap()) as usize;
+        let size = u32::from_be_bytes(descriptor[8..12].try_into().unwrap()) as usize;
+        let end = offset
+            .checked_add(size)
+            .filter(|end| *end <= bytes.len())
+            .ok_or_else(|| "AppleDouble entry outside header file".to_string())?;
+        if size != 0 {
+            if offset < table_end {
+                return Err("AppleDouble entry overlaps its table".to_string());
+            }
+            spans.push((offset, end));
+        }
+        let value = &bytes[offset..end];
+        match id {
+            1 => return Err("AppleDouble header contains a data fork".to_string()),
+            2 => {
+                if resource_seen {
+                    return Err("Duplicate AppleDouble resource fork".to_string());
+                }
+                resource_seen = true;
+                metadata.resource_fork = value.to_vec();
+            }
+            9 => {
+                if metadata.finder_info.is_some() || value.len() < 32 {
+                    return Err("Invalid AppleDouble Finder information".to_string());
+                }
+                metadata.finder_info = Some((
+                    value[..4].try_into().unwrap(),
+                    value[4..8].try_into().unwrap(),
+                    u16::from_be_bytes(value[8..10].try_into().unwrap()),
+                ));
+            }
+            _ => {}
+        }
+    }
+    spans.sort_unstable();
+    if spans.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err("Overlapping AppleDouble entries".to_string());
+    }
+    Ok(metadata)
+}
+
+fn zip_appledouble_target(path: &str) -> Option<String> {
+    let path = path.strip_prefix("__MACOSX/").unwrap_or(path);
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let name = name.strip_prefix("._")?;
+    if matches!(name, "" | "." | "..") {
+        return None;
+    }
+    Some(if parent.is_empty() {
+        name.to_string()
+    } else {
+        format!("{parent}/{name}")
+    })
+}
+
+fn zip_path_parents(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(path.rsplit_once('/').map(|(parent, _)| parent), |parent| {
+        parent.rsplit_once('/').map(|(parent, _)| parent)
+    })
+}
+
+fn read_zip_member<R: Read>(
+    entry: &mut zip::read::ZipFile<'_, R>,
+    path: &str,
+    prefix: &[u8],
+) -> Result<Vec<u8>, String> {
+    let declared_size = entry.size();
+    let entry_size = usize::try_from(declared_size)
+        .map_err(|_| format!("ZIP entry is too large for this platform: {path}"))?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(entry_size)
+        .map_err(|err| format!("Failed to allocate memory for ZIP entry {path}: {err}"))?;
+    data.extend_from_slice(prefix);
+    entry
+        .take(
+            declared_size
+                .saturating_sub(prefix.len() as u64)
+                .saturating_add(1),
+        )
+        .read_to_end(&mut data)
+        .map_err(|err| format!("Failed to decompress ZIP entry {path}: {err}"))?;
+    if data.len() as u64 != declared_size {
+        return Err(format!(
+            "ZIP entry size mismatch for {path}: declared {declared_size}, decoded {}",
+            data.len()
+        ));
+    }
+    Ok(data)
 }
 
 fn collect_zip_payload(file_data: &[u8]) -> Result<Payload, String> {
@@ -1449,17 +2126,13 @@ fn collect_zip_payload(file_data: &[u8]) -> Result<Payload, String> {
             "ZIP archive exceeds the {MAX_ZIP_ENTRIES} entry limit"
         ));
     }
-    let mut payload = Payload {
-        dirs: Vec::new(),
-        files: Vec::new(),
-        volumes: Vec::new(),
-        installer_roots: Vec::new(),
-        skipped_disk_image_errors: Vec::new(),
-    };
+    let mut members = Vec::new();
+    let mut targets = std::collections::HashSet::new();
+    let mut file_targets = std::collections::HashSet::new();
     let mut total_uncompressed_bytes = 0u64;
-
+    // Validate every name and the complete size budget before reading metadata.
     for index in 0..archive.len() {
-        let mut entry = archive
+        let entry = archive
             .by_index(index)
             .map_err(|err| format!("Failed to read ZIP entry {index}: {err}"))?;
         if entry.encrypted() {
@@ -1472,75 +2145,139 @@ fn collect_zip_payload(file_data: &[u8]) -> Result<Payload, String> {
         if path.is_empty() {
             continue;
         }
-        if entry.is_dir() {
-            payload.dirs.push(path.trim_end_matches('/').to_string());
+        let directory = entry.is_dir();
+        if !directory {
+            if entry.size() > MAX_ZIP_ENTRY_BYTES {
+                return Err(format!(
+                    "ZIP entry exceeds the {MAX_ZIP_ENTRY_BYTES} byte extraction limit: {path}"
+                ));
+            }
+            total_uncompressed_bytes = total_uncompressed_bytes
+                .checked_add(entry.size())
+                .ok_or_else(|| "ZIP uncompressed size overflow".to_string())?;
+            if total_uncompressed_bytes > MAX_ZIP_TOTAL_BYTES {
+                return Err(format!(
+                    "ZIP archive exceeds the {MAX_ZIP_TOTAL_BYTES} byte extraction limit"
+                ));
+            }
+            file_targets.insert(path.clone());
+        }
+        targets.insert(path.clone());
+        targets.extend(zip_path_parents(&path).map(str::to_string));
+        members.push((index, path, directory));
+    }
+    let mut metadata = std::collections::HashMap::new();
+    let mut consumed = std::collections::HashSet::new();
+    let mut metadata_dirs = std::collections::HashSet::new();
+    // Separate pass makes both adjacent and __MACOSX headers order-independent.
+    // Orphan headers and ordinary similarly named files remain ordinary members.
+    for (index, path, directory) in &members {
+        if *directory {
             continue;
         }
-
-        if entry.size() > MAX_ZIP_ENTRY_BYTES {
+        let Some(target) = zip_appledouble_target(path).filter(|target| targets.contains(target))
+        else {
+            continue;
+        };
+        let mut entry = archive
+            .by_index(*index)
+            .map_err(|err| format!("ZIP entry {path}: {err}"))?;
+        if entry.size() < 4 {
+            continue;
+        }
+        let mut magic = [0; 4];
+        entry
+            .read_exact(&mut magic)
+            .map_err(|err| format!("ZIP entry {path}: {err}"))?;
+        if magic != [0, 5, 22, 7] {
+            continue;
+        }
+        let bytes = read_zip_member(&mut entry, path, &magic)?;
+        let header = parse_zip_appledouble(&bytes).map_err(|err| format!("{path}: {err}"))?;
+        if !file_targets.contains(&target) && !header.resource_fork.is_empty() {
             return Err(format!(
-                "ZIP entry exceeds the {} byte extraction limit: {path}",
-                MAX_ZIP_ENTRY_BYTES
+                "Unsupported AppleDouble directory resource fork: {path}"
             ));
         }
-        total_uncompressed_bytes = total_uncompressed_bytes
-            .checked_add(entry.size())
-            .ok_or_else(|| "ZIP uncompressed size overflow".to_string())?;
-        if total_uncompressed_bytes > MAX_ZIP_TOTAL_BYTES {
-            return Err(format!(
-                "ZIP archive exceeds the {} byte extraction limit",
-                MAX_ZIP_TOTAL_BYTES
-            ));
+        if metadata.insert(target.clone(), header).is_some() {
+            return Err(format!("Duplicate AppleDouble metadata for {target}"));
         }
-
-        let declared_size = entry.size();
-        let entry_size = usize::try_from(declared_size)
-            .map_err(|_| format!("ZIP entry is too large for this platform: {path}"))?;
-        let mut data = Vec::new();
-        data.try_reserve_exact(entry_size)
-            .map_err(|_| format!("Failed to allocate memory for ZIP entry: {path}"))?;
-        (&mut entry)
-            .take(declared_size.saturating_add(1))
-            .read_to_end(&mut data)
-            .map_err(|err| format!("Failed to decompress ZIP entry {path}: {err}"))?;
-        if data.len() as u64 != declared_size {
-            return Err(format!(
-                "ZIP entry size mismatch for {path}: declared {declared_size}, decoded {}",
-                data.len()
-            ));
+        consumed.insert(*index);
+        metadata_dirs.extend(zip_path_parents(path).map(str::to_string));
+    }
+    if members
+        .iter()
+        .any(|(index, path, _)| consumed.contains(index) && metadata.contains_key(path))
+    {
+        return Err("AppleDouble metadata targets another metadata header".to_string());
+    }
+    let mut retained_dirs = std::collections::HashSet::new();
+    for (index, path, directory) in &members {
+        if !consumed.contains(index) && (!directory || !metadata_dirs.contains(path)) {
+            retained_dirs.extend(zip_path_parents(path).map(str::to_string));
         }
-
-        if looks_like_macbinary(&data) {
+    }
+    let mut payload = Payload {
+        dirs: Vec::new(),
+        files: Vec::new(),
+        volumes: Vec::new(),
+        installer_roots: Vec::new(),
+        skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
+    };
+    for (index, path, directory) in members {
+        if consumed.contains(&index) {
+            continue;
+        }
+        if directory {
+            if !metadata_dirs.contains(&path) || retained_dirs.contains(&path) {
+                payload.dirs.push(path);
+            }
+            continue;
+        }
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|err| format!("ZIP entry {path}: {err}"))?;
+        let data = read_zip_member(&mut entry, &path, &[])?;
+        if let Some(header) = metadata.remove(&path) {
+            let (file_type, creator, flags) = header.finder_info.unwrap_or((*b"????", *b"????", 0));
+            let nested = payload_from_forks(
+                &path,
+                data,
+                header.resource_fork,
+                file_type,
+                creator,
+                flags,
+                1,
+            )?;
+            merge_payload(&mut payload, nested);
+        } else if looks_like_macbinary(&data) {
             let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
             payload
                 .files
                 .push(parse_macbinary_payload(&data, parent, 1)?);
-            continue;
+        } else {
+            let nested = payload_from_forks(&path, data, Vec::new(), *b"????", *b"????", 0, 1)?;
+            merge_payload(&mut payload, nested);
         }
-
-        let nested = payload_from_forks(&path, data, Vec::new(), *b"????", *b"????", 0, 1)?;
-        payload.installer_roots.extend(nested.installer_roots);
-        payload.dirs.extend(nested.dirs);
-        payload.files.extend(nested.files);
-        payload.volumes.extend(nested.volumes);
-        payload
-            .skipped_disk_image_errors
-            .extend(nested.skipped_disk_image_errors);
     }
-
     expand_split_vise_payloads(payload)
 }
 
 fn safe_zip_entry_path<R: std::io::Read>(
     entry: &zip::read::ZipFile<'_, R>,
 ) -> Result<String, String> {
-    let original = entry.name();
-    if original.contains('\\') {
+    // Legacy Mac ZIP writers sometimes omitted the UTF-8 flag. The ZIP
+    // reader also exposes validated Unicode Path extra fields through name_raw,
+    // so decoding these bytes preserves explicit Unicode metadata as well.
+    let original = std::str::from_utf8(entry.name_raw()).unwrap_or(entry.name());
+    if original.contains(['\\', '\0']) {
         return Err(format!("Unsafe ZIP entry path: {original}"));
     }
-    let enclosed = entry
+    entry
         .enclosed_name()
         .ok_or_else(|| format!("Unsafe ZIP entry path: {original}"))?;
+    let enclosed = std::path::Path::new(original);
     if enclosed.components().any(|component| {
         matches!(
             component,
@@ -1625,12 +2362,14 @@ fn parse_macbinary_payload(
 
     Ok(PayloadFile {
         name,
-        data: file_data[128..data_end].to_vec(),
+        data: file_data[128..data_end].to_vec().into(),
         rsrc: file_data[rsrc_start..rsrc_end].to_vec(),
         file_type,
         creator,
         finder_flags: (u16::from(file_data[73]) << 8) | u16::from(file_data[101]),
         executable_priority,
+        created_date: 0,
+        modified_date: 0,
     })
 }
 
@@ -1644,6 +2383,7 @@ fn payload_from_stuffit_archive(
         volumes: Vec::new(),
         installer_roots: Vec::new(),
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
     for entry in archive.entries.iter().filter(|entry| !entry.is_folder) {
         let (data, rsrc) = entry
@@ -1667,6 +2407,9 @@ fn payload_from_stuffit_archive(
         payload
             .skipped_disk_image_errors
             .extend(entry_payload.skipped_disk_image_errors);
+        payload
+            .packed_originals
+            .extend(entry_payload.packed_originals);
     }
     for entry in archive.entries.iter().filter(|entry| entry.is_folder) {
         payload.dirs.push(entry.name.clone());
@@ -1777,12 +2520,14 @@ fn expand_squz_payload_file(
                 }
                 return Ok(Some(PayloadFile {
                     name: name.to_string(),
-                    data: Vec::new(),
+                    data: ProcessForkBytes::default(),
                     rsrc: empty_resource_fork_bytes(),
                     file_type: target_type,
                     creator: target_creator,
                     finder_flags: target_finder_flags,
                     executable_priority,
+                    created_date: 0,
+                    modified_date: 0,
                 }));
             }
             if crate::runner::trace_load_enabled() {
@@ -1828,12 +2573,14 @@ fn expand_squz_payload_file(
 
     Ok(Some(PayloadFile {
         name: name.to_string(),
-        data,
+        data: data.into(),
         rsrc,
         file_type: target_type,
         creator: target_creator,
         finder_flags: target_finder_flags,
         executable_priority,
+        created_date: 0,
+        modified_date: 0,
     }))
 }
 
@@ -1988,34 +2735,55 @@ fn empty_resource_fork_bytes() -> Vec<u8> {
 
 fn payload_from_forks(
     name: &str,
-    data: Vec<u8>,
+    data: impl Into<ProcessForkBytes>,
     rsrc: Vec<u8>,
     file_type: [u8; 4],
     creator: [u8; 4],
     finder_flags: u16,
     executable_priority: u8,
 ) -> Result<Payload, String> {
+    let data = data.into();
+    // An archive this loader cannot expand may be unrelated to the application.
+    let mut skipped_disk_image_errors = Vec::new();
     if is_stuffit_archive(&data) {
         if crate::runner::trace_load_enabled() {
             eprintln!("[LOAD] Extracting nested StuffIt archive from data fork \"{name}\"");
         }
-        return payload_from_stuffit_bytes(name, &data, executable_priority);
+        match payload_from_stuffit_bytes(name, &data, executable_priority) {
+            Ok(payload) => return Ok(payload),
+            // A header that fails to parse is an error; contents that fail to
+            // decompress (encrypted archives) leave the archive as a plain file.
+            Err(err) if err.contains(": failed to parse: ") => return Err(err),
+            Err(err) => skipped_disk_image_errors.push(format!("Nested StuffIt {name}: {err}")),
+        }
     }
 
     if is_stuffit_archive(&rsrc) {
         if crate::runner::trace_load_enabled() {
             eprintln!("[LOAD] Extracting nested StuffIt archive from resource fork \"{name}\"");
         }
-        return payload_from_stuffit_bytes(name, &rsrc, executable_priority);
+        match payload_from_stuffit_bytes(name, &rsrc, executable_priority) {
+            Ok(payload) => return Ok(payload),
+            // A header that fails to parse is an error; contents that fail to
+            // decompress (encrypted archives) leave the archive as a plain file.
+            Err(err) if err.contains(": failed to parse: ") => return Err(err),
+            Err(err) => skipped_disk_image_errors.push(format!("Nested StuffIt {name}: {err}")),
+        }
     }
 
-    if let Some(files) = crate::game::smaller_installer::expand_compact_pro(&data)? {
+    let compact_pro =
+        crate::game::smaller_installer::expand_compact_pro(&data).unwrap_or_else(|err| {
+            skipped_disk_image_errors.push(format!("Compact Pro archive {name}: {err}"));
+            None
+        });
+    if let Some(files) = compact_pro {
         let mut payload = Payload {
             dirs: vec![name.to_string()],
             files: Vec::new(),
             volumes: Vec::new(),
             installer_roots: Vec::new(),
             skipped_disk_image_errors: Vec::new(),
+            packed_originals: Vec::new(),
         };
         for file in files {
             let embedded = payload_from_forks(
@@ -2037,13 +2805,19 @@ fn payload_from_forks(
     }
 
     if file_type == *b"APPL" {
-        if let Some(files) = crate::game::smaller_installer::expand(&data, &rsrc)? {
+        let smaller_installer = crate::game::smaller_installer::expand(&data, &rsrc)
+            .unwrap_or_else(|err| {
+                skipped_disk_image_errors.push(format!("Smaller Installer {name}: {err}"));
+                None
+            });
+        if let Some(files) = smaller_installer {
             let mut payload = Payload {
                 dirs: vec![name.to_string()],
                 files: Vec::new(),
                 volumes: Vec::new(),
                 installer_roots: vec![name.to_string()],
                 skipped_disk_image_errors: Vec::new(),
+                packed_originals: Vec::new(),
             };
             for file in files {
                 let embedded_name = format!("{name}/{}", file.name);
@@ -2101,11 +2875,21 @@ fn payload_from_forks(
             volumes: Vec::new(),
             installer_roots: Vec::new(),
             skipped_disk_image_errors: Vec::new(),
+            packed_originals: vec![PayloadFile {
+                name: name.to_string(),
+                data,
+                rsrc,
+                file_type,
+                creator,
+                finder_flags,
+                executable_priority,
+                created_date: 0,
+                modified_date: 0,
+            }],
         });
     }
 
-    let mut skipped_disk_image_errors = Vec::new();
-    match crate::disk_image::extract_dc42_or_hfs(&data) {
+    match crate::disk_image::extract_forked_image(&data, &rsrc) {
         Ok(Some(image)) => {
             if crate::runner::trace_load_enabled() {
                 eprintln!(
@@ -2159,10 +2943,13 @@ fn payload_from_forks(
             creator,
             finder_flags,
             executable_priority,
+            created_date: 0,
+            modified_date: 0,
         }],
         volumes: Vec::new(),
         installer_roots: Vec::new(),
         skipped_disk_image_errors,
+        packed_originals: Vec::new(),
     })
 }
 
@@ -2189,8 +2976,35 @@ fn expand_installer_maker_payload(
         volumes: Vec::new(),
         installer_roots: vec![name.to_string()],
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
-    for entry in container.entries {
+    // Installer component variants can have the same HFS path. Retain each
+    // original fork under a separate parent instead of overwriting one in VFS.
+    // This preserves alternatives; it does not guess installer conditions.
+    let key = |path: &str| {
+        crate::trap::dispatch::TrapDispatcher::normalize_vfs_path(path).to_ascii_lowercase()
+    };
+    let mut counts = std::collections::HashMap::new();
+    for entry in &container.entries {
+        *counts.entry(key(&entry.name)).or_insert(0usize) += 1;
+    }
+    let roots: std::collections::HashSet<_> = counts
+        .keys()
+        .filter_map(|path| path.split('/').next())
+        .collect();
+    let mut variants = "Installer Variants".to_string();
+    let mut suffix = 2;
+    while roots.contains(key(&variants).as_str()) {
+        variants = format!("Installer Variants ({suffix})");
+        suffix += 1;
+    }
+    let check_crc = data.starts_with(b"STi2");
+    for (index, entry) in container.entries.into_iter().enumerate() {
+        let relative_name = if counts[&key(&entry.name)] > 1 {
+            format!("{variants}/{}/{name}", index + 1, name = entry.name)
+        } else {
+            entry.name.clone()
+        };
         let rsrc = decode_installer_fork(
             name,
             &entry.name,
@@ -2207,7 +3021,18 @@ fn expand_installer_maker_payload(
             entry.data_packed,
             entry.data_unpacked_len,
         )?;
-        let embedded_name = format!("{}/{}", name, entry.name);
+        if check_crc {
+            for (fork, bytes, expected) in [
+                ("resource", rsrc.as_slice(), entry.rsrc_crc16),
+                ("data", data.as_slice(), entry.data_crc16),
+            ] {
+                crate::game::installer_maker::validate_installer_fork_crc(bytes, expected)
+                    .map_err(|error| {
+                        format!("InstallerMaker {name}/{} {fork} fork: {error}", entry.name)
+                    })?;
+            }
+        }
+        let embedded_name = format!("{name}/{relative_name}");
         if crate::runner::trace_load_enabled() {
             eprintln!(
                 "[LOAD] Expanded InstallerMaker \"{}\" data={} rsrc={}",
@@ -2241,16 +3066,19 @@ fn expand_installer_maker_payload(
                     dirs: Vec::new(),
                     files: vec![PayloadFile {
                         name: embedded_name,
-                        data,
+                        data: data.into(),
                         rsrc,
                         file_type: entry.file_type,
                         creator: entry.creator,
                         finder_flags: entry.finder_flags,
                         executable_priority,
+                        created_date: 0,
+                        modified_date: 0,
                     }],
                     volumes: Vec::new(),
                     installer_roots: Vec::new(),
                     skipped_disk_image_errors: Vec::new(),
+                    packed_originals: Vec::new(),
                 }
             }
             Err(error) => return Err(error),
@@ -2264,9 +3092,39 @@ fn expand_installer_maker_payload(
         payload
             .skipped_disk_image_errors
             .extend(entry_payload.skipped_disk_image_errors);
+        payload
+            .packed_originals
+            .extend(entry_payload.packed_originals);
     }
 
     Ok(Some(payload))
+}
+
+/// Where an installer's per-language folder lands in the shared application tree.
+/// The folder mirrors the application folder: its files sit beside the
+/// application and its `RSRC` folder merges into the application's.
+// Only the US locale is handled, inferred from the catalog layout rather than the installer's actions.
+fn vise_locale_overlay_path(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("US/")?;
+    Some(format!("Universal/App/{rest}"))
+}
+
+fn apply_vise_locale_overlay(entries: &mut Vec<crate::game::vise::ViseEntry<'_>>) {
+    if entries
+        .iter()
+        .any(|entry| entry.path.starts_with("Universal/App/RSRC/"))
+    {
+        let overlaid = entries
+            .iter()
+            .filter_map(|entry| vise_locale_overlay_path(&entry.path))
+            .collect::<std::collections::HashSet<_>>();
+        entries.retain(|entry| !overlaid.contains(&entry.path));
+        for entry in entries.iter_mut() {
+            if let Some(path) = vise_locale_overlay_path(&entry.path) {
+                entry.path = path;
+            }
+        }
+    }
 }
 
 fn expand_vise_payload(
@@ -2348,8 +3206,11 @@ fn expand_vise_payload(
         volumes: Vec::new(),
         installer_roots: vec![name.to_string()],
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
-    for entry in archive.entries {
+    let mut entries = archive.entries;
+    apply_vise_locale_overlay(&mut entries);
+    for entry in entries {
         let extract_fork = |packed_offset: usize,
                             packed: &[u8],
                             unpacked_offset: usize,
@@ -2403,7 +3264,7 @@ fn expand_vise_payload(
                 entry.rsrc_unpacked_len,
                 "resource",
             )?;
-            (data, rsrc)
+            (data.into(), rsrc)
         };
         let embedded_name = format!("{name}/{}", entry.path);
         if crate::runner::trace_load_enabled() {
@@ -2432,6 +3293,9 @@ fn expand_vise_payload(
         payload
             .skipped_disk_image_errors
             .extend(entry_payload.skipped_disk_image_errors);
+        payload
+            .packed_originals
+            .extend(entry_payload.packed_originals);
     }
 
     Ok(Some(payload))
@@ -2559,6 +3423,7 @@ fn expand_split_vise_payloads(mut payload: Payload) -> Result<Payload, String> {
         payload
             .skipped_disk_image_errors
             .extend(expanded.skipped_disk_image_errors);
+        payload.packed_originals.extend(expanded.packed_originals);
     }
 
     Ok(payload)
@@ -2572,31 +3437,28 @@ fn decode_installer_fork(
     packed: &[u8],
     unpacked_len: usize,
 ) -> Result<Vec<u8>, String> {
-    match method {
-        0 => {
-            if packed.len() != unpacked_len {
-                return Err(format!(
-                    "InstallerMaker {container_name}/{entry_name} {fork_name} fork: stored length {} != declared {}",
-                    packed.len(),
-                    unpacked_len
-                ));
-            }
-            Ok(packed.to_vec())
-        }
-        14 => crate::game::installer_maker::decode_installer_method14(packed, unpacked_len)
-            .map_err(|error| {
-                format!(
-                    "InstallerMaker {container_name}/{entry_name} {fork_name} fork: {error}"
-                )
-            }),
-        other => Err(format!(
-            "InstallerMaker {container_name}/{entry_name} {fork_name} fork: unsupported method {other}"
-        )),
-    }
+    crate::game::installer_maker::decode_installer_fork(method, packed, unpacked_len)
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|error| {
+            format!("InstallerMaker {container_name}/{entry_name} {fork_name} fork: {error}")
+        })
 }
 
 fn payload_from_disk_image(
     image: crate::disk_image::DiskImageContents,
+    executable_priority: u8,
+) -> Result<Payload, String> {
+    let shared = std::iter::repeat_with(|| None)
+        .take(image.files.len())
+        .collect();
+    payload_from_disk_image_with_shared_data(image, shared, executable_priority)
+}
+
+/// As [`payload_from_disk_image`], taking each file's data fork from the
+/// matching entry of `shared_data` where one is given.
+fn payload_from_disk_image_with_shared_data(
+    image: crate::disk_image::DiskImageContents,
+    shared_data: Vec<Option<SharedImageRange>>,
     executable_priority: u8,
 ) -> Result<Payload, String> {
     let crate::disk_image::DiskImageContents {
@@ -2611,17 +3473,34 @@ fn payload_from_disk_image(
         volumes: vec![(volume_name, volume_info)],
         installer_roots: Vec::new(),
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
-    for file in files {
-        let file_payload = payload_from_forks(
+    for (file, shared) in files.into_iter().zip(shared_data) {
+        let data = shared.map_or_else(
+            || ProcessForkBytes::from(file.data),
+            ProcessForkBytes::from,
+        );
+        let mut file_payload = payload_from_forks(
             &file.path,
-            file.data,
+            data,
             file.rsrc,
             file.file_type,
             file.creator,
             file.finder_flags,
             executable_priority,
         )?;
+        // Keep the catalog dates on the file itself, and on its packed
+        // original where one is kept for installers; files expanded from it
+        // are new and get their own.
+        for entry in file_payload
+            .files
+            .iter_mut()
+            .chain(file_payload.packed_originals.iter_mut())
+            .filter(|entry| entry.name == file.path)
+        {
+            entry.created_date = file.created_date;
+            entry.modified_date = file.modified_date;
+        }
         payload.installer_roots.extend(file_payload.installer_roots);
         payload.dirs.extend(file_payload.dirs);
         payload.files.extend(file_payload.files);
@@ -2629,6 +3508,9 @@ fn payload_from_disk_image(
         payload
             .skipped_disk_image_errors
             .extend(file_payload.skipped_disk_image_errors);
+        payload
+            .packed_originals
+            .extend(file_payload.packed_originals);
     }
     Ok(payload)
 }
@@ -2638,7 +3520,7 @@ fn payload_from_disk_image(
 /// File Manager mutations there must still return wPrErr (Inside Macintosh:
 /// Files, pp. 2-127 and 2-144). Ordinary archives already on the boot volume
 /// retain their paths, including paths used by existing saved games.
-fn place_installer_outputs_on_boot_volume(payload: &mut Payload) {
+fn place_installer_outputs_on_boot_volume(payload: &mut Payload, destination: &str) {
     use crate::trap::dispatch::TrapDispatcher;
 
     let roots: Vec<_> = std::mem::take(&mut payload.installer_roots)
@@ -2652,25 +3534,6 @@ fn place_installer_outputs_on_boot_volume(payload: &mut Payload) {
         .collect();
     if roots.is_empty() {
         return;
-    }
-
-    // Choose an unused top-level boot directory deterministically, so loading
-    // the same archive restores the same paths and never merges with its media.
-    let occupied: Vec<_> = payload
-        .dirs
-        .iter()
-        .chain(payload.files.iter().map(|file| &file.name))
-        .chain(payload.volumes.iter().map(|(name, _)| name))
-        .map(|path| TrapDispatcher::normalize_vfs_path(path))
-        .collect();
-    let mut destination = "Installed Applications".to_string();
-    let mut suffix = 2;
-    while occupied
-        .iter()
-        .any(|path| vfs_path_matches_remove(path, &destination))
-    {
-        destination = format!("Installed Applications ({suffix})");
-        suffix += 1;
     }
     for path in payload
         .dirs
@@ -2687,13 +3550,72 @@ fn place_installer_outputs_on_boot_volume(payload: &mut Payload) {
     }
 }
 
+/// Apple's Installer application ('APPL', creator 'bbkr').
+fn is_apple_installer(file: &PayloadFile) -> bool {
+    file.file_type == *b"APPL" && file.creator == *b"bbkr"
+}
+
+/// When the executable that will launch is Apple's Installer, it reads its
+/// media itself, so every file the load expanded goes back to its packed
+/// original, including files no complete manifest staged (for example, one
+/// floppy of a set). Otherwise the expanded files stay for direct launches.
+/// `launching` is the payload file the executable selection chose.
+fn keep_media_packed_for_installer(payload: &mut Payload, launching: Option<&str>) {
+    let packed_originals = std::mem::take(&mut payload.packed_originals);
+    let launches_installer = launching.is_some_and(|launching| {
+        payload
+            .files
+            .iter()
+            .any(|file| file.name == launching && is_apple_installer(file))
+    });
+    if !launches_installer {
+        return;
+    }
+    for original in packed_originals {
+        if let Some(file) = payload
+            .files
+            .iter_mut()
+            .find(|file| file.name == original.name)
+        {
+            *file = original;
+        }
+    }
+}
+
+/// The top-level boot-volume directory that installer output goes to: the
+/// first unused of "Installed Applications", "Installed Applications (2)", …
+/// Chosen deterministically, so loading the same archive restores the same
+/// paths, and never merged with the payload's own media.
+fn installer_output_directory(payload: &Payload) -> String {
+    use crate::trap::dispatch::TrapDispatcher;
+
+    let occupied: Vec<_> = payload
+        .dirs
+        .iter()
+        .chain(payload.files.iter().map(|file| &file.name))
+        .chain(payload.volumes.iter().map(|(name, _)| name))
+        .map(|path| TrapDispatcher::normalize_vfs_path(path))
+        .collect();
+    let mut destination = "Installed Applications".to_string();
+    let mut suffix = 2;
+    while occupied
+        .iter()
+        .any(|path| vfs_path_matches_remove(path, &destination))
+    {
+        destination = format!("Installed Applications ({suffix})");
+        suffix += 1;
+    }
+    destination
+}
+
 /// Classic Installer scripts of type `bbkr` list Pascal paths for files copied
 /// from several source disks. Stage those files together on the boot volume so
 /// relative opens from the installed application resolve as they do on a Mac.
 /// Only accept a complete, unambiguous manifest with an application entry.
-fn stage_bbkr_installer_files(payload: &mut Payload) {
+fn stage_bbkr_installer_files(payload: &mut Payload, output_directory: &str) {
     let mut staged_files = Vec::new();
-    let mut staged_roots = Vec::new();
+    let mut staged_dirs = Vec::new();
+    let mut staged_sources = Vec::new();
     for manifest in payload
         .files
         .iter()
@@ -2767,6 +3689,7 @@ fn stage_bbkr_installer_files(payload: &mut Payload) {
         }
 
         let mut installed = Vec::new();
+        let mut sources = Vec::new();
         let mut complete = true;
         for destination in destinations
             .iter()
@@ -2784,13 +3707,29 @@ fn stage_bbkr_installer_files(payload: &mut Payload) {
                 complete = false;
                 break;
             }
+            sources.push(matches[0].name.clone());
             let mut file = matches[0].clone();
-            file.name = format!("{install_volume}/{destination}");
+            // Staged copies go straight to the boot volume. The source
+            // media keep their own files and folders where they are.
+            file.name = crate::trap::dispatch::TrapDispatcher::normalize_vfs_path(&format!(
+                "{output_directory}/{install_volume}/{destination}"
+            ));
             file.executable_priority = file.executable_priority.saturating_add(1);
             installed.push(file);
         }
         if !complete || installed.len() < 3 {
             continue;
+        }
+        // Folders come only from an accepted manifest's files, so a rejected
+        // manifest leaves nothing on the boot volume.
+        for file in &installed {
+            let mut parent = file.name.as_str();
+            while let Some((dir, _)) = parent.rsplit_once('/') {
+                if !staged_dirs.iter().any(|staged: &String| staged == dir) {
+                    staged_dirs.push(dir.to_string());
+                }
+                parent = dir;
+            }
         }
         if crate::runner::trace_load_enabled() {
             eprintln!(
@@ -2799,11 +3738,52 @@ fn stage_bbkr_installer_files(payload: &mut Payload) {
                 manifest.name
             );
         }
-        staged_roots.push(format!("{install_volume}/{install_root}"));
         staged_files.extend(installed);
+        staged_sources.extend(sources);
     }
-    payload.installer_roots.extend(staged_roots);
+    // The staged copies are expanded for the installed application. The media
+    // keeps each staged file as it is on its disk, so a real Installer run
+    // from that media finds its 'SQUZ' files packed and expands them itself.
+    for file in payload
+        .files
+        .iter_mut()
+        .filter(|file| staged_sources.contains(&file.name))
+    {
+        if let Some(original) = payload
+            .packed_originals
+            .iter()
+            .find(|original| original.name == file.name)
+        {
+            *file = original.clone();
+        }
+    }
+    payload
+        .packed_originals
+        .retain(|original| !staged_sources.contains(&original.name));
+    payload.dirs.extend(staged_dirs);
     payload.files.extend(staged_files);
+}
+
+/// The payload file the executable selection below will choose, with the
+/// same preferences (the runner's preferred path first, then
+/// `SYSTEMLESS_LOAD_EXECUTABLE`).
+fn selected_payload_executable(runner: &FixtureRunner, payload: &Payload) -> Option<String> {
+    let mut selected = None;
+    for file in &payload.files {
+        maybe_select_executable_with_preference(
+            &mut selected,
+            &file.name,
+            &file.data,
+            &file.rsrc,
+            file.file_type == *b"APPL",
+            file.data.len(),
+            file.creator,
+            file.executable_priority,
+            runner.prefers_powerpc_executables() || prefer_powerpc(),
+            runner.preferred_executable_path(),
+        );
+    }
+    selected.map(|candidate: ExecutableCandidate| candidate.name)
 }
 
 fn insert_payload_into_vfs(
@@ -2811,8 +3791,11 @@ fn insert_payload_into_vfs(
     mut payload: Payload,
     executable_entry: &mut Option<ExecutableCandidate>,
 ) {
-    stage_bbkr_installer_files(&mut payload);
-    place_installer_outputs_on_boot_volume(&mut payload);
+    let output_directory = installer_output_directory(&payload);
+    stage_bbkr_installer_files(&mut payload, &output_directory);
+    place_installer_outputs_on_boot_volume(&mut payload, &output_directory);
+    let launching = selected_payload_executable(runner, &payload);
+    keep_media_packed_for_installer(&mut payload, launching.as_deref());
     for dir in payload.dirs {
         let normalized = crate::trap::dispatch::TrapDispatcher::normalize_vfs_path(&dir);
         runner.dispatcher_mut().ensure_vfs_directory(&normalized);
@@ -2839,7 +3822,7 @@ fn insert_payload_into_vfs(
     for file in payload.files {
         let data_len = file.data.len();
         let is_appl = file.file_type == *b"APPL";
-        maybe_select_executable_with_preference(
+        if maybe_select_executable_with_preference(
             executable_entry,
             &file.name,
             &file.data,
@@ -2850,7 +3833,9 @@ fn insert_payload_into_vfs(
             file.executable_priority,
             runner.prefers_powerpc_executables() || prefer_powerpc(),
             runner.preferred_executable_path(),
-        );
+        ) {
+            runner.record_executable_candidate(&file.name);
+        }
         insert_forks_into_vfs(
             runner,
             &file.name,
@@ -2860,6 +3845,14 @@ fn insert_payload_into_vfs(
             file.creator,
             file.finder_flags,
         );
+        // Most sources record no dates; skip publishing the metadata again.
+        if file.created_date != 0 || file.modified_date != 0 {
+            runner.dispatcher_mut().set_vfs_entry_dates(
+                &file.name,
+                file.created_date,
+                file.modified_date,
+            );
+        }
     }
 }
 
@@ -2880,7 +3873,6 @@ pub(crate) fn load_application_from_vfs(
         .dispatcher()
         .vfs
         .get(path)
-        .map(Vec::as_slice)
         .unwrap_or(&[]);
     let kind = classify_executable_with_preference(data, resource, true, prefer_powerpc)
         .ok_or_else(|| format!("No executable application in {path:?}"))?;
@@ -2912,6 +3904,7 @@ fn load_selected_executable(
             ));
         }
     }
+    runner.record_launch_media_files();
     if executable.is_installer {
         runner.arm_installer_handoff();
     }
@@ -2923,7 +3916,7 @@ fn load_selected_executable(
         .dispatcher()
         .vfs_rsrc
         .get(&executable.vfs_key)
-        .cloned()
+        .map(<[u8]>::to_vec)
         .ok_or_else(|| {
             format!(
                 "Selected executable resource fork missing: {}",
@@ -2946,7 +3939,7 @@ fn load_selected_executable(
                         .dispatcher()
                         .vfs
                         .get(&executable.vfs_key)
-                        .map_or(0, Vec::len),
+                        .map_or(0, <[u8]>::len),
                 ) {
                     let fragment_offset = u32::try_from(range.start).unwrap_or(u32::MAX);
                     let fragment_length = u32::try_from(range.len()).unwrap_or(u32::MAX);
@@ -3036,7 +4029,7 @@ fn load_powerpc_executable(
         .dispatcher()
         .vfs
         .get(&executable.vfs_key)
-        .cloned()
+        .map(<[u8]>::to_vec)
         .ok_or_else(|| format!("Selected executable data fork missing: {}", executable.name))?;
     install_native_opengl_extensions(runner);
     let ppc_vfs = ppc_diagnostic_vfs(runner, Some(&executable.name));
@@ -3143,7 +4136,7 @@ fn merge_launch_resource_companions(
             .dispatcher()
             .vfs_rsrc
             .get(&key)
-            .cloned()
+            .map(<[u8]>::to_vec)
             .unwrap_or_default();
         let fork = ResourceFork::parse(&rsrc)
             .ok_or_else(|| format!("Failed to parse launch resource companion {key}"))?;
@@ -3257,7 +4250,7 @@ fn maybe_select_executable_with_preference(
     executable_priority: u8,
     prefer_powerpc: bool,
     preferred_executable_path: Option<&str>,
-) {
+) -> bool {
     let executable_override = preferred_executable_path
         .map(str::to_owned)
         .or_else(executable_name_override);
@@ -3272,7 +4265,7 @@ fn maybe_select_executable_with_preference(
         executable_priority,
         executable_override.as_deref(),
         prefer_powerpc,
-    );
+    )
 }
 
 #[cfg(test)]
@@ -3312,14 +4305,14 @@ fn maybe_select_executable_with_override_and_preference(
     executable_priority: u8,
     executable_override: Option<&str>,
     prefer_powerpc: bool,
-) {
+) -> bool {
     if rsrc.is_empty() {
-        return;
+        return false;
     }
 
     let Some(kind) = classify_executable_with_preference(data, rsrc, is_appl, prefer_powerpc)
     else {
-        return;
+        return false;
     };
 
     // SYSTEMLESS_LOAD_EXECUTABLE: prefer an exact candidate path, then a
@@ -3359,6 +4352,7 @@ fn maybe_select_executable_with_override_and_preference(
     if take {
         *executable_entry = Some(candidate);
     }
+    true
 }
 
 pub(crate) fn select_installed_application(
@@ -3367,10 +4361,7 @@ pub(crate) fn select_installed_application(
 ) -> Option<String> {
     let prefer_powerpc = runner.prefers_powerpc_executables() || prefer_powerpc();
     let mut selected = None;
-    for file in runner.vfs_file_summaries() {
-        if baseline.contains(&file.path) {
-            continue;
-        }
+    for file in runner.vfs_file_stats_where(|path| !baseline.contains(path)) {
         let Some(snapshot) = runner.vfs_file_snapshot(&file.path) else {
             continue;
         };
@@ -3393,6 +4384,69 @@ pub(crate) fn select_installed_application(
         .map(|candidate| candidate.name)
 }
 
+/// Choose an application that restored saved files added to the launch
+/// media, whose files `baseline` lists.
+///
+/// After an installer chosen from the media, the best added application is
+/// chosen, such as one the installer wrote in an earlier session. Otherwise
+/// only one that `SYSTEMLESS_LOAD_EXECUTABLE` names is. With the override
+/// set, an added application must match it more closely than the launched
+/// one does, so naming the installer keeps it.
+pub(crate) fn select_restored_application(
+    runner: &mut FixtureRunner,
+    baseline: &std::collections::BTreeSet<String>,
+    launched_installer: bool,
+) -> Option<String> {
+    select_restored_application_with_override(
+        runner,
+        baseline,
+        launched_installer,
+        executable_name_override().as_deref(),
+    )
+}
+
+fn select_restored_application_with_override(
+    runner: &mut FixtureRunner,
+    baseline: &std::collections::BTreeSet<String>,
+    launched_installer: bool,
+    executable_override: Option<&str>,
+) -> Option<String> {
+    if !launched_installer && executable_override.is_none() {
+        return None;
+    }
+    let launched_rank = runner.dispatcher().launched_app_path().map_or(0, |path| {
+        executable_override_match_rank(path, executable_override)
+    });
+    let prefer_powerpc = runner.prefers_powerpc_executables() || prefer_powerpc();
+    let mut selected = None;
+    for file in runner.vfs_file_stats_where(|path| !baseline.contains(path)) {
+        let Some(snapshot) = runner.vfs_file_snapshot(&file.path) else {
+            continue;
+        };
+        maybe_select_executable_with_override_and_preference(
+            &mut selected,
+            &snapshot.path,
+            &snapshot.data_fork,
+            &snapshot.resource_fork,
+            snapshot.file_type == u32::from_be_bytes(*b"APPL"),
+            snapshot.data_fork.len(),
+            snapshot.creator.to_be_bytes(),
+            1,
+            executable_override,
+            prefer_powerpc,
+        );
+    }
+
+    selected
+        .filter(|candidate| !candidate.is_installer)
+        .filter(|candidate| {
+            executable_override.is_none()
+                || executable_override_match_rank(&candidate.name, executable_override)
+                    > launched_rank
+        })
+        .map(|candidate| candidate.name)
+}
+
 fn executable_override_match_rank(name: &str, executable_override: Option<&str>) -> u8 {
     match executable_override {
         Some(needle) if name == needle => 2,
@@ -3407,7 +4461,7 @@ fn executable_name_override() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn prefer_powerpc() -> bool {
+pub(crate) fn prefer_powerpc() -> bool {
     matches!(
         std::env::var("SYSTEMLESS_PREFER_POWERPC").ok().as_deref(),
         Some("1" | "true" | "True" | "TRUE" | "yes" | "Yes" | "YES")
@@ -3456,7 +4510,7 @@ impl ExecutableCandidate {
             !is_registration_executable(&self.name),
             !executable_name_has_role(&self.name, "editor"),
             !self.is_demo,
-            !is_system_folder_path(&self.name),
+            !is_system_folder_path(&self.name) && !is_bonus_content_path(&self.name),
             self.name
                 .rsplit_once('/')
                 .and_then(|(parent, app)| parent.rsplit('/').next().map(|folder| (folder, app)))
@@ -3711,7 +4765,7 @@ struct PpcCfmLibraryCandidate {
     path: String,
     fragment_index: usize,
     name: String,
-    bytes: Vec<u8>,
+    bytes: crate::cfm::CfmFragmentBytes,
     offset: u32,
     length: u32,
 }
@@ -3820,10 +4874,11 @@ pub(super) fn discover_ppc_cfm_library_fragments_with_locations(
             let Some(length) = u32::try_from(range.len()).ok() else {
                 continue;
             };
-            let Some(bytes) = data_file.data.get(range) else {
+            let Some(bytes) = crate::cfm::CfmFragmentBytes::from_fork_range(&data_file.data, range)
+            else {
                 continue;
             };
-            let Some(pef_header) = parse_pef_header(bytes) else {
+            let Some(pef_header) = parse_pef_header(&bytes) else {
                 continue;
             };
             if pef_header.architecture != ARCH_POWERPC {
@@ -3833,7 +4888,7 @@ pub(super) fn discover_ppc_cfm_library_fragments_with_locations(
                 path: resource_file.path.clone(),
                 fragment_index,
                 name: fragment.name,
-                bytes: bytes.to_vec(),
+                bytes,
                 offset,
                 length,
             });
@@ -3986,7 +5041,7 @@ pub(super) fn ppc_diagnostic_vfs(
             let metadata = dispatcher.vfs_metadata.get(path);
             PpcVfsFileRecord {
                 path: path.clone(),
-                data: (data.clone()).into(),
+                data: data.clone().into(),
                 creator: metadata.map_or(0, |value| value.creator),
                 file_type: metadata.map_or(0, |value| value.file_type),
                 finder_flags: metadata.map_or(0, |value| value.finder_flags),
@@ -4148,8 +5203,23 @@ fn is_system_folder_path(path: &str) -> bool {
         .any(|component| component.eq_ignore_ascii_case("System Folder"))
 }
 
+// Publisher CDs ship unrelated applications in folders such as "Other Goodies".
+fn is_bonus_content_path(path: &str) -> bool {
+    path.rsplit_once('/').is_some_and(|(parent, _)| {
+        parent
+            .split('/')
+            .any(|component| executable_name_has_role(component, "goodies"))
+    })
+}
+
 fn is_stuffit_archive(bytes: &[u8]) -> bool {
-    bytes.len() >= 80 && (&bytes[0..4] == b"SIT!" || &bytes[0..7] == b"StuffIt")
+    // The product name also begins ordinary ReadMe and registration documents.
+    // SIT-5's banner has a four-byte ending year between these fixed parts.
+    const SIT5_PREFIX: &[u8] = b"StuffIt (c)1997-";
+    const SIT5_SUFFIX: &[u8] = b" Aladdin Systems, Inc., http://www.aladdinsys.com/StuffIt/\r\n";
+    bytes.len() >= 80
+        && (bytes.starts_with(b"SIT!")
+            || (bytes.starts_with(SIT5_PREFIX) && bytes.get(SIT5_PREFIX.len() + 4..80) == Some(SIT5_SUFFIX)))
 }
 
 fn log_vfs(runner: &FixtureRunner) {
@@ -4204,6 +5274,115 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    #[test]
+    fn stuffit_header_detection_preserves_ordinary_document_forks() {
+        let data = b"StuffIt registration document\r".repeat(8);
+        let rsrc = empty_resource_fork_bytes();
+        let payload = payload_from_forks(
+            "Registration",
+            data.clone(),
+            rsrc.clone(),
+            *b"TEXT",
+            *b"ttxt",
+            0x100,
+            2,
+        )
+        .expect("a document mentioning StuffIt is not a nested archive");
+        assert_eq!(payload.files.len(), 1);
+        let file = &payload.files[0];
+        assert_eq!(file.name, "Registration");
+        assert_eq!(file.data, data);
+        assert_eq!(file.rsrc, rsrc);
+        assert_eq!(file.file_type, *b"TEXT");
+        assert_eq!(file.creator, *b"ttxt");
+        assert_eq!(file.finder_flags, 0x100);
+    }
+
+    #[test]
+    fn stuffit_load_keeps_archived_file_dates_for_the_catalog() {
+        // Monkey Shines 2's demo refuses to play its world unless the file's
+        // catalog modification date still equals the date it shipped with.
+        let mut archive = SitArchive::new();
+        archive.add_entry(SitEntry {
+            name: "World".into(),
+            data_fork: b"world data".to_vec(),
+            resource_fork: Vec::new(),
+            file_type: *b"wRlD",
+            creator: *b"bNzD",
+            is_folder: false,
+            data_method: 0,
+            rsrc_method: 0,
+            data_ulen: 0,
+            rsrc_ulen: 0,
+            finder_flags: 0x0100,
+            creation_date: 2_977_141_827,
+            modification_date: 3_063_903_761,
+            is_compressed: false,
+            format: stuffit::ArchiveFormat::Sit5,
+        });
+        let bytes = archive.serialize_compressed().unwrap();
+        let mut runner = new_runner();
+
+        // The archive holds no application, but its files are installed first.
+        let Err(error) = load_game(&mut runner, &bytes) else {
+            panic!("the archive holds no application");
+        };
+
+        let dispatcher = runner.dispatcher_mut();
+        let metadata = dispatcher
+            .vfs_file_metadata("World")
+            .unwrap_or_else(|| panic!("archived file is in the catalog: {error}"));
+        assert_eq!(metadata.created_date, 2_977_141_827);
+        assert_eq!(metadata.modified_date, 3_063_903_761);
+        // Files written later must still look newer than shipped ones.
+        dispatcher.vfs.insert("Saved".to_string(), b"save".to_vec());
+        dispatcher.touch_vfs_entry("Saved");
+        let saved = dispatcher.vfs_file_metadata("Saved").unwrap();
+        assert!(saved.modified_date > 3_063_903_761);
+    }
+
+    #[test]
+    fn stuffit_header_detection_expands_archives_and_retains_parse_errors() {
+        let mut archive = SitArchive::new();
+        archive.add_entry(SitEntry {
+            name: "Readme".into(),
+            data_fork: b"original document".to_vec(),
+            resource_fork: Vec::new(),
+            file_type: *b"TEXT",
+            creator: *b"ttxt",
+            is_folder: false,
+            data_method: 0,
+            rsrc_method: 0,
+            data_ulen: 0,
+            rsrc_ulen: 0,
+            finder_flags: 0,
+            creation_date: 0,
+            modification_date: 0,
+            is_compressed: false,
+            format: stuffit::ArchiveFormat::Sit5,
+        });
+        let mut bytes = archive.serialize_compressed().unwrap();
+        let payload = payload_from_forks(
+            "Archive",
+            bytes.clone(),
+            Vec::new(),
+            *b"SIT5",
+            *b"SIT!",
+            0,
+            2,
+        )
+        .expect("a genuine StuffIt 5 archive should expand");
+        assert_eq!(payload.files.len(), 1);
+        assert_eq!(payload.files[0].name, "Readme");
+        assert_eq!(payload.files[0].data, b"original document");
+
+        bytes[82] = 42;
+        let error = payload_from_forks("Archive", bytes, Vec::new(), *b"SIT5", *b"SIT!", 0, 2)
+            .expect_err("a recognized archive with an unsupported version must still fail");
+        assert!(error.contains("UnsupportedVersion(42)"), "{error}");
+    }
+
+
     fn external_vise_test_archive() -> Vec<u8> {
         let mut data = vec![0; 44];
         data[..4].copy_from_slice(b"SVCT");
@@ -4234,13 +5413,67 @@ mod tests {
     fn external_vise_test_file() -> PayloadFile {
         PayloadFile {
             name: "Disk 1/Readme".into(),
-            data: b"hello".to_vec(),
+            data: b"hello".to_vec().into(),
             rsrc: b"rsrc".to_vec(),
             file_type: *b"TEXT",
             creator: *b"ttxt",
             finder_flags: 0,
             executable_priority: 0,
+            created_date: 0,
+            modified_date: 0,
         }
+    }
+
+    #[test]
+    fn vise_locale_overlay_replaces_the_shared_entries_it_covers() {
+        let entry = |path: &str, data_unpacked_len| crate::game::vise::ViseEntry {
+            path: path.to_string(),
+            file_type: *b"TEXT",
+            creator: *b"ttxt",
+            external: false,
+            data_packed: &[],
+            rsrc_packed: &[],
+            data_packed_offset: 0,
+            rsrc_packed_offset: 0,
+            unpacked_offset: 0,
+            data_unpacked_offset: 0,
+            rsrc_unpacked_offset: 0,
+            data_unpacked_len,
+            rsrc_unpacked_len: 0,
+        };
+        let mut entries = vec![
+            entry("Universal/App/RSRC/a", 1),
+            entry("Universal/App/a", 2),
+            entry("US/a", 3),
+            entry("US/RSRC/a", 4),
+            entry("Universal/App/RSRC/b", 5),
+        ];
+        apply_vise_locale_overlay(&mut entries);
+        let kept = entries
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.data_unpacked_len))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kept,
+            [
+                ("Universal/App/a", 3),
+                ("Universal/App/RSRC/a", 4),
+                ("Universal/App/RSRC/b", 5)
+            ]
+        );
+    }
+
+    #[test]
+    fn vise_locale_overlay_maps_language_folder_onto_the_application_folder() {
+        assert_eq!(
+            vise_locale_overlay_path("US/PM7.0 RSRC").as_deref(),
+            Some("Universal/App/PM7.0 RSRC")
+        );
+        assert_eq!(
+            vise_locale_overlay_path("US/RSRC/Plugins/ColorPkr.add").as_deref(),
+            Some("Universal/App/RSRC/Plugins/ColorPkr.add")
+        );
+        assert_eq!(vise_locale_overlay_path("Universal/App/RSRC/a"), None);
     }
 
     #[test]
@@ -4270,7 +5503,7 @@ mod tests {
             .unwrap_err()
             .contains("missing external"));
         let mut wrong = external_vise_test_file();
-        wrong.data.push(0);
+        wrong.data.with_mut(|data| data.push(0));
         assert!(expand_vise_payload("Disk 1/Install", &archive, 0, &[wrong])
             .unwrap_err()
             .contains("metadata"));
@@ -4369,12 +5602,14 @@ mod tests {
     fn installer_on_source_volume() -> Payload {
         let file = |name: &str| PayloadFile {
             name: name.into(),
-            data: b"hello".to_vec(),
+            data: b"hello".to_vec().into(),
             rsrc: b"rsrc".to_vec(),
             file_type: *b"TEXT",
             creator: *b"ttxt",
             finder_flags: 0,
             executable_priority: 0,
+            created_date: 0,
+            modified_date: 0,
         };
         // Model the loader's expanded output and its immutable source sibling.
         // Archive decoding is independent of the File Manager policy tested here.
@@ -4390,19 +5625,25 @@ mod tests {
             )],
             installer_roots: vec!["Disk 1/Install".into()],
             skipped_disk_image_errors: Vec::new(),
+            packed_originals: Vec::new(),
         }
     }
 
-    #[test]
-    fn bbkr_manifest_stages_multidisk_resources_beside_installed_application() {
+    /// A three-floppy set whose 'bbkr' manifest installs PlayRoom beside its
+    /// resources. The install disk's PlayRoom was expanded on load; its packed
+    /// original has its own bytes and the 'SQUZ'/'BrSq' metadata. With
+    /// `ambiguous`, a second Other.rsrc makes the manifest incomplete.
+    fn multidisk_install_payload(ambiguous: bool) -> Payload {
         let file = |name: &str, file_type: [u8; 4]| PayloadFile {
             name: name.into(),
-            data: name.as_bytes().to_vec(),
+            data: name.as_bytes().to_vec().into(),
             rsrc: vec![1, 2, 3],
             file_type,
             creator: *b"TEST",
             finder_flags: 0,
             executable_priority: 1,
+            created_date: 0,
+            modified_date: 0,
         };
         let mut script = file("Install Disk/Copy Script", *b"bbkr");
         script.rsrc.clear();
@@ -4414,14 +5655,21 @@ mod tests {
             script.rsrc.push(destination.len() as u8);
             script.rsrc.extend_from_slice(destination);
         }
-        let mut payload = Payload {
+        let mut installer = file("Install Disk/Installer", *b"APPL");
+        installer.creator = *b"bbkr";
+        let mut files = vec![
+            file("Install Disk/Color Playroom/PlayRoom", *b"APPL"),
+            file("Disk 2/Color Playroom/MainPlayRoom.rsrc", *b"PLR2"),
+            file("Disk 1/Color Playroom/Other.rsrc", *b"PLR2"),
+            script,
+            installer,
+        ];
+        if ambiguous {
+            files.push(file("Disk 2/Color Playroom/Other.rsrc", *b"PLR2"));
+        }
+        Payload {
             dirs: Vec::new(),
-            files: vec![
-                file("Install Disk/Color Playroom/PlayRoom", *b"APPL"),
-                file("Disk 2/Color Playroom/MainPlayRoom.rsrc", *b"PLR2"),
-                file("Disk 1/Color Playroom/Other.rsrc", *b"PLR2"),
-                script,
-            ],
+            files,
             volumes: ["Install Disk", "Disk 1", "Disk 2"]
                 .into_iter()
                 .map(|name| {
@@ -4436,29 +5684,77 @@ mod tests {
                 .collect(),
             installer_roots: Vec::new(),
             skipped_disk_image_errors: Vec::new(),
-        };
+            packed_originals: vec![packed_playroom()],
+        }
+    }
+
+    fn packed_playroom() -> PayloadFile {
+        PayloadFile {
+            name: "Install Disk/Color Playroom/PlayRoom".into(),
+            data: b"packed PlayRoom".to_vec().into(),
+            rsrc: Vec::new(),
+            file_type: *b"SQUZ",
+            creator: *b"BrSq",
+            finder_flags: 0,
+            executable_priority: 1,
+            created_date: 0,
+            modified_date: 0,
+        }
+    }
+
+    #[test]
+    fn bbkr_manifest_stages_multidisk_resources_beside_installed_application() {
+        let mut payload = multidisk_install_payload(false);
         let web_payload = payload.clone();
-        stage_bbkr_installer_files(&mut payload);
-        assert_eq!(payload.files.len(), 7);
-        place_installer_outputs_on_boot_volume(&mut payload);
+        let output_directory = installer_output_directory(&payload);
+        stage_bbkr_installer_files(&mut payload, &output_directory);
+        place_installer_outputs_on_boot_volume(&mut payload, &output_directory);
+        keep_media_packed_for_installer(&mut payload, None);
+        assert_eq!(payload.files.len(), 8);
+        // The staged copies go straight to the boot volume. The install disk's
+        // own PlayRoom keeps its catalogue path and goes back to its packed
+        // original, although the expanded copy has the same path below
+        // "Installed Applications".
+        let source = payload
+            .files
+            .iter()
+            .find(|file| file.name == "Install Disk/Color Playroom/PlayRoom")
+            .unwrap();
+        assert_eq!(&source.data[..], b"packed PlayRoom");
+        assert!(source.rsrc.is_empty());
+        assert_eq!((source.file_type, source.creator), (*b"SQUZ", *b"BrSq"));
+        assert!(payload.files.iter().any(|file| {
+            file.name == "Installed Applications/Install Disk/Color Playroom/PlayRoom"
+                && file.file_type == *b"APPL"
+                && file.rsrc == [1, 2, 3]
+                && file.executable_priority == 2
+        }));
+        assert!(payload
+            .dirs
+            .iter()
+            .any(|dir| dir == "Installed Applications/Install Disk/Color Playroom/PR Resources"));
         assert!(payload.files.iter().any(|file| {
             file.name
                 == "Installed Applications/Install Disk/Color Playroom/PR Resources/MainPlayRoom.rsrc"
                 && file.rsrc == [1, 2, 3]
-        }));
-        assert!(payload.files.iter().any(|file| {
-            file.name == "Installed Applications/Install Disk/Color Playroom/PlayRoom"
-                && file.executable_priority == 2
         }));
         assert!(payload
             .files
             .iter()
             .any(|file| { file.name == "Disk 2/Color Playroom/MainPlayRoom.rsrc" }));
 
+        // The same holds after web-pack serialization and loading.
         let pack = pack_payload_for_web(web_payload).unwrap();
         let mut runner = new_runner();
         let mut loader = WebPackLoader::new(&mut runner, &pack).unwrap().unwrap();
         while !loader.load_next_chunk(&mut runner, 1024).unwrap() {}
+        let source = runner
+            .vfs_file_snapshot("Install Disk/Color Playroom/PlayRoom")
+            .unwrap();
+        assert_eq!(&source.data_fork[..], b"packed PlayRoom");
+        assert!(source.resource_fork.is_empty());
+        assert_eq!(source.file_type, u32::from_be_bytes(*b"SQUZ"));
+        assert_eq!(source.creator, u32::from_be_bytes(*b"BrSq"));
         let installed = runner
             .vfs_file_snapshot(
                 "Installed Applications/Install Disk/Color Playroom/PR Resources/MainPlayRoom.rsrc",
@@ -4469,6 +5765,94 @@ mod tests {
         assert!(runner
             .dispatcher()
             .vfs_path_is_read_only("Disk 2/Color Playroom/MainPlayRoom.rsrc"));
+    }
+
+    #[test]
+    fn an_incomplete_bbkr_manifest_stages_nothing_and_creates_no_folders() {
+        let mut payload = multidisk_install_payload(true);
+        let output_directory = installer_output_directory(&payload);
+        stage_bbkr_installer_files(&mut payload, &output_directory);
+        place_installer_outputs_on_boot_volume(&mut payload, &output_directory);
+        assert!(payload
+            .files
+            .iter()
+            .all(|file| !file.name.starts_with(&output_directory)));
+        assert!(payload
+            .dirs
+            .iter()
+            .all(|dir| !dir.starts_with(&output_directory)));
+        // Nothing was staged, so the expanded PlayRoom stays for a direct
+        // launch and its packed original waits for the Installer check.
+        assert_eq!(payload.packed_originals.len(), 1);
+        keep_media_packed_for_installer(&mut payload, None);
+        assert!(payload.files.iter().any(|file| {
+            file.name == "Install Disk/Color Playroom/PlayRoom" && file.file_type == *b"APPL"
+        }));
+    }
+
+    #[test]
+    fn launching_the_installer_keeps_unstaged_media_packed() {
+        // One floppy of the set: no manifest can be staged. When the Installer
+        // is the requested executable, it still reads the packed original.
+        for (requested, packed) in [(Some("Install Disk/Installer"), true), (None, false)] {
+            let mut payload = multidisk_install_payload(true);
+            let output_directory = installer_output_directory(&payload);
+            stage_bbkr_installer_files(&mut payload, &output_directory);
+            place_installer_outputs_on_boot_volume(&mut payload, &output_directory);
+            keep_media_packed_for_installer(&mut payload, requested);
+            let source = payload
+                .files
+                .iter()
+                .find(|file| file.name == "Install Disk/Color Playroom/PlayRoom")
+                .unwrap();
+            assert_eq!(source.file_type == *b"SQUZ", packed, "{requested:?}");
+            assert_eq!(&source.data[..] == b"packed PlayRoom", packed);
+            assert!(payload.packed_originals.is_empty());
+        }
+    }
+
+    #[test]
+    fn vfs_insertion_keeps_media_packed_only_for_the_selected_installer() {
+        // The executable that launches decides, as the selection picks it:
+        // the runner's preferred path wins, and an exact request for the game
+        // is not an Installer launch because the Installer's name contains it.
+        const GAME: &str = "Install Disk/Color Playroom/PlayRoom";
+        for (installer_name, preferred, launched, packed) in [
+            ("Install Disk/Installer", Some("Install Disk/Installer"), "Install Disk/Installer", true),
+            (
+                "Install Disk/Color Playroom/PlayRoom Installer",
+                Some(GAME),
+                GAME,
+                false,
+            ),
+            ("Install Disk/Installer", None, GAME, false),
+        ] {
+            let mut payload = multidisk_install_payload(true);
+            // Both applications carry real CODE so either can be selected.
+            let code = make_versioned_code_resource_fork([0x01, 0x00, 0x80, 0x00]);
+            for file in &mut payload.files {
+                if file.file_type == *b"APPL" {
+                    file.rsrc = code.clone();
+                    if file.creator == *b"bbkr" {
+                        file.name = installer_name.into();
+                    }
+                }
+            }
+            let mut runner = new_runner();
+            runner.set_preferred_executable_path(preferred);
+            let mut selected = None;
+
+            insert_payload_into_vfs(&mut runner, payload, &mut selected);
+
+            let selected = selected.expect("an executable is selected");
+            assert_eq!(selected.name, launched, "{preferred:?}");
+            let source = runner.vfs_file_snapshot(GAME).expect("the game's source file");
+            assert_eq!(
+                source.file_type == u32::from_be_bytes(*b"SQUZ"),
+                packed,
+                "{preferred:?}"
+            );
+        }
     }
 
     #[test]
@@ -4490,7 +5874,7 @@ mod tests {
         assert_eq!(&vers.data[..4], &[0x01, 0x20, 0x80, 0x00]);
         assert_eq!(
             runner.dispatcher().vfs_rsrc.get(bundled),
-            Some(&vec![7]),
+            Some(&vec![7][..]),
             "an archive's own copy is kept"
         );
     }
@@ -4574,7 +5958,8 @@ mod tests {
 
         let mut writable = installer_on_source_volume();
         writable.volumes.clear();
-        place_installer_outputs_on_boot_volume(&mut writable);
+        let output_directory = installer_output_directory(&writable);
+        place_installer_outputs_on_boot_volume(&mut writable, &output_directory);
         assert_eq!(
             writable.files[1].name, "Disk 1/Install/Readme",
             "an installer already on the boot volume keeps existing save paths"
@@ -4995,7 +6380,7 @@ mod tests {
 
         assert_eq!(
             runner.dispatcher().vfs.get("Folder/Legacy"),
-            Some(&b"legacy".to_vec())
+            Some(&b"legacy".to_vec()[..])
         );
         let metadata = runner
             .dispatcher_mut()
@@ -5026,16 +6411,19 @@ mod tests {
             dirs: Vec::new(),
             files: vec![PayloadFile {
                 name: "Bolo™ CD/Data".to_string(),
-                data: b"disc data".to_vec(),
+                data: b"disc data".to_vec().into(),
                 rsrc: Vec::new(),
                 file_type: *b"DATA",
                 creator: *b"TEST",
                 finder_flags: 0,
                 executable_priority: 1,
+                created_date: 0,
+                modified_date: 0,
             }],
             volumes: vec![("Bolo™ CD".to_string(), info)],
             installer_roots: Vec::new(),
             skipped_disk_image_errors: Vec::new(),
+            packed_originals: Vec::new(),
         })
         .unwrap();
         let mut runner = new_runner();
@@ -5055,7 +6443,7 @@ mod tests {
         assert_eq!(volume.modified_date, 0x8765_4321);
         assert_eq!(
             runner.dispatcher().vfs.get("Bolo™ CD/Data"),
-            Some(&b"disc data".to_vec())
+            Some(&b"disc data".to_vec()[..])
         );
     }
 
@@ -5117,14 +6505,14 @@ mod tests {
         }
 
         assert_eq!(loader.loaded_entries(), 2);
-        assert_eq!(runner.dispatcher().vfs.get("Folder/Data"), Some(&data));
+        assert_eq!(runner.dispatcher().vfs.get("Folder/Data"), Some(&data[..]));
         assert_eq!(
             runner.dispatcher().vfs.get("Folder/Sidecar.rsrc"),
-            Some(&rsrc)
+            Some(&rsrc[..])
         );
         assert_eq!(
             runner.dispatcher().vfs_rsrc.get("Folder/Sidecar.rsrc"),
-            Some(&rsrc)
+            Some(&rsrc[..])
         );
         let data_metadata = runner
             .dispatcher_mut()
@@ -5182,11 +6570,11 @@ mod tests {
         assert_eq!(loader.loaded_entries(), 3);
         assert_eq!(
             runner.dispatcher().vfs.get("Game/Game App"),
-            Some(&app_data)
+            Some(&app_data[..])
         );
         assert_eq!(
             runner.dispatcher().vfs_rsrc.get("Game/Game App"),
-            Some(&app_rsrc)
+            Some(&app_rsrc[..])
         );
         assert!(!runner.dispatcher().vfs.contains_key("Game/Plug-Ins/MAGMA"));
         assert!(!runner
@@ -5195,7 +6583,7 @@ mod tests {
             .contains_key("Game/Plug-Ins/MAGMA"));
         assert_eq!(
             runner.dispatcher().vfs.get("Game/Plug-Ins/Keep"),
-            Some(&kept_data)
+            Some(&kept_data[..])
         );
     }
 
@@ -5246,26 +6634,31 @@ mod tests {
             volumes: Vec::new(),
             installer_roots: Vec::new(),
             skipped_disk_image_errors: Vec::new(),
+            packed_originals: Vec::new(),
         };
         for name in ["Suite/Filter One", "Suite/Filter Two"] {
             payload.files.push(PayloadFile {
                 name: name.into(),
-                data: Vec::new(),
+                data: ProcessForkBytes::default(),
                 rsrc: Vec::new(),
                 file_type: *b"8BFM",
                 creator: *b"FILT",
                 finder_flags: 0,
                 executable_priority: 1,
+                created_date: 0,
+                modified_date: 0,
             });
         }
         payload.files.push(PayloadFile {
             name: "Suite/Art Gallery/Viewer".into(),
-            data: Vec::new(),
+            data: ProcessForkBytes::default(),
             rsrc: Vec::new(),
             file_type: *b"APPL",
             creator: *b"VIEW",
             finder_flags: 0,
             executable_priority: 1,
+            created_date: 0,
+            modified_date: 0,
         });
 
         assert!(reject_filter_suite_without_host(&payload, &runner)
@@ -5280,6 +6673,16 @@ mod tests {
         payload.files.last_mut().unwrap().creator = *b"FILT";
         assert!(reject_filter_suite_without_host(&payload, &runner).is_ok());
         payload.files.last_mut().unwrap().creator = *b"VIEW";
+        payload.files.last_mut().unwrap().name = "Suite/Viewer".into();
+        assert!(reject_filter_suite_without_host(&payload, &runner).is_err());
+        for file in payload.files.iter_mut().take(2) {
+            file.name = file.name.replace("Suite/", "Suite/Plug-ins/");
+        }
+        assert!(reject_filter_suite_without_host(&payload, &runner).is_ok());
+        for file in payload.files.iter_mut().take(2) {
+            file.name = file.name.replace("Suite/Plug-ins/", "Suite/");
+        }
+        payload.files.last_mut().unwrap().name = "Suite/Art Gallery/Viewer".into();
         runner.set_preferred_executable_path(Some("Suite/Art Gallery/Viewer"));
         assert!(reject_filter_suite_without_host(&payload, &runner).is_ok());
     }
@@ -5535,6 +6938,123 @@ mod tests {
         assert_eq!(
             select_installed_application(&mut runner, &baseline).as_deref(),
             Some("Harry 1.0.0 ƒ/Harry 1.0.0")
+        );
+    }
+
+    /// An archive holding only an installer, launched with it, and the
+    /// archive's file list.
+    fn installer_archive_runner() -> (FixtureRunner, std::collections::BTreeSet<String>) {
+        let mut runner = new_runner();
+        insert_forks_into_vfs(
+            &mut runner,
+            "Disk/Installer",
+            Vec::new(),
+            make_single_resource_fork_bytes(*b"CODE", 0, &[0; 128]),
+            *b"APPL",
+            *b"bjbc",
+            0,
+        );
+        runner
+            .dispatcher_mut()
+            .set_launched_app_path("Disk/Installer");
+        let baseline = runner
+            .vfs_file_summaries()
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        insert_forks_into_vfs(
+            &mut runner,
+            "MacintoshHD/Game ƒ/Game",
+            vec![0; 4096],
+            make_single_resource_fork_bytes(*b"CODE", 0, &[0; 256]),
+            *b"APPL",
+            *b"GAME",
+            0,
+        );
+        (runner, baseline)
+    }
+
+    #[test]
+    fn restored_application_replaces_archive_installer() {
+        let (mut runner, baseline) = installer_archive_runner();
+
+        assert_eq!(
+            select_restored_application_with_override(&mut runner, &baseline, true, None)
+                .as_deref(),
+            Some("MacintoshHD/Game ƒ/Game")
+        );
+    }
+
+    #[test]
+    fn restored_application_follows_executable_override() {
+        let (mut runner, baseline) = installer_archive_runner();
+
+        assert_eq!(
+            select_restored_application_with_override(
+                &mut runner,
+                &baseline,
+                true,
+                Some("MacintoshHD/Game ƒ/Game"),
+            )
+            .as_deref(),
+            Some("MacintoshHD/Game ƒ/Game")
+        );
+        assert_eq!(
+            select_restored_application_with_override(
+                &mut runner,
+                &baseline,
+                true,
+                Some("Disk/Installer"),
+            ),
+            None,
+            "naming the installer keeps it"
+        );
+    }
+
+    #[test]
+    fn restored_application_replaces_other_archive_application_only_when_named() {
+        let (mut runner, baseline) = installer_archive_runner();
+
+        assert_eq!(
+            select_restored_application_with_override(&mut runner, &baseline, false, None),
+            None
+        );
+        assert_eq!(
+            select_restored_application_with_override(
+                &mut runner,
+                &baseline,
+                false,
+                Some("Game ƒ/Game"),
+            )
+            .as_deref(),
+            Some("MacintoshHD/Game ƒ/Game")
+        );
+    }
+
+    #[test]
+    fn restored_files_without_application_keep_archive_installer() {
+        let mut runner = new_runner();
+        runner
+            .dispatcher_mut()
+            .set_launched_app_path("Disk/Installer");
+        let baseline = runner
+            .vfs_file_summaries()
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        insert_forks_into_vfs(
+            &mut runner,
+            "MacintoshHD/Game Prefs",
+            vec![1, 2, 3],
+            Vec::new(),
+            *b"pref",
+            *b"GAME",
+            0,
+        );
+
+        assert_eq!(
+            select_restored_application_with_override(&mut runner, &baseline, true, None),
+            None
         );
     }
 
@@ -5879,11 +7399,11 @@ mod tests {
 
         assert_eq!(
             runner.dispatcher().vfs.get("Self Opening App"),
-            Some(&data.to_vec())
+            Some(&data.to_vec()[..])
         );
         assert_eq!(
             runner.dispatcher().vfs_rsrc.get("Self Opening App"),
-            Some(&rsrc)
+            Some(&rsrc[..])
         );
     }
 
@@ -5923,6 +7443,87 @@ mod tests {
         );
     }
 
+    /// Paths of the image from `volume_with_whole_and_split_data_forks`.
+    const WHOLE: &str = "Test/Whole";
+    const SPLIT: &str = "Test/Split";
+
+    fn write_whole_and_split_image(dir: &std::path::Path) -> (std::path::PathBuf, Vec<u8>) {
+        let rsrc = make_single_resource_fork_bytes(*b"CODE", 0, &[0; 128]);
+        let image = crate::disk_image::volume_with_whole_and_split_data_forks(b"hello", &rsrc);
+        let path = dir.join("game.img");
+        std::fs::write(&path, &image).unwrap();
+        (path, image)
+    }
+
+    /// The image-backed state and bytes of the data forks of both files.
+    fn whole_and_split_data(runner: &FixtureRunner) -> [(bool, Vec<u8>); 2] {
+        [WHOLE, SPLIT].map(|path| {
+            let fork = runner.dispatcher().vfs.get_shared(path).expect("data fork");
+            (fork.is_image_backed(), fork.to_vec())
+        })
+    }
+
+    #[test]
+    fn launch_images_serve_whole_data_forks_from_the_image_until_written() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (path, image) = write_whole_and_split_image(dir.path());
+        let mut runner = new_runner();
+        load_game_from_path(&mut runner, &path).expect("game should load");
+        assert_eq!(runner.dispatcher().launched_app_path(), Some(WHOLE));
+
+        let split = [b'S'; 512].iter().chain(b"tail").copied().collect::<Vec<_>>();
+        assert_eq!(
+            whole_and_split_data(&runner),
+            [(true, b"hello".to_vec()), (false, split.clone())]
+        );
+        // Loading the same bytes without the file copies every fork, and the
+        // two VFS states compare equal.
+        let mut copied = new_runner();
+        load_game(&mut copied, &image).expect("game should load from bytes");
+        assert_eq!(
+            whole_and_split_data(&copied),
+            [(false, b"hello".to_vec()), (false, split)]
+        );
+        assert!(runner.dispatcher().vfs == copied.dispatcher().vfs);
+
+        runner
+            .dispatcher_mut()
+            .vfs
+            .with_entry_mut(WHOLE, |bytes| bytes[0] = b'j');
+        assert_eq!(whole_and_split_data(&runner)[0], (false, b"jello".to_vec()));
+        assert_eq!(std::fs::read(&path).unwrap(), image);
+    }
+
+    #[test]
+    fn mounted_volumes_serve_whole_data_forks_from_the_image() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (path, _) = write_whole_and_split_image(dir.path());
+        let mut runner = new_runner();
+        let mounted = mount_locked_volume_from_path(&mut runner, &path).expect("mount");
+        assert_eq!((mounted.name.as_str(), mounted.file_count), ("Test", 2));
+        let [whole, split] = whole_and_split_data(&runner);
+        assert_eq!(whole, (true, b"hello".to_vec()));
+        assert_eq!((split.0, split.1.len()), (false, 516));
+    }
+
+    #[test]
+    fn host_files_read_through_a_mapping_return_their_bytes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let image = dir.path().join("image.img");
+        let bytes = (0..10_000u32).map(|i| i as u8).collect::<Vec<_>>();
+        std::fs::write(&image, &bytes).unwrap();
+        let read = read_host_file(&image).expect("read image");
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(matches!(read, HostFileBytes::Mapped(_)));
+        assert_eq!(&*read, &bytes[..]);
+
+        // An empty file cannot be mapped and is read instead.
+        let empty = dir.path().join("empty");
+        std::fs::write(&empty, []).unwrap();
+        assert!(read_host_file(&empty).expect("read empty").is_empty());
+        assert!(read_host_file(&dir.path().join("missing")).is_err());
+    }
+
     #[test]
     fn host_directory_mounts_macbinary_and_sidecar_forks() {
         use std::fs;
@@ -5952,32 +7553,32 @@ mod tests {
         load_game_directory(&mut runner, dir.path()).expect("directory should load");
         assert_eq!(
             runner.dispatcher().vfs.get("Extras/Nested/Companion"),
-            Some(&b"nested".to_vec())
+            Some(&b"nested".to_vec()[..])
         );
         assert_eq!(
             runner.dispatcher().vfs_rsrc.get("Extras/Nested/Companion"),
-            Some(&data_rsrc)
+            Some(&data_rsrc[..])
         );
 
         assert_eq!(
             runner.dispatcher().vfs.get("Game App"),
-            Some(&app_data.to_vec())
+            Some(&app_data.to_vec()[..])
         );
         assert_eq!(
             runner.dispatcher().vfs_rsrc.get("Game App"),
-            Some(&app_rsrc)
+            Some(&app_rsrc[..])
         );
         assert_eq!(
             runner
                 .dispatcher()
                 .vfs
                 .get("Nova Files/Nova Data 1")
-                .map(Vec::len),
+                .map(<[u8]>::len),
             Some(0)
         );
         assert_eq!(
             runner.dispatcher().vfs_rsrc.get("Nova Files/Nova Data 1"),
-            Some(&data_rsrc)
+            Some(&data_rsrc[..])
         );
         assert_eq!(runner.dispatcher().launched_app_path(), Some("Game App"));
     }
@@ -6001,11 +7602,11 @@ mod tests {
 
         assert_eq!(
             runner.dispatcher().vfs_rsrc.get("Game App"),
-            Some(&app_rsrc)
+            Some(&app_rsrc[..])
         );
         assert_eq!(
             runner.dispatcher().vfs.get("Data/Level 1"),
-            Some(&b"level".to_vec())
+            Some(&b"level".to_vec()[..])
         );
         assert!(runner.dispatcher().vfs.get(".DS_Store").is_none());
         assert_eq!(runner.dispatcher().launched_app_path(), Some("Game App"));
@@ -6037,7 +7638,7 @@ mod tests {
 
         assert_eq!(
             runner.dispatcher().vfs.get("Gridz™ Demo"),
-            Some(&data.to_vec())
+            Some(&data.to_vec()[..])
         );
     }
 
@@ -6059,13 +7660,70 @@ mod tests {
                 .dispatcher()
                 .vfs
                 .get("Original Installer/Installed Game"),
-            Some(&app_data.to_vec())
+            Some(&app_data.to_vec()[..])
         );
         assert!(!runner.dispatcher().vfs.contains_key("Original Installer"));
         assert_eq!(
             runner.dispatcher().launched_app_path(),
             Some("Original Installer/Installed Game")
         );
+    }
+
+    // Some older Mac ZIP writers stored UTF-8 names without setting bit 11.
+    fn zip_without_utf8_flags(mut bytes: Vec<u8>) -> Vec<u8> {
+        for offset in 0..bytes.len().saturating_sub(10) {
+            let flag_offset = match &bytes[offset..offset + 4] {
+                b"PK\x03\x04" => offset + 6,
+                b"PK\x01\x02" => offset + 8,
+                _ => continue,
+            };
+            bytes[flag_offset + 1] &= !8;
+        }
+        bytes
+    }
+
+    #[test]
+    fn zip_archive_decodes_unflagged_utf8_names_before_matching_appledouble() {
+        let rsrc = make_single_resource_fork_bytes(*b"DATA", 128, b"resource contents");
+        let metadata = make_zip_appledouble(&rsrc, b"rsrc", b"TEST");
+        let bytes = zip_without_utf8_flags(make_zip(&[
+            ("Demo ƒ/Data ƒ/Contents", b"data contents"),
+            ("__MACOSX/Demo ƒ/Data ƒ/._Contents", &metadata),
+        ]));
+        let payload = collect_zip_payload(&bytes).unwrap();
+        assert_eq!(payload.files.len(), 1);
+        let file = &payload.files[0];
+        assert_eq!(file.name, "Demo ƒ/Data ƒ/Contents");
+        assert_eq!(file.data, b"data contents");
+        assert_eq!(file.rsrc, rsrc);
+        assert_eq!(file.file_type, *b"rsrc");
+        assert_eq!(file.creator, *b"TEST");
+    }
+
+    #[test]
+    fn zip_archive_rejects_unsafe_unflagged_utf8_paths() {
+        for path in [
+            "../Demo ƒ/File",
+            "/Demo ƒ/File",
+            "Demo ƒ/../File",
+            "Demo ƒ\\File",
+        ] {
+            let bytes = zip_without_utf8_flags(make_zip(&[(path, b"contents")]));
+            let error = collect_zip_payload(&bytes).expect_err("unsafe UTF-8 path");
+            assert!(error.contains("Unsafe ZIP entry path"), "{path}: {error}");
+        }
+    }
+
+    #[test]
+    fn zip_archive_keeps_non_utf8_cp437_names() {
+        let mut bytes = zip_without_utf8_flags(make_zip(&[("Demo ƒ/File", b"contents")]));
+        for offset in 0..bytes.len() - 1 {
+            if bytes[offset..offset + 2] == [0xc6, 0x92] {
+                bytes[offset..offset + 2].copy_from_slice(&[0x82, 0xa0]);
+            }
+        }
+        let payload = collect_zip_payload(&bytes).unwrap();
+        assert_eq!(payload.files[0].name, "Demo éá/File");
     }
 
     #[test]
@@ -6083,15 +7741,15 @@ mod tests {
 
         assert_eq!(
             runner.dispatcher().vfs.get("Demo/Game App"),
-            Some(&app_data.to_vec())
+            Some(&app_data.to_vec()[..])
         );
         assert_eq!(
             runner.dispatcher().vfs_rsrc.get("Demo/Game App"),
-            Some(&app_rsrc)
+            Some(&app_rsrc[..])
         );
         assert_eq!(
             runner.dispatcher().vfs.get("Demo/GAME.000"),
-            Some(&b"runtime companion".to_vec())
+            Some(&b"runtime companion".to_vec()[..])
         );
         let metadata = runner
             .dispatcher_mut()
@@ -6099,6 +7757,189 @@ mod tests {
             .expect("application metadata");
         assert_eq!(metadata.file_type, u32::from_be_bytes(*b"APPL"));
         assert_eq!(metadata.creator, u32::from_be_bytes(*b"TEST"));
+    }
+
+    fn make_zip_appledouble(rsrc: &[u8], file_type: &[u8; 4], creator: &[u8; 4]) -> Vec<u8> {
+        let mut bytes = vec![0; 82];
+        bytes[..4].copy_from_slice(&0x0005_1607u32.to_be_bytes());
+        bytes[4..8].copy_from_slice(&0x0002_0000u32.to_be_bytes());
+        bytes[24..26].copy_from_slice(&2u16.to_be_bytes());
+        bytes[26..30].copy_from_slice(&9u32.to_be_bytes());
+        bytes[30..34].copy_from_slice(&50u32.to_be_bytes());
+        bytes[34..38].copy_from_slice(&32u32.to_be_bytes());
+        bytes[38..42].copy_from_slice(&2u32.to_be_bytes());
+        bytes[42..46].copy_from_slice(&82u32.to_be_bytes());
+        bytes[46..50].copy_from_slice(&(rsrc.len() as u32).to_be_bytes());
+        bytes[50..54].copy_from_slice(file_type);
+        bytes[54..58].copy_from_slice(creator);
+        bytes[58..60].copy_from_slice(&0x2100u16.to_be_bytes());
+        bytes.extend_from_slice(rsrc);
+        bytes
+    }
+
+    #[test]
+    fn zip_archive_restores_appledouble_forks_and_finder_metadata() {
+        let app_rsrc = make_single_resource_fork_bytes(*b"CODE", 0, &[0; 128]);
+        let resource_only = make_single_resource_fork_bytes(*b"TEXT", 128, b"document");
+        let app_metadata = make_zip_appledouble(&app_rsrc, b"APPL", b"TEST");
+        let doc_metadata = make_zip_appledouble(&resource_only, b"TEXT", b"DOCS");
+        let folder_metadata = make_zip_appledouble(&[], b"\0\0\0\0", b"\0\0\0\0");
+        for prefix in ["", "__MACOSX/"] {
+            for metadata_first in [false, true] {
+                let app_path = format!("{prefix}Demo/._Game App");
+                let doc_path = format!("{prefix}Demo/._ResourceOnly");
+                let folder_path = format!("{prefix}._Demo");
+                let mut entries = vec![
+                    ("Demo/Game App", b"application data".as_slice()),
+                    ("Demo/ResourceOnly", b"".as_slice()),
+                    ("Demo/Notes", b"notes".as_slice()),
+                    (app_path.as_str(), app_metadata.as_slice()),
+                    (doc_path.as_str(), doc_metadata.as_slice()),
+                    (folder_path.as_str(), folder_metadata.as_slice()),
+                ];
+                if metadata_first {
+                    entries.reverse();
+                }
+                let archive = make_zip(&entries);
+                let payload = collect_zip_payload(&archive).unwrap();
+                assert_eq!(payload.files.len(), 3);
+                let app = payload
+                    .files
+                    .iter()
+                    .find(|f| f.name == "Demo/Game App")
+                    .unwrap();
+                assert_eq!(app.data, b"application data");
+                assert_eq!(app.rsrc, app_rsrc);
+                assert_eq!(app.file_type, *b"APPL");
+                assert_eq!(app.creator, *b"TEST");
+                assert_eq!(app.finder_flags, 0x2100);
+                let doc = payload
+                    .files
+                    .iter()
+                    .find(|f| f.name == "Demo/ResourceOnly")
+                    .unwrap();
+                assert!(doc.data.is_empty());
+                assert_eq!(doc.rsrc, resource_only);
+                assert_eq!(doc.file_type, *b"TEXT");
+                let mut runner = new_runner();
+                let packed = pack_game_sources_for_web(&[&archive], &[]).unwrap();
+                load_web_pack(&mut runner, &packed).unwrap();
+                assert_eq!(
+                    runner.dispatcher().vfs_rsrc.get("Demo/Game App"),
+                    Some(&app_rsrc[..])
+                );
+                assert_eq!(
+                    runner.dispatcher().launched_app_path(),
+                    Some("Demo/Game App")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zip_archive_preserves_ordinary_and_orphan_sidecar_names() {
+        let orphan = make_zip_appledouble(b"resource", b"TEXT", b"TEST");
+        let archive = make_zip(&[
+            ("Demo/File", b"content"),
+            ("Demo/._File", b"ordinary similarly named file"),
+            ("__MACOSX/Demo/._Missing", &orphan),
+            ("Demo/._..", &orphan),
+        ]);
+        let payload = collect_zip_payload(&archive).unwrap();
+        assert_eq!(payload.files.len(), 4);
+        for (name, expected) in [
+            ("Demo/._File", b"ordinary similarly named file".as_slice()),
+            ("__MACOSX/Demo/._Missing", orphan.as_slice()),
+            ("Demo/._..", orphan.as_slice()),
+        ] {
+            let file = payload.files.iter().find(|file| file.name == name).unwrap();
+            assert_eq!(file.data.as_slice(), expected);
+            assert!(file.rsrc.is_empty());
+        }
+    }
+
+    #[test]
+    fn zip_archive_hides_only_consumed_metadata_directories() {
+        let metadata = make_zip_appledouble(b"resource", b"TEXT", b"TEST");
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        for directory in ["Demo/", "__MACOSX/", "__MACOSX/Demo/", "__MACOSX/Kept/"] {
+            writer.add_directory(directory, options).unwrap();
+        }
+        for (name, data) in [
+            ("Demo/File", b"data".as_slice()),
+            ("__MACOSX/Demo/._File", metadata.as_slice()),
+            ("__MACOSX/Kept/ordinary", b"keep this".as_slice()),
+        ] {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        let payload = collect_zip_payload(&writer.finish().unwrap().into_inner()).unwrap();
+        assert_eq!(payload.files.len(), 2);
+        assert!(payload.dirs.iter().any(|name| name == "Demo"));
+        assert!(payload.dirs.iter().any(|name| name == "__MACOSX"));
+        assert!(payload.dirs.iter().any(|name| name == "__MACOSX/Kept"));
+        assert!(!payload.dirs.iter().any(|name| name == "__MACOSX/Demo"));
+    }
+
+    #[test]
+    fn zip_archive_rejects_malformed_appledouble_metadata() {
+        let good = make_zip_appledouble(b"resource", b"TEXT", b"TEST");
+        let mut bad_offset = good.clone();
+        bad_offset[30..34].copy_from_slice(&u32::MAX.to_be_bytes());
+        let mut short_finder = good.clone();
+        short_finder[34..38].copy_from_slice(&9u32.to_be_bytes());
+        let mut overlap = good.clone();
+        overlap[42..46].copy_from_slice(&50u32.to_be_bytes());
+        let mut duplicate_resource = good.clone();
+        duplicate_resource[26..30].copy_from_slice(&2u32.to_be_bytes());
+        let mut embedded_data = good.clone();
+        embedded_data[26..30].copy_from_slice(&1u32.to_be_bytes());
+        let mut unsupported_version = good.clone();
+        unsupported_version[4..8].copy_from_slice(&0x0003_0000u32.to_be_bytes());
+        for malformed in [
+            good[..25].to_vec(),
+            good[..30].to_vec(),
+            bad_offset,
+            short_finder,
+            overlap,
+            duplicate_resource,
+            embedded_data,
+            unsupported_version,
+        ] {
+            let archive = make_zip(&[("Demo/File", b"data"), ("Demo/._File", &malformed)]);
+            let error = collect_zip_payload(&archive).unwrap_err();
+            assert!(error.contains("AppleDouble"), "{error}");
+        }
+        let archive = make_zip(&[
+            ("Demo/File", b"data"),
+            ("Demo/._File", &good),
+            ("__MACOSX/Demo/._File", &good),
+        ]);
+        let error = collect_zip_payload(&archive).unwrap_err();
+        assert!(error.contains("Duplicate AppleDouble metadata"), "{error}");
+    }
+
+    #[test]
+    fn zip_archive_validates_crc_for_data_and_appledouble_members() {
+        let metadata = make_zip_appledouble(b"resource", b"TEXT", b"TEST");
+        for name in ["Demo/File", "__MACOSX/Demo/._File"] {
+            let mut archive =
+                make_zip(&[("Demo/File", b"data"), ("__MACOSX/Demo/._File", &metadata)]);
+            let offset = archive
+                .windows(4)
+                .enumerate()
+                .find_map(|(offset, magic)| {
+                    (magic == b"PK\x01\x02"
+                        && archive.get(offset + 46..offset + 46 + name.len())
+                            == Some(name.as_bytes()))
+                    .then_some(offset)
+                })
+                .unwrap();
+            archive[offset + 16] ^= 1;
+            let error = collect_zip_payload(&archive).unwrap_err();
+            assert!(error.to_lowercase().contains("checksum"), "{error}");
+        }
     }
 
     #[test]
@@ -6203,13 +8044,102 @@ mod tests {
         let packed = pack_game_sources_for_web(&[&original, &companion], &[]).unwrap();
         let mut runner = new_runner();
         load_web_pack(&mut runner, &packed).unwrap();
-        assert_eq!(runner.dispatcher().vfs.get("Original Game"), Some(&data.to_vec()));
-        assert_eq!(runner.dispatcher().vfs_rsrc.get("Original Game"), Some(&rsrc));
-        assert_eq!(runner.dispatcher().vfs.get("README"), Some(&b"retain original terms".to_vec()));
+        assert_eq!(runner.dispatcher().vfs.get("Original Game"), Some(&data.to_vec()[..]));
+        assert_eq!(runner.dispatcher().vfs_rsrc.get("Original Game"), Some(&rsrc[..]));
+        assert_eq!(runner.dispatcher().vfs.get("README"), Some(&b"retain original terms".to_vec()[..]));
         let metadata = runner.dispatcher_mut().vfs_file_metadata("Original Game").unwrap();
         assert_eq!(metadata.file_type, u32::from_be_bytes(*b"APPL"));
         assert_eq!(metadata.creator, u32::from_be_bytes(*b"TEST"));
         assert_eq!(metadata.finder_flags, 0x20);
+    }
+
+    #[test]
+    fn web_pack_sti2_retains_component_variants_and_unique_game_paths() {
+        let mut installer = vec![0u8; 22];
+        installer[..4].copy_from_slice(b"STi2");
+        installer[4..6].copy_from_slice(&3u16.to_be_bytes());
+        installer[10..14].copy_from_slice(b"rLau");
+        for (name, data, rsrc, flags) in [
+            ("Component", b"first".as_slice(), b"rs1".as_slice(), 0x20u16),
+            (
+                "component",
+                b"second".as_slice(),
+                b"rs2".as_slice(),
+                0x40u16,
+            ),
+            (
+                "Game",
+                b"game".as_slice(),
+                b"original resources".as_slice(),
+                0x100u16,
+            ),
+        ] {
+            let mut header = [0u8; 112];
+            header[2] = name.len() as u8;
+            header[3..3 + name.len()].copy_from_slice(name.as_bytes());
+            header[66..70].copy_from_slice(b"APPL");
+            header[70..74].copy_from_slice(b"TEST");
+            header[74..76].copy_from_slice(&flags.to_be_bytes());
+            header[84..88].copy_from_slice(&(rsrc.len() as u32).to_be_bytes());
+            header[88..92].copy_from_slice(&(data.len() as u32).to_be_bytes());
+            header[92..96].copy_from_slice(&(rsrc.len() as u32).to_be_bytes());
+            header[96..100].copy_from_slice(&(data.len() as u32).to_be_bytes());
+            header[100..102].copy_from_slice(
+                &crate::game::installer_maker::installer_crc16(rsrc).to_be_bytes(),
+            );
+            header[102..104].copy_from_slice(
+                &crate::game::installer_maker::installer_crc16(data).to_be_bytes(),
+            );
+            let crc = crate::game::installer_maker::installer_crc16(&header[..110]);
+            header[110..112].copy_from_slice(&crc.to_be_bytes());
+            installer.extend_from_slice(&header);
+            installer.extend_from_slice(rsrc);
+            installer.extend_from_slice(data);
+        }
+        let len = installer.len() as u32;
+        installer[6..10].copy_from_slice(&len.to_be_bytes());
+        let source =
+            crate::binhex::make_test_binhex("Installer", *b"APPL", *b"TEST", 0, &installer, &[]);
+        let packed = pack_game_sources_for_web(&[&source], &[]).unwrap();
+        let mut runner = new_runner();
+        let mut loader = WebPackLoader::new(&mut runner, &packed).unwrap().unwrap();
+        while !loader.load_next_chunk(&mut runner, usize::MAX).unwrap() {}
+        drop(loader);
+        let dispatcher = runner.dispatcher_mut();
+        assert_eq!(
+            dispatcher.vfs.get("Installer/Game"),
+            Some(&b"game".to_vec()[..])
+        );
+        assert_eq!(
+            dispatcher.vfs_rsrc.get("Installer/Game"),
+            Some(&b"original resources".to_vec()[..])
+        );
+        for (bytes, rsrc, basename, flags) in [
+            (b"first".as_slice(), b"rs1".as_slice(), "Component", 0x20u16),
+            (
+                b"second".as_slice(),
+                b"rs2".as_slice(),
+                "component",
+                0x40u16,
+            ),
+        ] {
+            let matches: Vec<_> = dispatcher
+                .vfs
+                .iter()
+                .filter(|(_, data)| data.as_slice() == bytes)
+                .map(|(path, _)| path.clone())
+                .collect();
+            assert_eq!(matches.len(), 1);
+            let path = &matches[0];
+            assert_eq!(path.rsplit('/').next(), Some(basename));
+            assert_eq!(dispatcher.vfs_rsrc.get(path), Some(&rsrc.to_vec()[..]));
+            assert_eq!(
+                dispatcher.vfs_file_metadata(path).unwrap().finder_flags,
+                flags
+            );
+        }
+        assert!(!dispatcher.vfs.contains_key("Installer/Component"));
+        assert_eq!(dispatcher.vfs.len(), 3);
     }
 
     #[test]
@@ -6224,8 +8154,8 @@ mod tests {
         let packed = pack_game_sources_for_web(&[&original, &companion], &["Original Installer"]).unwrap();
         let mut runner = new_runner();
         load_web_pack(&mut runner, &packed).unwrap();
-        assert_eq!(runner.dispatcher().vfs.get("Original Installer/Installed Game"), Some(&data.to_vec()));
-        assert_eq!(runner.dispatcher().vfs_rsrc.get("Original Installer/Installed Game"), Some(&rsrc));
+        assert_eq!(runner.dispatcher().vfs.get("Original Installer/Installed Game"), Some(&data.to_vec()[..]));
+        assert_eq!(runner.dispatcher().vfs_rsrc.get("Original Installer/Installed Game"), Some(&rsrc[..]));
         assert!(!runner.dispatcher().vfs.contains_key("Original Installer"));
         assert!(!runner.dispatcher().vfs.contains_key("omit.txt"));
     }
@@ -6242,6 +8172,54 @@ mod tests {
     }
 
     #[test]
+    fn load_game_routes_zip_containing_binhex_marker_to_zip_loader() {
+        let rsrc = make_single_resource_fork_bytes(*b"CODE", 0, &[0; 128]);
+        let app = make_macbinary_application("ZipApp", b"app-data", &rsrc);
+        let cursor = Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("README.txt", options).unwrap();
+        writer
+            .write_all(b"Note: (This file must be converted with BinHex 4.0)\r:not-a-binhex:")
+            .unwrap();
+        writer.start_file("ZipApp.bin", options).unwrap();
+        writer.write_all(&app).unwrap();
+        let zip = writer.finish().unwrap().into_inner();
+        assert!(is_zip_archive(&zip));
+        assert!(
+            zip.windows(b"with BinHex".len())
+                .any(|w| w == b"with BinHex"),
+            "stored ZIP must contain the literal BinHex marker bytes"
+        );
+        let mut runner = new_runner();
+        load_game(&mut runner, &zip).expect("ZIP with embedded BinHex text must load as ZIP");
+        assert!(runner.dispatcher().vfs.contains_key("README.txt"));
+    }
+
+    #[test]
+    fn load_game_routes_binhex_with_hfs_magic_at_offset_1024_to_binhex_loader() {
+        let rsrc = make_single_resource_fork_bytes(*b"CODE", 0, &[0; 128]);
+        let mut hqx = vec![b' '; 1024];
+        hqx.extend_from_slice(b"BD\r\n");
+        hqx.extend_from_slice(&crate::binhex::make_test_binhex(
+            "BinHexApp",
+            *b"APPL",
+            *b"TEST",
+            0,
+            b"data",
+            &rsrc,
+        ));
+        assert!(
+            crate::disk_image::looks_like_dc42_or_hfs(&hqx),
+            "fixture must trigger raw HFS signature at offset 1024"
+        );
+        let mut runner = new_runner();
+        load_game(&mut runner, &hqx)
+            .expect("valid BinHex containing BD at offset 1024 must still load as BinHex");
+    }
+
+    #[test]
     fn web_pack_sources_preserve_macbinary_forks_and_companions() {
         let data = b"original data fork";
         let rsrc = make_single_resource_fork_bytes(*b"CODE", 0, &[0; 128]);
@@ -6252,15 +8230,15 @@ mod tests {
         load_web_pack(&mut runner, &packed).unwrap();
         assert_eq!(
             runner.dispatcher().vfs.get("Original Game"),
-            Some(&data.to_vec())
+            Some(&data.to_vec()[..])
         );
         assert_eq!(
             runner.dispatcher().vfs_rsrc.get("Original Game"),
-            Some(&rsrc)
+            Some(&rsrc[..])
         );
         assert_eq!(
             runner.dispatcher().vfs.get("README"),
-            Some(&b"retain original terms".to_vec())
+            Some(&b"retain original terms".to_vec()[..])
         );
         let metadata = runner
             .dispatcher_mut()
@@ -6284,14 +8262,14 @@ mod tests {
                 .dispatcher()
                 .vfs
                 .get("Original Installer/Installed Game"),
-            Some(&data.to_vec())
+            Some(&data.to_vec()[..])
         );
         assert_eq!(
             runner
                 .dispatcher()
                 .vfs_rsrc
                 .get("Original Installer/Installed Game"),
-            Some(&rsrc)
+            Some(&rsrc[..])
         );
         assert!(!runner.dispatcher().vfs.contains_key("Original Installer"));
     }
@@ -6479,11 +8457,11 @@ mod tests {
 
         assert_eq!(
             runner.dispatcher().vfs.get("Folder/Runtime.rsrc"),
-            Some(&sidecar)
+            Some(&sidecar[..])
         );
         assert_eq!(
             runner.dispatcher().vfs_rsrc.get("Folder/Runtime.rsrc"),
-            Some(&sidecar)
+            Some(&sidecar[..])
         );
     }
 
@@ -6504,11 +8482,11 @@ mod tests {
 
         assert_eq!(
             runner.dispatcher().vfs.get("Folder/Read Me"),
-            Some(&swapped)
+            Some(&swapped[..])
         );
         assert_eq!(
             runner.dispatcher().vfs_rsrc.get("Folder/Read Me"),
-            Some(&swapped)
+            Some(&swapped[..])
         );
     }
 
@@ -6640,7 +8618,7 @@ mod tests {
             directories: Vec::new(),
             files: vec![PpcVfsFileRecord {
                 path: "Volume/SDL".to_string(),
-                data: (pef.clone()).into(),
+                data: pef.clone().into(),
                 creator: 0,
                 file_type: 0,
                 finder_flags: 0,
@@ -6666,7 +8644,7 @@ mod tests {
             fragments,
             vec![PpcCfmLibraryFragment {
                 name: "SDL".to_string(),
-                bytes: pef,
+                bytes: pef.into(),
             }]
         );
     }
@@ -6680,7 +8658,7 @@ mod tests {
                 make_library_cfrg(ARCH_POWERPC, USAGE_LIB, LOCATION_ON_DISK_FLAT, 0, WHOLE_FORK, name);
             files.push(PpcVfsFileRecord {
                 path: path.to_string(),
-                data: (pef.clone()).into(),
+                data: pef.clone().into(),
                 creator: 0,
                 file_type: 0,
                 finder_flags: 0,
@@ -6775,7 +8753,7 @@ mod tests {
         assert_eq!(names, ["InputSprocketDeferLib", "InputSprocketGlobals"]);
         assert!(fragments
             .iter()
-            .all(|fragment| fragment.bytes.as_slice() == pef.as_slice()));
+            .all(|fragment| *fragment.bytes == *pef));
         // CFM still permits an application's own sibling container to shadow
         // the installed runtime, without hiding either helper.
         assert_eq!(
@@ -6971,7 +8949,7 @@ mod tests {
         let fragments = discover_ppc_cfm_library_fragments(&vfs);
         assert_eq!(fragments.len(), 1);
         assert_eq!(fragments[0].name, "SDL");
-        assert_eq!(fragments[0].bytes, first_pef);
+        assert_eq!(*fragments[0].bytes, *first_pef);
     }
 
     #[test]
@@ -7051,6 +9029,96 @@ mod tests {
                 app_stack_size: 0,
             })
         );
+    }
+
+    #[test]
+    fn unreadable_nested_archive_is_kept_as_an_opaque_file() {
+        let mut sit = SitArchive::new();
+        sit.add_entry(SitEntry {
+            name: "Notes".into(),
+            data_fork: (0..4096u32).map(|i| (i * 7 % 251) as u8).collect(),
+            resource_fork: Vec::new(),
+            file_type: *b"TEXT",
+            creator: *b"ttxt",
+            is_folder: false,
+            data_method: 0,
+            rsrc_method: 0,
+            data_ulen: 0,
+            rsrc_ulen: 0,
+            finder_flags: 0,
+            creation_date: 0,
+            modification_date: 0,
+            is_compressed: false,
+            format: stuffit::ArchiveFormat::Sit5,
+        });
+        let mut archive = sit.serialize_compressed().unwrap();
+        // An encrypted SIT13 stream starts with an invalid table code, as in
+        // the encrypted add-ons on the Ferazel's Wand disc.
+        let after_type = archive.windows(8).position(|w| w == b"TEXTttxt").unwrap() + 8;
+        let stream = after_type + archive[after_type..].iter().position(|&b| b != 0).unwrap();
+        assert_eq!(archive[stream] >> 4, 1);
+        archive[stream] = 12 << 4;
+        let payload = payload_from_forks(
+            "Disc/Extras/Locked.sit",
+            archive.clone(),
+            Vec::new(),
+            *b"SITD",
+            *b"SIT!",
+            0,
+            1,
+        )
+        .unwrap();
+        assert_eq!(payload.files.len(), 1);
+        assert_eq!(payload.files[0].data, archive);
+        assert!(payload.skipped_disk_image_errors[0].contains("Locked.sit"));
+    }
+
+    #[test]
+    fn invalid_compact_pro_archive_is_kept_as_an_opaque_file() {
+        // A Compact Pro header whose valid directory lists no entries.
+        let mut archive = vec![1, 1, 0, 0, 0, 0, 0, 8];
+        archive.extend_from_slice(&0x00be_26edu32.to_be_bytes());
+        archive.extend_from_slice(&[0, 0, 0]);
+        let payload = payload_from_forks(
+            "Disc/Extras/Empty.cpt",
+            archive.clone(),
+            Vec::new(),
+            *b"PACT",
+            *b"CPCT",
+            0,
+            1,
+        )
+        .unwrap();
+        assert_eq!(payload.files.len(), 1);
+        assert_eq!(payload.files[0].data, archive);
+        assert!(payload
+            .skipped_disk_image_errors
+            .iter()
+            .any(|err| err.contains("Compact Pro archive") && err.contains("Empty.cpt")));
+    }
+
+    #[test]
+    fn executable_selection_prefers_application_over_bonus_content() {
+        let rsrc = make_single_resource_fork_bytes(*b"CODE", 0, &[0; 128]);
+        let names = ["Disc/Other Goodies/Tool", "Disc/Game"];
+        for order in [names, [names[1], names[0]]] {
+            let mut selected = None;
+            for name in order {
+                maybe_select_executable_with_preference(
+                    &mut selected,
+                    name,
+                    &[],
+                    &rsrc,
+                    true,
+                    0,
+                    *b"TEST",
+                    1,
+                    false,
+                    None,
+                );
+            }
+            assert_eq!(selected.unwrap().name, "Disc/Game");
+        }
     }
 
     #[test]
@@ -7324,5 +9392,387 @@ mod tests {
 
         assert!(expanded.data.is_empty());
         assert!(ResourceFork::parse(&expanded.rsrc).is_some());
+    }
+
+    fn write_volume_test_game(dir: &std::path::Path, apps: &[&str]) {
+        let rsrc = make_single_resource_fork_bytes(*b"CODE", 0, &[0; 128]);
+        for app in apps {
+            std::fs::write(
+                dir.join(format!("{app}.bin")),
+                make_macbinary_application(app, b"application data", &rsrc),
+            )
+            .unwrap();
+        }
+    }
+
+    fn write_volume_test_image(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+        let mut builder = hfsplus::testutil::HfsPlusImageBuilder::new();
+        builder.add_file("Data File", b"disc contents", 0o100644);
+        let path = dir.join(name);
+        std::fs::write(&path, builder.build()).unwrap();
+        path
+    }
+
+    fn mounted_volume_summary(runner: &FixtureRunner) -> Vec<(String, i16, u16)> {
+        runner
+            .dispatcher()
+            .vfs_volumes
+            .iter()
+            .map(|volume| (volume.name.clone(), volume.ref_num, volume.attributes))
+            .collect()
+    }
+
+    #[test]
+    fn installed_disc_folder_is_writable_and_only_its_application_is_selected() {
+        use crate::disk_image::{DiskImageContents, DiskImageFile, DiskImageVolumeInfo};
+        let rsrc = make_single_resource_fork_bytes(*b"CODE", 0, &[0; 128]);
+        let file = |path: &str| DiskImageFile {
+            path: path.to_owned(),
+            data: b"data fork".to_vec(),
+            rsrc: rsrc.clone(),
+            file_type: *b"APPL",
+            creator: *b"TEST",
+            finder_flags: 0x0400,
+            created_date: 2_967_667_200,
+            modified_date: 2_967_753_600,
+        };
+        let image = DiskImageContents {
+            volume_name: "Disc".into(),
+            volume_info: DiskImageVolumeInfo::default(),
+            dirs: [
+                "Disc",
+                "Disc/Install",
+                "Disc/Install/Empty",
+                "Disc/Install Extras",
+            ]
+            .map(String::from)
+            .to_vec(),
+            files: vec![
+                file("Disc/Install/Game"),
+                file("Disc/Install Extras/Preview"),
+            ],
+        };
+        let mut runner = new_runner();
+        let mapped = SharedImageRange::new(std::rc::Rc::new(b"data fork".to_vec()), 0, 9).unwrap();
+        launch_installed_disc_folder(&mut runner, image, vec![Some(mapped), None], "disc/install")
+            .unwrap();
+        let installed = "Installed Applications/Install/Game";
+        assert_eq!(runner.executable_candidates(), [installed]);
+        let dispatcher = runner.dispatcher();
+        assert_eq!(dispatcher.launched_app_path(), Some(installed));
+        assert!(!dispatcher.vfs_path_is_read_only(installed));
+        assert!(dispatcher.vfs_path_is_read_only("Disc/Install/Game"));
+        assert!(dispatcher.vfs_path_is_read_only("Disc/Install Extras/Preview"));
+        for path in [installed, "Disc/Install/Game"] {
+            assert_eq!(dispatcher.vfs.get(path), Some(b"data fork".as_slice()));
+            assert_eq!(dispatcher.vfs_rsrc.get(path), Some(rsrc.as_slice()));
+            let metadata = dispatcher.vfs_metadata.get(path).unwrap();
+            assert_eq!(metadata.creator, u32::from_be_bytes(*b"TEST"));
+            assert_eq!(metadata.finder_flags, 0x0400);
+            // The installed copy keeps the catalog dates of the original.
+            assert_eq!(metadata.created_date, 2_967_667_200, "{path}");
+            assert_eq!(metadata.modified_date, 2_967_753_600, "{path}");
+        }
+        assert!(dispatcher
+            .vfs_directories
+            .iter()
+            .any(|dir| dir.path == "Installed Applications/Install/Empty"));
+        runner
+            .dispatcher_mut()
+            .vfs
+            .with_entry_mut(installed, |data| data[0] = b'X')
+            .unwrap();
+        assert_eq!(
+            runner.dispatcher().vfs.get("Disc/Install/Game"),
+            Some(b"data fork".as_slice())
+        );
+    }
+
+    #[test]
+    fn disk_image_payload_keeps_catalog_file_dates() {
+        use crate::disk_image::{DiskImageContents, DiskImageFile, DiskImageVolumeInfo};
+        const CREATED: u32 = 2_967_667_200;
+        const MODIFIED: u32 = 2_967_753_600;
+        let rsrc = make_single_resource_fork_bytes(*b"TEST", 128, b"payload");
+        let mut squz = Vec::new();
+        squz.extend_from_slice(&(rsrc.len() as u32).to_be_bytes());
+        squz.extend_from_slice(b"PLR1");
+        squz.extend_from_slice(b"PLRM");
+        squz.extend_from_slice(&0u16.to_be_bytes());
+        squz.extend_from_slice(&[0; 42]);
+        squz.extend_from_slice(b"KG\0\0");
+        squz.extend_from_slice(&(rsrc.len() as u32).to_be_bytes());
+        squz.extend_from_slice(&(rsrc.len() as u32).to_be_bytes());
+        squz.extend_from_slice(&rsrc);
+        let file =
+            |path: &str, data: Vec<u8>, file_type: [u8; 4], creator: [u8; 4]| DiskImageFile {
+                path: path.into(),
+                data,
+                rsrc: Vec::new(),
+                file_type,
+                creator,
+                finder_flags: 0,
+                created_date: CREATED,
+                modified_date: MODIFIED,
+            };
+        let image = DiskImageContents {
+            volume_name: "Disc".into(),
+            volume_info: DiskImageVolumeInfo::default(),
+            dirs: vec!["Disc".into(), "Disc/Pieces".into()],
+            files: vec![
+                file("Disc/Pieces/Part", b"part".to_vec(), *b"DATA", *b"TEST"),
+                file("Disc/Pieces/Packed", squz, *b"SQUZ", *b"BrSq"),
+            ],
+        };
+        let payload = payload_from_disk_image(image, 0).unwrap();
+        // An installer reading the media restores the packed original.
+        let original = &payload.packed_originals[0];
+        assert_eq!(original.name, "Disc/Pieces/Packed");
+        assert_eq!(
+            (original.created_date, original.modified_date),
+            (CREATED, MODIFIED)
+        );
+        let mut runner = new_runner();
+        insert_payload_into_vfs(&mut runner, payload, &mut None);
+        for path in ["Disc/Pieces/Part", "Disc/Pieces/Packed"] {
+            let metadata = runner.dispatcher().vfs_metadata.get(path).unwrap();
+            assert_eq!(metadata.created_date, CREATED, "{path}");
+            assert_eq!(metadata.modified_date, MODIFIED, "{path}");
+        }
+    }
+
+    #[test]
+    fn additional_volumes_mount_locked_beside_the_game_volume() {
+        let game = tempfile::tempdir().expect("game dir");
+        write_volume_test_game(game.path(), &["Game App"]);
+        let media = tempfile::tempdir().expect("media dir");
+        let image = write_volume_test_image(media.path(), "disc1.img");
+        let folder = media.path().join("Disc Two");
+        let movie_rsrc = make_single_resource_fork_bytes(*b"moov", 128, &[7; 16]);
+        std::fs::create_dir_all(folder.join("Movies")).unwrap();
+        std::fs::write(
+            folder.join("Movies/Viewer.bin"),
+            make_macbinary_application("Viewer", b"viewer data", &movie_rsrc),
+        )
+        .unwrap();
+        // Containers on a data volume are files, not launch media to expand.
+        std::fs::copy(&image, folder.join("Nested.img")).unwrap();
+
+        let mut runner = new_runner();
+        let (_, mounted) =
+            load_game_from_path_with_volumes(&mut runner, game.path(), &[&image, &folder])
+                .expect("game and volumes should load");
+
+        assert_eq!(
+            mounted,
+            vec![
+                MountedVolume {
+                    name: "HFS+ Disk Image".into(),
+                    ref_num: -2,
+                    file_count: 1,
+                },
+                MountedVolume {
+                    name: "Disc Two".into(),
+                    ref_num: -3,
+                    file_count: 2,
+                },
+            ]
+        );
+        let dispatcher = runner.dispatcher();
+        for volume in &mounted {
+            let record = dispatcher.vfs_volume_by_name(&volume.name).unwrap();
+            assert_eq!(record.ref_num, volume.ref_num);
+            assert_ne!(
+                record.ref_num,
+                crate::trap::dispatch::TrapDispatcher::boot_volume_ref_num()
+            );
+            assert_eq!(
+                record.attributes & VOLUME_HARDWARE_LOCK,
+                VOLUME_HARDWARE_LOCK,
+                "{} must be locked by hardware",
+                volume.name
+            );
+        }
+        assert!(dispatcher.vfs_path_is_read_only("HFS+ Disk Image/Data File"));
+        assert!(dispatcher.vfs_path_is_read_only("Disc Two/Movies/Viewer"));
+        assert!(!dispatcher.vfs_path_is_read_only("Game App"));
+        assert_eq!(
+            dispatcher.vfs.get("HFS+ Disk Image/Data File"),
+            Some(&b"disc contents".to_vec()[..])
+        );
+        assert_eq!(
+            dispatcher.vfs.get("Disc Two/Movies/Viewer"),
+            Some(&b"viewer data".to_vec()[..])
+        );
+        assert_eq!(
+            dispatcher.vfs_rsrc.get("Disc Two/Movies/Viewer"),
+            Some(&movie_rsrc[..])
+        );
+        let metadata = dispatcher
+            .vfs_metadata
+            .get("Disc Two/Movies/Viewer")
+            .unwrap();
+        assert_eq!(metadata.file_type, u32::from_be_bytes(*b"APPL"));
+        assert_eq!(metadata.creator, u32::from_be_bytes(*b"TEST"));
+        assert_eq!(
+            dispatcher.vfs.get("Disc Two/Nested.img"),
+            Some(&std::fs::read(&image).unwrap()[..])
+        );
+        // The game is the launch volume; data volumes supply no candidates.
+        assert_eq!(dispatcher.launched_app_path(), Some("Game App"));
+        assert_eq!(runner.executable_candidates(), ["Game App".to_string()]);
+        // Volumes mount before the game loads, so a PowerPC launch sees them.
+        let ppc_volumes: Vec<_> = ppc_diagnostic_vfs(&mut runner, None)
+            .volumes
+            .into_iter()
+            .map(|volume| (volume.name, volume.ref_num, volume.attributes & 0x0080))
+            .collect();
+        assert_eq!(
+            ppc_volumes,
+            [
+                ("HFS+ Disk Image".to_string(), -2, 0x0080),
+                ("Disc Two".to_string(), -3, 0x0080),
+            ]
+        );
+    }
+
+    #[test]
+    fn launch_without_additional_volumes_is_unchanged() {
+        let game = tempfile::tempdir().expect("game dir");
+        write_volume_test_game(game.path(), &["Game App"]);
+        let media = tempfile::tempdir().expect("media dir");
+        let image = write_volume_test_image(media.path(), "game.img");
+        std::fs::copy(&image, game.path().join("Game Disk.img")).unwrap();
+
+        let mut plain = new_runner();
+        load_game_from_path(&mut plain, game.path()).expect("plain load");
+        let mut with_none = new_runner();
+        let (_, mounted) = load_game_from_path_with_volumes::<std::path::PathBuf>(
+            &mut with_none,
+            game.path(),
+            &[],
+        )
+        .expect("load without volumes");
+
+        assert!(mounted.is_empty());
+        let keys = |runner: &FixtureRunner| {
+            let mut keys: Vec<_> = runner.dispatcher().vfs.keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(keys(&with_none), keys(&plain));
+        assert_eq!(
+            mounted_volume_summary(&with_none),
+            mounted_volume_summary(&plain)
+        );
+        assert_eq!(
+            mounted_volume_summary(&plain),
+            vec![("HFS+ Disk Image".to_string(), -2, 0)],
+            "nested media keeps its first volume reference and source lock state"
+        );
+        assert_eq!(
+            with_none.dispatcher().launched_app_path(),
+            plain.dispatcher().launched_app_path()
+        );
+    }
+
+    #[test]
+    fn additional_volume_names_must_not_collide() {
+        let game = tempfile::tempdir().expect("game dir");
+        write_volume_test_game(game.path(), &["Game App"]);
+        let media = tempfile::tempdir().expect("media dir");
+        let first = write_volume_test_image(media.path(), "first.img");
+        let second = write_volume_test_image(media.path(), "second.img");
+
+        let mut runner = new_runner();
+        let Err(error) =
+            load_game_from_path_with_volumes(&mut runner, game.path(), &[&first, &second])
+        else {
+            panic!("two volumes named alike");
+        };
+        assert!(error.contains("already in use"), "{error}");
+
+        // A game whose own media uses the name would merge into the locked disc.
+        std::fs::create_dir_all(game.path().join("HFS+ Disk Image")).unwrap();
+        std::fs::write(game.path().join("HFS+ Disk Image/Saved Game"), b"save").unwrap();
+        let mut runner = new_runner();
+        let Err(error) = load_game_from_path_with_volumes(&mut runner, game.path(), &[&first])
+        else {
+            panic!("game media and volume named alike");
+        };
+        assert!(error.contains("both use the volume name"), "{error}");
+
+        // Overwriting only a path the disc already has leaves the file set
+        // unchanged, so the check must compare fork contents as well.
+        let game = tempfile::tempdir().expect("game dir");
+        write_volume_test_game(game.path(), &["Game App"]);
+        std::fs::create_dir_all(game.path().join("HFS+ Disk Image")).unwrap();
+        std::fs::write(game.path().join("HFS+ Disk Image/Data File"), b"replaced").unwrap();
+        let mut runner = new_runner();
+        let Err(error) = load_game_from_path_with_volumes(&mut runner, game.path(), &[&first])
+        else {
+            panic!("game media replacing a file on a volume named alike");
+        };
+        assert!(error.contains("both use the volume name"), "{error}");
+
+        let mut runner = new_runner();
+        let error = mount_locked_volume_image(&mut runner, b"not a disk image")
+            .expect_err("unsupported image");
+        assert!(error.contains("not a supported disk image"), "{error}");
+    }
+
+    #[test]
+    fn the_volume_name_check_keeps_a_classic_hfs_volume_served_from_its_image() {
+        let media = tempfile::tempdir().expect("media dir");
+        let (image, _) = write_whole_and_split_image(media.path());
+
+        let game = tempfile::tempdir().expect("game dir");
+        write_volume_test_game(game.path(), &["Game App"]);
+        let mut runner = new_runner();
+        let (_, mounted) = load_game_from_path_with_volumes(&mut runner, game.path(), &[&image])
+            .expect("load with a classic HFS volume");
+        assert_eq!(mounted[0].name, "Test");
+        // The check compared the volume's forks before and after the launch;
+        // the whole data fork is still served from the image.
+        let [whole, _] = whole_and_split_data(&runner);
+        assert_eq!(whole, (true, b"hello".to_vec()));
+        // The check's comparison of the volume's forks leaves the image
+        // unread: views of one image range compare equal without a read.
+        let forks = vfs_forks_on_volume(&runner, "Test");
+        let reads = crate::systems::macintosh::process_context::IMAGE_RANGE_READS.get();
+        assert!(vfs_forks_on_volume(&runner, "Test") == forks);
+        assert_eq!(
+            crate::systems::macintosh::process_context::IMAGE_RANGE_READS.get(),
+            reads,
+            "comparing the volume's forks read the image"
+        );
+
+        // Game media that replaces that fork under the same volume name is
+        // still caught.
+        let game = tempfile::tempdir().expect("game dir");
+        write_volume_test_game(game.path(), &["Game App"]);
+        std::fs::create_dir_all(game.path().join("Test")).unwrap();
+        std::fs::write(game.path().join("Test/Whole"), b"jello").unwrap();
+        let mut runner = new_runner();
+        let Err(error) = load_game_from_path_with_volumes(&mut runner, game.path(), &[&image])
+        else {
+            panic!("game media replacing a ranged fork on a volume named alike");
+        };
+        assert!(error.contains("both use the volume name"), "{error}");
+    }
+
+    #[test]
+    fn executable_candidates_list_every_launchable_application() {
+        let game = tempfile::tempdir().expect("game dir");
+        write_volume_test_game(game.path(), &["Alpha", "Beta"]);
+
+        let mut runner = new_runner();
+        load_game_from_path(&mut runner, game.path()).expect("game should load");
+
+        let mut candidates = runner.executable_candidates().to_vec();
+        candidates.sort();
+        assert_eq!(candidates, ["Alpha", "Beta"]);
+        let launched = runner.dispatcher().launched_app_path().unwrap();
+        assert!(candidates.iter().any(|candidate| candidate == launched));
     }
 }

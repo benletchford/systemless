@@ -1,6 +1,6 @@
 [package]
 name = "systemless-org"
-version = "0.110.1"
+version = "0.150.0"
 edition = "2021"
 rust-version = "1.93"
 description = "Browser frontend for Systemless"
@@ -12,6 +12,10 @@ default-run = "systemless-org"
 [[bin]]
 name = "systemless-org"
 path = "src/main.rs"
+
+[features]
+m68k-jit-wasm = ["systemless/m68k-jit-wasm"]
+ppc-jit-wasm = ["systemless/ppc-jit-wasm"]
 
 [dependencies]
 base64 = "0.22"
@@ -102,6 +106,9 @@ systemless-catalogue-tools = { path = "tools/catalogue" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Browser compute workers run the same kernels as the desktop renderer.
-systemless = { path = "..", version = "0.110.1", default-features = false, features = ["wgpu-compute"] }
+systemless = { path = "..", version = "0.150.0", default-features = false, features = ["wgpu-compute"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "webgpu", "wgsl"] }
 futures-channel = "0.3"
+
+[dev-dependencies]
+hfsplus = { version = "0.2.4", features = ["testutil"] }

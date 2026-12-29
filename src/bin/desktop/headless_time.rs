@@ -50,6 +50,30 @@ fn service_sound(runner: &mut FixtureRunner, total: &mut usize, reserve_used: &m
     }
 }
 
+/// Finish an active sound callback using the remaining frame budget before
+/// mixing the next audio chunk. Without this, a refill longer than
+/// `SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME` pauses mid-refill and
+/// mixes silence in the next chunk — at different chunk sizes depending on
+/// whether the foreground loop fast-forwarded (`AUDIO_CALLBACK_CHUNK_SAMPLES`
+/// vs `batch_audio`), drifting the doubleback callback schedule.
+fn service_sound_until_clear(
+    runner: &mut FixtureRunner,
+    total: &mut usize,
+    reserve_used: &mut usize,
+) {
+    loop {
+        let before = *total;
+        service_sound(runner, total, reserve_used);
+        if !runner.has_active_sound_callback()
+            || runner.is_halted()
+            || *total >= game::MAX_INSTRUCTIONS_PER_FRAME
+            || *total == before
+        {
+            break;
+        }
+    }
+}
+
 /// One virtual frontend tick. The frontend clock keeps moving while a menu
 /// freezes guest TickCount, just as the real host clock and audio do. A short
 /// retained-tracking slice is a yield boundary, not an invitation to re-fire
@@ -76,10 +100,12 @@ pub(super) fn frame(runner: &mut FixtureRunner, audio_samples: usize) -> FrameWo
         let (steps, running) = runner.run_gui_cpu_slice(requested, target);
         work.foreground += steps;
         work.instructions += steps;
+        // Sized after the batch, which may itself have started a sound.
+        let batch_audio = runner.gui_audio_slice_samples(batch_audio);
         audio_mixed += batch_audio;
         if batch_audio > 0 {
             runner.mix_gui_audio_slice(batch_audio);
-            service_sound(runner, &mut work.instructions, &mut reserve_used);
+            service_sound_until_clear(runner, &mut work.instructions, &mut reserve_used);
         }
         if !running || runner.guest_tick() >= target || steps == 0 || runner.is_ui_tracking_active()
         {
@@ -95,13 +121,14 @@ pub(super) fn frame(runner: &mut FixtureRunner, audio_samples: usize) -> FrameWo
     // attached, but guest-visible playback and callback work still executes.
     let mut remaining_audio = audio_samples - audio_mixed;
     if remaining_audio > 0 {
-        service_sound(runner, &mut work.instructions, &mut reserve_used);
+        service_sound_until_clear(runner, &mut work.instructions, &mut reserve_used);
     }
     while remaining_audio > 0 && !runner.is_halted() {
-        let chunk = remaining_audio.min(AUDIO_CALLBACK_CHUNK_SAMPLES);
+        let chunk =
+            runner.gui_audio_slice_samples(remaining_audio.min(AUDIO_CALLBACK_CHUNK_SAMPLES));
         runner.mix_gui_audio_slice(chunk);
         remaining_audio -= chunk;
-        service_sound(runner, &mut work.instructions, &mut reserve_used);
+        service_sound_until_clear(runner, &mut work.instructions, &mut reserve_used);
     }
     service_sound(runner, &mut work.instructions, &mut reserve_used);
     runner.prepare_text_presentation();
@@ -123,6 +150,7 @@ fn validate_script(script: &[ScriptedInput], ticks: u32) -> Result<(), String> {
 
 pub(super) fn run(
     path: &std::path::Path,
+    mounts: &[std::path::PathBuf],
     ticks: u32,
     start_time: u32,
     addressing_24_bit: bool,
@@ -142,17 +170,21 @@ pub(super) fn run(
     };
     runner.set_ui_theme(theme);
     if gpu {
+        runner.set_classic_gl_gpu_renderer(Box::new(
+            super::wgpu_classic_gl::ClassicGlRenderer::new(),
+        ));
         runner.set_q3_gpu_renderer(Box::new(super::wgpu_qd3d::Qd3dRenderer::new()));
         runner.set_quickdraw_gpu_renderer(Box::new(super::wgpu_quickdraw::QuickDrawRenderer::new()));
     }
     runner.set_app_start_time(start_time);
-    let app = game::load_game_from_path(&mut runner, path).expect("Failed to load game");
+    let app = super::load_launch_media(&mut runner, path, mounts).expect("Failed to load game");
     let mut saves = DesktopSaveStore::for_loaded_archive(path, &mut runner)
         .expect("Failed to open desktop save store");
     for file in saves.load_saved_files() {
         runner.import_vfs_file(&file);
     }
     game::init_game_owned(&mut runner, app);
+    runner.launch_restored_application();
     runner.prepare_text_presentation();
     let instructions_per_tick = configure_realtime_execution_rate(&mut runner);
     let mut debug_server = super::bind_headless_debug_server(debug_socket, &mut runner);
@@ -215,6 +247,18 @@ pub(super) fn run(
         audio_count += captured_audio.len() as u64;
         for &sample in &captured_audio {
             audio_hash = (audio_hash ^ u64::from(sample)).wrapping_mul(0x100_0000_01b3);
+        }
+        if let Some(reason) = super::guest_exit(&runner) {
+            eprintln!(
+                "[HEADLESS-TIME] Guest exit {reason:?} after {} ticks",
+                elapsed + 1
+            );
+            saves.sync_save_files_now(&mut runner);
+            save_screenshot(&runner, 9999);
+            if let Some(server) = debug_server.as_mut() {
+                super::wait_for_debug_resume(server, &mut runner);
+            }
+            return;
         }
         if runner.is_halted() {
             eprintln!(

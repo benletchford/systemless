@@ -8,7 +8,7 @@
 //! while each adapter remains responsible for its architectural registers and
 //! ABI frame.
 
-use crate::cfm::{CfmLoadId, CfmLoadOperation, CfmOperation};
+use crate::cfm::{CfmLoadId, CfmLoadOperation, CfmOperation, CfmResourcePreparation};
 use crate::cpu::{CpuOps, M68kCpu, M68kExtendedContext, Register};
 #[cfg(test)]
 pub(crate) use crate::execution_kernel::MAX_POWERPC_GUEST_ARGUMENTS;
@@ -209,6 +209,10 @@ struct M68kExecution {
     registers: M68kRegisterState,
     result: Option<M68kResultSource>,
     started: bool,
+    /// A7 where this routine last stopped between scheduler slices. A
+    /// PowerPC interrupt task that runs in such a pause and calls 68K again
+    /// must not touch the stack at or above it.
+    paused_sp: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -216,6 +220,9 @@ struct PowerPcExecution {
     arguments: PowerPcArguments,
     return_pc: Option<u32>,
     completed: Option<PowerPcReturnState>,
+    /// A needs-preparing fragment the native adapter must prepare and enter
+    /// in place of a callable target.
+    preparation: Option<CfmResourcePreparation>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -405,6 +412,7 @@ impl GuestCallEffect {
                     arguments,
                     return_pc: None,
                     completed: None,
+                    preparation: None,
                 }),
             }),
             (
@@ -456,6 +464,7 @@ impl GuestCallEffect {
                     registers: request.registers,
                     result: request.result,
                     started: false,
+                    paused_sp: None,
                 }),
                 powerpc_execution: None,
             }),
@@ -2553,6 +2562,15 @@ impl SharedGuestCallStack {
             .map_err(|(_, context)| context)
     }
 
+    /// A7 of the innermost 68K caller suspended in PowerPC, if any. Its stack
+    /// at and above this address is live until that caller resumes.
+    pub(crate) fn suspended_m68k_stack_pointer(&self) -> Option<u32> {
+        let (task, call_id) = self.suspended_m68k_context_owner()?;
+        let tasks = self.0.borrow();
+        let contexts = tasks.m68k_contexts.borrow();
+        Some(contexts.get(task, call_id)?.read_reg(Register::A7))
+    }
+
     /// Return the active 68K-origin switch frame below the top 68K callback.
     ///
     /// This exact identity replaces the runner's old nesting-depth inference.
@@ -2715,6 +2733,75 @@ impl SharedGuestCallStack {
             .expect("submitted native call")
             .operation = operation;
         true
+    }
+
+    /// Park a 68K caller whose RoutineDescriptor selects a PowerPC fragment
+    /// that still needs preparing. The native adapter prepares the fragment,
+    /// runs its initialization routine and calls its main entry with
+    /// `arguments`; the 68K caller then resumes exactly as after an ordinary
+    /// native call. No executable target exists until preparation succeeds,
+    /// so the frame carries a placeholder target that is never entered.
+    /// PowerPC System Software (1994), pp. 2-27--2-28 and 2-36.
+    pub(crate) fn begin_m68k_to_powerpc_preparing(
+        &self,
+        preparation: CfmResourcePreparation,
+        arguments: PowerPcArguments,
+        return_pc: u32,
+        final_sp: u32,
+        result: Option<M68kResultTarget>,
+    ) -> bool {
+        if self.has_powerpc_from_m68k() {
+            return false;
+        }
+        let target = GuestCallTarget {
+            isa: GuestIsa::PowerPc,
+            entry: 0,
+            rtoc: 0,
+        };
+        let Some(id) = self.submit_effect(GuestCallEffect::call_guest(
+            GuestCallRequest::for_task(self.current_task(), target)
+                .with_powerpc_arguments(arguments),
+            GuestCallContinuation::to_m68k(return_pc, final_sp, result),
+        )) else {
+            return false;
+        };
+        self.0
+            .borrow_mut()
+            .frames
+            .get_mut(&id)
+            .and_then(|frame| frame.powerpc_execution.as_mut())
+            .expect("submitted native call")
+            .preparation = Some(preparation);
+        true
+    }
+
+    /// The fragment preparation requested by the 68K caller now parked in
+    /// native code, if its preparation has not started yet.
+    pub(crate) fn pending_resource_preparation(
+        &self,
+    ) -> Option<(CfmResourcePreparation, PowerPcArguments)> {
+        let (_, frame) = self.top_frame()?;
+        if !matches!(frame.origin, GuestCallOrigin::M68k(_)) {
+            return None;
+        }
+        let execution = frame.powerpc_execution.as_ref()?;
+        Some((execution.preparation?, execution.arguments))
+    }
+
+    /// Claim the pending preparation so it starts exactly once.
+    pub(crate) fn take_resource_preparation(
+        &self,
+    ) -> Option<(CfmResourcePreparation, PowerPcArguments)> {
+        let pending = self.pending_resource_preparation()?;
+        let mut tasks = self.0.borrow_mut();
+        let call_id = tasks.kernel.peek(tasks.kernel.current_task())?.call_id();
+        tasks
+            .frames
+            .get_mut(&call_id)?
+            .powerpc_execution
+            .as_mut()?
+            .preparation = None;
+        Some(pending)
     }
 
     /// Prepare the emulated 68K interval for a native caller. Activation
@@ -3126,7 +3213,10 @@ impl SharedGuestCallStack {
         installed: &mut M68kCpu,
         native: &mut PpcCpu,
     ) -> Option<PendingM68kExecution> {
-        let caller = self.suspended_m68k_context_owner().map(|(_, call)| call);
+        let caller = self
+            .suspended_m68k_context_owner()
+            .map(|(_, call)| call)
+            .or_else(|| self.paused_m68k_call_below_top());
         let bank = self.classic_contexts();
         let pending =
             self.activate_m68k_in_bank(&mut bank.borrow_mut(), installed, caller, Some(native));
@@ -3202,6 +3292,97 @@ impl SharedGuestCallStack {
         })
     }
 
+    /// A started 68K routine directly below the current task's newest call,
+    /// when that call is a 68K routine still to start: an interrupt-time
+    /// PowerPC task called 68K code while the routine below was paused
+    /// between scheduler slices. Its registers are live in the 68K CPU and
+    /// must be parked under its own call while the new routine runs.
+    fn paused_m68k_call_below_top(&self) -> Option<CallId> {
+        let tasks = self.0.borrow();
+        let task = tasks.kernel.current_task();
+        let states = tasks.kernel.task_states(task);
+        let mut newest_first = states.iter().rev();
+        let top = tasks.frames.get(&newest_first.next()?.call_id())?;
+        if !top
+            .m68k_execution
+            .is_some_and(|execution| !execution.started)
+        {
+            return None;
+        }
+        let below = newest_first.next()?;
+        tasks
+            .frames
+            .get(&below.call_id())?
+            .m68k_execution
+            .filter(|execution| execution.started)
+            .map(|_| below.call_id())
+    }
+
+    /// After a nested call completes, the paused 68K routine now on top gets
+    /// back the registers parked under its call when the nested call began.
+    pub(crate) fn take_paused_m68k_context(&self) -> Option<M68kCpu> {
+        let (task, call_id) = {
+            let tasks = self.0.borrow();
+            let task = tasks.kernel.current_task();
+            let call_id = tasks.kernel.peek(task)?.call_id();
+            tasks
+                .frames
+                .get(&call_id)?
+                .m68k_execution
+                .filter(|execution| execution.started)?;
+            (task, call_id)
+        };
+        let bank = self.classic_contexts();
+        let mut bank = bank.borrow_mut();
+        if !bank.contains(task, call_id) {
+            return None;
+        }
+        let tasks = self.0.borrow();
+        ExecutionContextBank::take(&mut *bank, &tasks.kernel, task, call_id).ok()
+    }
+
+    /// Record where the running 68K routine stopped at the end of a scheduler
+    /// slice, before interrupt-time PowerPC tasks run.
+    pub(crate) fn note_m68k_pause(&self, sp: u32) {
+        let mut tasks = self.0.borrow_mut();
+        let task = tasks.kernel.current_task();
+        let Some(call_id) = tasks.kernel.peek(task).map(|semantic| semantic.call_id()) else {
+            return;
+        };
+        if let Some(execution) = tasks
+            .frames
+            .get_mut(&call_id)
+            .and_then(|frame| frame.m68k_execution.as_mut())
+            .filter(|execution| execution.started)
+        {
+            execution.paused_sp = Some(sp);
+        }
+    }
+
+    /// The lowest live 68K stack address of any routine on the current task
+    /// that is waiting for PowerPC: one paused between scheduler slices, or a
+    /// 68K caller suspended in a PowerPC callback. A new call from PowerPC
+    /// must build its frame below it.
+    pub(crate) fn live_m68k_stack_floor(&self) -> Option<u32> {
+        let paused = {
+            let tasks = self.0.borrow();
+            let task = tasks.kernel.current_task();
+            tasks
+                .kernel
+                .task_states(task)
+                .iter()
+                .filter_map(|semantic| tasks.frames.get(&semantic.call_id()))
+                .filter_map(|frame| frame.m68k_execution)
+                .filter(|execution| execution.started)
+                .filter_map(|execution| execution.paused_sp)
+                .min()
+        };
+        match (paused, self.suspended_m68k_stack_pointer()) {
+            (Some(paused), Some(suspended)) => Some(paused.min(suspended)),
+            (paused, suspended) => paused.or(suspended),
+        }
+    }
+
     pub(crate) fn has_m68k_execution(&self) -> bool {
         self.top_frame()
             .is_some_and(|(_, frame)| frame.m68k_execution.is_some())
@@ -3213,6 +3394,11 @@ impl SharedGuestCallStack {
         let tasks = self.0.borrow();
         let task = tasks.kernel.current_task();
         tasks.kernel.peek(task).map(|semantic| semantic.call_id())
+    }
+
+    /// Whether a retained manager operation still belongs to a live call.
+    pub(crate) fn contains_call(&self, task: ExecutionTaskId, call: CallId) -> bool {
+        self.0.borrow().kernel.task_states(task).iter().any(|state| state.call_id() == call)
     }
 
     /// The newest continuation on `task`, whether or not it is current.
@@ -3240,6 +3426,38 @@ impl SharedGuestCallStack {
 
     /// Whether any continuation on the current task runs 68K code or waits
     /// for native code on behalf of a 68K caller.
+    /// Whether the current task's 68K frames are all routines called from
+    /// PowerPC that are paused between scheduler slices, the newest one on
+    /// top. An interrupt-time PowerPC task may then call 68K code itself: the
+    /// paused routine's registers are parked under its call while the new
+    /// routine runs, and the new frame goes below its recorded A7.
+    pub(crate) fn current_task_m68k_frames_are_paused_calls(&self) -> bool {
+        let tasks = self.0.borrow();
+        let task = tasks.kernel.current_task();
+        let calls: Vec<CallId> = tasks
+            .kernel
+            .task_states(task)
+            .iter()
+            .map(|semantic| semantic.call_id())
+            .collect();
+        let paused = |call: &CallId| {
+            tasks.frames.get(call).is_some_and(|frame| {
+                matches!(frame.origin, GuestCallOrigin::PowerPc(_))
+                    && frame
+                        .m68k_execution
+                        .is_some_and(|execution| execution.started && execution.paused_sp.is_some())
+            })
+        };
+        calls.last().is_some_and(paused)
+            && calls.iter().all(|call| {
+                tasks.frames.get(call).is_none_or(|frame| {
+                    (frame.m68k_execution.is_none()
+                        && !matches!(frame.origin, GuestCallOrigin::M68k(_)))
+                        || paused(call)
+                })
+            })
+    }
+
     pub(crate) fn current_task_has_m68k_frames(&self) -> bool {
         let tasks = self.0.borrow();
         let task = tasks.kernel.current_task();
@@ -3248,6 +3466,14 @@ impl SharedGuestCallStack {
                 frame.m68k_execution.is_some() || matches!(frame.origin, GuestCallOrigin::M68k(_))
             })
         })
+    }
+
+    /// Whether the current task was entered as PowerPC code, so 68K code it
+    /// runs is a Mixed Mode callee (a code resource such as a CDEF) rather
+    /// than a classic application.
+    pub(crate) fn current_task_has_native_entry(&self) -> bool {
+        let tasks = self.0.borrow();
+        tasks.kernel.task_entry_isa(tasks.kernel.current_task()) == Some(GuestIsa::PowerPc)
     }
 
     /// Whether the running current task has a native entry and already owns
@@ -3410,7 +3636,7 @@ impl SharedGuestCallStack {
     pub(crate) fn is_cfm_load_pending(&self, id: CfmLoadId) -> bool {
         self.0.borrow().frames.values().any(|frame| {
             frame.operation.as_ref().is_some_and(
-                |operation| matches!(operation, ManagerContinuation::Cfm(cfm) if cfm.id() == id),
+                |operation| matches!(operation, ManagerContinuation::Cfm(cfm) if cfm.covers(id)),
             )
         })
     }
@@ -5954,6 +6180,7 @@ mod tests {
                     error_name: 0,
                 },
                 created_connection: true,
+                first_created_id: id,
             };
             for id in [1, 2] {
                 let request = GuestCallRequest::for_task(

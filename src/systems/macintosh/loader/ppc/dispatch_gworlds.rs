@@ -106,9 +106,7 @@ pub(super) fn dispatch_gworld_import(
             // portRect and returns the caller's Rect pointer.
             let port = cpu.gpr[3];
             let out_rect = cpu.gpr[4];
-            let bounds = gworlds
-                .iter()
-                .any(|record| record.port == port)
+            let bounds = ppc_port_is_open(gworlds, port)
                 .then(|| ppc_read_rect(memory, port.wrapping_add(16)))
                 .flatten();
             let result = match bounds {
@@ -259,6 +257,8 @@ pub(super) fn dispatch_gworld_import(
             gworlds.retain(|gworld| gworld.port == PPC_MAIN_GWORLD || gworld.port != port);
             if let Some(record) = disposed {
                 quickdraw_fore_indices.remove(&port);
+                toolbox_startup.set_port_back_pattern(port, [0; 8]);
+                toolbox_startup.port_palettes.remove(&port);
                 quickdraw_op_colors.remove_quickdraw_op_color(port);
                 quickdraw_hilite_colors.remove_quickdraw_hilite_color(port);
                 let allocation = toolbox_startup.gworld_allocations.remove(&port);
@@ -324,7 +324,8 @@ pub(super) fn dispatch_gworld_import(
                             == Some(*heap_cursor))
                         .then_some(record.base_addr)
                     });
-                for handle in [ctable_handle, owned_regions[0], owned_regions[1]] {
+                let pen_pattern = toolbox_startup.quickdraw_pen_pixpats.remove(&port).unwrap_or(0);
+                for handle in [ctable_handle, owned_regions[0], owned_regions[1], pen_pattern] {
                     if handle == 0 || handle == PPC_MAIN_CTABLE_HANDLE {
                         continue;
                     }
@@ -478,6 +479,7 @@ pub(super) fn dispatch_gworld_import(
                     gworld_pixel_states.quickdraw_pixel_state(pixmap_handle),
                 );
                 quickdraw_fore_indices.remove(&cpu.gpr[3]);
+                toolbox_startup.set_port_back_pattern(cpu.gpr[3], [0; 8]);
                 *current_gworld = cpu.gpr[3];
                 ppc_restore_port_colors(
                     memory,
@@ -512,6 +514,7 @@ pub(super) fn dispatch_gworld_import(
                     ppc_sync_gworld_pixel_state_mirror(gworlds, pixmap_handle, 0);
                 }
                 quickdraw_fore_indices.remove(&cpu.gpr[3]);
+                toolbox_startup.set_port_back_pattern(cpu.gpr[3], [0; 8]);
                 *current_gworld = cpu.gpr[3];
                 ppc_restore_port_colors(
                     memory,
@@ -567,6 +570,7 @@ pub(super) fn dispatch_gworld_import(
                 ppc_sync_gworld_pixel_state_mirror(gworlds, pixmap_handle, 0);
             }
             quickdraw_fore_indices.remove(&port);
+            toolbox_startup.set_port_back_pattern(port, [0; 8]);
             *current_gworld = port;
             ppc_restore_port_colors(
                 memory,
@@ -578,6 +582,7 @@ pub(super) fn dispatch_gworld_import(
         }
         PpcImportDispatcherTarget::InitCPort => {
             ppc_init_cport(memory, gworlds, cpu.gpr[3], *current_gdevice);
+            toolbox_startup.set_port_back_pattern(cpu.gpr[3], [0; 8]);
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::CloseCPort => {
@@ -594,6 +599,14 @@ pub(super) fn dispatch_gworld_import(
             if let Some(pixmap_handle) = closed_pixmap_handle {
                 toolbox_startup.indexed_screen_ctables.remove(&pixmap_handle);
                 quickdraw_fore_indices.remove(&port);
+                toolbox_startup.set_port_back_pattern(port, [0; 8]);
+                toolbox_startup.port_palettes.remove(&port);
+                if let Some(handle) = toolbox_startup.quickdraw_pen_pixpats.remove(&port) {
+                    let _ = ppc_dispose_process_native_handle(
+                        process_memory_manager, memory, heap_cursor, heap_limit, last_mem_error,
+                        handles, handle,
+                    );
+                }
             }
             quickdraw_op_colors.remove_quickdraw_op_color(port);
             quickdraw_hilite_colors.remove_quickdraw_hilite_color(port);

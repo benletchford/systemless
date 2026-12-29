@@ -1,5 +1,5 @@
     use super::super::test_helpers::{setup, setup_with_port, MockCpu, TEST_SP};
-    use super::DialogItemTextStyle;
+    use super::{DialogItemTextStyle, DIALOG_ITEM_CHECKBOX, DIALOG_ITEM_RADIO};
     use crate::cpu::{CpuOps, Register};
     use crate::memory::{MacMemoryBus, MemoryBus};
     use crate::mac_roman::decode_mac_roman;
@@ -7,10 +7,55 @@
         DialogButtonTrackingState, DialogItem, DialogPopupDraw, DialogTrackingState,
         PendingDialogPopupMenu, PersistentDialogSnapshot, RetainedModalDialogClickState,
     };
+    use crate::trap::dispatch::PortDrawState;
     use crate::trap::menu::{Menu, MenuItem};
     use crate::trap::TrapDispatcher;
     use crate::ui_theme::UiThemeId;
     use std::collections::VecDeque;
+
+    #[test]
+    fn classic_dialog_selectors_use_shared_caller_private_storage() {
+        let (mut dispatcher, mut cpu, mut bus) = setup();
+        let private = bus.alloc(86);
+        let dialog = bus.alloc(256);
+        for offset in 170..256 {
+            bus.write_byte(dialog + offset, 0xa5);
+        }
+        dispatcher
+            .window_list
+            .set_caller_dialog_private_storage(dialog, private);
+        for (selector, value) in [(0x0305, 7), (0x0306, 1)] {
+            cpu.write_reg(Register::A7, TEST_SP);
+            cpu.write_reg(Register::D0, selector);
+            bus.write_word(TEST_SP, value);
+            if selector == 0x0306 {
+                bus.write_byte(TEST_SP, value as u8);
+            }
+            bus.write_long(TEST_SP + 2, dialog);
+            bus.write_word(TEST_SP + 6, 0xbeef);
+            dispatcher
+                .dispatch_dialog(true, 0x268, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            assert_eq!(bus.read_word(TEST_SP + 6), 0);
+        }
+        assert_eq!(bus.read_word(private + 2), 7);
+        assert_eq!(bus.read_byte(private + 34), 1);
+        for offset in 170..256 {
+            assert_eq!(bus.read_byte(dialog + offset), 0xa5);
+        }
+        // A subsequent native update wins over the classic adapter's cache.
+        bus.write_word(private + 2, 4);
+        assert_eq!(
+            dispatcher.dialog_cancel_item_configuration(&mut bus, dialog),
+            Some(4)
+        );
+        bus.write_word(private + 2, 0);
+        assert_eq!(
+            dispatcher.dialog_cancel_item_configuration(&mut bus, dialog),
+            None
+        );
+    }
 
     #[test]
     fn styled_text_layout_uses_run_faces_independently_of_port_face() {
@@ -192,6 +237,36 @@
         assert_eq!(text, "answer");
         assert_eq!(edit_item, 3);
         assert_eq!(default_item, 1);
+    }
+
+    #[test]
+    fn disabled_edit_text_item_is_selectable_and_editable_in_modal_dialog() {
+        let (mut disp, _cpu, mut bus) = setup();
+        let dialog_ptr = bus.alloc(170);
+        bus.write_word(dialog_ptr + 164, 0xFFFF); // no editField selected yet
+        bus.write_word(dialog_ptr + 168, 1); // default OK button
+        let mut items = vec![
+            DialogItem {
+                item_type: 4,
+                text: "OK".to_string(),
+                ..Default::default()
+            },
+            DialogItem {
+                item_type: 16 | 128, // editText with itemDisable set
+                text: String::new(),
+                ..Default::default()
+            },
+        ];
+
+        let (text, edit_item, default_item) =
+            TrapDispatcher::dialog_edit_state(&bus, dialog_ptr, &items);
+        assert_eq!(text, "");
+        assert_eq!(edit_item, 2);
+        assert_eq!(default_item, 1);
+
+        assert!(disp.apply_dialog_select_key_to_edit_item(&mut bus, dialog_ptr, &mut items, 2, b'3'));
+        assert!(disp.apply_dialog_select_key_to_edit_item(&mut bus, dialog_ptr, &mut items, 2, b'H'));
+        assert_eq!(items[1].text, "3H");
     }
 
     #[test]
@@ -705,6 +780,60 @@
             [0xFF, 0xFF],
             "ICON 1 should fall through to the standard System alert icon"
         );
+    }
+
+    #[test]
+    fn stop_note_and_caution_alerts_plot_their_standard_icon_at_icrect() {
+        // ROM DialogMgr.a DoAlert plots the variant's icon (Stop=0, Note=1,
+        // Caution=2) at ICRect (10,20,42,52) in the alert window after
+        // NewDialog, even when the DITL has no icon item; plain Alert plots
+        // none. Inside Macintosh Volume I, I-418.
+        let alert_id = 3300;
+        let ditl_id = 3301;
+        let (top, left) = (100i16, 100i16);
+        for (trap, icon_id) in [(0x185, None), (0x186, Some(0)), (0x187, Some(1)), (0x188, Some(2))] {
+            let (mut disp, mut cpu, mut bus) = setup();
+            let alrt = build_test_alrt((top, left, 220, 400), ditl_id, 0x5555);
+            let ditl = build_test_ditl_items(&[
+                (4, (76, 210, 96, 270), b"OK"),
+                (0x88, (10, 70, 60, 290), b"Message"),
+            ]);
+            disp.install_test_resource(&mut bus, *b"ALRT", alert_id, &alrt);
+            disp.install_test_resource(&mut bus, *b"DITL", ditl_id, &ditl);
+            let (screen_base, row_bytes, _w, _h, pixel_size) = disp.screen_mode;
+            assert_eq!(pixel_size, 8);
+            bus.write_long(TEST_SP, 0);
+            bus.write_word(TEST_SP + 4, alert_id as u16);
+
+            disp.dispatch_dialog(true, trap, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            assert!(disp.dialog_tracking.is_some(), "alert ${trap:03X} stays modal");
+
+            let plotted: Vec<bool> = (0..32u32)
+                .flat_map(|row| (0..32u32).map(move |col| (row, col)))
+                .map(|(row, col)| {
+                    let y = (top + 10) as u32 + row;
+                    let x = (left + 20) as u32 + col;
+                    bus.read_byte(screen_base + y * row_bytes + x) == 0xFF
+                })
+                .collect();
+            match icon_id {
+                Some(id) => {
+                    let bitmap = crate::dialog_manager::system_icon_bitmap(id)
+                        .expect("standard alert icons are supplied");
+                    let expected: Vec<bool> = (0..32usize)
+                        .flat_map(|row| (0..32usize).map(move |col| (row, col)))
+                        .map(|(row, col)| bitmap[row * 4 + col / 8] & (0x80 >> (col % 8)) != 0)
+                        .collect();
+                    assert_eq!(plotted, expected, "alert ${trap:03X} must plot ICON {id} at ICRect");
+                }
+                None => assert!(
+                    plotted.iter().all(|set| !set),
+                    "plain Alert must not plot an icon"
+                ),
+            }
+        }
     }
 
     #[test]
@@ -1726,6 +1855,251 @@
     }
 
     #[test]
+    fn control_hierarchy_dialog_returns_static_text_items_as_controls() {
+        // Klondike 7.7.1's About dialog has a 'dlgx' requesting
+        // kDialogFlagsUseControlHierarchy and calls GetDialogItemAsControl
+        // on statText item 6, then sets its text through the control. The
+        // 68K path returned paramErr and the game showed an error alert.
+        // Appearance Manager 1.0, "Dialog items as controls".
+        let (mut disp, mut cpu, mut bus) = setup();
+        let screen_base = bus.alloc((640 * 480) as u32);
+        bus.write_long(0x0824, screen_base);
+        disp.screen_mode = (screen_base, 640, 640, 480, 8);
+        let ditl = build_test_ditl_items(&[
+            (8 | 0x80, (10, 10, 30, 200), b"v7.0"),
+            (16 | 0x80, (40, 10, 60, 200), b"0"),
+        ]);
+        disp.install_test_resource(&mut bus, *b"DITL", 1931, &ditl);
+        disp.install_test_resource(
+            &mut bus,
+            *b"DLOG",
+            1930,
+            &build_test_dlog((40, 50, 120, 240), 1931, 0),
+        );
+        disp.install_test_resource(
+            &mut bus,
+            *b"DLOG",
+            1940,
+            &build_test_dlog((40, 50, 120, 240), 1931, 0),
+        );
+        disp.install_test_resource(&mut bus, *b"dlgx", 1930, &[0, 0, 0, 0, 0, 0x0B]);
+
+        let new_dialog = |disp: &mut TrapDispatcher,
+                          cpu: &mut MockCpu,
+                          bus: &mut MacMemoryBus,
+                          id: u16| {
+            bus.write_long(TEST_SP, 0xFFFF_FFFF);
+            bus.write_long(TEST_SP + 4, 0);
+            bus.write_word(TEST_SP + 8, id);
+            cpu.write_reg(Register::A7, TEST_SP);
+            disp.dispatch_dialog(true, 0x17C, cpu, bus).unwrap().unwrap();
+            bus.read_long(TEST_SP + 10)
+        };
+        let as_control = |disp: &mut TrapDispatcher,
+                          cpu: &mut MockCpu,
+                          bus: &mut MacMemoryBus,
+                          dialog: u32,
+                          item: u16| {
+            let out = bus.alloc(4);
+            bus.write_long(TEST_SP, out);
+            bus.write_word(TEST_SP + 4, item);
+            bus.write_long(TEST_SP + 6, dialog);
+            bus.write_word(TEST_SP + 10, 0xBEEF);
+            cpu.write_reg(Register::A7, TEST_SP);
+            cpu.write_reg(Register::D0, 0x050F);
+            disp.dispatch_dialog(true, 0x268, cpu, bus).unwrap().unwrap();
+            (bus.read_word(TEST_SP + 10) as i16, bus.read_long(out))
+        };
+
+        // Without the hierarchy flag statText is not a control.
+        let plain = new_dialog(&mut disp, &mut cpu, &mut bus, 1940);
+        assert_eq!(
+            as_control(&mut disp, &mut cpu, &mut bus, plain, 1),
+            (crate::dialog_manager::DIALOG_PARAM_ERR, 0)
+        );
+
+        let dialog = new_dialog(&mut disp, &mut cpu, &mut bus, 1930);
+        let (err, control) = as_control(&mut disp, &mut cpu, &mut bus, dialog, 1);
+        assert_eq!(err, 0);
+        assert_ne!(control, 0);
+        assert_eq!(
+            as_control(&mut disp, &mut cpu, &mut bus, dialog, 1),
+            (0, control)
+        );
+        let ctrl_ptr = bus.read_long(control);
+        assert_eq!(bus.read_long(ctrl_ptr + 4), dialog);
+        assert_eq!(bus.read_word(ctrl_ptr + 8) as i16, 10);
+        assert_eq!(bus.read_word(ctrl_ptr + 14) as i16, 200);
+
+        // GetControlData('text') reads the item's live text.
+        let buffer = bus.alloc(64);
+        let actual = bus.alloc(4);
+        let get_text = |disp: &mut TrapDispatcher,
+                        cpu: &mut MockCpu,
+                        bus: &mut MacMemoryBus| {
+            bus.write_long(TEST_SP, actual);
+            bus.write_long(TEST_SP + 4, buffer);
+            bus.write_long(TEST_SP + 8, 64);
+            bus.write_long(TEST_SP + 12, u32::from_be_bytes(*b"text"));
+            bus.write_word(TEST_SP + 16, 0);
+            bus.write_long(TEST_SP + 18, control);
+            cpu.write_reg(Register::A7, TEST_SP);
+            cpu.write_reg(Register::D0, 0x0013);
+            disp.dispatch_control(true, 0x273, cpu, bus).unwrap().unwrap();
+            assert_eq!(bus.read_word(TEST_SP + 22), 0);
+            let len = bus.read_long(actual);
+            bus.read_bytes(buffer, len as usize)
+        };
+        assert_eq!(get_text(&mut disp, &mut cpu, &mut bus), b"v7.0");
+
+        // SetControlData('text') replaces the dialog item's text.
+        let text = bus.alloc(8);
+        bus.write_bytes(text, b"v7.7.1");
+        bus.write_long(TEST_SP, text);
+        bus.write_long(TEST_SP + 4, 6);
+        bus.write_long(TEST_SP + 8, u32::from_be_bytes(*b"text"));
+        bus.write_word(TEST_SP + 12, 0);
+        bus.write_long(TEST_SP + 14, control);
+        cpu.write_reg(Register::A7, TEST_SP);
+        cpu.write_reg(Register::D0, 0x0012);
+        disp.dispatch_control(true, 0x273, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_word(TEST_SP + 18), 0);
+        assert_eq!(disp.dialog_items[&dialog][0].text, "v7.7.1");
+        assert_eq!(get_text(&mut disp, &mut cpu, &mut bus), b"v7.7.1");
+
+        // editText items are controls too (Klondike's Scores dialog), and
+        // SetDialogItemText accepts the control handle in place of the
+        // item handle.
+        let (err, edit_control) = as_control(&mut disp, &mut cpu, &mut bus, dialog, 2);
+        assert_eq!(err, 0);
+        assert_ne!(edit_control, 0);
+        assert_ne!(edit_control, control);
+        let pstr = bus.alloc(8);
+        bus.write_bytes(pstr, b"\x03123");
+        bus.write_long(TEST_SP, pstr);
+        bus.write_long(TEST_SP + 4, edit_control);
+        cpu.write_reg(Register::A7, TEST_SP);
+        disp.dispatch_dialog(true, 0x18F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(disp.dialog_items[&dialog][1].text, "123");
+        let item_handle = TrapDispatcher::dialog_item_handle(&bus, dialog, 2);
+        let item_ptr = bus.read_long(item_handle);
+        assert_eq!(bus.read_bytes(item_ptr, 3), b"123");
+    }
+
+    #[test]
+    fn push_button_default_tag_makes_the_dialog_default_item() {
+        // Klondike 7.7.1 marks its About dialog's "Later" button default
+        // with SetControlData(kControlPushButtonDefaultTag) instead of
+        // SetDialogDefaultItem; the ring was missing on 68K.
+        // Appearance Manager ControlDefinitions.h.
+        let (mut disp, mut cpu, mut bus) = setup();
+        let screen_base = bus.alloc((640 * 480) as u32);
+        bus.write_long(0x0824, screen_base);
+        disp.screen_mode = (screen_base, 640, 640, 480, 8);
+        let ditl = build_test_ditl_items(&[
+            (4, (50, 20, 70, 100), b"Register"),
+            (4, (50, 120, 70, 200), b"Later"),
+        ]);
+        disp.install_test_resource(&mut bus, *b"DITL", 1951, &ditl);
+        disp.install_test_resource(
+            &mut bus,
+            *b"DLOG",
+            1950,
+            &build_test_dlog((40, 50, 120, 260), 1951, 0),
+        );
+        bus.write_long(TEST_SP, 0xFFFF_FFFF);
+        bus.write_long(TEST_SP + 4, 0);
+        bus.write_word(TEST_SP + 8, 1950);
+        cpu.write_reg(Register::A7, TEST_SP);
+        disp.dispatch_dialog(true, 0x17C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let dialog = bus.read_long(TEST_SP + 10);
+        assert!(!disp.dialog_default_outlines.contains(&dialog));
+
+        let button = TrapDispatcher::dialog_item_handle(&bus, dialog, 2);
+        assert_eq!(disp.dialog_control_handles.get(&button), Some(&(dialog, 2)));
+        let flag = bus.alloc(2);
+        let set_default = |disp: &mut TrapDispatcher,
+                           cpu: &mut MockCpu,
+                           bus: &mut MacMemoryBus,
+                           value: u8| {
+            bus.write_byte(flag, value);
+            bus.write_long(TEST_SP, flag);
+            bus.write_long(TEST_SP + 4, 1);
+            bus.write_long(TEST_SP + 8, u32::from_be_bytes(*b"dflt"));
+            bus.write_word(TEST_SP + 12, 0);
+            bus.write_long(TEST_SP + 14, button);
+            cpu.write_reg(Register::A7, TEST_SP);
+            cpu.write_reg(Register::D0, 0x0012);
+            disp.dispatch_control(true, 0x273, cpu, bus).unwrap().unwrap();
+            assert_eq!(bus.read_word(TEST_SP + 18), 0);
+        };
+        set_default(&mut disp, &mut cpu, &mut bus, 1);
+        assert!(disp.dialog_default_outlines.contains(&dialog));
+        assert_eq!(
+            bus.read_word(dialog + crate::dialog_manager::DIALOG_DEFAULT_ITEM_OFFSET),
+            2
+        );
+        set_default(&mut disp, &mut cpu, &mut bus, 0);
+        assert!(!disp.dialog_default_outlines.contains(&dialog));
+    }
+
+    #[test]
+    fn get_new_dialog_keeps_dlog_go_away_flag_and_ref_con() {
+        // GetNewDialog passes the DLOG's goAwayFlag and refCon to NewDialog
+        // (Inside Macintosh Volume I, I-413 and I-425). TacOps closes its
+        // rDocProc "mission" briefing only through the close box, so a
+        // dropped goAwayFlag left FindWindow reporting inDrag there and the
+        // demo could never leave its introduction.
+        let (mut disp, mut cpu, mut bus) = setup();
+        let screen_base = bus.alloc((640 * 480) as u32);
+        bus.write_long(0x0824, screen_base);
+        disp.screen_mode = (screen_base, 640, 640, 480, 8);
+
+        let mut dlog = build_test_dlog((60, 80, 200, 300), 1921, 0);
+        dlog[8..10].copy_from_slice(&16i16.to_be_bytes()); // rDocProc
+        dlog[10] = 1; // visible
+        dlog[12] = 1; // goAwayFlag
+        dlog[14..18].copy_from_slice(&0x1234_5678u32.to_be_bytes());
+        let ditl = build_test_ditl_item(16 | 0x80, (10, 10, 100, 200), b"");
+        disp.install_test_resource(&mut bus, *b"DLOG", 1920, &dlog);
+        disp.install_test_resource(&mut bus, *b"DITL", 1921, &ditl);
+
+        bus.write_long(TEST_SP, 0xFFFF_FFFF); // behind
+        bus.write_long(TEST_SP + 4, 0); // dStorage = NIL
+        bus.write_word(TEST_SP + 8, 1920);
+        bus.write_long(TEST_SP + 10, 0);
+        disp.dispatch_dialog(true, 0x17C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let dialog_ptr = bus.read_long(TEST_SP + 10);
+        assert_ne!(dialog_ptr, 0);
+        assert_ne!(bus.read_byte(dialog_ptr + 112), 0, "goAwayFlag");
+        assert_eq!(bus.read_long(dialog_ptr + 152), 0x1234_5678, "refCon");
+
+        // FindWindow in the close box of the active dialog answers inGoAway.
+        // The activate event hilites the front dialog; do that directly.
+        bus.write_byte(dialog_ptr + 111, 1);
+        let which_window = bus.alloc(4);
+        let sp = TEST_SP + 0x100;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, which_window);
+        bus.write_word(sp + 4, 50); // v: title bar
+        bus.write_word(sp + 6, 92); // h: close box
+        bus.write_word(sp + 8, 0xFFFF);
+        disp.dispatch_window(true, 0x12C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_long(which_window), dialog_ptr);
+        assert_eq!(bus.read_word(sp + 8), 6, "inGoAway");
+    }
+
+    #[test]
     fn get_new_dialog_without_dctb_exposes_grafport_bitmap_bounds() {
         // MTE 1992, p. 6-55: GetNewDialog uses a black-and-white GrafPort
         // unless a matching 'dctb' resource requests a color port. Old
@@ -2076,7 +2450,7 @@
 
         let dlg_ptr = bus.read_long(TEST_SP + 10);
         assert_ne!(dlg_ptr, 0);
-        assert_eq!(bus.read_byte(dlg_ptr + 110), 0xFF);
+        assert_eq!(bus.read_byte(dlg_ptr + 110), 0x01);
         assert!(disp.dialog_items.contains_key(&dlg_ptr));
         assert!(
             disp.dialog_saved_pixels.contains_key(&dlg_ptr),
@@ -2100,6 +2474,47 @@
             0x77,
             "visible GetNewDialog should draw the standard dialog background immediately"
         );
+    }
+
+    #[test]
+    fn showing_initially_hidden_dialog_preserves_background_palette() {
+        for visible in [false, true] {
+            let (mut disp, mut cpu, mut bus) = setup();
+            let screen_base = bus.alloc(320 * 240);
+            bus.write_long(0x0824, screen_base);
+            disp.screen_mode = (screen_base, 320, 320, 240, 8);
+            let before = *disp.device_clut;
+            let mut dlog = build_test_dlog((40, 50, 120, 250), 129, 0);
+            dlog[10] = u8::from(visible);
+            let ditl = build_test_ditl_item(8, (8, 8, 24, 80), b"Mission");
+            // One tolerant color absent from the device table.
+            let mut palette = [0u8; 32];
+            palette[1] = 1;
+            palette[16..22].copy_from_slice(&[0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC]);
+            palette[23] = 2;
+            disp.install_test_resource(&mut bus, *b"DLOG", 128, &dlog);
+            disp.install_test_resource(&mut bus, *b"DITL", 129, &ditl);
+            disp.install_test_resource(&mut bus, *b"pltt", 128, &palette);
+            bus.write_long(TEST_SP, u32::MAX);
+            bus.write_long(TEST_SP + 4, 0);
+            bus.write_word(TEST_SP + 8, 128);
+            disp.dispatch_dialog(true, 0x17C, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            let dialog = bus.read_long(TEST_SP + 10);
+            assert_ne!(dialog, 0);
+            if visible {
+                assert!(disp.window_palettes.contains_key(&dialog));
+                assert!(disp.device_clut.contains(&[0x1234, 0x5678, 0x9ABC]));
+            } else {
+                // GetNewDialog leaves its result on the stack for ShowWindow.
+                disp.dispatch_window(true, 0x115, &mut cpu, &mut bus)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(disp.front_window, dialog);
+                assert_eq!(*disp.device_clut, before);
+            }
+        }
     }
 
     #[test]
@@ -2199,6 +2614,82 @@
             42,
             "retained statText redraws must erase with the DCTab content color"
         );
+    }
+
+    #[test]
+    fn dctb_dialog_radio_and_checkbox_marks_erase_with_content_color() {
+        // The ROM ButtonCDEF (PlotCheck) sets RGBBackColor to the owning
+        // window's AuxWin content colour and _EraseRects the 12x12 mark
+        // box before framing it, so a coloured 'dctb' shows through a
+        // radio button's corners and an unchecked box's interior. War of
+        // Flowers' pink OptionDialog showed white squares behind every
+        // radio button. boot3 Toolbox/ControlMgr/ButtonCDEF.a, EraseCheck.
+        let (mut disp, mut cpu, mut bus) = setup();
+        let screen_base = bus.alloc((320 * 240) as u32);
+        bus.write_bytes(screen_base, &vec![0xEE; 320 * 240]);
+        bus.write_long(0x0824, screen_base);
+        disp.screen_mode = (screen_base, 320, 320, 240, 8);
+
+        let content_rgb = (0xFFFF, 0xCCCC, 0xFFFF);
+        disp.device_clut.fill([0, 0, 0]);
+        disp.device_clut.set_entry(0, [0xFFFF, 0xFFFF, 0xFFFF]);
+        disp.device_clut.set_entry(42, [content_rgb.0, content_rgb.1, content_rgb.2]);
+        disp.device_clut.set_entry(255, [0, 0, 0]);
+
+        let mut dlog = build_test_dlog((40, 50, 120, 250), 1941, 0);
+        dlog[10] = 1; // visible
+        let ditl = build_test_ditl_items(&[
+            (6, (8, 8, 26, 80), b"Slow"),
+            (5, (38, 8, 56, 80), b"Sound"),
+        ]);
+        let mut dctb = Vec::with_capacity(48);
+        dctb.extend_from_slice(&0u32.to_be_bytes()); // ctSeed
+        dctb.extend_from_slice(&0u16.to_be_bytes()); // ctFlags
+        dctb.extend_from_slice(&4u16.to_be_bytes()); // five entries
+        for (part, rgb) in [
+            (0u16, content_rgb),
+            (1, (0, 0, 0)),
+            (2, (0, 0, 0)),
+            (3, (0xFFFF, 0xFFFF, 0xFFFF)),
+            (4, (0xDDDD, 0xDDDD, 0xDDDD)),
+        ] {
+            dctb.extend_from_slice(&part.to_be_bytes());
+            dctb.extend_from_slice(&rgb.0.to_be_bytes());
+            dctb.extend_from_slice(&rgb.1.to_be_bytes());
+            dctb.extend_from_slice(&rgb.2.to_be_bytes());
+        }
+
+        disp.install_test_resource(&mut bus, *b"DLOG", 1940, &dlog);
+        disp.install_test_resource(&mut bus, *b"DITL", 1941, &ditl);
+        disp.install_test_resource(&mut bus, *b"dctb", 1940, &dctb);
+        bus.write_long(TEST_SP, 0xFFFF_FFFF); // behind
+        bus.write_long(TEST_SP + 4, 0); // dStorage
+        bus.write_word(TEST_SP + 8, 1940); // dialogID
+
+        disp.dispatch_dialog(true, 0x17C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        let pixel = |bus: &MacMemoryBus, v: u32, h: u32| bus.read_byte(screen_base + v * 320 + h);
+        // Radio item at (48,58)-(66,130): 12x12 mark box at (51,60).
+        assert_eq!(
+            pixel(&bus, 51, 60),
+            42,
+            "radio mark box corner outside the circle must keep the dctb content colour"
+        );
+        assert_eq!(
+            pixel(&bus, 57, 66),
+            42,
+            "an unselected radio button's interior is the content colour"
+        );
+        assert_eq!(pixel(&bus, 51, 64), 255, "the radio circle is still framed");
+        // Checkbox item at (78,58)-(96,130): 12x12 box at (81,60).
+        assert_eq!(
+            pixel(&bus, 87, 66),
+            42,
+            "an unchecked box's interior is the content colour"
+        );
+        assert_eq!(pixel(&bus, 81, 60), 255, "the check box is still framed");
     }
 
     #[test]
@@ -2699,7 +3190,7 @@
         );
 
         assert_eq!(bus.read_word(dialog_ptr + 108) as i16, 2);
-        assert_eq!(disp.window_proc_ids.get(&dialog_ptr), Some(&4));
+        assert_eq!(disp.window_list.window_proc_id(dialog_ptr), Some(4));
     }
 
     #[test]
@@ -2751,7 +3242,7 @@
             0,
         );
 
-        assert_eq!(bus.read_byte(dialog_ptr + 110), 0xFF);
+        assert_eq!(bus.read_byte(dialog_ptr + 110), 0x01);
         assert!(disp
             .event_queue
             .iter()
@@ -2845,8 +3336,8 @@
             "DialogRecord.window.windowKind must be dialogKind"
         );
         assert_eq!(
-            disp.window_proc_ids.get(&dlg_ptr),
-            Some(&1),
+            disp.window_list.window_proc_id(dlg_ptr),
+            Some(1),
             "dialog WDEF procID must be tracked separately from windowKind"
         );
         assert_eq!(
@@ -4193,6 +4684,76 @@
         )
     }
 
+    #[test]
+    fn dialog_select_tracks_standard_controls_until_release() {
+        for kind in [4, 5, 6] {
+            for inside in [true, false] {
+                let (mut disp, mut cpu, mut bus) = setup();
+
+                let dialog_ptr = bus.alloc(170);
+                let event_ptr = 0x300000u32;
+                let dialog_out_ptr = 0x300100u32;
+                let item_hit_ptr = 0x300104u32;
+
+                disp.front_window = dialog_ptr;
+                bus.write_word(dialog_ptr + 8, 0);
+                bus.write_word(dialog_ptr + 10, 0);
+                bus.write_word(dialog_ptr + 16, 0);
+                bus.write_word(dialog_ptr + 18, 0);
+                bus.write_word(dialog_ptr + 20, 100);
+                bus.write_word(dialog_ptr + 22, 160);
+                disp.dialog_items.insert(
+                    dialog_ptr,
+                    vec![DialogItem {
+                        item_type: kind,
+                        rect: (20, 30, 40, 130),
+                        text: "Enabled".to_string(),
+                        resource_id: 0,
+                        proc_ptr: 0,
+                        sel_start: 0,
+                        sel_end: 0,
+                    }],
+                );
+                disp.dialog_control_values.insert((dialog_ptr, 1), 1);
+                disp.push_mouse_down(30, 40);
+                disp.event_queue.pop_front().unwrap();
+                bus.write_word(event_ptr, 1);
+                bus.write_word(event_ptr + 10, 30);
+                bus.write_word(event_ptr + 12, 40);
+                bus.write_long(TEST_SP, item_hit_ptr);
+                bus.write_long(TEST_SP + 4, dialog_out_ptr);
+                bus.write_long(TEST_SP + 8, event_ptr);
+                bus.write_word(item_hit_ptr, 99);
+                bus.write_long(dialog_out_ptr, 123);
+                for h in [40, 150, 40] {
+                    disp.set_mouse_position(30, h);
+                    disp.dispatch_dialog(true, 0x180, &mut cpu, &mut bus)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
+                    assert!(disp.is_tracking_refire(0xA980));
+                    assert_eq!(bus.read_word(item_hit_ptr), 99);
+                    assert_eq!(bus.read_long(dialog_out_ptr), 123);
+                }
+                disp.push_mouse_up(30, if inside { 40 } else { 130 });
+                disp.set_mouse_position(30, if inside { 150 } else { 40 });
+                disp.dispatch_dialog(true, 0x180, &mut cpu, &mut bus)
+                    .unwrap()
+                    .unwrap();
+                assert!(!disp.is_tracking_refire(0xA980));
+                assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 12);
+                assert_eq!(bus.read_byte(TEST_SP + 12), u8::from(inside));
+                assert_eq!(bus.read_word(item_hit_ptr), if inside { 1 } else { 99 });
+                assert_eq!(
+                    bus.read_long(dialog_out_ptr),
+                    if inside { dialog_ptr } else { 123 }
+                );
+                assert_eq!(disp.dialog_control_values[&(dialog_ptr, 1)], 1);
+                assert!(disp.event_queue.is_empty());
+            }
+        }
+    }
+
     fn dialog_select_enabled_checkbox_hit_for_theme(
         theme_id: UiThemeId,
     ) -> (u8, u32, u16, u32, u16, u16) {
@@ -4484,6 +5045,7 @@
 
     #[derive(Debug, PartialEq, Eq)]
     struct ModalDialogEditTextMouseSnapshot {
+        repeat_press_is_double: bool,
         item_hit: u16,
         stack_after: u32,
         tracking_finished: bool,
@@ -5235,7 +5797,7 @@
             TrapDispatcher::region_handle_rect(&bus, bus.read_long(dialog_ptr + 122));
         let update_vis_region_after =
             TrapDispatcher::region_handle_rect(&bus, bus.read_long(dialog_ptr + 24));
-        let update_the_port_after = bus.read_long(crate::memory::globals::addr::THE_PORT);
+        let update_the_port_after = bus.read_long(bus.read_long(cpu.read_reg(Register::A5)));
         let update_current_port_after = *disp.current_port;
         let update_saved_vis_after = disp.saved_vis_regions.contains_key(&dialog_ptr);
         let update_queued_draw_procs = disp
@@ -5480,6 +6042,25 @@
 
     fn modal_dialog_edit_text_mouse_results_for_theme(
         theme_id: UiThemeId,
+        click_h: i16,
+        active: i16,
+        modifiers: u16,
+        drag: Option<(i16, i16, i16)>,
+        second_click: Option<(u32, i16)>,
+    ) -> ModalDialogEditTextMouseSnapshot {
+        let next = second_click.map(|(when, h)| (when, h, 0));
+        let drag = drag.map(|points| (next.as_slice().len(), points));
+        modal_edit_mouse_sequence(theme_id, click_h, active, modifiers, drag, next.as_slice(), false)
+    }
+
+    fn modal_edit_mouse_sequence(
+        theme_id: UiThemeId,
+        click_h: i16,
+        active: i16,
+        modifiers: u16,
+        drag: Option<(usize, (i16, i16, i16))>,
+        following: &[(u32, i16, u16)],
+        tab_first: bool,
     ) -> ModalDialogEditTextMouseSnapshot {
         let (mut disp, mut cpu, mut bus) = setup();
         disp.set_ui_theme_id(theme_id);
@@ -5488,7 +6069,8 @@
         let items_handle = bus.alloc(4);
         let ditl_ptr = bus.alloc(30);
         let item1_text_handle = bus.alloc(4);
-        let item1_text_ptr = bus.alloc(5);
+        let first = "abcdefghijklmnopqrst";
+        let item1_text_ptr = bus.alloc(first.len() as u32);
         let item2_text_handle = bus.alloc(4);
         let item2_text_ptr = bus.alloc(6);
         let text_h = TrapDispatcher::allocate_te_handle(&mut bus);
@@ -5501,7 +6083,7 @@
         bus.write_word(dialog_ptr + 22, 160);
         bus.write_long(dialog_ptr + 156, items_handle);
         bus.write_long(dialog_ptr + 160, text_h);
-        bus.write_word(dialog_ptr + 164, 0); // editField = first item
+        bus.write_word(dialog_ptr + 164, (active - 1) as u16);
 
         bus.write_long(items_handle, ditl_ptr);
         bus.write_word(ditl_ptr, 1); // two items
@@ -5521,10 +6103,11 @@
         bus.write_byte(ditl_ptr + 29, 0);
 
         bus.write_long(item1_text_handle, item1_text_ptr);
-        bus.write_bytes(item1_text_ptr, b"First");
+        bus.write_bytes(item1_text_ptr, first.as_bytes());
         bus.write_long(item2_text_handle, item2_text_ptr);
-        bus.write_bytes(item2_text_ptr, b"Second");
-        disp.te_set_text_contents(&mut bus, text_h, b"First");
+        let second = if following.is_empty() { "Second" } else { "ab cde" };
+        bus.write_bytes(item2_text_ptr, second.as_bytes());
+        disp.te_set_text_contents(&mut bus, text_h, first.as_bytes());
         let te_ptr = bus.read_long(text_h);
         bus.write_word(te_ptr + TrapDispatcher::TE_SEL_START_OFFSET, 1);
         bus.write_word(te_ptr + TrapDispatcher::TE_SEL_END_OFFSET, 1);
@@ -5533,33 +6116,38 @@
             DialogItem {
                 item_type: 16,
                 rect: (20, 20, 38, 120),
-                text: "First".to_string(),
+                text: first.to_string(),
                 resource_id: 0,
                 proc_ptr: 0,
-                sel_start: 1,
-                sel_end: 1,
+                sel_start: first.len() as i16,
+                sel_end: first.len() as i16,
             },
             DialogItem {
                 item_type: 16,
                 rect: (42, 20, 62, 120),
-                text: "Second".to_string(),
+                text: second.to_string(),
                 resource_id: 0,
                 proc_ptr: 0,
                 sel_start: 2,
                 sel_end: 4,
             },
         ];
+        if active == 2 {
+            disp.te_set_text_contents(&mut bus, text_h, second.as_bytes());
+            bus.write_word(te_ptr + TrapDispatcher::TE_SEL_START_OFFSET, 2);
+            bus.write_word(te_ptr + TrapDispatcher::TE_SEL_END_OFFSET, 4);
+        }
         disp.dialog_items.insert(dialog_ptr, items.clone());
         disp.dialog_tracking = Some(crate::trap::dispatch::DialogTrackingState {
             dialog_ptr,
             bounds: (100, 200, 200, 360),
             title: String::new(),
             proc_id: 2,
+            edit_text: items[(active - 1) as usize].text.clone(),
             items,
             default_item: 0,
             cancel_item: 0,
-            edit_text: "First".to_string(),
-            edit_item: 1,
+            edit_item: active,
             saved_pixels: vec![0x11, 0x22, 0x33].into(),
             stack_ptr: TEST_SP,
             item_hit_ptr,
@@ -5580,35 +6168,108 @@
             active_button: None,
             active_user_item: None,
         });
-        bus.write_word(item_hit_ptr, 0xCAFE);
-        cpu.write_reg(Register::A7, TEST_SP);
-        disp.input_state.set_mouse_button_for_test(true);
-        disp.input_state.set_mouse_position_for_test((150, 240));
-        disp.event_queue
-            .push_back(crate::trap::dispatch::QueuedEvent {
-                what: 1,
-                message: 0,
-                when: 0,
+        if active == 1 {
+            // Model a typed name with the caret at the scrolled right edge.
+            let name = disp.dialog_items[&dialog_ptr][0].clone();
+            disp.dialog_edit_text_modified_items.insert((dialog_ptr, 1));
+            disp.bind_dialog_edit_text(&mut bus, dialog_ptr, 1, &name);
+            assert!(disp.dialog_edit_scroll[&(dialog_ptr, 1)] > 0);
+        }
+        if tab_first {
+            cpu.write_reg(Register::A7, TEST_SP);
+            disp.event_queue.push_back(crate::trap::dispatch::QueuedEvent {
+                what: 3,
+                message: 0x3009,
+                when: 90,
                 where_v: 150,
-                where_h: 240,
+                where_h: click_h,
                 modifiers: 0,
             });
-        disp.event_queue
-            .push_back(crate::trap::dispatch::QueuedEvent {
-                what: 2,
-                message: 0,
-                when: 0,
-                where_v: 150,
-                where_h: 240,
-                modifiers: 0,
-            });
+            disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            assert_eq!(disp.dialog_tracking.as_ref().unwrap().edit_item, 2);
+            assert_eq!(disp.dialog_edit_scroll.get(&(dialog_ptr, 1)), Some(&0));
+        }
+        bus.write_long(crate::memory::globals::addr::DOUBLE_TIME, 20);
+        for (index, (when, click_h, modifiers)) in std::iter::once((100, click_h, modifiers))
+            .chain(following.iter().copied())
+            .enumerate()
+        {
+            if disp.dialog_tracking.is_none() {
+                let mut tracking = dialog_tracking_state_for_test(dialog_ptr);
+                tracking.bounds = (100, 200, 200, 360);
+                tracking.items = disp.dialog_items[&dialog_ptr].clone();
+                tracking.edit_item = 2;
+                tracking.item_hit_ptr = item_hit_ptr;
+                tracking.edit_text = second.into();
+                tracking.edit_text_modified = true;
+                disp.dialog_tracking = Some(tracking);
+            }
+            bus.write_word(item_hit_ptr, 0xCAFE);
+            cpu.write_reg(Register::A7, TEST_SP);
+            disp.input_state.set_mouse_button_for_test(true);
+            disp.input_state.set_mouse_position_for_test((150, click_h));
+            disp.event_queue
+                .push_back(crate::trap::dispatch::QueuedEvent {
+                    what: 1,
+                    message: 0,
+                    when,
+                    where_v: 150,
+                    where_h: click_h,
+                    modifiers,
+                });
+            let current_drag = drag.filter(|&(press, _)| press == index);
+            if current_drag.is_none() {
+                disp.push_mouse_up(150, click_h);
+            }
 
-        disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
-            .unwrap()
-            .unwrap();
+            disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            if let Some((_, (held, release, expected_start))) = current_drag {
+                // The enabled item returned on mouseDown. Resume with the saved
+                // field, as a game calling ModalDialog again would do.
+                let mut tracking = dialog_tracking_state_for_test(dialog_ptr);
+                tracking.bounds = (100, 200, 200, 360);
+                tracking.items = disp.dialog_items[&dialog_ptr].clone();
+                tracking.edit_item = 2;
+                tracking.edit_text = second.into();
+                tracking.edit_text_modified = true;
+                tracking.rendered_pixels_final = false;
+                disp.dialog_tracking = Some(tracking);
+                disp.input_state.set_mouse_position_for_test((150, held));
+                disp.track_modal_edit_drag(&mut bus);
+                let field = &disp.dialog_tracking.as_ref().unwrap().items[1];
+                assert_eq!((field.sel_start, field.sel_end), (expected_start, 6));
+                disp.push_mouse_up(150, release);
+                disp.input_state.set_mouse_position_for_test((150, held));
+                disp.track_modal_edit_drag(&mut bus);
+                assert!(disp.modal_edit_drag.is_none());
+                disp.dialog_items.insert(dialog_ptr, disp.dialog_tracking.take().unwrap().items);
+            }
+        }
+        if active == 1 {
+            assert_eq!(disp.dialog_edit_scroll.get(&(dialog_ptr, 1)), Some(&0));
+            let name = &disp.dialog_items[&dialog_ptr][0];
+            assert_eq!(name.text, first);
+            assert_eq!((name.sel_start, name.sel_end), (0, 0));
+        }
+        // Probe another press between a and b, still within DoubleTime.
+        let repeat_press_is_double = disp.modal_edit_click_is_double(&bus, super::ModalEditClick {
+            dialog: dialog_ptr,
+            item: 2,
+            caret: 1,
+            when: following.last().map_or(115, |&(when, _, _)| when + 1),
+        });
         let item = &disp.dialog_items[&dialog_ptr][1];
 
+        assert!(disp
+            .dialog_edit_text_modified_items
+            .contains(&(dialog_ptr, 2)));
+
         ModalDialogEditTextMouseSnapshot {
+            repeat_press_is_double,
             item_hit: bus.read_word(item_hit_ptr),
             stack_after: cpu.read_reg(Register::A7),
             tracking_finished: disp.dialog_tracking.is_none(),
@@ -5869,10 +6530,87 @@
                 &bus,
                 bus.read_long(dialog_ptr + 24),
             ),
-            the_port_after: bus.read_long(crate::memory::globals::addr::THE_PORT),
+            the_port_after: bus.read_long(bus.read_long(cpu.read_reg(Register::A5))),
             current_port_after: *disp.current_port,
             saved_vis_after: disp.saved_vis_regions.contains_key(&dialog_ptr),
         }
+    }
+
+    #[test]
+    fn dialog_select_key_draws_typed_text_in_edit_item() {
+        // IM:I I-417: DialogSelect passes a keyDown for the active editText
+        // item to TEKey, and TEKey redraws the text before returning
+        // (IM:I I-385). Sigma Chess types its analysis time through
+        // DialogSelect; the characters must appear without an update event.
+        let (mut disp, mut cpu, mut bus) = setup_with_port();
+        let dialog_ptr = 0x181000u32; // the port from setup_with_port
+        let screen_base = bus.read_long(dialog_ptr + 2);
+        let row_bytes = u32::from(bus.read_word(dialog_ptr + 6) & 0x3FFF);
+        let event_ptr = 0x300000u32;
+        let dialog_out_ptr = 0x300100u32;
+        let item_hit_ptr = 0x300104u32;
+        let items_handle = bus.alloc(4);
+        let ditl_ptr = bus.alloc(16);
+        let item_text_handle = bus.alloc(4);
+        let text_h = TrapDispatcher::allocate_te_handle(&mut bus);
+        let rect = (20i16, 30i16, 40i16, 110i16);
+
+        disp.front_window = dialog_ptr;
+        bus.write_long(dialog_ptr + 156, items_handle);
+        bus.write_long(dialog_ptr + 160, text_h);
+        bus.write_word(dialog_ptr + 164, 0); // editField = first item
+        bus.write_long(items_handle, ditl_ptr);
+        bus.write_word(ditl_ptr, 0); // one item
+        bus.write_long(ditl_ptr + 2, item_text_handle);
+        bus.write_word(ditl_ptr + 6, rect.0 as u16);
+        bus.write_word(ditl_ptr + 8, rect.1 as u16);
+        bus.write_word(ditl_ptr + 10, rect.2 as u16);
+        bus.write_word(ditl_ptr + 12, rect.3 as u16);
+        bus.write_byte(ditl_ptr + 14, 16); // editText
+        bus.write_byte(ditl_ptr + 15, 0);
+        bus.write_long(item_text_handle, 0); // empty text handle
+
+        disp.current_port.with_mut(|current_port| *current_port = dialog_ptr);
+        disp.tx_font = 4;
+        disp.tx_size = 10;
+        disp.initialize_te_record(&mut bus, text_h, rect, rect);
+        let te_ptr = bus.read_long(text_h);
+        bus.write_word(te_ptr + TrapDispatcher::TE_ACTIVE_OFFSET, 1);
+        disp.dialog_items.insert(
+            dialog_ptr,
+            vec![DialogItem {
+                item_type: 16,
+                rect,
+                text: String::new(),
+                resource_id: 0,
+                proc_ptr: 0,
+                sel_start: 0,
+                sel_end: 0,
+            }],
+        );
+        assert_eq!(
+            count_set_pixels(&bus, screen_base, row_bytes, rect.0, rect.1, rect.2, rect.3),
+            0
+        );
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_word(event_ptr, 3); // keyDown
+        bus.write_long(event_ptr + 2, u32::from(b'W'));
+        bus.write_long(TEST_SP, item_hit_ptr);
+        bus.write_long(TEST_SP + 4, dialog_out_ptr);
+        bus.write_long(TEST_SP + 8, event_ptr);
+        disp.dispatch_dialog(true, 0x180, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(bus.read_byte(TEST_SP + 12), 1, "DialogSelect reports the edit item");
+        assert_eq!(bus.read_word(te_ptr + TrapDispatcher::TE_LENGTH_OFFSET), 1);
+        assert_eq!(TrapDispatcher::te_text_bytes(&bus, text_h)[0], b'W');
+        assert_eq!(text_handle_bytes(&bus, item_text_handle), b"W");
+        assert!(
+            count_set_pixels(&bus, screen_base, row_bytes, rect.0, rect.1, rect.2, rect.3) > 0,
+            "the typed character is drawn inside the editText item"
+        );
     }
 
     fn dialog_select_edit_text_key_results_for_theme(
@@ -7086,7 +7824,7 @@
         close_disp
             .dialog_saved_pixels
             .insert(close_dialog_ptr, saved_pixels.clone().into());
-        close_bus.write_long(crate::memory::globals::addr::THE_PORT, close_dialog_ptr);
+
         let close_global_ptr = close_bus.read_long(close_cpu.read_reg(Register::A5));
         close_bus.write_long(close_global_ptr, close_dialog_ptr);
         close_cpu.write_reg(Register::A7, TEST_SP);
@@ -7109,7 +7847,7 @@
             .contains_key(&close_dialog_ptr);
         let close_window_list_contains_dialog = close_disp.window_list.contains(&close_dialog_ptr);
         let close_front_window_after = close_disp.front_window;
-        let close_the_port_after = close_bus.read_long(crate::memory::globals::addr::THE_PORT);
+        let close_the_port_after = close_bus.read_long(close_bus.read_long(close_cpu.read_reg(Register::A5)));
         let close_current_port_after = *close_disp.current_port;
         let close_update_event_for_previous_window = close_disp
             .event_queue
@@ -7211,7 +7949,7 @@
             menu_id: 900,
             rect: (10, 20, 30, 130),
         });
-        dispose_bus.write_long(crate::memory::globals::addr::THE_PORT, dispose_dialog_ptr);
+
         let dispose_global_ptr = dispose_bus.read_long(dispose_cpu.read_reg(Register::A5));
         dispose_bus.write_long(dispose_global_ptr, dispose_dialog_ptr);
         dispose_cpu.write_reg(Register::A7, TEST_SP);
@@ -7250,7 +7988,7 @@
                 .window_list
                 .contains(&dispose_dialog_ptr),
             dispose_front_window_after: dispose_disp.front_window,
-            dispose_the_port_after: dispose_bus.read_long(crate::memory::globals::addr::THE_PORT),
+            dispose_the_port_after: dispose_bus.read_long(dispose_bus.read_long(dispose_cpu.read_reg(Register::A5))),
             dispose_current_port_after: *dispose_disp.current_port,
             dispose_update_event_for_previous_window: dispose_disp
                 .event_queue
@@ -7334,7 +8072,7 @@
         new_disp
             .current_port
             .with_mut(|current_port| *current_port = new_previous_port);
-        new_bus.write_long(crate::memory::globals::addr::THE_PORT, new_previous_port);
+        new_bus.write_long(new_bus.read_long(new_cpu.read_reg(Register::A5)), new_previous_port);
 
         let new_ditl = build_test_ditl_items(&[
             (16, (10, 12, 28, 120), b"Alpha".as_slice()),
@@ -7386,7 +8124,7 @@
         get_disp
             .current_port
             .with_mut(|current_port| *current_port = get_previous_port);
-        get_bus.write_long(crate::memory::globals::addr::THE_PORT, get_previous_port);
+        get_bus.write_long(get_bus.read_long(get_cpu.read_reg(Register::A5)), get_previous_port);
 
         let mut dlog = build_test_dlog((80, 90, 160, 240), 1901, 0);
         dlog[10] = 1; // visible
@@ -7425,15 +8163,12 @@
             new_window_list: new_disp.window_list.to_vec(),
             new_front_window: new_disp.front_window,
             new_current_port: *new_disp.current_port,
-            new_the_port: new_bus.read_long(crate::memory::globals::addr::THE_PORT),
+            new_the_port: new_bus.read_long(new_bus.read_long(new_cpu.read_reg(Register::A5))),
             new_visible_byte: new_bus.read_byte(new_dialog_ptr + 110),
             new_goaway_byte: new_bus.read_byte(new_dialog_ptr + 112),
             new_refcon: new_bus.read_long(new_dialog_ptr + 152),
             new_window_kind: new_bus.read_word(new_dialog_ptr + 108) as i16,
-            new_proc_id: new_disp
-                .window_proc_ids
-                .get(&new_dialog_ptr)
-                .copied()
+            new_proc_id: new_disp.window_list.window_proc_id(new_dialog_ptr)
                 .unwrap_or_default(),
             new_port_rect: dialog_port_rect(&new_bus, new_dialog_ptr),
             new_items_handle: new_bus.read_long(new_dialog_ptr + 156),
@@ -7451,14 +8186,11 @@
             get_window_list: get_disp.window_list.to_vec(),
             get_front_window: get_disp.front_window,
             get_current_port: *get_disp.current_port,
-            get_the_port: get_bus.read_long(crate::memory::globals::addr::THE_PORT),
+            get_the_port: get_bus.read_long(get_bus.read_long(get_cpu.read_reg(Register::A5))),
             get_visible_byte: get_bus.read_byte(get_dialog_ptr + 110),
             get_refcon: get_bus.read_long(get_dialog_ptr + 152),
             get_window_kind: get_bus.read_word(get_dialog_ptr + 108) as i16,
-            get_proc_id: get_disp
-                .window_proc_ids
-                .get(&get_dialog_ptr)
-                .copied()
+            get_proc_id: get_disp.window_list.window_proc_id(get_dialog_ptr)
                 .unwrap_or_default(),
             get_port_rect: dialog_port_rect(&get_bus, get_dialog_ptr),
             get_items_handle,
@@ -7778,7 +8510,7 @@
 
         UpdtDialogUpdateRegionSnapshot {
             stack_after: cpu.read_reg(Register::A7),
-            the_port_after: bus.read_long(crate::memory::globals::addr::THE_PORT),
+            the_port_after: bus.read_long(bus.read_long(cpu.read_reg(Register::A5))),
             current_port_after: *disp.current_port,
             deferred_after: disp.dialog_initial_draw_deferred.contains(&dialog_ptr),
             queued_draw_procs: disp
@@ -7877,31 +8609,722 @@
     }
 
     #[test]
+    fn modal_shift_selection_survives_filter_null_event_and_redraw() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+        let dialog = bus.alloc(170);
+        disp.front_window = dialog;
+        let mut tracking = dialog_tracking_state_for_test(dialog);
+        tracking.bounds = (40, 40, 120, 240);
+        tracking.filter_proc = 0x1234;
+        tracking.edit_item = 1;
+        tracking.edit_text = "ab".into();
+        tracking.edit_text_modified = true;
+        tracking.items.push(DialogItem {
+            item_type: 16,
+            rect: (20, 20, 40, 120),
+            text: tracking.edit_text.clone(),
+            resource_id: 0,
+            proc_ptr: 0,
+            sel_start: 1,
+            sel_end: 2,
+        });
+        tracking.last_filter_event = Some(crate::trap::dispatch::QueuedEvent {
+            what: 0,
+            message: 0,
+            when: 0,
+            where_v: 70,
+            where_h: 68,
+            modifiers: 0x0200,
+        });
+        disp.dialog_tracking = Some(tracking);
+        disp.pending_modal_dialog_mouse_up = true;
+        disp.input_state.set_mouse_button_for_test(true);
+        disp.input_state.set_mouse_position_for_test((70, 68));
+        cpu.write_reg(Register::A7, TEST_SP);
+        disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert!(disp.dialog_tracking.is_some());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
+        disp.redraw_chrome(&mut bus);
+        // Selecting the final character inverts through the right margin.
+        assert!(screen_pixel_is_set(&bus, base, 64, 140, 65));
+        assert!(!screen_pixel_is_set(&bus, base, 64, 61, 61));
+    }
+
+    #[test]
+    fn modal_key_events_preserve_the_first_press_until_double_time_expires() {
+        // Left arrow (keyDown) and repeated x (autoKey).
+        for (what, message) in [(3, 0x7B1C), (5, 0x0778)] {
+            let (mut disp, mut cpu, mut bus) = setup();
+            let dialog = bus.alloc(170);
+            disp.front_window = dialog;
+            let mut tracking = dialog_tracking_state_for_test(dialog);
+            tracking.bounds = (40, 40, 120, 240);
+            tracking.filter_proc = 0x1234;
+            let item_hit = bus.alloc(2);
+            tracking.item_hit_ptr = item_hit;
+            tracking.edit_item = 1;
+            tracking.edit_text = "ab".into();
+            tracking.edit_text_modified = true;
+            tracking.items.push(DialogItem {
+                item_type: 16,
+                rect: (20, 20, 40, 120),
+                text: tracking.edit_text.clone(),
+                resource_id: 0,
+                proc_ptr: 0,
+                sel_start: 1,
+                sel_end: 1,
+            });
+            tracking.last_filter_event = Some(crate::trap::dispatch::QueuedEvent {
+                what,
+                message,
+                when: 105,
+                where_v: 70,
+                where_h: 68,
+                modifiers: 0,
+            });
+            disp.dialog_items.insert(dialog, tracking.items.clone());
+            disp.dialog_tracking = Some(tracking);
+            bus.write_long(crate::memory::globals::addr::DOUBLE_TIME, 20);
+            let press = |when| super::ModalEditClick { dialog, item: 1, caret: 1, when };
+            assert!(!disp.modal_edit_click_is_double(&bus, press(100)));
+            cpu.write_reg(Register::A7, TEST_SP);
+            disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus).unwrap().unwrap();
+            // Both keyDown and autoKey return the enabled edit item.
+            assert_eq!(bus.read_word(item_hit), 1);
+            let field = &disp.dialog_items[&dialog][0];
+            assert_eq!(field.text, if what == 3 { "ab" } else { "axb" });
+            assert!(disp.modal_edit_click_is_double(&bus, press(115)));
+            assert!(!disp.modal_edit_click_is_double(&bus, press(136)));
+        }
+    }
+
+    #[test]
+    fn modal_double_click_selects_word_within_guest_double_time() {
+        // Click between a and b in "ab cde", leaving the next word untouched.
+        for (interval, expected) in [(7, (0, 2)), (20, (0, 2)), (21, (1, 1))] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, 228, 1, 0, None, Some((100 + interval, 228)),
+            );
+            assert_eq!(result.item_selection, expected);
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
+            assert_eq!(result.item_hit, 2);
+            assert!(result.queued_mouse_up_consumed);
+        }
+    }
+
+    #[test]
+    fn modal_plain_click_after_shift_click_matches_the_press_offset_and_time() {
+        // Mac OS 8.1 selects the word when Shift is released between presses.
+        for (when, x, expected) in [(107, 228, (0, 2)), (121, 228, (1, 1)), (107, 233, (0, 2)), (107, 234, (2, 2))] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, 228, 2, 0x0200, None, Some((when, x)),
+            );
+            assert_eq!(result.item_selection, expected);
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
+            assert!(result.queued_mouse_up_consumed);
+        }
+    }
+
+    #[test]
+    fn modal_click_keeps_the_leading_caret_at_the_glyph_midpoint() {
+        // The first Chicago 'a' in "ab cde" starts at x=221 and advances 8.
+        for (h, offset) in [(224, 0), (225, 0), (226, 1)] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, 290, 1, 0, None, Some((200, h)),
+            );
+            assert_eq!(result.item_selection, (offset, offset), "h={h}");
+            assert_eq!(result.te_selection, (offset as u16, offset as u16));
+        }
+    }
+
+    #[test]
+    fn modal_drag_release_uses_the_same_midpoint_as_mouse_down() {
+        // Drag past the text, then retract to the first letter on mouse-up.
+        for (release, end) in [(225, 0), (226, 1)] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, 290, 1, 0, Some((310, release, 0)), Some((200, 220)),
+            );
+            assert_eq!(result.item_selection, (0, end), "release={release}");
+            assert_eq!(result.te_selection, (0, end as u16));
+        }
+    }
+
+    #[test]
+    fn modal_double_click_matches_insertion_offsets_across_pointer_motion() {
+        // In "ab cde", distant clicks beyond the last glyph share the end
+        // caret. Nearby clicks on opposite sides of a midpoint do not.
+        for (first, second, expected) in [(290, 310, (3, 6)), (230, 233, (0, 2)), (230, 234, (2, 2))] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, first, 1, 0, None, Some((107, second)),
+            );
+            assert_eq!(result.item_selection, expected, "{first} -> {second}");
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
+        }
+    }
+
+    #[test]
+    fn modal_shift_click_continues_only_a_recent_word_selection() {
+        // At the a|b caret in "ab cde", Mac OS 8.1 retains both letters
+        // on a rapid third press. After DoubleTime it selects only "a".
+        let shift = 0x0200;
+        for (clicks, expected) in [
+            (&[(107, 228, shift)][..], (1, 1)),
+            (&[(107, 228, 0), (114, 228, shift)][..], (0, 2)),
+            (&[(107, 228, 0), (128, 228, shift)][..], (0, 1)),
+        ] {
+            let result = modal_edit_mouse_sequence(
+                UiThemeId::ClassicSystem7, 228, 1, 0, None, clicks, false,
+            );
+            assert_eq!(result.item_selection, expected, "{clicks:?}");
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
+        }
+    }
+
+    #[test]
+    fn modal_shift_word_drag_releases_the_word_when_crossing_its_start() {
+        // Double-click inside "cde" in "ab cde", then immediately Shift-drag.
+        for (release, expected) in [(220, (0, 3)), (243, (3, 3)), (250, (3, 6))] {
+            let result = modal_edit_mouse_sequence(
+                UiThemeId::ClassicSystem7, 250, 1, 0, Some((2, (250, release, 3))),
+                &[(107, 250, 0), (114, 250, 0x0200)], false,
+            );
+            assert_eq!(result.item_selection, expected, "release at {release}");
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
+        }
+    }
+
+    #[test]
+    fn modal_shift_word_drag_from_first_caret_fixes_the_word_end() {
+        // Double-click the first caret of "cde" in "ab cde", then Shift-drag.
+        for (release, expected) in [(250, (3, 6)), (228, (0, 6)), (310, (6, 6))] {
+            let result = modal_edit_mouse_sequence(
+                UiThemeId::ClassicSystem7, 243, 1, 0, Some((2, (243, release, 3))),
+                &[(107, 243, 0), (114, 243, 0x0200)], false,
+            );
+            assert_eq!(result.item_selection, expected, "release at {release}");
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
+        }
+    }
+
+    #[test]
+    fn modal_shift_click_after_word_drag_keeps_the_fixed_end() {
+        // Double-click in "ab cde" and drag over both words. A rapid
+        // Shift-click at a word start uses the ordinary Shift anchor.
+        // Inside the word it snaps to the end of the hit word.
+        for (press, when, expected) in [
+            (224, 114, (0, 6)),
+            (243, 114, (0, 3)),
+            (228, 114, (0, 2)),
+            (250, 114, (0, 6)),
+            (228, 128, (0, 1)),
+        ] {
+            let release = if press <= 228 { 310 } else { 220 };
+            let result = modal_edit_mouse_sequence(
+                UiThemeId::ClassicSystem7, press, 1, 0, Some((1, (release, release, 0))),
+                &[(107, press, 0), (when, press, 0x0200)], false,
+            );
+            assert_eq!(result.item_selection, expected, "{press} at {when}");
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
+        }
+    }
+
+    #[test]
+    fn modal_rapid_clicks_measure_double_time_from_the_previous_click() {
+        let (mut disp, _, mut bus) = setup();
+        bus.write_long(crate::memory::globals::addr::DOUBLE_TIME, 20);
+        // The third click is outside the first click's window, but exactly
+        // DoubleTime after the second. A longer pause starts a new sequence.
+        for (when, expected) in [(100, false), (112, true), (132, true), (153, false), (160, true)] {
+            let click = super::ModalEditClick {
+                dialog: 0x300100,
+                item: 2,
+                caret: 2,
+                when,
+            };
+            assert_eq!(disp.modal_edit_click_is_double(&bus, click), expected, "tick {when}");
+        }
+    }
+
+    #[test]
+    fn modal_double_click_hits_the_character_under_the_pointer() {
+        // On Mac OS 8.1, double-clicking exactly at the end of "ab"
+        // (field left + 17) selects "ab". One pixel farther selects the space.
+        for (h, expected) in [
+            (233, (0, 2)),
+            (236, (0, 2)),
+            (237, (0, 2)),
+            (238, (2, 3)),
+            (239, (2, 3)),
+        ] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, h, 1, 0, None, Some((107, h)),
+            );
+            assert_eq!(result.item_selection, expected, "h={h}");
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
+            assert!(result.queued_mouse_up_consumed);
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_keeps_numeric_prefixes_and_suffixes_with_digits() {
+        let (mut disp, _, mut bus) = setup();
+        for (text, words) in [
+            (b"$12%".as_slice(), &[4][..]),
+            (b"a$12", &[1, 4]),
+            // MacRoman £, ¥ and ¤ prefix amounts. Cents follow digits.
+            (b"\xA312", &[3]),
+            (b"\xB412", &[3]),
+            (b"a\xDB12\xDB", &[1, 4, 5]),
+            (b"12\xA2", &[3]),
+            (b"12\xA2ab", &[3, 5]),
+            (b"12\xA3", &[2, 3]),
+            (b"12\xB4", &[2, 3]),
+            (b"\xA212", &[1, 3]),
+            // MacRoman per mille (‰) ends a number just like percent.
+            (b"12\xE4", &[3]),
+            (b"12\xE434", &[3, 5]),
+            (b"12\xE4ab", &[3, 5]),
+            (b"ab\xE4", &[2, 3]),
+            (b"\xE412", &[1, 3]),
+            (b"12%ab", &[3, 5]),
+            (b"12%34", &[3, 5]),
+            (b"12$34", &[2, 5]),
+            (b"ab$$cd", &[2, 3, 4, 6]),
+            (b"ab%%cd", &[2, 3, 4, 6]),
+            (b"12%%", &[3, 4]),
+            (b"ab12%", &[5]),
+            (b"$12ab", &[5]),
+            (b"$.12", &[1, 4]),
+            (b"$ab%", &[1, 3, 4]),
+            (b"12$", &[2, 3]),
+        ] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            let mut start = 0;
+            for &end in words {
+                for pos in start..end {
+                    assert_eq!(
+                        disp.modal_word_bounds(&bus, handle, pos),
+                        (start as u16, end as u16),
+                        "{text:?} at {pos}"
+                    );
+                }
+                start = end;
+            }
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_selects_one_literal_control_glyph_at_a_time() {
+        let (mut disp, _, mut bus) = setup();
+        for byte in [0x02, 0x0A, 0x0B, 0x0C, 0x1B] {
+            let handle = make_te_with_text(&mut disp, &mut bus, &[b'a', byte, byte, b'b']);
+            for pos in 0..4 {
+                let start = pos as u16;
+                assert_eq!(
+                    disp.modal_word_bounds(&bus, handle, pos),
+                    (start, start + 1),
+                    "byte {byte:#x} at {pos}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_isolates_the_literal_forward_delete_byte() {
+        let (mut disp, _, mut bus) = setup();
+        let handle = make_te_with_text(&mut disp, &mut bus, b"a\x7Fb");
+        for (pos, expected) in [(0, (0, 1)), (1, (1, 2)), (2, (2, 3))] {
+            assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected);
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_includes_a_leading_decimal_point() {
+        let (mut disp, _, mut bus) = setup();
+        for text in [b".123".as_slice(), b"ab .123", b"ab.123", b"..123", b"-.123"] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            let dot = text.len() - 4;
+            for pos in dot..text.len() {
+                assert_eq!(
+                    disp.modal_word_bounds(&bus, handle, pos),
+                    (dot as u16, text.len() as u16),
+                    "{text:?} at {pos}"
+                );
+            }
+        }
+        for text in [b",123", b"-123", b".abc", b"..12"] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            assert_eq!(disp.modal_word_bounds(&bus, handle, 0), (0, 1));
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_distinguishes_commas_from_numeric_separators() {
+        let (mut disp, _, mut bus) = setup();
+        let handle = make_te_with_text(&mut disp, &mut bus, b"ab,cd 12,34 ,,");
+        for (pos, expected) in [
+            (1, (0, 2)),
+            (2, (2, 3)),
+            (3, (3, 5)),
+            (6, (6, 11)),
+            (8, (6, 11)),
+            (12, (12, 13)),
+            (13, (13, 14)),
+        ] {
+            assert_eq!(
+                disp.modal_word_bounds(&bus, handle, pos),
+                expected,
+                "pos={pos}"
+            );
+        }
+        assert_eq!(disp.te_find_word_bounds(&bus, handle, 1), (0, 5));
+    }
+
+    #[test]
+    fn modal_word_selection_joins_fraction_slash_only_between_digits() {
+        let (mut disp, _, mut bus) = setup();
+        for (text, joined) in [
+            (b"1\xDA2", true),
+            (b"1/2", false),
+            (b"a\xDAb", false),
+            (b"1\xDAb", false),
+            (b"a\xDA2", false),
+        ] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            for pos in 0..3 {
+                let expected = if joined { (0, 3) } else { (pos as u16, pos as u16 + 1) };
+                assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_stops_at_separators_even_between_digits() {
+        let (mut disp, _, mut bus) = setup();
+        for &sep in br##"!"#&()*+/:;<=>?@[\]^_`{|}~"## {
+            let mut text = *b"ab//cd 12/34";
+            for index in [2, 3, 9] {
+                text[index] = sep;
+            }
+            let handle = make_te_with_text(&mut disp, &mut bus, &text);
+            for (pos, expected) in [
+                (0, (0, 2)),
+                (2, (2, 3)),
+                (3, (3, 4)),
+                (4, (4, 6)),
+                (7, (7, 9)),
+                (9, (9, 10)),
+                (10, (10, 12)),
+            ] {
+                assert_eq!(
+                    disp.modal_word_bounds(&bus, handle, pos),
+                    expected,
+                    "sep={}, pos={pos}",
+                    sep as char
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_distinguishes_macroman_separators_from_hyphens() {
+        let (mut disp, _, mut bus) = setup();
+        for text in [b"ab\xD0cd", b"ab\xD1cd", b"ab\xA5cd", b"ab\xC9cd"] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            for (pos, expected) in [(0, (0, 2)), (2, (2, 3)), (4, (3, 5))] {
+                assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected);
+            }
+        }
+        let handle = make_te_with_text(&mut disp, &mut bus, b"caf\x8E-bar");
+        assert_eq!(disp.modal_word_bounds(&bus, handle, 0), (0, 8));
+    }
+
+    #[test]
+    fn modal_word_selection_stops_at_macroman_symbols_and_inverted_marks() {
+        let (mut disp, _, mut bus) = setup();
+        // Mac OS 8.1 keeps ß, ø, nonbreaking space and the ﬁ/ﬂ ligatures inside words.
+        for byte in [0xA7, 0xBF, 0xCA, 0xDE, 0xDF] {
+            let word = make_te_with_text(&mut disp, &mut bus, &[b'a', b'b', byte, b'c', b'd']);
+            assert_eq!(disp.modal_word_bounds(&bus, word, 0), (0, 5));
+            assert_eq!(disp.modal_word_bounds(&bus, word, 2), (0, 5));
+        }
+
+        for mark in [
+            0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA6, 0xA8, 0xA9, 0xAA, 0xAD, 0xB0, 0xB1, 0xB2, 0xB3,
+            0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xC0, 0xC1, 0xC2, 0xC3,
+            0xC4, 0xC5, 0xC6, 0xC9, 0xD6, 0xD7, 0xDA, 0xDB, 0xDC, 0xDD, 0xE0, 0xE1, 0xE2, 0xE3,
+            0xE4, 0xF0,
+        ] {
+            let handle = make_te_with_text(&mut disp, &mut bus, &[b'a', b'b', mark, b'c', b'd']);
+            assert_eq!(disp.modal_word_bounds(&bus, handle, 0), (0, 2));
+            assert_eq!(disp.modal_word_bounds(&bus, handle, 2), (2, 3));
+            assert_eq!(disp.modal_word_bounds(&bus, handle, 4), (3, 5));
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_distinguishes_standalone_accents_from_accented_letters() {
+        let (mut disp, _, mut bus) = setup();
+        // Mac OS 8.1 separates standalone ´ and ¨ but keeps é and ü in the word.
+        for byte in [0xAB, 0xAC, 0x8E, 0x9F] {
+            let handle = make_te_with_text(&mut disp, &mut bus, &[b'a', b'b', byte, b'c', b'd']);
+            for (pos, bounds) in [(0, (0, 2)), (2, (2, 3)), (4, (3, 5))] {
+                let expected = if matches!(byte, 0xAB | 0xAC) { bounds } else { (0, 5) };
+                assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected, "{byte:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_stops_at_macroman_guillemets() {
+        let (mut disp, _, mut bus) = setup();
+        let handle = make_te_with_text(&mut disp, &mut bus, b"ab\xC7cd\xC8ef");
+        for (pos, expected) in [(0, (0, 2)), (2, (2, 3)), (3, (3, 5)), (5, (5, 6)), (7, (6, 8))] {
+            assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected);
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_treats_only_internal_right_quotes_as_apostrophes() {
+        let (mut disp, _, mut bus) = setup();
+        for quote in 0xD2..=0xD4 {
+            let handle = make_te_with_text(&mut disp, &mut bus, &[b'a', b'b', quote, b'c', b'd']);
+            for (pos, expected) in [(0, (0, 2)), (2, (2, 3)), (4, (3, 5))] {
+                assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected, "{quote:#x}");
+            }
+        }
+        for text in [b"ab\xD5cd", b"12\xD534"] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            assert_eq!(disp.modal_word_bounds(&bus, handle, 2), (0, 5));
+        }
+        let handle = make_te_with_text(&mut disp, &mut bus, b"\xD5ab\xD5");
+        assert_eq!(disp.modal_word_bounds(&bus, handle, 0), (0, 1));
+        assert_eq!(disp.modal_word_bounds(&bus, handle, 1), (1, 3));
+    }
+
+    #[test]
+    fn modal_word_selection_separates_repeated_joiners() {
+        let (mut disp, _, mut bus) = setup();
+        for text in [b"ab--cd", b"ab..cd", b"ab''cd"] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            for (pos, expected) in [(0, (0, 2)), (2, (2, 3)), (3, (3, 4)), (5, (4, 6))] {
+                assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_binds_punctuation_to_nonbreaking_space() {
+        let (mut disp, _, mut bus) = setup();
+        // Mac OS 8.1 also binds displayed control glyphs to a nonbreaking space.
+        for mark in [b'-', b'.', b'\'', b'+', b'/', 0x06, 0x1B] {
+            for (text, split) in [
+                ([b'a', mark, 0xCA, b'b'], 1),
+                ([b'a', 0xCA, mark, b'b'], 3),
+            ] {
+                let handle = make_te_with_text(&mut disp, &mut bus, &text);
+                for pos in 0..4 {
+                    let expected = if pos < split { (0, split as u16) } else { (split as u16, 4) };
+                    assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected, "{text:?} at {pos}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_keeps_numeric_suffix_before_nonbreaking_space() {
+        let (mut disp, _, mut bus) = setup();
+        for suffix in [b'%', 0xA2, 0xE4] {
+            for (first, split) in [(b'1', 4), (b'a', 1)] {
+                let text = [first, suffix, 0xCA, b'2'];
+                let handle = make_te_with_text(&mut disp, &mut bus, &text);
+                for pos in 0..4 {
+                    let expected = if pos < split { (0, split as u16) } else { (split as u16, 4) };
+                    assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected, "{text:?} at {pos}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_keeps_numeric_prefix_after_nonbreaking_space() {
+        let (mut disp, _, mut bus) = setup();
+        for prefix in [b'$', 0xA3, 0xB4, 0xDB, b'.'] {
+            for (last, split) in [(b'2', 4), (b'a', 3)] {
+                let text = [b'1', 0xCA, prefix, last];
+                let handle = make_te_with_text(&mut disp, &mut bus, &text);
+                for pos in 0..4 {
+                    let expected = if pos < split { (0, split as u16) } else { (split as u16, 4) };
+                    assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected, "{text:?} at {pos}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_requires_compatible_neighbors() {
+        let (mut disp, _, mut bus) = setup();
+        for text in [b"12-34", b"ab-12", b"12.cd", b"ab'12", b"ab- c"] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            assert_eq!(disp.modal_word_bounds(&bus, handle, 0), (0, 2));
+            assert_eq!(disp.modal_word_bounds(&bus, handle, 2), (2, 3));
+        }
+        for text in [b"ab.cd", b"12'34", b"ab-cd", b"12,34"] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            assert_eq!(disp.modal_word_bounds(&bus, handle, 2), (0, 5));
+        }
+        let handle = make_te_with_text(&mut disp, &mut bus, b"-ab.");
+        assert_eq!(disp.modal_word_bounds(&bus, handle, 1), (1, 3));
+    }
+
+    #[test]
+    fn modal_word_selection_keeps_joiners_inside_words() {
+        let (mut disp, _, mut bus) = setup();
+        let handle = make_te_with_text(&mut disp, &mut bus, b"can't+ab-cd!12.34");
+        for (pos, expected) in [(3, (0, 5)), (8, (6, 11)), (14, (12, 17))] {
+            assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected);
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_past_the_text_uses_the_last_character() {
+        let (mut disp, _, mut bus) = setup();
+        for (text, expected) in [
+            (&b"ab!"[..], (2, 3)),
+            (b"ab.", (2, 3)),
+            (b"ab  ", (2, 4)),
+            (b"ab cd", (3, 5)),
+            (b"", (0, 0)),
+        ] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            assert_eq!(disp.modal_word_bounds(&bus, handle, text.len()), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_groups_spaces_without_crossing_line_breaks() {
+        let (mut disp, _, mut bus) = setup();
+        let handle = make_te_with_text(&mut disp, &mut bus, b"ab   \r cd");
+        for pos in 2..5 {
+            assert_eq!(disp.modal_word_bounds(&bus, handle, pos), (2, 5));
+        }
+        assert_eq!(disp.modal_word_bounds(&bus, handle, 6), (6, 7));
+        assert_eq!(disp.te_find_word_bounds(&bus, handle, 3), (3, 3));
+    }
+
+    #[test]
+    fn modal_double_click_drag_selects_whole_words_and_can_retract() {
+        // In "ab cde", drag across both words, then retract to either
+        // side of the space. The caret is exclusive only on the right.
+        for (press, held, release, expected) in [
+            (228, 310, 250, (0, 6)),
+            (228, 310, 241, (0, 3)),
+            (228, 310, 238, (0, 2)),
+            (228, 310, 228, (0, 2)),
+            (250, 220, 238, (2, 6)),
+            (250, 220, 241, (3, 6)),
+        ] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, press, 1, 0, Some((held, release, 0)), Some((107, press)),
+            );
+            assert_eq!(result.item_selection, expected, "{press} -> {release}");
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
+            assert!(result.queued_mouse_up_consumed);
+        }
+    }
+
+    #[test]
+    fn modal_edit_drag_keeps_anchor_when_crossing_it_on_release() {
+        let result = modal_dialog_edit_text_mouse_results_for_theme(
+            UiThemeId::ClassicSystem7, 228, 1, 0, Some((310, 220, 1)), None,
+        );
+        assert_eq!(result.item_selection, (0, 1));
+        assert_eq!(result.te_selection, (0, 1));
+        assert!(result.repeat_press_is_double);
+        assert!(result.queued_mouse_up_consumed);
+    }
+
+    #[test]
+    fn modal_shift_drag_keeps_the_opposite_endpoint_across_the_anchor() {
+        // Starting from 2..4, press on the left edge or either side, hold at the end and release at zero.
+        for (press, anchor) in [(228, 4), (233, 4), (310, 2)] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, press, 2, 0x0200, Some((310, 220, anchor)), None,
+            );
+            // The next press at 228 matches the original press, not the release.
+            assert_eq!(result.repeat_press_is_double, press == 228);
+            assert_eq!(result.item_selection, (0, anchor));
+            assert_eq!(result.te_selection, (0, anchor as u16));
+            assert!(result.queued_mouse_up_consumed);
+        }
+    }
+
+    #[test]
+    fn modal_shift_click_after_tab_extends_the_new_full_selection() {
+        // Tab selects all of "Second", replacing the previous 2..4 selection.
+        let result = modal_edit_mouse_sequence(
+            UiThemeId::ClassicSystem7, 310, 1, 0x0200, None, &[], true,
+        );
+        assert_eq!(result.item_selection, (0, 6));
+        assert_eq!(result.te_selection, (0, 6));
+    }
+
+    #[test]
+    fn modal_shift_click_extends_only_the_active_edit_field() {
+        // "Second" has bytes 2..4 selected. Extend from either side, then
+        // check that neither a plain click nor switching fields extends it.
+        for (x, active, modifiers, expected) in [
+            (228, 2, 0x0200, (1, 4)),
+            // Shift-clicking the first selected insertion offset preserves the range.
+            (233, 2, 0x0200, (2, 4)),
+            (310, 2, 0x0200, (2, 6)),
+            (228, 2, 0, (1, 1)),
+            (228, 1, 0x0200, (1, 1)),
+        ] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, x, active, modifiers, None, None,
+            );
+            assert_eq!(result.item_selection, expected);
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
+            assert_eq!(result.item_hit, 2);
+            assert!(result.queued_mouse_up_consumed);
+        }
+    }
+
+    #[test]
     fn systemless_theme_does_not_change_modaldialog_edit_text_mouse_handling() {
         // IM:I I-415: ModalDialog handles mouseDown in an editText item using
         // TextEdit and returns the item when it is enabled. Theme rendering
         // must not change the returned item, retained-dialog state, active
         // editField, TERecord mirroring, queued mouse-up consumption, or stack
         // protocol.
-        let classic = modal_dialog_edit_text_mouse_results_for_theme(UiThemeId::ClassicSystem7);
-        let themed = modal_dialog_edit_text_mouse_results_for_theme(UiThemeId::SystemlessDefault);
-
-        assert_eq!(classic.item_hit, 2);
-        assert_eq!(classic.stack_after, TEST_SP + 8);
-        assert!(classic.tracking_finished);
-        assert!(classic.retained_visible_snapshot);
-        assert!(classic.saved_background_retained);
-        assert!(classic.queued_mouse_up_consumed);
-        assert_eq!(classic.edit_field, 1);
-        assert_eq!(classic.item_selection, (2, 4));
-        assert_eq!(classic.te_text, b"Second".to_vec());
-        assert_eq!(classic.te_length, 6);
-        assert_eq!(classic.te_selection, (2, 4));
-        assert_eq!(classic.handle_bytes, b"Second".to_vec());
-        assert_eq!(
-            themed, classic,
-            "systemless-default must not change ModalDialog editText mouse handling"
-        );
+        // The field starts at screen x=220 with bytes 2..4 selected.
+        // Clicking before, within or beyond "Second" must collapse that range.
+        for (x, offset) in [(220, 0), (228, 1), (310, 6)] {
+            let classic = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, x, 1, 0, None, None,
+            );
+            let themed = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::SystemlessDefault, x, 1, 0, None, None,
+            );
+            assert_eq!(classic.item_selection, (offset, offset));
+            assert_eq!(classic.te_selection, (offset as u16, offset as u16));
+            assert_eq!(classic.item_hit, 2);
+            assert_eq!(classic.stack_after, TEST_SP + 8);
+            assert!(classic.tracking_finished);
+            assert!(classic.retained_visible_snapshot);
+            assert!(classic.saved_background_retained);
+            assert!(classic.queued_mouse_up_consumed);
+            assert_eq!(classic.edit_field, 1);
+            assert_eq!(classic.te_text, b"Second".to_vec());
+            assert_eq!(classic.te_length, 6);
+            assert_eq!(classic.handle_bytes, b"Second".to_vec());
+            assert_eq!(themed, classic);
+        }
     }
 
     #[test]
@@ -8047,7 +9470,7 @@
         assert_eq!(classic.new_front_window, classic.new_dialog_ptr);
         assert_eq!(classic.new_current_port, classic.new_previous_port);
         assert_eq!(classic.new_the_port, classic.new_previous_port);
-        assert_eq!(classic.new_visible_byte, 0xFF);
+        assert_eq!(classic.new_visible_byte, 0x01);
         assert_eq!(classic.new_goaway_byte, 0xFF);
         assert_eq!(classic.new_refcon, 0x1234_5678);
         assert_eq!(classic.new_window_kind, 2);
@@ -8075,7 +9498,7 @@
         assert_eq!(classic.get_front_window, classic.get_dialog_ptr);
         assert_eq!(classic.get_current_port, classic.get_previous_port);
         assert_eq!(classic.get_the_port, classic.get_previous_port);
-        assert_eq!(classic.get_visible_byte, 0xFF);
+        assert_eq!(classic.get_visible_byte, 0x01);
         assert_eq!(classic.get_refcon, 0);
         assert_eq!(classic.get_window_kind, 2);
         assert_eq!(classic.get_proc_id, 2);
@@ -8265,6 +9688,184 @@
             themed, classic,
             "systemless-default must not change UpdtDialog update-region semantics"
         );
+    }
+
+    #[test]
+    fn static_text_lines_are_spaced_by_the_fonts_classic_line_height() {
+        // TETextBox spaces lines by ascent + descent + leading (Inside
+        // Macintosh: Text (1993), pp. 2-26 and 2-89). Mac OS 9.0 reports
+        // 12 + 3 + 1 for the 12-point system font, so the second line's ink
+        // starts 16 rows below the first's.
+        let (mut disp, _cpu, mut bus) = setup();
+        let screen_base = bus.alloc(100 * 100);
+        disp.screen_mode = (screen_base, 100, 100, 100, 8);
+        disp.draw_static_text(&mut bus, 10, 10, 70, 90, "H\rH", None, None);
+        let first_ink = |rows: std::ops::Range<u32>| {
+            rows.into_iter()
+                .find(|&row| (0..100u32).any(|x| bus.read_byte(screen_base + row * 100 + x) != 0))
+        };
+        let line_one = first_ink(0..30).unwrap();
+        let line_two = first_ink(line_one + 13..70).unwrap();
+        assert_eq!(line_two - line_one, 16);
+    }
+
+    #[test]
+    fn static_text_is_clipped_to_its_item_rectangle() {
+        // TextBox clips statText to the item's display rectangle (IM:I
+        // I-388, I-405). Scarab of Ra's "pres" placeholder sits in a box
+        // shorter than the font, so the descender of its "p" must not be
+        // drawn below the box, where no later redraw would erase it.
+        let (mut disp, _cpu, mut bus) = setup();
+        let screen_base = bus.alloc(100 * 100);
+        disp.screen_mode = (screen_base, 100, 100, 100, 8);
+        let (top, left, bottom, right) = (10i16, 10i16, 20i16, 80i16);
+        disp.draw_static_text(&mut bus, top, left, bottom, right, "ppp", None, None);
+
+        let row_has_ink = |bus: &MacMemoryBus, row: i16| {
+            (0..100u32).any(|x| bus.read_byte(screen_base + row as u32 * 100 + x) != 0)
+        };
+        assert!((top..bottom).any(|row| row_has_ink(&bus, row)));
+        for row in bottom..40 {
+            assert!(!row_has_ink(&bus, row), "ink below the box at row {row}");
+        }
+    }
+
+    #[test]
+    fn static_text_is_reimaged_in_the_dialog_port_foreground_color() {
+        // TextBox images statText with the dialog port's colours (IM:I
+        // I-388, I-405). Asterax's About box (dctb content black, no ictb)
+        // sets RGBForeColor(white) on the dialog port between GetNewDialog
+        // and ModalDialog; the ROM draws the items from the update event
+        // that ModalDialog handles, so the credits come out white.
+        let (mut disp, _cpu, mut bus) = setup();
+        let screen_base = bus.alloc(100 * 100);
+        disp.screen_mode = (screen_base, 100, 100, 100, 8);
+        for offset in 0..100 * 100 {
+            bus.write_byte(screen_base + offset, 0xFF);
+        }
+        let dialog_ptr = 0x0020_0000;
+        let items = vec![
+            DialogItem {
+                item_type: 0x88,
+                rect: (10, 10, 30, 90),
+                text: "Credits".to_string(),
+                ..Default::default()
+            },
+            DialogItem {
+                item_type: 4,
+                rect: (60, 10, 80, 50),
+                text: "OK".to_string(),
+                ..Default::default()
+            },
+        ];
+        let bounds = (0, 0, 100, 100);
+        let white = TrapDispatcher::nearest_palette_index(&disp.device_clut, [0xFFFF; 3]);
+        let count_white = |bus: &MacMemoryBus, rows: std::ops::Range<u32>| {
+            rows.flat_map(|y| (0..100u32).map(move |x| (x, y)))
+                .filter(|&(x, y)| bus.read_byte(screen_base + y * 100 + x) == white)
+                .count()
+        };
+
+        // Default black foreground: nothing to re-image.
+        disp.reimage_dialog_static_text_in_port_color(&mut bus, bounds, &items, dialog_ptr);
+        assert_eq!(count_white(&bus, 0..100), 0);
+
+        disp.port_draw_states.insert(
+            dialog_ptr,
+            PortDrawState {
+                fg_color: (0xFFFF, 0xFFFF, 0xFFFF),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            disp.dialog_port_text_foreground(dialog_ptr),
+            Some([0xFFFF; 3])
+        );
+        disp.reimage_dialog_static_text_in_port_color(&mut bus, bounds, &items, dialog_ptr);
+        assert!(
+            count_white(&bus, 10..30) > 0,
+            "statText must be imaged in the port's white foreground"
+        );
+        assert_eq!(
+            count_white(&bus, 30..100),
+            0,
+            "only statText items are re-imaged"
+        );
+    }
+
+    #[test]
+    fn dialogselect_update_keeps_app_drawn_content_of_a_painted_dialog() {
+        // MTE 1992 p. 6-141: DialogSelect handles an update event with
+        // BeginUpdate, DrawDialog and EndUpdate. Neither erases the content:
+        // the Window Manager already did when it painted the window (IM:I
+        // I-296), so a picture the application drew into the dialog before
+        // the update arrives (Siege's title panel) must survive it.
+        let (mut disp, mut cpu, mut bus) = setup_with_port();
+        disp.set_ui_theme_id(UiThemeId::ClassicSystem7);
+
+        let screen_base = bus.alloc(100 * 100);
+        bus.write_long(0x0824, screen_base);
+        disp.screen_mode = (screen_base, 100, 100, 100, 8);
+
+        let dialog_ptr = bus.alloc(256);
+        bus.write_word(dialog_ptr, 0);
+        bus.write_long(dialog_ptr + 2, screen_base);
+        bus.write_word(dialog_ptr + 6, 100);
+        bus.write_word(dialog_ptr + 12, 100);
+        bus.write_word(dialog_ptr + 14, 100);
+        bus.write_word(dialog_ptr + 20, 100);
+        bus.write_word(dialog_ptr + 22, 100);
+        bus.write_byte(dialog_ptr + 110, 0xFF); // visible
+        bus.write_word(dialog_ptr + 108, 2);
+        disp.window_list.push(dialog_ptr);
+        disp.front_window = dialog_ptr;
+        disp.dialog_items.insert(
+            dialog_ptr,
+            vec![
+                DialogItem {
+                    item_type: 0,
+                    rect: (8, 8, 40, 60),
+                    ..Default::default()
+                },
+                DialogItem {
+                    item_type: 4,
+                    rect: (70, 8, 90, 44),
+                    text: "OK".to_string(),
+                    ..Default::default()
+                },
+            ],
+        );
+        // The application's picture in the userItem and in open content.
+        let picture_pixel = screen_base + 20 * 100 + 30;
+        let content_pixel = screen_base + 50 * 100 + 70;
+        bus.write_byte(picture_pixel, 0xDE);
+        bus.write_byte(content_pixel, 0xB3);
+
+        let update_rgn_ptr = bus.alloc(10);
+        let update_rgn = bus.alloc(4);
+        bus.write_long(update_rgn, update_rgn_ptr);
+        bus.write_word(update_rgn_ptr, 10);
+        bus.write_word(update_rgn_ptr + 6, 100);
+        bus.write_word(update_rgn_ptr + 8, 100);
+        bus.write_long(dialog_ptr + 122, update_rgn);
+
+        let event_ptr = 0x300000u32;
+        let dialog_out_ptr = 0x300100u32;
+        let item_hit_ptr = 0x300104u32;
+        bus.write_word(event_ptr, 6); // updateEvt
+        bus.write_long(event_ptr + 2, dialog_ptr);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, item_hit_ptr);
+        bus.write_long(TEST_SP + 4, dialog_out_ptr);
+        bus.write_long(TEST_SP + 8, event_ptr);
+        disp.dispatch_dialog(true, 0x180, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(bus.read_byte(picture_pixel), 0xDE);
+        assert_eq!(bus.read_byte(content_pixel), 0xB3);
+        // DrawDialog still redrew the button's frame inside the update.
+        assert_ne!(bus.read_byte(screen_base + 70 * 100 + 20), 0);
     }
 
     #[test]
@@ -8782,6 +10383,145 @@
         for (x, y) in [(0, 0), (50, 30), (99, 59), (100, 60)] {
             assert_eq!(bus.read_byte(base + y * stride + x), 0x77);
         }
+    }
+
+    #[test]
+    fn drawdialog_draws_icon_item_with_resource_id_zero() {
+        // MTE 1992 p. 6-155: an icon item names an `ICON` resource by ID and
+        // 0 is valid; the System file's ICON 0 is the stop icon (IM:I I-424).
+        // Mahjong 1.0.5's alert DITL 138 uses ICON 0 and was drawn without
+        // its icon.
+        let (mut disp, mut cpu, mut bus) = setup();
+        let port = bus.alloc(170);
+        bus.write_word(port + 20, 60);
+        bus.write_word(port + 22, 100);
+        let (base, stride, _, _, _) = disp.screen_mode;
+        bus.write_bytes(base, &vec![0x77; (stride * 80) as usize]);
+        disp.dialog_items.insert(
+            port,
+            vec![DialogItem {
+                item_type: 32,
+                rect: (8, 8, 40, 40),
+                text: String::new(),
+                resource_id: 0,
+                proc_ptr: 0,
+                sel_start: 0,
+                sel_end: 0,
+            }],
+        );
+        bus.write_long(TEST_SP, port);
+        cpu.write_reg(Register::A7, TEST_SP);
+        disp.dispatch_dialog(true, 0x181, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        // Stop icon row 0 is $007FFE00: column 16 is set, column 0 is not.
+        assert_eq!(
+            bus.read_byte(base + 8 * stride + 8 + 16),
+            255,
+            "DrawDialog must draw the System stop icon for ICON 0"
+        );
+        assert_ne!(bus.read_byte(base + 8 * stride + 8), 255);
+    }
+
+    #[test]
+    fn drawdialog_draws_picture_item_with_resource_id_zero() {
+        // MTE 1992 p. 6-155: a picture item names a `PICT` resource by ID,
+        // and 0 is a valid resource ID. Hellcats over the Pacific's splash
+        // dialog (DITL 136) shows PICT 0 and was left blank.
+        let (mut disp, mut cpu, mut bus) = setup();
+        let port = bus.alloc(170);
+        bus.write_word(port + 20, 60);
+        bus.write_word(port + 22, 100);
+        let (base, stride, _, _, _) = disp.screen_mode;
+        bus.write_bytes(base, &vec![0x77; (stride * 80) as usize]);
+        disp.install_test_resource(&mut bus, *b"PICT", 0, &solid_fill_pict_resource(16, 16));
+        disp.dialog_items.insert(
+            port,
+            vec![DialogItem {
+                item_type: 64,
+                rect: (8, 8, 24, 24),
+                text: String::new(),
+                resource_id: 0,
+                proc_ptr: 0,
+                sel_start: 0,
+                sel_end: 0,
+            }],
+        );
+        bus.write_long(TEST_SP, port);
+        cpu.write_reg(Register::A7, TEST_SP);
+        disp.dispatch_dialog(true, 0x181, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bus.read_byte(base + 16 * stride + 16),
+            255,
+            "DrawDialog must draw PICT 0 into its picture item"
+        );
+    }
+
+    #[test]
+    fn modal_dialog_draws_replaced_picture_without_repainting_other_items() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let screen = bus.alloc(800 * 600);
+        bus.write_long(0x0824, screen);
+        disp.set_screen_mode_for_test(screen, 800, 800, 600, 8);
+        let bounds = (100, 100, 180, 260);
+        let rect = (8, 8, 24, 24);
+        let item_type = 0x80 | super::DIALOG_ITEM_PICTURE;
+        let mut dlog = build_test_dlog(bounds, 1711, 0);
+        dlog[10] = 1;
+        let ditl = build_test_ditl_items(&[(item_type, rect, &128i16.to_be_bytes())]);
+        disp.install_test_resource(&mut bus, *b"DLOG", 1710, &dlog);
+        disp.install_test_resource(&mut bus, *b"DITL", 1711, &ditl);
+        let mut placeholder = solid_fill_pict_resource(16, 16);
+        placeholder[13..21].fill(0);
+        disp.install_test_resource(&mut bus, *b"PICT", 128, &placeholder);
+
+        bus.write_long(TEST_SP, u32::MAX);
+        bus.write_long(TEST_SP + 4, 0);
+        bus.write_word(TEST_SP + 8, 1710);
+        disp.dispatch_dialog(true, 0x17C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let dialog_ptr = bus.read_long(TEST_SP + 10);
+        assert!(disp.dialog_visible_snapshots.contains_key(&dialog_ptr));
+        let picture_pixel = screen + 116 * 800 + 116;
+        assert_eq!(bus.read_byte(picture_pixel), 0);
+
+        let replacement = solid_fill_pict_resource(16, 16);
+        let replacement_ptr = bus.alloc(replacement.len() as u32);
+        bus.write_bytes(replacement_ptr, &replacement);
+        let replacement_handle = bus.alloc(4);
+        bus.write_long(replacement_handle, replacement_ptr);
+        let box_ptr = bus.alloc(8);
+        for (offset, coordinate) in [(0, rect.0), (2, rect.1), (4, rect.2), (6, rect.3)] {
+            bus.write_word(box_ptr + offset, coordinate as u16);
+        }
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, box_ptr);
+        bus.write_long(TEST_SP + 4, replacement_handle);
+        bus.write_word(TEST_SP + 8, u16::from(item_type));
+        bus.write_word(TEST_SP + 10, 1);
+        bus.write_long(TEST_SP + 12, dialog_ptr);
+        disp.dispatch_dialog(true, 0x18E, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        let separate_artwork = screen + 140 * 800 + 140;
+        bus.write_byte(separate_artwork, 0x42);
+        disp.refresh_visible_dialog_snapshot_region_for_port(&bus, dialog_ptr, (140, 140, 141, 141));
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        let item_hit_ptr = bus.alloc(2);
+        bus.write_long(TEST_SP, item_hit_ptr);
+        bus.write_long(TEST_SP + 4, 0);
+        disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(bus.read_byte(picture_pixel), 255);
+        assert_eq!(bus.read_byte(separate_artwork), 0x42);
     }
 
     #[test]
@@ -9322,7 +11062,7 @@
         let title_handle = bus.alloc(4);
         bus.write_long(title_handle, title_ptr);
         bus.write_long(dialog_ptr + 134, title_handle);
-        disp.window_proc_ids.insert(dialog_ptr, 0);
+        disp.window_list.set_window_proc_id(dialog_ptr, 0);
         disp.dialog_items.insert(dialog_ptr, Vec::new());
 
         bus.write_long(TEST_SP, dialog_ptr);
@@ -9367,6 +11107,54 @@
             screen_pixel_is_set(&bus, screen_base, row_bytes, 67, 69),
             "selected radio item should draw the central dot"
         );
+    }
+
+    #[test]
+    fn inactive_dialog_radio_uses_device_gray_for_outline_and_dot() {
+        check_inactive_dialog_indicator(DIALOG_ITEM_RADIO);
+    }
+
+    #[test]
+    fn inactive_dialog_checkbox_uses_device_gray_for_outline_and_cross() {
+        check_inactive_dialog_indicator(DIALOG_ITEM_CHECKBOX);
+    }
+
+    fn check_inactive_dialog_indicator(item_type: u8) {
+        let (mut disp, _cpu, mut bus) = setup();
+        let base = bus.alloc(320 * 240);
+        disp.set_screen_mode_for_test(base, 320, 320, 240, 8);
+        disp.device_clut.set_entry(42, [0x7FFF; 3]);
+        let bounds = (40, 40, 120, 220);
+        let dialog = bus.alloc(170);
+        let control = bus.alloc(296);
+        let handle = bus.alloc(4);
+        bus.write_long(handle, control);
+        bus.write_byte(control + 16, 255);
+        bus.write_byte(control + 17, 255);
+        bus.write_word(control + 18, 1);
+        disp.dialog_control_handles.insert(handle, (dialog, 1));
+        disp.dialog_control_values.insert((dialog, 1), 1);
+        let items = [DialogItem {
+            item_type,
+            rect: (20, 20, 40, 160),
+            text: String::new(),
+            resource_id: 0,
+            proc_ptr: 0,
+            sel_start: 0,
+            sel_end: 0,
+        }];
+        let outline = base + 64 * 320 + 66;
+        let center = base + 69 * 320 + 67;
+        disp.draw_dialog(&mut bus, bounds, 1, "", &items, 0, "", 0, false, dialog);
+        assert_eq!(bus.read_byte(outline), 42);
+        assert_eq!(bus.read_byte(center), 42);
+
+        for (hilite, ink) in [(0, 255), (255, 42)] {
+            bus.write_byte(control + 17, hilite);
+            disp.redraw_standard_dialog_items(&mut bus, bounds, &items, 0, "", 0, dialog, None);
+            assert_eq!(bus.read_byte(outline), ink);
+            assert_eq!(bus.read_byte(center), ink);
+        }
     }
 
     #[test]
@@ -9426,6 +11214,40 @@
             screen_pixel_is_set(&bus, screen_base, row_bytes, 67, 69),
             "retained redraw should preserve the selected radio dot"
         );
+    }
+
+    #[test]
+    fn retained_dialog_redraw_preserves_artwork_under_untitled_choice_controls() {
+        let screen_base = 0x300000;
+        let row_bytes = 64;
+        let bounds = (40, 40, 120, 220);
+        let (mut disp, _cpu, mut bus) = setup();
+        let dialog_ptr = bus.alloc(170);
+        disp.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
+        let items = [
+            DialogItem {
+                item_type: DIALOG_ITEM_CHECKBOX,
+                rect: (10, 20, 30, 160),
+                ..Default::default()
+            },
+            DialogItem {
+                item_type: DIALOG_ITEM_RADIO,
+                rect: (40, 20, 60, 160),
+                ..Default::default()
+            },
+        ];
+
+        // Simulate picture pixels painted inside the hit rectangles, away
+        // from the indicators. The subsequent retained redraw has no pictures.
+        for y in [60, 90] {
+            bus.write_byte(screen_base + y * row_bytes + 100 / 8, 0x08);
+        }
+
+        disp.redraw_standard_dialog_items(&mut bus, bounds, &items, 0, "", 0, dialog_ptr, None);
+
+        for y in [60, 90] {
+            assert!(screen_pixel_is_set(&bus, screen_base, row_bytes, 100, y));
+        }
     }
 
     #[test]
@@ -9761,18 +11583,213 @@
     }
 
     #[test]
+    fn modal_selection_edges_match_caret_offsets() {
+        let (mut disp, _, mut bus) = setup();
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+
+        // Mac OS 8.1 ModalDialog, Chicago 12. The middle word occupies
+        // [28, 52) relative to the display rect, independent of glyph inset.
+        for (row, selection, start, end) in [
+            (20, (0, 3), 0, 24),
+            (50, (4, 7), 28, 52),
+            (80, (8, 11), 56, 94),
+        ] {
+            disp.draw_edit_text_with_cursor(
+                &mut bus, row, 20, row + 16, 114, "aaa bbb 111", None, Some(selection), None, true,
+            );
+            for x in 0..94 {
+                assert_eq!(
+                    screen_pixel_is_set(&bus, base, 64, 20 + x, row),
+                    (start..end).contains(&x),
+                    "selection {selection:?} at offset {x}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn draw_edit_text_wraps_and_clips_text_to_the_display_rect() {
+        // IM:I I-405: an editText display rect is the TextEdit destRect and
+        // viewRect. Smack a Skunk's high-score name field is 75 pixels wide
+        // and starts out as "Your name here": TextEdit wraps "here" onto a
+        // hidden second line instead of drawing it past the field's frame.
+        let screen_base = 0x300000u32;
+        let row_bytes = 64u32;
+        let (mut disp, _cpu, mut bus) = setup();
+        disp.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
+
+        disp.draw_edit_text_with_cursor(&mut bus, 81, 55, 97, 130, "Your name here", None, None, Some(14), true);
+
+        assert!(
+            (81..97).any(|y| {
+                (56..130).any(|x| screen_pixel_is_set(&bus, screen_base, row_bytes, x, y))
+            }),
+            "the first line of text must be drawn inside the field"
+        );
+        // The frame sits three pixels outside the display rect (x=133);
+        // nothing may be drawn to the right of it.
+        for y in 78..100 {
+            for x in 134..220 {
+                assert!(
+                    !screen_pixel_is_set(&bus, screen_base, row_bytes, x, y),
+                    "editText glyphs must not spill past the field at ({x}, {y})"
+                );
+            }
+        }
+        // The wrapped second line ("here") lies below the viewRect.
+        for y in 101..120 {
+            for x in 50..140 {
+                assert!(
+                    !screen_pixel_is_set(&bus, screen_base, row_bytes, x, y),
+                    "the wrapped line below the field must stay hidden at ({x}, {y})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn modal_home_and_forward_delete_draw_the_chicago_missing_character_box() {
+        let (mut disp, _, mut bus) = setup();
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+        disp.draw_edit_text_with_cursor(
+            &mut bus, 20, 20, 40, 100, "\x01\x7F", None, None, None, true,
+        );
+        // The Mac OS 8.1 Chicago box has a one-pixel border and hollow centre.
+        let ink = |x| (20..40).filter(|&y| screen_pixel_is_set(&bus, base, 64, x, y)).count();
+        // Home has a one-pixel left bearing. Forward Delete starts flush.
+        assert_eq!(ink(21), 0);
+        for x in [22, 27] {
+            assert_eq!([ink(x), ink(x + 1), ink(x + 2), ink(x + 3), ink(x + 4)], [9, 2, 2, 9, 0]);
+        }
+    }
+
+    #[test]
+    fn classic_modal_caret_inverts_overlapping_glyph_ink() {
+        let (mut disp, _, mut bus) = setup();
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+        // Chicago @ reaches the insertion column in a Mac OS 8.1 editText field.
+        let column = |bus: &MacMemoryBus, x| {
+            (20..36).map(|y| screen_pixel_is_set(bus, base, 64, x, y)).collect::<Vec<_>>()
+        };
+        for text in ["@", "@z"] {
+            disp.draw_edit_text_with_cursor(
+                &mut bus, 20, 20, 36, 114, text, None, None, None, true,
+            );
+            let ink = column(&bus, 31);
+            assert_eq!(ink.iter().filter(|&&set| set).count(), 4);
+            let adjacent = column(&bus, 30);
+            disp.draw_edit_text_with_cursor(
+                &mut bus, 20, 20, 36, 114, text, None, None, Some(1), true,
+            );
+            assert_eq!(column(&bus, 31), ink.iter().map(|set| !set).collect::<Vec<_>>());
+            assert_eq!(column(&bus, 30), adjacent);
+        }
+    }
+
+    #[test]
+    fn classic_modal_caret_follows_the_last_character_at_any_field_width() {
+        let (mut disp, _, mut bus) = setup();
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+        // Backgammon's 94-pixel player field, with 92 pixels of Chicago text.
+        let name = "aaaaaaaaaaai";
+        for right in [114, 113, 120] {
+            disp.draw_edit_text_with_cursor(
+                &mut bus, 20, 20, 36, right, name, None, None, Some(name.len()), true,
+            );
+            let ink: Vec<_> = (20..right)
+                .filter(|&x| screen_pixel_is_set(&bus, base, 64, x, 34))
+                .collect();
+            assert_eq!(ink, [112], "field right edge {right}");
+        }
+    }
+
+    #[test]
+    fn classic_modal_question_marks_keep_wrap_and_caret_positions_aligned() {
+        let (mut disp, _, mut bus) = setup();
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+        // Two six-pixel marks and one eleven-pixel @ fit with one pixel left.
+        let text = "??@";
+        for (offset, expected) in [(1, 26), (2, 32), (3, 43)] {
+            disp.draw_edit_text_with_cursor(
+                &mut bus, 20, 20, 36, 44, text, None, None, Some(offset), true,
+            );
+            let ink: Vec<_> = (20..44)
+                .filter(|&x| screen_pixel_is_set(&bus, base, 64, x, 34))
+                .collect();
+            assert_eq!(ink, [expected], "caret offset {offset}");
+        }
+    }
+
+    #[test]
+    fn classic_modal_caret_returns_to_the_field_origin_after_deletion() {
+        let (mut disp, _, mut bus) = setup();
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+        for (text, expected) in [("i", 24), ("", 20)] {
+            disp.draw_edit_text_with_cursor(
+                &mut bus, 20, 20, 36, 114, text, None, None, Some(text.len()), true,
+            );
+            let ink: Vec<_> = (20..114)
+                .filter(|&x| screen_pixel_is_set(&bus, base, 64, x, 34))
+                .collect();
+            assert_eq!(ink, [expected]);
+        }
+    }
+
+    #[test]
+    fn classic_modal_caret_spans_one_line_clipped_to_the_field() {
+        let (mut disp, _, mut bus) = setup();
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+        // Backgammon clips the 17-row Chicago line to 16 rows, with two
+        // clear rows between the caret and each horizontal frame edge.
+        for (bottom, expected_end) in [(36, 36), (40, 37), (30, 30)] {
+            disp.draw_edit_text_with_cursor(
+                &mut bus, 20, 20, bottom, 114, "i", None, None, Some(1), true,
+            );
+            let rows: Vec<_> = (18..bottom + 2)
+                .filter(|&y| screen_pixel_is_set(&bus, base, 64, 24, y))
+                .collect();
+            assert_eq!(rows, (20..expected_end).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn modal_edit_caret_tracks_the_mac_roman_prefix() {
+        let (mut disp, _cpu, mut bus) = setup();
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+        let (font, _, size) = disp.item_text_state();
+        let width = TrapDispatcher::fb_measure_string("é", font, TrapDispatcher::font_lookup_size(size));
+        disp.draw_edit_text_with_cursor(
+            &mut bus, 20, 20, 40, 100, "éb", None, None, Some(1), true,
+        );
+        assert!(screen_pixel_is_set(&bus, base, 64, 20 + width, 35));
+        disp.draw_edit_text_with_cursor(
+            &mut bus, 20, 20, 40, 100, "éb", None, None, Some(0), true,
+        );
+        assert!(!screen_pixel_is_set(&bus, base, 64, 20 + width, 35));
+        assert!(screen_pixel_is_set(&bus, base, 64, 20, 35));
+    }
+
+    #[test]
     fn draw_edit_text_systemless_theme_routes_caret_through_provider() {
         let screen_base = 0x300000u32;
         let row_bytes = 64u32;
 
         let (mut classic, _classic_cpu, mut classic_bus) = setup();
         classic.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
-        classic.draw_edit_text(&mut classic_bus, 20, 20, 40, 100, "", false);
+        classic.draw_edit_text_with_cursor(&mut classic_bus, 20, 20, 40, 100, "", None, None, Some(0), true);
 
         let (mut themed, _themed_cpu, mut themed_bus) = setup();
         themed.set_ui_theme_id(UiThemeId::SystemlessDefault);
         themed.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
-        themed.draw_edit_text(&mut themed_bus, 20, 20, 40, 100, "", false);
+        themed.draw_edit_text_with_cursor(&mut themed_bus, 20, 20, 40, 100, "", None, None, Some(0), true);
 
         assert!(
             !screen_pixel_is_set(&classic_bus, screen_base, row_bytes, 22, 22),
@@ -9791,12 +11808,12 @@
 
         let (mut classic, _classic_cpu, mut classic_bus) = setup();
         classic.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
-        classic.draw_edit_text(&mut classic_bus, 20, 20, 40, 100, "", false);
+        classic.draw_edit_text_with_cursor(&mut classic_bus, 20, 20, 40, 100, "", None, None, Some(0), true);
 
         let (mut themed, _themed_cpu, mut themed_bus) = setup();
         themed.set_ui_theme_id(UiThemeId::SystemlessDefault);
         themed.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
-        themed.draw_edit_text(&mut themed_bus, 20, 20, 40, 100, "", false);
+        themed.draw_edit_text_with_cursor(&mut themed_bus, 20, 20, 40, 100, "", None, None, Some(0), true);
 
         assert!(
             !screen_pixel_is_set(&classic_bus, screen_base, row_bytes, 19, 22),
@@ -10236,6 +12253,56 @@
             (44..59).any(|v| bus.read_byte(screen_base + v as u32 * 320 + h as u32) == gray_index)
         });
         assert!(label_ink, "disabled labels should use device-gray ink");
+    }
+
+    #[test]
+    fn pressed_classic_button_inverts_only_the_rounded_interior() {
+        let (mut disp, _cpu, mut bus) = setup();
+        let base = bus.alloc(80 * 48);
+        disp.set_screen_mode_for_test(base, 80, 80, 48, 8);
+        for height in [20, 24] {
+            bus.write_bytes(base, &[37; 80 * 48]);
+            let bottom = 10 + height;
+            disp.draw_button_state(&mut bus, 10, 10, bottom, 70, "", false, true);
+            let before: Vec<_> = (0..80 * 48).map(|i| bus.read_byte(base + i)).collect();
+            let face = bus.read_byte(base + 20 * 80 + 40);
+            assert_ne!(face, 37);
+            for pressed in [true, false] {
+                disp.invert_button_rect(&mut bus, 10, 10, bottom, 70);
+                for (i, &pixel) in before.iter().enumerate() {
+                    let expected = if pressed && pixel == face { !pixel } else { pixel };
+                    assert_eq!(
+                        bus.read_byte(base + i as u32),
+                        expected,
+                        "height {height}, pressed {pressed}, ({}, {})",
+                        i % 80,
+                        i / 80
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_push_buttons_leave_splash_artwork_untouched() {
+        let (mut disp, _cpu, mut bus) = setup();
+        let base = bus.alloc(320 * 200);
+        disp.set_screen_mode_for_test(base, 320, 320, 200, 8);
+        let row = [211; 320];
+        for y in 0..200 {
+            bus.write_bytes(base + y * 320, &row);
+        }
+
+        // Blackjack Deluxe puts a zero-area Cancel control over its splash.
+        disp.draw_button_state(&mut bus, 70, 130, 70, 130, "Cancel", false, false);
+        disp.draw_button_state(&mut bus, 80, 130, 80, 165, "OK", true, false);
+        disp.draw_button_state(&mut bus, 90, 130, 105, 130, "OK", false, true);
+
+        for y in 0..200 {
+            for x in 0..320 {
+                assert_eq!(bus.read_byte(base + y * 320 + x), 211, "({x}, {y})");
+            }
+        }
     }
 
     // At 1 bit there is no gray ink: a disabled push button's title is drawn
@@ -10797,12 +12864,29 @@
             game_dialog_ptr,
             (40, 20, 41, 21),
         );
+        assert!(
+            disp.dialog_visible_snapshots.contains_key(&game_dialog_ptr),
+            "game-managed dialogs should create snapshots from app-owned bulk drawing"
+        );
+        // Outside ModalDialog the game-managed dialog is an ordinary
+        // application window: the app may write the screen directly (Crystal
+        // Crazy blits its playfield into a full-screen colour dialog), so the
+        // per-frame replay must leave those pixels alone.
+        bus.write_byte(screen_base + 40 * 64 + 20, 0x5A);
+        disp.restore_visible_dialog_snapshots(&mut bus);
+        assert_eq!(
+            bus.read_byte(screen_base + 40 * 64 + 20),
+            0x5A,
+            "a game-managed dialog outside ModalDialog must not replay stale pixels over direct drawing"
+        );
+
+        disp.dialog_modal_entered.insert(game_dialog_ptr);
         bus.write_byte(screen_base + 40 * 64 + 20, 0x00);
         disp.restore_visible_dialog_snapshots(&mut bus);
         assert_eq!(
             bus.read_byte(screen_base + 40 * 64 + 20),
             0x99,
-            "game-managed dialogs should create snapshots from app-owned bulk drawing"
+            "a game-managed dialog in ModalDialog keeps its retained app-drawn snapshot"
         );
     }
 
@@ -11037,6 +13121,106 @@
     }
 
     #[test]
+    fn bulk_draw_during_user_item_update_pass_keeps_modal_snapshot_open() {
+        // Inside Macintosh Volume I, I-405: ModalDialog's update pass calls
+        // every userItem procedure in turn. Galactic Frontiers draws a
+        // picture in its first userItem and its popup menus in later ones;
+        // finalizing the snapshot after that picture let the next frame
+        // restore it over the popups before they had all been drawn.
+        let (mut disp, _cpu, mut bus) = setup();
+        let screen_base = bus.alloc((64 * 64) as u32);
+        bus.write_bytes(screen_base, &vec![0x00; 64 * 64]);
+        bus.write_long(0x0824, screen_base);
+        disp.screen_mode = (screen_base, 64, 64, 64, 8);
+
+        let dialog_ptr = 0x200000u32;
+        let bounds = (10, 10, 30, 30);
+        let snapshot_width = (bounds.3 - bounds.1 + TrapDispatcher::DBOX_FRAME_MARGIN * 2) as usize;
+        let snapshot_height =
+            (bounds.2 - bounds.0 + TrapDispatcher::DBOX_FRAME_MARGIN * 2) as usize;
+        let items = vec![
+            DialogItem {
+                item_type: 0,
+                rect: (2, 2, 8, 8),
+                proc_ptr: 0x300000,
+                ..Default::default()
+            },
+            DialogItem {
+                item_type: 0,
+                rect: (10, 2, 16, 16),
+                proc_ptr: 0x300000,
+                ..Default::default()
+            },
+        ];
+        disp.front_window = dialog_ptr;
+        disp.dialog_items.insert(dialog_ptr, items.clone());
+        bus.write_byte(dialog_ptr + 110, 0xFF);
+        disp.dialog_tracking = Some(crate::trap::dispatch::DialogTrackingState {
+            dialog_ptr,
+            bounds,
+            title: String::new(),
+            proc_id: 1,
+            items,
+            default_item: 0,
+            cancel_item: 0,
+            edit_text: String::new(),
+            edit_item: 0,
+            saved_pixels: Default::default(),
+            stack_ptr: TEST_SP,
+            item_hit_ptr: 0,
+            rendered_pixels: vec![0x00; snapshot_width * snapshot_height].into(),
+            flash_remaining: 0,
+            flash_delay: 0,
+            flash_item: 0,
+            edit_text_modified: false,
+            draw_proc_queue: VecDeque::from([(0x300000, 2)]),
+            draw_procs_done: false,
+            rendered_pixels_final: false,
+            filter_presentation_epoch: None,
+            filter_proc: 0,
+            game_managed: false,
+            last_filter_event: None,
+            popup_draws: Vec::new(),
+            active_popup: None,
+            active_button: None,
+            active_user_item: None,
+        });
+
+        // The first userItem draws a picture.
+        bus.write_byte(screen_base + 13 * 64 + 13, 0x44);
+        disp.refresh_visible_dialog_snapshot_after_bulk_port_draw(
+            &bus,
+            dialog_ptr,
+            (12, 12, 18, 18),
+        );
+        let tracking = disp.dialog_tracking.as_ref().unwrap();
+        assert!(
+            !tracking.rendered_pixels_final,
+            "a picture drawn by one userItem must not finalize the snapshot while later userItems are queued"
+        );
+        let bulk_index = (13 - bounds.0 + TrapDispatcher::DBOX_FRAME_MARGIN) as usize
+            * snapshot_width
+            + (13 - bounds.1 + TrapDispatcher::DBOX_FRAME_MARGIN) as usize;
+        assert_eq!(tracking.rendered_pixels[bulk_index], 0x44);
+
+        // The second userItem draws its popup frame, then the pass finishes.
+        let popup_probe = screen_base + 20 * 64 + 14;
+        bus.write_byte(popup_probe, 0xFF);
+        disp.dialog_tracking.as_mut().unwrap().draw_proc_queue.clear();
+        disp.finalize_dialog_draw_procs_if_idle(&mut bus);
+        let tracking = disp.dialog_tracking.as_ref().unwrap();
+        assert!(tracking.draw_procs_done);
+        assert!(tracking.rendered_pixels_final);
+        let popup_index = (20 - bounds.0 + TrapDispatcher::DBOX_FRAME_MARGIN) as usize
+            * snapshot_width
+            + (14 - bounds.1 + TrapDispatcher::DBOX_FRAME_MARGIN) as usize;
+        assert_eq!(
+            tracking.rendered_pixels[popup_index], 0xFF,
+            "the final snapshot must include every userItem's output"
+        );
+    }
+
+    #[test]
     fn updtdialog_pops_eight_bytes() {
         // Inside Macintosh Volume I, I-415: UpdtDialog is a Pascal
         // procedure taking theDialog and updateRgn.
@@ -11202,6 +13386,98 @@
         // be white after the implicit EraseRect.
         let probe_addr = screen_base + 10 * 64 + 2;
         assert_eq!(bus.read_byte(probe_addr) & (1 << 3), 0);
+    }
+
+    #[test]
+    fn te_text_box_draws_the_visible_part_of_a_short_line() {
+        let (mut disp, mut cpu, mut bus) = setup_with_port();
+        let port = 0x181000;
+        disp.current_port.with_mut(|current_port| *current_port = port);
+        disp.tx_size = 12;
+        bus.write_word(port + 74, 12);
+        let caller_clip = bus.read_long(port + 28);
+        let screen_base = bus.read_long(0x0824);
+        disp.set_screen_mode_for_test(screen_base, 64, 512, 342, 1);
+        let metrics = crate::quickdraw::text::get_font_metrics(disp.tx_font, disp.tx_size);
+        let full_height = (metrics.ascent + metrics.descent) as u16;
+        let short_height = (metrics.ascent - 1) as u16;
+
+        let text = bus.alloc(1);
+        let rect = bus.alloc(8);
+        bus.write_byte(text, b'g');
+        bus.write_word(rect + 6, 24);
+        let mut draw_box = |top: u16, height: u16| {
+            bus.write_word(rect, top);
+            bus.write_word(rect + 4, top + height);
+            let sp = TEST_SP - 14;
+            cpu.write_reg(Register::A7, sp);
+            bus.write_word(sp, -1i16 as u16);
+            bus.write_long(sp + 2, rect);
+            bus.write_long(sp + 6, 1);
+            bus.write_long(sp + 10, text);
+            disp.dispatch_dialog(true, 0x1CE, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            assert_eq!(bus.read_long(port + 28), caller_clip);
+        };
+        draw_box(0, full_height);
+        draw_box(32, short_height);
+
+        let mut saw_visible_ink = false;
+        let mut saw_clipped_ink = false;
+        for row in 0..full_height {
+            let full = bus.read_bytes(screen_base + u32::from(row) * 64, 3);
+            let short = bus.read_bytes(screen_base + u32::from(32 + row) * 64, 3);
+            if row < short_height {
+                assert_eq!(short, full, "visible glyph row {row}");
+                saw_visible_ink |= full.iter().any(|&byte| byte != 0);
+            } else {
+                assert_eq!(short, [0; 3]);
+                saw_clipped_ink |= full.iter().any(|&byte| byte != 0);
+            }
+        }
+        assert!(saw_visible_ink && saw_clipped_ink);
+    }
+
+    #[test]
+    fn te_text_box_uses_classic_geneva_line_spacing() {
+        let (mut disp, mut cpu, mut bus) = setup_with_port();
+        let port = 0x181000;
+        disp.current_port.with_mut(|current_port| *current_port = port);
+        disp.tx_font = 3;
+        disp.tx_face = 1;
+        disp.tx_size = 10;
+        bus.write_word(port + 68, 3);
+        bus.write_byte(port + 70, 1);
+        bus.write_word(port + 74, 10);
+
+        let screen_base = bus.read_long(0x0824);
+        disp.set_screen_mode_for_test(screen_base, 64, 512, 342, 1);
+        let text = bus.alloc(13);
+        let rect = bus.alloc(8);
+        bus.write_bytes(text, b"A\rA\rA\rA\rA\rA\rA");
+        bus.write_word(rect + 4, 91);
+        bus.write_word(rect + 6, 24);
+        let sp = TEST_SP - 14;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_word(sp, 0);
+        bus.write_long(sp + 2, rect);
+        bus.write_long(sp + 6, 13);
+        bus.write_long(sp + 10, text);
+        disp.dispatch_dialog(true, 0x1CE, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        // Bold Geneva 10 uses a 13-pixel line height. The seventh glyph
+        // should match the first, shifted down by six lines.
+        let first: Vec<_> = (0..13)
+            .flat_map(|row| bus.read_bytes(screen_base + row * 64, 3))
+            .collect();
+        let last: Vec<_> = (78..91)
+            .flat_map(|row| bus.read_bytes(screen_base + row * 64, 3))
+            .collect();
+        assert!(first.iter().any(|&byte| byte != 0));
+        assert_eq!(last, first);
     }
 
     #[test]
@@ -11504,7 +13780,7 @@
         bus.write_word(dialog_ptr + 8, 0);
         bus.write_word(dialog_ptr + 10, 0);
         bus.write_word(dialog_ptr + 108, 2);
-        disp.window_proc_ids.insert(dialog_ptr, proc_id);
+        disp.window_list.set_window_proc_id(dialog_ptr, proc_id);
         disp.front_window = dialog_ptr;
         disp
             .current_port
@@ -11594,7 +13870,7 @@
             .current_port
             .with_mut(|current_port| *current_port = dialog_ptr);
         disp.window_bounds = (100, 120, 220, 320);
-        bus.write_long(crate::memory::globals::addr::THE_PORT, dialog_ptr);
+
         let a5 = cpu.read_reg(Register::A5);
         let global_ptr = bus.read_long(a5);
         bus.write_long(global_ptr, dialog_ptr);
@@ -11607,10 +13883,6 @@
         assert!(result.unwrap().is_ok());
         assert_eq!(disp.front_window, prev_window);
         assert_eq!(*disp.current_port, prev_window);
-        assert_eq!(
-            bus.read_long(crate::memory::globals::addr::THE_PORT),
-            prev_window
-        );
         assert_eq!(bus.read_long(global_ptr), prev_window);
         assert_eq!(
             TrapDispatcher::region_handle_rect(&bus, bus.read_long(prev_window + 122)),
@@ -11650,17 +13922,12 @@
         disp.window_bounds = (100, 120, 220, 320);
         disp.window_list.replace(vec![dialog_ptr, visible_window]);
         disp.window_stack.push((0, (0, 0, 0, 0), -1, String::new()));
-        bus.write_long(crate::memory::globals::addr::THE_PORT, dialog_ptr);
 
         bus.write_long(TEST_SP, dialog_ptr);
         let result = disp.dispatch_dialog(true, 0x182, &mut cpu, &mut bus);
         assert!(result.unwrap().is_ok());
         assert_eq!(disp.front_window, visible_window);
         assert_eq!(*disp.current_port, visible_window);
-        assert_eq!(
-            bus.read_long(crate::memory::globals::addr::THE_PORT),
-            visible_window
-        );
     }
 
     #[test]
@@ -11716,7 +13983,7 @@
         disp
             .current_port
             .with_mut(|current_port| *current_port = other_front);
-        bus.write_long(crate::memory::globals::addr::THE_PORT, other_front);
+
         let a5 = cpu.read_reg(Register::A5);
         let global_ptr = bus.read_long(a5);
         bus.write_long(global_ptr, other_front);
@@ -11729,10 +13996,6 @@
 
         assert_eq!(disp.front_window, other_front);
         assert_eq!(*disp.current_port, other_front);
-        assert_eq!(
-            bus.read_long(crate::memory::globals::addr::THE_PORT),
-            other_front
-        );
         assert_eq!(bus.read_long(global_ptr), other_front);
         assert_eq!(
             disp.window_stack.len(),
@@ -11818,7 +14081,7 @@
             .with_mut(|current_port| *current_port = dialog_ptr);
         disp.window_bounds = (100, 120, 220, 320);
         bus.write_byte(dialog_ptr + 110, 0xFF);
-        bus.write_long(crate::memory::globals::addr::THE_PORT, dialog_ptr);
+
         let a5 = cpu.read_reg(Register::A5);
         let global_ptr = bus.read_long(a5);
         bus.write_long(global_ptr, dialog_ptr);
@@ -11831,10 +14094,6 @@
         assert!(result.unwrap().is_ok());
         assert_eq!(disp.front_window, prev_window);
         assert_eq!(*disp.current_port, prev_window);
-        assert_eq!(
-            bus.read_long(crate::memory::globals::addr::THE_PORT),
-            prev_window
-        );
         assert_eq!(bus.read_long(global_ptr), prev_window);
         assert_eq!(
             TrapDispatcher::region_handle_rect(&bus, bus.read_long(prev_window + 122)),
@@ -14181,6 +16440,78 @@
     }
 
     #[test]
+    fn set_ditem_retyped_last_user_item_keeps_picture_handle() {
+        // Inside Macintosh Volume I, I-421: SetDItem may give an item a new
+        // type. A data-less userItem at the end of the list that becomes a
+        // picture item must still report the handle it was given.
+        let (mut disp, mut cpu, mut bus) = setup();
+        let dialog_ptr = bus.alloc(170);
+        let items_handle = bus.alloc(4);
+        let ditl_ptr = bus.alloc(16);
+        let picture_ptr = bus.alloc(10);
+        let picture_handle = bus.alloc(4);
+        let set_box_ptr = bus.alloc(8);
+        let get_box_ptr = bus.alloc(8);
+        let get_item_ptr = bus.alloc(4);
+        let get_type_ptr = bus.alloc(2);
+
+        bus.write_long(picture_handle, picture_ptr);
+        bus.write_long(items_handle, ditl_ptr);
+        bus.write_long(dialog_ptr + 156, items_handle);
+        bus.write_word(ditl_ptr, 0); // one item
+        bus.write_long(ditl_ptr + 2, 0);
+        bus.write_word(ditl_ptr + 6, 10);
+        bus.write_word(ditl_ptr + 8, 20);
+        bus.write_word(ditl_ptr + 10, 30);
+        bus.write_word(ditl_ptr + 12, 40);
+        bus.write_byte(ditl_ptr + 14, 0x80); // disabled userItem
+        bus.write_byte(ditl_ptr + 15, 0);
+
+        disp.dialog_items.insert(
+            dialog_ptr,
+            vec![DialogItem {
+                item_type: 0x80,
+                rect: (10, 20, 30, 40),
+                text: String::new(),
+                resource_id: 0,
+                proc_ptr: 0,
+                sel_start: 0,
+                sel_end: 0,
+            }],
+        );
+
+        bus.write_word(set_box_ptr, 10);
+        bus.write_word(set_box_ptr + 2, 20);
+        bus.write_word(set_box_ptr + 4, 30);
+        bus.write_word(set_box_ptr + 6, 40);
+        bus.write_long(TEST_SP, set_box_ptr);
+        bus.write_long(TEST_SP + 4, picture_handle);
+        bus.write_word(TEST_SP + 8, 64); // picItem
+        bus.write_word(TEST_SP + 10, 1);
+        bus.write_long(TEST_SP + 12, dialog_ptr);
+        disp.dispatch_dialog(true, 0x18E, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            TrapDispatcher::dialog_item_handle_addr(&bus, dialog_ptr, 1),
+            Some(ditl_ptr + 2)
+        );
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, get_box_ptr);
+        bus.write_long(TEST_SP + 4, get_item_ptr);
+        bus.write_long(TEST_SP + 8, get_type_ptr);
+        bus.write_word(TEST_SP + 12, 1);
+        bus.write_long(TEST_SP + 14, dialog_ptr);
+        disp.dispatch_dialog(true, 0x18D, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(bus.read_word(get_type_ptr), 64);
+        assert_eq!(bus.read_long(get_item_ptr), picture_handle);
+    }
+
+    #[test]
     fn set_dialog_item_text_resizes_existing_text_handle() {
         let (mut disp, mut cpu, mut bus) = setup();
         let dialog_ptr = 0x200000u32;
@@ -14781,6 +17112,51 @@
     }
 
     #[test]
+    fn popup_resctrl_uses_loaded_menu_id_in_private_record() {
+        let (mut disp, _cpu, mut bus) = setup();
+        let dialog_ptr = bus.alloc(170);
+        let items_handle = bus.alloc(4);
+        let ditl_ptr = bus.alloc(18);
+        bus.write_long(items_handle, ditl_ptr);
+        bus.write_long(dialog_ptr + 156, items_handle);
+        bus.write_word(ditl_ptr, 0);
+
+        let mut menu = vec![0; 14];
+        menu[..2].copy_from_slice(&37i16.to_be_bytes());
+        menu[10..14].copy_from_slice(&u32::MAX.to_be_bytes());
+        menu.extend_from_slice(b"\x04Test\x03One\0\0\0\0\x03Two\0\0\0\0\0");
+        disp.install_test_resource(&mut bus, *b"MENU", 4100, &menu);
+        let mut cntl = Vec::new();
+        for word in [0i16, 0, 20, 110, 2, -1, 24, 4100, 1008] {
+            cntl.extend_from_slice(&word.to_be_bytes());
+        }
+        cntl.extend_from_slice(&0u32.to_be_bytes());
+        cntl.push(0);
+        disp.install_test_resource(&mut bus, *b"CNTL", 128, &cntl);
+        let items = vec![DialogItem {
+            item_type: 7,
+            rect: (10, 20, 30, 140),
+            text: String::new(),
+            resource_id: 128,
+            proc_ptr: 0,
+            sel_start: 0,
+            sel_end: 0,
+        }];
+
+        disp.initialize_dialog_item_handles(&mut bus, dialog_ptr, &items);
+
+        let ctrl_ptr = bus.read_long(bus.read_long(ditl_ptr + 2));
+        let private_ptr = bus.read_long(bus.read_long(ctrl_ptr + 28));
+        assert_eq!(bus.read_word(private_ptr + 4), 37);
+        assert_eq!(disp.popup_control_menu_id(&bus, ctrl_ptr, -1), 37);
+        assert_eq!(bus.read_word(ctrl_ptr + 22), 2);
+        assert_eq!(
+            disp.popup_menu_item_title(&bus, 37, 2).as_deref(),
+            Some("Two")
+        );
+    }
+
+    #[test]
     fn popup_resctrl_initializes_contrl_data_private_menu_record() {
         let (mut disp, _cpu, mut bus) = setup();
         let dialog_ptr = bus.alloc(170);
@@ -15077,6 +17453,76 @@
             retained.pixels == disp.save_dialog_pixels(&bus, bounds),
             "ShortenDITL retained snapshot must match the erased framebuffer"
         );
+    }
+
+    fn shorten_ditl_update_after_removing_second_item(
+        visible: bool,
+    ) -> (Option<(i16, i16, i16, i16)>, bool) {
+        let (mut disp, mut cpu, mut bus) = setup();
+        install_new_dialog_test_screen(&mut disp, &mut bus, 0x77);
+        // Two static-text items: (10,10,30,80) "OK" and (30,20,50,120) "Old".
+        let ditl_ptr = bus.alloc(36);
+        bus.write_word(ditl_ptr, 1);
+        for (offset, rect) in [(2u32, (10u16, 10u16, 30u16, 80u16)), (18, (30, 20, 50, 120))] {
+            bus.write_long(ditl_ptr + offset, 0);
+            bus.write_word(ditl_ptr + offset + 4, rect.0);
+            bus.write_word(ditl_ptr + offset + 6, rect.1);
+            bus.write_word(ditl_ptr + offset + 8, rect.2);
+            bus.write_word(ditl_ptr + offset + 10, rect.3);
+        }
+        bus.write_byte(ditl_ptr + 14, 8);
+        bus.write_byte(ditl_ptr + 15, 2);
+        bus.write_bytes(ditl_ptr + 16, b"OK");
+        bus.write_byte(ditl_ptr + 30, 8);
+        bus.write_byte(ditl_ptr + 31, 3);
+        bus.write_bytes(ditl_ptr + 32, b"Old");
+        let items_handle = bus.alloc(4);
+        bus.write_long(items_handle, ditl_ptr);
+
+        let (_sp, dialog_ptr) = call_new_dialog_for_test(
+            &mut disp,
+            &mut cpu,
+            &mut bus,
+            0,
+            (80, 90, 150, 260),
+            visible,
+            2,
+            0xFFFF_FFFF,
+            items_handle,
+        );
+        // Pretend the app has already handled the initial update.
+        disp.validate_window_rect(&mut bus, dialog_ptr, (-1000, -1000, 1000, 1000));
+        disp.event_queue.clear();
+        assert_eq!(
+            TrapDispatcher::region_handle_rect(&bus, bus.read_long(dialog_ptr + 122)),
+            None
+        );
+
+        assert_eq!(disp.shorten_ditl_in_dialog(&mut bus, dialog_ptr, 1), 1);
+        (
+            TrapDispatcher::region_handle_rect(&bus, bus.read_long(dialog_ptr + 122)),
+            disp.event_queue
+                .iter()
+                .any(|event| event.what == 6 && event.message == dialog_ptr),
+        )
+    }
+
+    #[test]
+    fn shorten_ditl_invalidates_the_erased_area_of_removed_items() {
+        // ShortenDITL erases each removed item; like HideControl (IM I-322)
+        // that area joins the update region so retained user items drawn
+        // under it (Marathon 2's preference pane frame) redraw on the update.
+        let (update, queued) = shorten_ditl_update_after_removing_second_item(true);
+        // Item 2 (30,20,50,120) widened by the 2-pixel erase margin, global.
+        assert_eq!(update, Some((80 + 28, 90 + 18, 80 + 52, 90 + 122)));
+        assert!(queued, "ShortenDITL must post an update event");
+    }
+
+    #[test]
+    fn shorten_ditl_on_hidden_dialog_posts_no_update() {
+        let (update, queued) = shorten_ditl_update_after_removing_second_item(false);
+        assert_eq!(update, None);
+        assert!(!queued);
     }
 
     #[test]
@@ -15380,7 +17826,146 @@
     }
 
     #[test]
-    fn modal_dialog_command_printables_preserve_edit_state_before_backspace() {
+    fn modal_control_j_keeps_following_text_on_the_same_line() {
+        let (mut disp, _, mut bus) = setup();
+        let dialog = bus.alloc(256);
+        let rect = (24, 24, 40, 118);
+        let te = TrapDispatcher::allocate_te_handle(&mut bus);
+        disp.initialize_te_record(&mut bus, te, rect, rect);
+        bus.write_long(dialog + crate::dialog_manager::DIALOG_TEXT_HANDLE_OFFSET, te);
+        bus.write_word(dialog + crate::dialog_manager::DIALOG_EDIT_FIELD_OFFSET, 0);
+        let item = DialogItem {
+            item_type: 16,
+            rect,
+            text: "abc\nx".into(),
+            resource_id: 0,
+            proc_ptr: 0,
+            sel_start: 5,
+            sel_end: 5,
+        };
+        disp.initialize_dialog_item_handles(&mut bus, dialog, &[item.clone()]);
+        disp.dialog_edit_text_modified_items.insert((dialog, 1));
+        disp.bind_dialog_edit_text(&mut bus, dialog, 1, &item);
+        assert_eq!(disp.dialog_edit_scroll.get(&(dialog, 1)), Some(&0));
+        assert_eq!(TrapDispatcher::te_line_starts(&bus, te), [0, 5]);
+        assert_eq!(disp.te_hit_test(&bus, te, (30, 110), super::TextHit::DialogCaret), 5);
+
+        // Reusing the shared record for a different field restores LF breaks.
+        bus.write_word(dialog + crate::dialog_manager::DIALOG_EDIT_FIELD_OFFSET, 1);
+        disp.te_recalculate_layout(&mut bus, te);
+        assert_eq!(TrapDispatcher::te_line_starts(&bus, te), [0, 4, 5]);
+    }
+
+    #[test]
+    fn modal_name_field_keeps_the_typed_tail_visible_and_clickable() {
+        let (mut disp, _, mut bus) = setup();
+        let dialog = bus.alloc(256);
+        let rect = (24, 24, 40, 118);
+        let te = TrapDispatcher::allocate_te_handle(&mut bus);
+        disp.initialize_te_record(&mut bus, te, rect, rect);
+        bus.write_long(dialog + crate::dialog_manager::DIALOG_TEXT_HANDLE_OFFSET, te);
+        let ptr = bus.read_long(te);
+        let mut item = DialogItem {
+            item_type: 16,
+            rect,
+            text: "abcdefghijklmnopqrst".into(),
+            resource_id: 0,
+            proc_ptr: 0,
+            sel_start: 20,
+            sel_end: 20,
+        };
+        disp.initialize_dialog_item_handles(&mut bus, dialog, &[item.clone()]);
+        disp.dialog_edit_text_modified_items.insert((dialog, 1));
+        disp.bind_dialog_edit_text(&mut bus, dialog, 1, &item);
+        assert_eq!(TrapDispatcher::te_read_rect(&bus, ptr + TrapDispatcher::TE_VIEW_RECT_OFFSET), rect);
+        assert_eq!(bus.read_word(ptr + TrapDispatcher::TE_N_LINES_OFFSET), 1);
+        assert_eq!(disp.te_hit_test(&bus, te, (30, 117), super::TextHit::DialogCaret), 20);
+        assert!(disp.te_hit_test(&bus, te, (30, 25), super::TextHit::DialogCaret) > 0);
+
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+        disp.draw_edit_text_with_cursor(
+            &mut bus, 24, 24, 40, 118, &item.text,
+            disp.dialog_edit_scroll.get(&(dialog, 1)).copied(), None, Some(20), true,
+        );
+        // Above the glyphs only the caret should reach the last visible column.
+        let ink: Vec<_> = (22..120)
+            .filter(|&x| screen_pixel_is_set(&bus, base, 64, x, 24))
+            .collect();
+        assert_eq!(ink, [117]);
+
+        // Drag from the visible tail past the left edge, then reverse
+        // from the newly exposed start past the right edge.
+        let mut tracking = dialog_tracking_state_for_test(dialog);
+        tracking.bounds = (100, 200, 200, 360);
+        tracking.items = vec![item.clone()];
+        tracking.edit_item = 1;
+        tracking.edit_text = item.text.clone();
+        tracking.edit_text_modified = true;
+        tracking.rendered_pixels_final = false;
+        disp.dialog_tracking = Some(tracking);
+        let full_scroll = disp.dialog_edit_scroll[&(dialog, 1)];
+        for (anchor, v, h, edge, offset) in [
+            (20, 130, 220, 25, 0),
+            (0, 130, 320, 117, 20),
+            // Vertical drags select the corresponding line end, even
+            // when the horizontal coordinate suggests the opposite end.
+            (20, 110, 270, 25, 0),
+            (0, 160, 220, 117, 20),
+            (20, 110, 320, 25, 0),
+            (0, 160, 270, 117, 20),
+        ] {
+            disp.modal_edit_drag = Some(crate::trap::dispatch::ModalEditDrag {
+                dialog,
+                item: 1,
+                anchor,
+                other_word_edge: None,
+                extend: false,
+                last_scroll_tick: None,
+                last: (130, 270),
+                release: None,
+            });
+            disp.input_state.set_mouse_position_for_test((v, h));
+            disp.set_tick_count_for_test(&mut bus, 100);
+            disp.track_modal_edit_drag(&mut bus);
+            if v == 130 {
+                // A brief horizontal excursion must not select the hidden
+                // prefix or suffix all at once, even on repeated trap calls.
+                let partial = disp.dialog_edit_scroll[&(dialog, 1)];
+                assert!(partial > 0 && partial < full_scroll);
+                disp.track_modal_edit_drag(&mut bus);
+                assert_eq!(disp.dialog_edit_scroll[&(dialog, 1)], partial);
+                for tick in (105..=150).step_by(5) {
+                    disp.set_tick_count_for_test(&mut bus, tick);
+                    disp.track_modal_edit_drag(&mut bus);
+                }
+            }
+            disp.modal_edit_drag.as_mut().unwrap().release = Some((v, h));
+            disp.track_modal_edit_drag(&mut bus);
+            let field = &disp.dialog_tracking.as_ref().unwrap().items[0];
+            assert_eq!((field.sel_start, field.sel_end), (0, 20));
+            assert_eq!(bus.read_word(ptr + TrapDispatcher::TE_SEL_START_OFFSET), 0);
+            assert_eq!(bus.read_word(ptr + TrapDispatcher::TE_SEL_END_OFFSET), 20);
+            // A second press rebinds the shared TextEdit record.
+            let selected = field.clone();
+            disp.bind_dialog_edit_text(&mut bus, dialog, 1, &selected);
+            assert_eq!(disp.te_hit_test(&bus, te, (30, edge), super::TextHit::DialogCaret), offset);
+        }
+
+        item.sel_start = 0;
+        item.sel_end = 0;
+        disp.bind_dialog_edit_text(&mut bus, dialog, 1, &item);
+        assert_eq!(disp.te_hit_test(&bus, te, (30, 25), super::TextHit::DialogCaret), 0);
+
+        // A taller field must still wrap, even after reusing the TERecord.
+        item.rect.2 = 70;
+        disp.bind_dialog_edit_text(&mut bus, dialog, 1, &item);
+        assert!(bus.read_word(ptr + TrapDispatcher::TE_N_LINES_OFFSET) > 1);
+        assert!(!disp.dialog_edit_scroll.contains_key(&(dialog, 1)));
+    }
+
+    #[test]
+    fn modal_dialog_preserves_caret_across_commands_and_edit_keys() {
         let (mut disp, mut cpu, mut bus) = setup_with_port();
         let screen_base = bus.alloc(320 * 240);
         for offset in 0..320u32 * 240 {
@@ -15459,6 +18044,7 @@
             assert_eq!(bus.read_word(item_hit_addr), 1);
         }
 
+        disp.set_tick_count_for_test(&mut bus, 10);
         for (key_code, char_code) in [(0x02, b'd'), (0x20, b'u'), (0x02, b'd')] {
             enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
             key_down(
@@ -15480,15 +18066,44 @@
             .contains(&(dialog_ptr, 1)));
 
         enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
-        for char_code in [b'a', b'B'] {
+        // A modal item return must not stop or restart the insertion blink.
+        bus.write_long(crate::memory::globals::addr::CARET_TIME, 7);
+        let start = disp.current_tick();
+        let (font, _, size) = disp.item_text_state();
+        let width = TrapDispatcher::fb_measure_string(
+            "dud", font, TrapDispatcher::font_lookup_size(size),
+        );
+        let caret_pixel = screen_base + 78 * 320 + 64 + width as u32;
+        let mut sample = |delta| {
+            disp.set_tick_count_for_test(&mut bus, start.wrapping_add(delta));
+            disp.redraw_chrome(&mut bus);
+            bus.read_byte(caret_pixel)
+        };
+        assert_eq!(sample(0), 0xFF);
+        assert_eq!(sample(6), 0xFF);
+        assert_eq!(sample(7), 0);
+        assert_eq!(sample(14), 0xFF);
+
+        for (key_code, char_code, modifiers) in [
+            (0x60u8, 0x10, 0), // F5
+            (0x23, 0x10, 0x1000), // Control-P
+            (0, b'a', 0x0100),
+            (11, b'B', 0x0100),
+            (14, 0x8E, 0x0100),
+            (0x33, 0x08, 0x0100),
+            (0x7B, 0x1C, 0x0100),
+            (0x7C, 0x1D, 0x0100),
+            (0x7E, 0x1E, 0x0100),
+            (0x7D, 0x1F, 0x0100),
+        ] {
             disp.event_queue
                 .push_back(crate::trap::dispatch::QueuedEvent {
                     what: 3,
-                    message: u32::from(char_code),
+                    message: (u32::from(key_code) << 8) | u32::from(char_code),
                     when: 0,
                     where_v: 0,
                     where_h: 0,
-                    modifiers: 0x0100,
+                    modifiers,
                 });
             disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
                 .unwrap()
@@ -15511,10 +18126,220 @@
         let item = &disp.dialog_items[&dialog_ptr][0];
         assert_eq!(item.text, "du");
         assert_eq!((item.sel_start, item.sel_end), (2, 2));
+
+        // Held Backspace repeats across ModalDialog returns. Each repeat
+        // should report one edit hit and leave the new caret in place.
+        for (message, expected) in [(0x3308, "d"), (0x2075, "du")] {
+            enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+            disp.event_queue.push_back(crate::trap::dispatch::QueuedEvent {
+                what: crate::dialog_manager::EVENT_AUTO_KEY,
+                message,
+                when: 0,
+                where_v: 0,
+                where_h: 0,
+                modifiers: 0,
+            });
+            disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            assert!(disp.dialog_tracking.is_none());
+            assert_eq!(bus.read_word(item_hit_addr), 1);
+            let item = &disp.dialog_items[&dialog_ptr][0];
+            let caret = expected.len() as i16;
+            assert_eq!(item.text, expected);
+            assert_eq!((item.sel_start, item.sel_end), (caret, caret));
+        }
+
+        // Mac OS 8.1 inserts these Control-letter bytes literally in a modal field.
+        for (key, ch) in [
+            (0x00, 1), (0x02, 4), (0x0E, 5), (0x26, 10), (0x28, 11), (0x25, 12),
+            (0x0B, 2), (0x03, 6), (0x05, 7), (0x2D, 14), (0x1F, 15),
+            (0x0C, 17), (0x0F, 18), (0x01, 19), (0x11, 20), (0x20, 21),
+            (0x09, 22), (0x0D, 23), (0x07, 24), (0x10, 25), (0x06, 26),
+        ] {
+            enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+            key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, key, ch, 0x1000);
+            let item = &disp.dialog_items[&dialog_ptr][0];
+            assert_eq!(item.text.as_bytes(), &[b'd', b'u', ch]);
+            assert_eq!((item.sel_start, item.sel_end), (3, 3));
+
+            enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+            key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, 0x33, 0x08, 0);
+            assert_eq!(disp.dialog_items[&dialog_ptr][0].text, "du");
+        }
+
+        for (key, ch, expected, caret) in [
+            (0x7B, 0x1C, "du", 1),
+            (0x35, 0x1B, "d\x1Bu", 2), // Escape without a Cancel button.
+            (0x33, 0x08, "du", 1),
+            (0x73, 0x01, "d\x01u", 2), // Home inserts a literal byte on Mac OS 8.1.
+            (0x33, 0x08, "du", 1),
+            (0x77, 0x04, "d\x04u", 2),
+            (0x74, 0x0B, "d\x04\x0Bu", 3),
+            (0x79, 0x0C, "d\x04\x0B\x0Cu", 4),
+            (0x33, 0x08, "d\x04\x0Bu", 3),
+            (0x33, 0x08, "d\x04u", 2),
+            (0x33, 0x08, "du", 1),
+            (0x72, 0x05, "d\x05u", 2),
+            (0x33, 0x08, "du", 1),
+            (0x75, 0x7F, "d\x7Fu", 2),
+            (0x33, 0x08, "du", 1),
+            (0x0E, 0x8E, "déu", 2), // MacRoman é occupies one byte.
+            (0x33, 0x08, "du", 1),
+            (0x07, b'x', "dxu", 2),
+            (0x33, 0x08, "du", 1),
+            (0x7C, 0x1D, "du", 2),
+            (0x7C, 0x1D, "du", 2),
+            (0x7E, 0x1E, "du", 0), // Up moves to the start of the field.
+            (0x07, b'x', "xdu", 1),
+            (0x7D, 0x1F, "xdu", 3), // Down moves past the last character.
+            (0x33, 0x08, "xd", 2),
+        ] {
+            enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+            key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, key, ch, 0);
+            let item = &disp.dialog_items[&dialog_ptr][0];
+            assert_eq!(item.text, expected);
+            assert_eq!((item.sel_start, item.sel_end), (caret, caret));
+        }
+
+        enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+        // Mac OS 8.1 replaces the selection even when the TE scrap is empty.
+        let tracking = disp.dialog_tracking.as_mut().unwrap();
+        tracking.items[0].sel_start = 0;
+        tracking.items[0].sel_end = 1;
+        bus.write_word(addr::TE_SCRP_LENGTH, 0);
+        key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, 0x09, b'v', 0x0100);
+        let item = &disp.dialog_items[&dialog_ptr][0];
+        assert_eq!(item.text, "d");
+        assert_eq!((item.sel_start, item.sel_end), (0, 0));
+
+        enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+        // Copy a partial MacRoman selection without returning an item hit.
+        let tracking = disp.dialog_tracking.as_mut().unwrap();
+        tracking.edit_text = "Café!".into();
+        tracking.items[0].sel_start = 1;
+        tracking.items[0].sel_end = 4;
+        for (message, modifiers) in [
+            (0x6010, 0), // F5
+            (0x2310, 0x1000), // Control-P
+            (0x0863, 0x0100), // Command-C
+        ] {
+            disp.event_queue.push_back(crate::trap::dispatch::QueuedEvent {
+                what: 3,
+                message,
+                when: 0,
+                where_v: 0,
+                where_h: 0,
+                modifiers,
+            });
+            disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            let tracking = disp.dialog_tracking.as_ref().unwrap();
+            assert_eq!(tracking.edit_text, "Café!");
+            assert_eq!((tracking.items[0].sel_start, tracking.items[0].sel_end), (1, 4));
+            assert_eq!(bus.read_word(item_hit_addr), 0);
+        }
+        use crate::memory::globals::addr;
+        let scrap = bus.read_long(addr::TE_SCRP_HANDLE);
+        assert_eq!(bus.read_word(addr::TE_SCRP_LENGTH), 3);
+        assert_eq!(bus.read_bytes(bus.read_long(scrap), 3), b"af\x8E");
+
+        key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, 0x07, b'x', 0x0100);
+        let item = &disp.dialog_items[&dialog_ptr][0];
+        assert_eq!(item.text, "C!");
+        assert_eq!((item.sel_start, item.sel_end), (1, 1));
+        enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+        key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, 0x09, b'v', 0x0100);
+        let item = &disp.dialog_items[&dialog_ptr][0];
+        assert_eq!(item.text, "Café!");
+        assert_eq!((item.sel_start, item.sel_end), (4, 4));
+
+        enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+        // With just a caret, both shortcuts clear the previous TE scrap
+        // without changing the field or returning an edit-item hit.
+        for message in [0x0863, 0x0778] {
+            TrapDispatcher::te_set_scrap_bytes(&mut bus, b"old");
+            disp.event_queue.push_back(crate::trap::dispatch::QueuedEvent {
+                what: 3,
+                message,
+                when: 0,
+                where_v: 0,
+                where_h: 0,
+                modifiers: 0x0100,
+            });
+            disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            assert_eq!(bus.read_word(addr::TE_SCRP_LENGTH), 0);
+            assert_eq!(bus.read_word(item_hit_addr), 0);
+            let tracking = disp.dialog_tracking.as_ref().unwrap();
+            assert_eq!(tracking.edit_text, "Café!");
+            assert_eq!((tracking.items[0].sel_start, tracking.items[0].sel_end), (4, 4));
+        }
+
+        assert!(disp.modal_edit_is_single_line());
+        for text in ["a\rb", "wide ".repeat(32).as_str()] {
+            disp.dialog_tracking.as_mut().unwrap().edit_text = text.to_owned();
+            assert!(!disp.modal_edit_is_single_line());
+        }
+
+        // Mac OS 8.1 scrolls back with each Left even while the new
+        // insertion point would still fit inside the old viewport.
+        let name = "abcdefghijklmnopqrstuvwxyz0123456789";
+        let tracking = disp.dialog_tracking.as_mut().unwrap();
+        tracking.edit_text.clear();
+        tracking.items[0].sel_start = 0;
+        tracking.items[0].sel_end = 0;
+        TrapDispatcher::te_set_scrap_bytes(&mut bus, name.as_bytes());
+        key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, 0x09, b'v', 0x0100);
+        let end_scroll = disp.dialog_edit_scroll[&(dialog_ptr, 1)];
+        assert!(end_scroll > 0);
+        for (key, ch, caret) in [(0x7B, 0x1C, 35), (0x7C, 0x1D, 36)] {
+            enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+            key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, key, ch, 0);
+            let item = &disp.dialog_items[&dialog_ptr][0];
+            assert_eq!(item.text, name);
+            assert_eq!((item.sel_start, item.sel_end), (caret, caret));
+            let scroll = disp.dialog_edit_scroll[&(dialog_ptr, 1)];
+            if ch == 0x1C {
+                assert!(scroll < end_scroll);
+            } else {
+                assert_eq!(scroll, end_scroll);
+            }
+        }
+
+        // Double-click the middle word, move beyond its boundary, then type.
+        for (key, ch, caret, expected) in [
+            (0x7B, 0x1C, 2, "abz cd ef"),
+            (0x7C, 0x1D, 6, "ab cd zef"),
+        ] {
+            enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+            let tracking = disp.dialog_tracking.as_mut().unwrap();
+            tracking.edit_text = "ab cd ef".to_owned();
+            tracking.items[0].text = tracking.edit_text.clone();
+            tracking.items[0].sel_start = 3;
+            tracking.items[0].sel_end = 5;
+            key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, key, ch, 0);
+            let item = &disp.dialog_items[&dialog_ptr][0];
+            assert_eq!((item.sel_start, item.sel_end), (caret, caret));
+            enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+            key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, 6, b'z', 0);
+            assert_eq!(disp.dialog_items[&dialog_ptr][0].text, expected);
+        }
     }
 
     #[test]
     fn modal_dialog_popup_resctrl_tracks_selection_and_returns_item() {
+        check_popup_release(false);
+    }
+
+    #[test]
+    fn modal_dialog_popup_cancels_on_release_outside_highlighted_row() {
+        check_popup_release(true);
+    }
+
+    fn check_popup_release(cancel: bool) {
         let (mut disp, mut cpu, mut bus) = setup();
         let screen_base = bus.alloc((800 * 600) as u32);
         for i in 0..800u32 * 600 {
@@ -15543,11 +18368,11 @@
             ctrl_ptr,
             dialog_ptr,
             (10, 20, 30, 130),
-            b"",
+            b"Type",
             true,
             1,
             900,
-            0,
+            20,
             1009,
             0,
         );
@@ -15634,14 +18459,14 @@
             active_user_item: None,
         });
         disp.input_state.set_mouse_button_for_test(true);
-        disp.input_state.set_mouse_position_for_test((115, 125));
+        disp.input_state.set_mouse_position_for_test((115, 155));
         disp.event_queue
             .push_back(crate::trap::dispatch::QueuedEvent {
                 what: 1,
                 message: 0,
                 when: 0,
                 where_v: 115,
-                where_h: 125,
+                where_h: 155,
                 modifiers: 0,
             });
 
@@ -15659,14 +18484,17 @@
         tracking.rendered_pixels = stale_open_popup_pixels.clone();
         tracking.rendered_pixels_final = true;
 
-        let (dropdown_top, dropdown_left, _, _) = disp
+        let (dropdown_top, dropdown_left, _, dropdown_right) = disp
             .dialog_tracking
             .as_ref()
             .and_then(|tracking| tracking.active_popup.as_ref())
             .map(|popup| popup.dropdown_rect)
             .expect("popup tracking should expose the live dropdown rect");
-        disp.input_state
-            .set_mouse_position_for_test((dropdown_top + 1 + 16 + 1, dropdown_left + 5));
+        // The label occupies x=120..140. Opening the menu must leave it visible.
+        assert_eq!((dropdown_left, dropdown_right), (140, 230));
+        // The first 16-pixel row ends immediately before the next painted row.
+        let hover_v = dropdown_top + if cancel { 16 } else { 15 };
+        disp.input_state.set_mouse_position_for_test((hover_v, dropdown_left + 5));
         disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
             .unwrap()
             .unwrap();
@@ -15675,23 +18503,26 @@
                 .as_ref()
                 .and_then(|tracking| tracking.active_popup.as_ref())
                 .map(|popup| popup.highlighted_item),
-            Some(2)
+            Some(if cancel { 2 } else { 1 })
         );
 
-        disp.input_state.set_mouse_button_for_test(false);
-        disp.event_queue
-            .push_back(crate::trap::dispatch::QueuedEvent {
-                what: 2,
-                message: 0,
-                when: 0,
-                where_v: 148,
-                where_h: 125,
-                modifiers: 0,
-            });
+        // Release on a different row (or outside), then move back before
+        // the next dialog poll. Neither the hover nor the live point wins.
+        let release_v = if cancel { dropdown_top - 1 } else { dropdown_top + 16 };
+        disp.push_mouse_up(release_v, dropdown_left + 5);
+        disp.input_state.set_mouse_position_for_test((hover_v, dropdown_left + 5));
         disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
             .unwrap()
             .unwrap();
 
+        assert!(!disp.event_queue.iter().any(|event| event.what == 2));
+        if cancel {
+            assert!(disp.dialog_tracking.as_ref().unwrap().active_popup.is_none());
+            assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
+            assert_eq!(bus.read_word(item_hit_addr), 0);
+            assert_eq!(bus.read_word(ctrl_ptr + 18), 1);
+            return;
+        }
         assert!(disp.dialog_tracking.is_none());
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
         assert_eq!(bus.read_word(item_hit_addr), 1);
@@ -16046,7 +18877,7 @@
         bus.write_word(dialog_ptr + 22, 20);
         bus.write_word(dialog_ptr + 108, 2);
         bus.write_byte(dialog_ptr + 110, 0xFF);
-        disp.window_proc_ids.insert(dialog_ptr, 2);
+        disp.window_list.set_window_proc_id(dialog_ptr, 2);
         disp.dialog_items.insert(
             dialog_ptr,
             vec![DialogItem {
@@ -16098,7 +18929,7 @@
         bus.write_word(dialog_ptr + 22, 20);
         bus.write_word(dialog_ptr + 108, 2);
         bus.write_byte(dialog_ptr + 110, 0xFF);
-        disp.window_proc_ids.insert(dialog_ptr, 2);
+        disp.window_list.set_window_proc_id(dialog_ptr, 2);
 
         let items = vec![DialogItem {
             item_type: 0x80,
@@ -16218,7 +19049,7 @@
         bus.write_long(dialog_ptr + 24, vis);
 
         disp.dialog_items.insert(dialog_ptr, Vec::new());
-        disp.window_proc_ids.insert(dialog_ptr, 2);
+        disp.window_list.set_window_proc_id(dialog_ptr, 2);
         disp.window_list.replace(vec![occluder, dialog_ptr]);
         disp.front_window = occluder;
 
@@ -16660,7 +19491,116 @@
     }
 
     #[test]
+    fn themed_choice_tracking_matches_pressed_and_resting_chrome() {
+        use crate::ui_theme::ControlKind;
+
+        let (mut disp, _, mut bus) = setup();
+        disp.set_ui_theme_id(UiThemeId::SystemlessDefault);
+        let dialog = bus.alloc(170);
+        let (base, stride, _, _, depth) = disp.get_screen_params();
+        assert_eq!(depth, 8);
+        for radio in [false, true] {
+            let kind = if radio { ControlKind::RadioButton } else { ControlKind::Checkbox };
+            for selected in [false, true] {
+                disp.dialog_control_values.insert((dialog, 1), i16::from(selected));
+                for pressed in [true, true, false] {
+                    disp.draw_dialog_choice_tracking(
+                        &mut bus, (120, 230, 160, 310), radio, (dialog, 1), pressed,
+                    );
+                    // Compare against a separate mark drawn directly by the theme.
+                    disp.draw_theme_control_chrome(
+                        &mut bus, kind, 134, 332, 146, 344, true, pressed, selected, false,
+                    );
+                    for y in 134..146 {
+                        for x in 232..244 {
+                            let addr = base + y * stride + x;
+                            assert_eq!(bus.read_byte(addr), bus.read_byte(addr + 100),
+                                "radio={radio} selected={selected} pressed={pressed} at {x},{y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn modal_dialog_tracks_checkbox_and_radio_until_mouse_up() {
+        for kind in [5, 6] {
+            for (disabled, release_inside) in [(false, true), (false, false), (true, true)] {
+                let (mut disp, mut cpu, mut bus) = setup();
+                let dialog = bus.alloc(170);
+                let result = bus.alloc(2);
+                let mut tracking = dialog_tracking_state_for_test(dialog);
+                tracking.bounds = (100, 200, 200, 360);
+                tracking.item_hit_ptr = result;
+                tracking.items.push(DialogItem {
+                    item_type: kind | if disabled { 128 } else { 0 },
+                    rect: (20, 30, 60, 110),
+                    ..Default::default()
+                });
+                let (base, stride, _, _, depth) = disp.get_screen_params();
+                assert_eq!(depth, 8);
+                let mark = base + 140 * stride + 238;
+                let label = base + 140 * stride + 260;
+                let corner = base + 134 * stride + 232;
+                let rim = base + 134 * stride + 238;
+                let shoulder = base + 135 * stride + 235;
+                bus.write_byte(rim, 255);
+                bus.write_byte(shoulder, 255);
+                bus.write_byte(corner, 41);
+                bus.write_byte(mark, 17);
+                bus.write_byte(label, 37);
+                tracking.rendered_pixels = disp.save_dialog_pixels(&bus, tracking.bounds);
+                disp.dialog_tracking = Some(tracking);
+                let down = crate::trap::dispatch::QueuedEvent {
+                    what: 1, message: 0, when: 0, where_v: 130, where_h: 240, modifiers: 0,
+                };
+                disp.input_state.set_mouse_button_for_test(true);
+                disp.input_state.set_mouse_position_for_test((130, 240));
+                disp.event_queue.push_back(down.clone());
+                disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus).unwrap().unwrap();
+                assert_eq!(bus.read_word(result), 0);
+                assert!(disp.dialog_tracking.is_some());
+                // Repainting a held choice over the snapshot must preserve
+                // application artwork throughout the clickable label area.
+                for _ in 0..2 {
+                    disp.redraw_chrome(&mut bus);
+                    // Keep the frame and artwork intact. The second row of
+                    // the radio outline is two pixels thick on either side.
+                    assert_eq!(bus.read_byte(corner), 41);
+                    assert_eq!(bus.read_byte(rim), 255);
+                    let invert = kind == DIALOG_ITEM_CHECKBOX && !disabled;
+                    assert_eq!(bus.read_byte(shoulder), if invert { 0 } else { 255 });
+                    assert_eq!(bus.read_byte(label), 37, "kind {kind} overwrote the label");
+                    assert_eq!(bus.read_byte(mark), if disabled { 17 } else { 238 });
+                }
+                let release_h = if release_inside { 240 } else { 320 };
+                disp.input_state.set_mouse_button_for_test(false);
+                disp.event_queue.push_back(crate::trap::dispatch::QueuedEvent {
+                    what: 2, where_h: release_h, ..down
+                });
+                for _ in 0..2 {
+                    if disp.dialog_tracking.is_some() {
+                        disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus).unwrap().unwrap();
+                    }
+                }
+                assert_eq!(bus.read_word(result), u16::from(!disabled && release_inside));
+                assert!(disp.pending_modal_button_dispose_dialog.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn modal_dialog_plain_user_item_returns_on_mouse_down() {
+        check_plain_user_item_press(false);
+    }
+
+    #[test]
+    fn modal_dialog_leaves_queued_release_for_plain_user_item_tracking() {
+        check_plain_user_item_press(true);
+    }
+
+    fn check_plain_user_item_press(released: bool) {
         // A plain userItem's content and mouse tracking are application-owned
         // (IM:I I-405). ModalDialog returns the item on the initial press so
         // the application can run its own StillDown()/GetMouse() tracking loop
@@ -16709,17 +19649,10 @@
             active_button: None,
             active_user_item: None,
         });
-        disp.input_state.set_mouse_button_for_test(true);
-        disp.input_state.set_mouse_position_for_test((130, 240));
-        disp.event_queue
-            .push_back(crate::trap::dispatch::QueuedEvent {
-                what: 1,
-                message: 0,
-                when: 0,
-                where_v: 130,
-                where_h: 240,
-                modifiers: 0,
-            });
+        disp.push_mouse_down(130, 240);
+        if released {
+            disp.push_mouse_up(135, 290);
+        }
 
         let result = disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus);
         assert!(result.unwrap().is_ok());
@@ -16728,6 +19661,11 @@
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
         assert_eq!(bus.read_word(item_hit_ptr), 1);
         assert!(disp.dialog_tracking.is_none());
+        assert!(!disp.pending_modal_dialog_mouse_up);
+        if released {
+            let event = disp.event_queue.front().unwrap();
+            assert_eq!((event.what, event.where_v, event.where_h), (2, 135, 290));
+        }
     }
 
     #[test]
@@ -16805,6 +19743,20 @@
 
     #[test]
     fn modal_dialog_button_waits_for_late_mouse_up_before_returning() {
+        check_modal_button_release(240, 240, true);
+    }
+
+    #[test]
+    fn modal_button_accepts_release_inside_before_pointer_moves_out() {
+        check_modal_button_release(240, 310, true);
+    }
+
+    #[test]
+    fn modal_button_cancels_release_outside_before_pointer_moves_back() {
+        check_modal_button_release(310, 240, false);
+    }
+
+    fn check_modal_button_release(release_h: i16, pointer_h: i16, accepted: bool) {
         let (mut disp, mut cpu, mut bus) = setup();
         let dialog_ptr = 0x200000u32;
         let item_hit_ptr = 0x300000u32;
@@ -16869,6 +19821,7 @@
             .and_then(|tracking| tracking.active_button.as_ref())
             .is_some());
 
+        disp.input_state.set_mouse_position_for_test((130, pointer_h));
         disp.input_state.set_mouse_button_for_test(false);
         disp.event_queue
             .push_back(crate::trap::dispatch::QueuedEvent {
@@ -16876,7 +19829,7 @@
                 message: 0,
                 when: 0,
                 where_v: 130,
-                where_h: 240,
+                where_h: release_h,
                 modifiers: 0x0080,
             });
         let result = disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus);
@@ -16889,11 +19842,14 @@
             .is_none());
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
 
-        {
-            let tracking = disp.dialog_tracking.as_mut().unwrap();
-            tracking.flash_remaining = 1;
-            tracking.flash_delay = 0;
+        let tracking = disp.dialog_tracking.as_ref().unwrap();
+        if !accepted {
+            assert_eq!(tracking.flash_remaining, 0);
+            assert_eq!(bus.read_word(item_hit_ptr), 0);
+            return;
         }
+        assert_eq!(tracking.flash_item, 1);
+        assert_eq!(tracking.flash_remaining, 1);
         let result = disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus);
         assert!(result.unwrap().is_ok());
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
@@ -17028,6 +19984,48 @@
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
         assert!(disp.event_queue.iter().all(|event| event.what != 2));
         assert!(!disp.pending_modal_dialog_mouse_up);
+    }
+
+    #[test]
+    fn dialog_button_feedback_skips_buttons_outside_the_window() {
+        // Exile II gives each dialog a default "Button" item placed to the
+        // right of the window, so Return works while the button stays
+        // clipped away. Its flash and its post-hit redraw must not paint it
+        // onto the desktop beside the dialog.
+        let (mut disp, _cpu, mut bus) = setup();
+        let dialog_ptr = bus.alloc(170);
+        let bounds = (100, 100, 200, 300);
+        let outside_rect = (20, 250, 40, 300);
+        let inside_rect = (20, 30, 40, 90);
+        let screen_base = 0x300000u32;
+        let row_bytes = 64u32;
+        let screen_len = (row_bytes * 342) as usize;
+        disp.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
+        let outside = DialogItem {
+            item_type: 4,
+            rect: outside_rect,
+            text: "Button".to_string(),
+            ..DialogItem::default()
+        };
+        let before = bus.read_bytes(screen_base, screen_len);
+
+        disp.draw_dialog_item_button_highlight_state(
+            &mut bus,
+            bounds,
+            outside_rect,
+            "Button",
+            true,
+            true,
+        );
+        disp.restore_dialog_button_normal_state(&mut bus, dialog_ptr, bounds, 1, &outside, true);
+        assert_eq!(bus.read_bytes(screen_base, screen_len), before);
+
+        let inside = DialogItem {
+            rect: inside_rect,
+            ..outside
+        };
+        disp.restore_dialog_button_normal_state(&mut bus, dialog_ptr, bounds, 1, &inside, true);
+        assert_ne!(bus.read_bytes(screen_base, screen_len), before);
     }
 
     #[test]
@@ -17723,6 +20721,38 @@
     }
 
     #[test]
+    fn tenew_on_a_reused_heap_block_starts_inactive_without_a_caret() {
+        // The heap reuses freed blocks without clearing them. A TERec built
+        // on one must not inherit a non-zero `active` word: Fluffy's Adventure
+        // 1.2 never calls TEActivate on its message fields, and a genuine
+        // Quadra 650 ROM shows no caret in them.
+        let (mut disp, mut cpu, mut bus) = setup();
+        let stale = bus.alloc(TrapDispatcher::TE_REC_MIN_SIZE);
+        for offset in (0..TrapDispatcher::TE_REC_MIN_SIZE).step_by(4) {
+            bus.write_long(stale + offset, 0xFFFF_FFFF);
+        }
+        bus.free(stale);
+
+        let rect_ptr: u32 = 0x190020;
+        bus.write_word(rect_ptr, 10);
+        bus.write_word(rect_ptr + 2, 20);
+        bus.write_word(rect_ptr + 4, 110);
+        bus.write_word(rect_ptr + 6, 220);
+        bus.write_long(TEST_SP, rect_ptr);
+        bus.write_long(TEST_SP + 4, rect_ptr);
+        let result = disp.dispatch_dialog(true, 0x1D2, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+
+        let te_ptr = bus.read_long(bus.read_long(TEST_SP + 8));
+        assert_eq!(te_ptr, stale, "the TERec reuses the freed block");
+        assert_eq!(
+            bus.read_word(te_ptr + TrapDispatcher::TE_ACTIVE_OFFSET),
+            0,
+            "a new TERec is inactive until TEActivate"
+        );
+    }
+
+    #[test]
     fn tenew_function_protocol_consumes_two_pointer_args_and_writes_4_byte_result() {
         // Pascal FUNCTION calling convention: 2 pointer args (8 bytes)
         // are popped, the 4-byte TEHandle result is written into the
@@ -17958,6 +20988,45 @@
     }
 
     #[test]
+    fn tecaltext_uses_terec_tx_face_not_current_port_face() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let text = b"Welcome to SimEarth, The Living";
+        let te_handle = make_te_with_text(&mut disp, &mut bus, text);
+        let te_ptr = bus.read_long(te_handle);
+
+        // Configure the TERec as Geneva 12 Bold, while the current GrafPort is Plain.
+        bus.write_word(te_ptr + TrapDispatcher::TE_TX_FONT_OFFSET, 3);
+        bus.write_byte(te_ptr + TrapDispatcher::TE_TX_FACE_OFFSET, 1);
+        bus.write_word(te_ptr + TrapDispatcher::TE_TX_SIZE_OFFSET, 12);
+        disp.tx_face = 0;
+
+        let plain_width = disp.te_measure_text_width(3, 0, 12, text, 0, text.len());
+        let bold_width = disp.te_measure_text_width(3, 1, 12, text, 0, text.len());
+        assert!(
+            bold_width > plain_width,
+            "bold width ({bold_width}) must exceed plain width ({plain_width})"
+        );
+
+        // Set destRect width to fit plain text on one line, but not bold text.
+        bus.write_word(te_ptr + TrapDispatcher::TE_DEST_RECT_OFFSET + 2, 0);
+        bus.write_word(
+            te_ptr + TrapDispatcher::TE_DEST_RECT_OFFSET + 6,
+            (plain_width + 1) as u16,
+        );
+
+        bus.write_long(TEST_SP, te_handle);
+        let result = disp.dispatch_dialog(true, 0x1D0, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+
+        let te_ptr = bus.read_long(te_handle);
+        let n_lines = bus.read_word(te_ptr + TrapDispatcher::TE_N_LINES_OFFSET);
+        assert!(
+            n_lines > 1,
+            "TECalText must wrap using TERec txFace=bold rather than current port txFace=plain (n_lines={n_lines})"
+        );
+    }
+
+    #[test]
     fn tegettext_returns_htext_handle_from_terec_and_pops_te_handle_arg() {
         // IM:I I-384: "TEGetText returns a handle to the text of the
         // specified edit record. The result is the same as the handle in
@@ -18120,6 +21189,155 @@
     }
 
     #[test]
+    fn teupdate_erases_redrawn_line_strip_but_not_space_below_text() {
+        // Apple TextEdit.a: TEUpdate -> Refresh -> DoDraw runs DoErase on
+        // each line it redraws (ChkBounds widens the line rect to
+        // UnboundLeft..UnboundRight; StdEntry clips to viewRect), so stale
+        // glyphs from previous text never show through. The area below the
+        // last line is not erased (IM I-387). Expert Backgammon erases only
+        // below TEGetPoint(teLength) and relies on this to replace its
+        // status line.
+        let (mut disp, mut cpu, mut bus) = setup_with_port();
+        let te_handle = make_te_with_text(&mut disp, &mut bus, b"HI");
+        // setup_with_port's 1-bit port bitmap.
+        let screen_base = bus.read_long(0x181000 + 2);
+        let row_bytes = u32::from(bus.read_word(0x181000 + 6) & 0x3FFF);
+        // Old pixels everywhere inside the 160-pixel-wide viewRect.
+        for row in 0..60 {
+            for byte in 0..20 {
+                bus.write_byte(screen_base + row * row_bytes + byte, 0xFF);
+            }
+        }
+
+        bus.write_long(TEST_SP, te_handle);
+        let rect_ptr = bus.alloc(8);
+        bus.write_word(rect_ptr, 0);
+        bus.write_word(rect_ptr + 2, 0);
+        bus.write_word(rect_ptr + 4, 60);
+        bus.write_word(rect_ptr + 6, 160);
+        bus.write_long(TEST_SP + 4, rect_ptr);
+
+        let result = disp.dispatch_dialog(true, 0x1D3, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
+
+        // Right of "HI" on the first line: erased to the white background.
+        for row in 1..8 {
+            for byte in 10..20 {
+                assert_eq!(
+                    bus.read_byte(screen_base + row * row_bytes + byte),
+                    0,
+                    "line strip row {row} byte {byte} should be erased"
+                );
+            }
+        }
+        // The glyphs themselves are drawn after the erase.
+        let drew_glyph = (0..8).any(|row| {
+            (0..3).any(|byte| bus.read_byte(screen_base + row * row_bytes + byte) != 0)
+        });
+        assert!(drew_glyph, "TEUpdate should redraw the text after erasing");
+        // Below the only line: untouched.
+        for row in 40..60 {
+            for byte in 0..20 {
+                assert_eq!(
+                    bus.read_byte(screen_base + row * row_bytes + byte),
+                    0xFF,
+                    "row {row} byte {byte} below the text must not be erased"
+                );
+            }
+        }
+    }
+
+    /// Fill setup_with_port's 1-bit port with black inside the 160x60 TE
+    /// viewRect, run TEUpdate over that rect, and return (base, rowBytes).
+    fn teupdate_over_black_view(
+        disp: &mut TrapDispatcher,
+        cpu: &mut MockCpu,
+        bus: &mut MacMemoryBus,
+        te_handle: u32,
+    ) -> (u32, u32) {
+        let screen_base = bus.read_long(0x181000 + 2);
+        let row_bytes = u32::from(bus.read_word(0x181000 + 6) & 0x3FFF);
+        for row in 0..60 {
+            for byte in 0..20 {
+                bus.write_byte(screen_base + row * row_bytes + byte, 0xFF);
+            }
+        }
+        bus.write_long(TEST_SP, te_handle);
+        let rect_ptr = bus.alloc(8);
+        bus.write_word(rect_ptr, 0);
+        bus.write_word(rect_ptr + 2, 0);
+        bus.write_word(rect_ptr + 4, 60);
+        bus.write_word(rect_ptr + 6, 160);
+        bus.write_long(TEST_SP + 4, rect_ptr);
+        let result = disp.dispatch_dialog(true, 0x1D3, cpu, bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
+        (screen_base, row_bytes)
+    }
+
+    #[test]
+    fn teupdate_empty_record_erases_nothing() {
+        // TextEdit.a PrepLine: DoDraw leaves its line loop before DoErase
+        // when there are no characters to draw. Gold Digger's empty order-form
+        // fields overlap labels drawn underneath them.
+        let (mut disp, mut cpu, mut bus) = setup_with_port();
+        let te_handle = make_te_with_text(&mut disp, &mut bus, b"");
+        let (base, row_bytes) =
+            teupdate_over_black_view(&mut disp, &mut cpu, &mut bus, te_handle);
+        for row in 0..60 {
+            for byte in 0..20 {
+                assert_eq!(
+                    bus.read_byte(base + row * row_bytes + byte),
+                    0xFF,
+                    "row {row} byte {byte} must not be erased for an empty record"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn teupdate_leaves_erase_to_a_replacement_rect_proc() {
+        // DoErase's EraseRect goes through grafProcs.rectProc (IM:I I-197).
+        // Warlords II installs one so its marble backdrop survives TEUpdate.
+        let (mut disp, mut cpu, mut bus) = setup_with_port();
+        let te_handle = make_te_with_text(&mut disp, &mut bus, b"HI");
+        let procs = bus.alloc(52);
+        bus.write_long(procs + 8, 0x0020_0000);
+        bus.write_long(0x181000 + 104, procs);
+        let (base, row_bytes) =
+            teupdate_over_black_view(&mut disp, &mut cpu, &mut bus, te_handle);
+        for row in 1..8 {
+            for byte in 10..20 {
+                assert_eq!(
+                    bus.read_byte(base + row * row_bytes + byte),
+                    0xFF,
+                    "row {row} byte {byte} belongs to the custom rectProc"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn teupdate_standard_rect_proc_still_erases_line_strip() {
+        // SetStdProcs fills rectProc with the StdRect gateway: the standard
+        // bottleneck, so TEUpdate erases as usual.
+        let (mut disp, mut cpu, mut bus) = setup_with_port();
+        let te_handle = make_te_with_text(&mut disp, &mut bus, b"HI");
+        let procs = bus.alloc(52);
+        let std_rect = bus.get_or_create_system_trap_gateway(0xA8A0);
+        bus.write_long(procs + 8, std_rect);
+        bus.write_long(0x181000 + 104, procs);
+        let (base, row_bytes) =
+            teupdate_over_black_view(&mut disp, &mut cpu, &mut bus, te_handle);
+        for row in 1..8 {
+            for byte in 10..20 {
+                assert_eq!(bus.read_byte(base + row * row_bytes + byte), 0);
+            }
+        }
+    }
+
+    #[test]
     fn teupdate_systemless_theme_routes_active_caret_through_provider() {
         let (mut classic, mut classic_cpu, mut classic_bus) = setup_with_port();
         let classic_te_handle = make_te_with_text(&mut classic, &mut classic_bus, b"");
@@ -18169,6 +21387,40 @@
             screen_pixel_is_set(&themed_bus, screen_base, row_bytes, 0, 0),
             "systemless-default TEUpdate should draw provider-owned caret chrome"
         );
+    }
+
+    #[test]
+    fn textedit_draws_unstyled_text_in_its_own_port_foreground_colour() {
+        // Apple TextEdit.a StyleTrap selects teGrafPort before drawing, so an
+        // unstyled record uses that port's colours. Gold Digger scrolls its
+        // order form while a backdrop port with a white foreground is
+        // current; the text must not inherit that white.
+        let (mut disp, mut cpu, mut bus) = setup_with_port();
+        disp.set_screen_mode_for_test(bus.read_long(0x0824), 64, 512, 342, 1);
+        let te_handle = make_te_with_text(&mut disp, &mut bus, b"Name");
+        let te_port = 0x181000;
+        disp.set_current_port_state(&mut bus, &mut cpu, te_port, None);
+        disp.fg_color = (0, 0, 0);
+        let other_port = bus.alloc(108);
+        for offset in 0..108 {
+            let byte = bus.read_byte(te_port + offset);
+            bus.write_byte(other_port + offset, byte);
+        }
+        disp.set_current_port_state(&mut bus, &mut cpu, other_port, None);
+        disp.fg_color = (0xFFFF, 0xFFFF, 0xFFFF);
+        let (base, row_bytes, _, _, _) = disp.screen_mode;
+        for offset in 0..row_bytes * 80 {
+            bus.write_byte(base + offset, 0);
+        }
+
+        disp.draw_te_contents(&mut cpu, &mut bus, te_handle, true);
+
+        assert!(
+            count_set_pixels(&bus, base, row_bytes, 0, 0, 160, 60) > 0,
+            "unstyled text must draw in the record port's black foreground"
+        );
+        assert_eq!(*disp.current_port, other_port);
+        assert_eq!(disp.fg_color, (0xFFFF, 0xFFFF, 0xFFFF));
     }
 
     #[test]
@@ -18237,6 +21489,111 @@
             bus.write_word(te_ptr + TrapDispatcher::TE_CARET_STATE_OFFSET, 0);
             disp.draw_te_contents(&mut cpu, &mut bus, te_handle, true);
             assert!((0..row_bytes * 60).all(|offset| bus.read_byte(base + offset) == 0));
+        }
+    }
+
+    #[test]
+    fn textedit_glyphs_are_clipped_to_the_view_rectangle() {
+        // Apple TextEdit.a StyleTrap intersects the port clip with viewRect
+        // for every call. Gold Digger's partly visible last line drew its
+        // glyphs below the view, over the window frame.
+        let (mut disp, mut cpu, mut bus) = setup_with_port();
+        disp.set_screen_mode_for_test(bus.read_long(0x0824), 64, 512, 342, 1);
+        let te_handle = make_te_with_text(&mut disp, &mut bus, b"Wgjpqy Wgjpqy");
+        let te_ptr = bus.read_long(te_handle);
+        TrapDispatcher::te_write_rect_words(
+            &mut bus,
+            te_ptr + TrapDispatcher::TE_DEST_RECT_OFFSET,
+            (20, 20, 60, 160),
+        );
+        let (base, row_bytes, _, _, _) = disp.screen_mode;
+        let draw = |disp: &mut TrapDispatcher,
+                    cpu: &mut MockCpu,
+                    bus: &mut MacMemoryBus,
+                    view: (i16, i16, i16, i16)| {
+            TrapDispatcher::te_write_rect_words(
+                bus,
+                te_ptr + TrapDispatcher::TE_VIEW_RECT_OFFSET,
+                view,
+            );
+            for offset in 0..row_bytes * 80 {
+                bus.write_byte(base + offset, 0);
+            }
+            disp.draw_te_contents(cpu, bus, te_handle, true);
+            let mut inside = 0;
+            let mut outside = 0;
+            for y in 0..70 {
+                for x in 0..170 {
+                    if screen_pixel_is_set(bus, base, row_bytes, x, y) {
+                        if y >= view.0 && y < view.2 && x >= view.1 && x < view.3 {
+                            inside += 1;
+                        } else {
+                            outside += 1;
+                        }
+                    }
+                }
+            }
+            (inside, outside)
+        };
+
+        // With a generous view the descenders reach rows the short view
+        // excludes, so the short view must lose exactly those pixels.
+        let (full, _) = draw(&mut disp, &mut cpu, &mut bus, (20, 20, 60, 160));
+        let line_height =
+            bus.read_word(te_ptr + TrapDispatcher::TE_LINE_HEIGHT_OFFSET) as i16;
+        let ascent = bus.read_word(te_ptr + TrapDispatcher::TE_FONT_ASCENT_OFFSET) as i16;
+        assert!(line_height > ascent + 1);
+        let short = (20, 20, 20 + ascent + 1, 160);
+        let (inside, outside) = draw(&mut disp, &mut cpu, &mut bus, short);
+        assert!(inside > 0 && inside < full, "inside={inside} full={full}");
+        assert_eq!(outside, 0, "glyph pixels outside viewRect");
+        assert_eq!(bus.read_long(0x181000 + 28), 0x182300, "caller's clipRgn restored");
+    }
+
+    #[test]
+    fn textedit_selection_highlight_stays_inside_short_view_rectangle() {
+        // Apple TextEdit.a StyleTrap clips every TextEdit call to viewRect.
+        // Fungus selects "10" in a 15-pixel field whose line is 17 pixels
+        // tall; typing over it erases only the view, so a highlight painted
+        // below the view stayed on screen as a black bar.
+        for theme in [UiThemeId::ClassicSystem7, UiThemeId::SystemlessDefault] {
+            let (mut disp, mut cpu, mut bus) = setup_with_port();
+            disp.set_screen_mode_for_test(bus.read_long(0x0824), 64, 512, 342, 1);
+            disp.set_ui_theme_id(theme);
+            let te_handle = make_te_with_text(&mut disp, &mut bus, b"10");
+            let te_ptr = bus.read_long(te_handle);
+            let view = (20, 20, 35, 100);
+            TrapDispatcher::te_write_rect_words(
+                &mut bus,
+                te_ptr + TrapDispatcher::TE_DEST_RECT_OFFSET,
+                (20, 19, 35, 120),
+            );
+            TrapDispatcher::te_write_rect_words(
+                &mut bus,
+                te_ptr + TrapDispatcher::TE_VIEW_RECT_OFFSET,
+                view,
+            );
+            bus.write_word(te_ptr + TrapDispatcher::TE_LINE_HEIGHT_OFFSET, 18);
+            let (base, row_bytes, _, _, _) = disp.screen_mode;
+            for offset in 0..row_bytes * 80 {
+                bus.write_byte(base + offset, 0);
+            }
+            bus.write_word(te_ptr + TrapDispatcher::TE_ACTIVE_OFFSET, 1);
+            bus.write_word(te_ptr + TrapDispatcher::TE_SEL_START_OFFSET, 0);
+            bus.write_word(te_ptr + TrapDispatcher::TE_SEL_END_OFFSET, 2);
+            disp.draw_te_contents(&mut cpu, &mut bus, te_handle, true);
+            let mut visible_pixels = 0;
+            for y in 0..60 {
+                for x in 0..140 {
+                    let set = screen_pixel_is_set(&bus, base, row_bytes, x, y);
+                    if y >= view.0 && y < view.2 && x >= view.1 && x < view.3 {
+                        visible_pixels += usize::from(set);
+                    } else {
+                        assert!(!set, "{theme:?}: highlight outside view at ({x},{y})");
+                    }
+                }
+            }
+            assert!(visible_pixels > 0, "{theme:?}: selection must be highlighted");
         }
     }
 
@@ -18918,6 +22275,56 @@
     }
 
     #[test]
+    fn teclick_ignores_motion_after_release() {
+        check_teclick_release(false);
+    }
+
+    #[test]
+    fn teclick_ends_at_queued_release_before_next_press() {
+        check_teclick_release(true);
+    }
+
+    fn check_teclick_release(press_again: bool) {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let handle = make_te_with_text(&mut disp, &mut bus, b"HELLO WORLD");
+        let te = bus.read_long(handle);
+        let port = bus.read_long(te + TrapDispatcher::TE_IN_PORT_OFFSET);
+        bus.write_word(port + 8, (-50i16) as u16);
+        bus.write_word(port + 10, (-40i16) as u16);
+        let start = disp.te_char_to_point(&bus, handle, 8);
+        let end = disp.te_char_to_point(&bus, handle, 2);
+        bus.write_long(TEST_SP, handle);
+        bus.write_word(TEST_SP + 4, 0);
+        bus.write_word(TEST_SP + 6, start.0 as u16);
+        bus.write_word(TEST_SP + 8, start.1 as u16);
+        disp.input_state.set_mouse_button_for_test(true);
+        disp.dispatch_dialog(true, 0x1D4, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        // The pointer has moved since release when the retained trap resumes.
+        disp.push_mouse_up(end.0 + 50, end.1 + 40);
+        bus.write_word(crate::memory::globals::addr::MOUSE_LOC2, 400);
+        bus.write_word(crate::memory::globals::addr::MOUSE_LOC2 + 2, 700);
+        if press_again {
+            disp.push_mouse_down(400, 700);
+        }
+        disp.dispatch_dialog(true, 0x1D4, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 10);
+        assert!(!disp.is_tracking_refire(0xA9D4));
+        assert_eq!(bus.read_word(te + TrapDispatcher::TE_SEL_START_OFFSET), 2);
+        assert_eq!(bus.read_word(te + TrapDispatcher::TE_SEL_END_OFFSET), 8);
+        if press_again {
+            let next = disp.event_queue.front().unwrap();
+            assert_eq!((next.what, next.where_v, next.where_h), (1, 400, 700));
+        } else {
+            assert!(disp.event_queue.front().is_none());
+        }
+    }
+
+    #[test]
     fn teclick_repeated_calls_balance_stack_no_drift() {
         // An 8-call composition of TEClick keeps the A7 advance balanced at
         // exactly 8 * 10 = 80 bytes; per-call pop errors that cancel
@@ -19203,6 +22610,92 @@
             bus.read_word(te_ptr + TrapDispatcher::TE_CARET_STATE_OFFSET),
             0
         );
+    }
+
+    #[test]
+    fn teidle_repaint_matches_full_update_and_preserves_unrelated_rows() {
+        for theme in [UiThemeId::ClassicSystem7, UiThemeId::SystemlessDefault] {
+            for selection in [0, 6, 12, 17] {
+                let (mut disp, mut cpu, mut bus) = setup_with_port();
+                // The fixture port is monochrome; theme drawing must use
+                // that same bitmap layout rather than the default display.
+                disp.set_screen_mode_for_test(bus.read_long(0x0824), 64, 512, 342, 1);
+                disp.set_ui_theme_id(theme);
+                let te_handle = make_te_with_text(&mut disp, &mut bus, b"first\rsecond\rthird");
+                let te_ptr = bus.read_long(te_handle);
+                bus.write_word(te_ptr + TrapDispatcher::TE_ACTIVE_OFFSET, 0xFF);
+                bus.write_word(te_ptr + TrapDispatcher::TE_SEL_START_OFFSET, selection);
+                bus.write_word(te_ptr + TrapDispatcher::TE_SEL_END_OFFSET, selection);
+                let (base, stride, _, _, _) = disp.screen_mode;
+                for state in [0, 1] {
+                    bus.write_word(te_ptr + TrapDispatcher::TE_CARET_STATE_OFFSET, state);
+                    disp.draw_te_contents(&mut cpu, &mut bus, te_handle, true);
+                    bus.write_word(te_ptr + TrapDispatcher::TE_CARET_STATE_OFFSET, 1 - state);
+                    disp.draw_te_contents(&mut cpu, &mut bus, te_handle, true);
+                    let expected = bus.read_bytes(base, (stride * 60) as usize).to_vec();
+                    // Restore the preceding blink phase, then make the idle
+                    // transition through the actual trap path.
+                    bus.write_word(te_ptr + TrapDispatcher::TE_CARET_STATE_OFFSET, state);
+                    disp.draw_te_contents(&mut cpu, &mut bus, te_handle, true);
+                    bus.write_long(te_ptr + TrapDispatcher::TE_CARET_TIME_OFFSET, 0);
+                    disp.set_tick_count_for_test(&mut bus, 32);
+                    cpu.write_reg(Register::A7, TEST_SP);
+                    bus.write_long(TEST_SP, te_handle);
+                    assert!(disp.dispatch_dialog(true, 0x1DA, &mut cpu, &mut bus).unwrap().is_ok());
+                    let actual = bus.read_bytes(base, (stride * 60) as usize);
+                    let differences: Vec<_> = actual.iter().zip(&expected).enumerate()
+                        .filter(|(_, (actual, expected))| actual != expected)
+                        .map(|(offset, (&actual, &expected))| (offset, actual, expected))
+                        .collect();
+                    assert!(differences.is_empty(), "theme={theme:?} selection={selection} preceding_state={state} differences={differences:?}");
+                    // A guest may have painted additional content elsewhere
+                    // in the view. A caret blink must not erase that content.
+                    let marker = base + 50 * stride + 18;
+                    bus.write_byte(marker, 0xA5);
+                    disp.set_tick_count_for_test(&mut bus, 64);
+                    cpu.write_reg(Register::A7, TEST_SP);
+                    bus.write_long(TEST_SP, te_handle);
+                    assert!(disp.dispatch_dialog(true, 0x1DA, &mut cpu, &mut bus).unwrap().is_ok());
+                    assert_eq!(bus.read_byte(marker), 0xA5, "blink repainted an unrelated row");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tekey_tail_reflow_matches_full_redraw_and_preserves_earlier_paragraphs() {
+        for theme in [UiThemeId::ClassicSystem7, UiThemeId::SystemlessDefault] {
+            let (mut disp, mut cpu, mut bus) = setup_with_port();
+            disp.set_screen_mode_for_test(bus.read_long(0x0824), 64, 512, 342, 1);
+            disp.set_ui_theme_id(theme);
+            let te = make_te_with_text(&mut disp, &mut bus, b"HEAD\rabc def ghi");
+            let ptr = bus.read_long(te);
+            bus.write_word(ptr + TrapDispatcher::TE_ACTIVE_OFFSET, 1);
+            TrapDispatcher::te_write_rect_words(&mut bus, ptr + TrapDispatcher::TE_DEST_RECT_OFFSET, (0, 0, 60, 80));
+            TrapDispatcher::te_write_rect_words(&mut bus, ptr + TrapDispatcher::TE_VIEW_RECT_OFFSET, (0, 0, 60, 80));
+            disp.te_recalculate_layout(&mut bus, te);
+            let (base, stride, _, _, _) = disp.screen_mode;
+            for key in [b' ', b'j', b'k', b'\r', b'l', 8, 8, 8, 127, b'z'] {
+                disp.draw_te_contents(&mut cpu, &mut bus, te, true);
+                let marker = base + 2 * stride + 9;
+                bus.write_byte(marker, 0xA5);
+                cpu.write_reg(Register::A7, TEST_SP);
+                bus.write_long(TEST_SP, te);
+                bus.write_word(TEST_SP + 4, u16::from(key));
+                assert!(disp.dispatch_dialog(true, 0x1DC, &mut cpu, &mut bus).unwrap().is_ok());
+                assert_eq!(bus.read_byte(marker), 0xA5, "tail input repainted an earlier paragraph");
+                // Remove only the intentional marker, then compare the entire
+                // transcript with an ordinary full redraw of the edited record.
+                bus.write_byte(marker, 0);
+                let actual = bus.read_bytes(base, (stride * 60) as usize).to_vec();
+                disp.draw_te_contents(&mut cpu, &mut bus, te, true);
+                let expected = bus.read_bytes(base, (stride * 60) as usize);
+                let differences: Vec<_> = actual.iter().zip(&expected).enumerate()
+                    .filter(|(_, (a, b))| a != b).map(|(i, (&a, &b))| (i, a, b)).collect();
+                assert!(differences.is_empty(), "theme={theme:?} key={key} differences={differences:?}");
+                assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 6);
+            }
+        }
     }
 
     #[test]
@@ -20397,13 +23890,13 @@
 
         disp.current_selector_operation = Some("stale-identity");
         cpu.write_reg(Register::A7, TEST_SP);
-        bus.write_word(TEST_SP, 0x000F);
+        bus.write_word(TEST_SP, 0x0020);
         let result = disp.dispatch_dialog(true, 0x03D, &mut cpu, &mut bus);
         assert!(result.is_none());
         assert_eq!(disp.current_selector_operation, None);
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
         assert_eq!(cpu.read_reg(Register::D0), 0x1122_3344);
-        assert_eq!(bus.read_word(TEST_SP), 0x000F);
+        assert_eq!(bus.read_word(TEST_SP), 0x0020);
 
         disp.current_selector_operation = Some("stale-identity");
         disp.current_trap_word = 0xA93D;
@@ -20638,6 +24131,71 @@
         assert_eq!((runs[1].start, runs[1].style.color), (4, (0, 0xFFFF, 0)));
         assert_eq!((runs[2].start, runs[2].style.color), (9, (0, 0, 0)));
         assert_eq!(runs[1].style.face, 1);
+    }
+
+    /// Apple TextEdit.a iTEGetPoint returns teSelRect.bottom, the bottom of
+    /// the offset's line, and pins offsets at or past teLength to the line of
+    /// the last character. Gold Digger rules its order form under each line
+    /// from this point; the baseline put the rules through the text.
+    #[test]
+    fn te_get_point_returns_line_bottom_not_baseline() {
+        let (mut disp, mut cpu, mut bus) = setup_with_port();
+        let te = make_te_with_text(&mut disp, &mut bus, b"one\rtwo\rthree");
+        let ptr = bus.read_long(te);
+        let top = bus.read_word(ptr + TrapDispatcher::TE_DEST_RECT_OFFSET) as i16;
+        let line_height = bus.read_word(ptr + TrapDispatcher::TE_LINE_HEIGHT_OFFSET) as i16;
+        assert!(line_height > 0);
+
+        let get_point = |disp: &mut TrapDispatcher,
+                         cpu: &mut MockCpu,
+                         bus: &mut MacMemoryBus,
+                         offset: i16| {
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_word(TEST_SP, 0x0008);
+            bus.write_long(TEST_SP + 2, te);
+            bus.write_word(TEST_SP + 6, offset as u16);
+            assert!(disp.dispatch_dialog(true, 0x03D, cpu, bus).unwrap().is_ok());
+            assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
+            bus.read_word(TEST_SP + 8) as i16
+        };
+
+        assert_eq!(get_point(&mut disp, &mut cpu, &mut bus, 0), top + line_height);
+        assert_eq!(get_point(&mut disp, &mut cpu, &mut bus, 5), top + 2 * line_height);
+        assert_eq!(get_point(&mut disp, &mut cpu, &mut bus, 13), top + 3 * line_height);
+        assert_eq!(get_point(&mut disp, &mut cpu, &mut bus, 500), top + 3 * line_height);
+
+        disp.te_set_text_contents(&mut bus, te, b"one\r");
+        assert_eq!(get_point(&mut disp, &mut cpu, &mut bus, 4), top + line_height);
+    }
+
+    /// Spin Doctor sizes its alerts with TEGetHeight(0, 32767, hTE). The ROM's
+    /// iTEGetHeight sorts the two line numbers before pinning both to
+    /// teNLines, so the reversed range measures every line of the record.
+    #[test]
+    fn te_get_height_sorts_reversed_line_numbers_before_pinning() {
+        let (mut disp, mut cpu, mut bus) = setup_with_port();
+        let te = make_te_with_text(&mut disp, &mut bus, b"one\rtwo\rthree");
+        let ptr = bus.read_long(te);
+        assert_eq!(bus.read_word(ptr + TrapDispatcher::TE_N_LINES_OFFSET), 3);
+        let line_height = u32::from(bus.read_word(ptr + TrapDispatcher::TE_LINE_HEIGHT_OFFSET));
+        assert!(line_height > 0);
+
+        let mut get_height = |end_line: u32, start_line: u32| {
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_word(TEST_SP, 0x0009);
+            bus.write_long(TEST_SP + 2, te);
+            bus.write_long(TEST_SP + 6, start_line);
+            bus.write_long(TEST_SP + 10, end_line);
+            assert!(disp.dispatch_dialog(true, 0x03D, &mut cpu, &mut bus).unwrap().is_ok());
+            assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 14);
+            bus.read_long(TEST_SP + 14)
+        };
+
+        assert_eq!(get_height(32767, 0), 3 * line_height);
+        assert_eq!(get_height(0, 32767), 3 * line_height);
+        assert_eq!(get_height(2, 3), 2 * line_height);
+        assert_eq!(get_height(3, 2), 2 * line_height);
+        assert_eq!(get_height(32767, 32767), 0);
     }
 
     #[test]
@@ -22717,6 +26275,50 @@
     }
 
     #[test]
+    fn resource_button_uses_its_dialog_font_on_initial_and_retained_draws() {
+        let (mut disp, _cpu, mut bus) = setup();
+        let screen_base = 0x300000;
+        let bounds = (40, 40, 120, 220);
+        disp.set_screen_mode_for_test(screen_base, 64, 512, 342, 1);
+        let dialog = bus.alloc(170);
+        let control = bus.alloc(296);
+        let handle = bus.alloc(4);
+        bus.write_long(handle, control);
+        bus.write_long(control + 4, dialog);
+        bus.write_byte(control + 16, 0xff);
+        bus.write_byte(control + 40, 1);
+        bus.write_byte(control + 41, b'M');
+        disp.dialog_control_handles.insert(handle, (dialog, 1));
+        let items = [DialogItem {
+            item_type: 7,
+            rect: (10, 10, 50, 45),
+            text: String::new(),
+            resource_id: 1,
+            proc_ptr: 0,
+            sel_start: 0,
+            sel_end: 0,
+        }];
+
+        let mut render = |retained, proc_id, size| {
+            disp.control_manager.set_proc_id(control, proc_id);
+            bus.write_word(dialog + 74, size);
+            bus.fill_bytes(screen_base, 64 * 342, 0);
+            if retained {
+                disp.redraw_standard_dialog_items(
+                    &mut bus, bounds, &items, 0, "", 0, dialog, None,
+                );
+            } else {
+                disp.draw_dialog_items(&mut bus, bounds, 1, &items, 0, "", 0, false, dialog);
+            }
+            bus.read_bytes(screen_base, 64 * 342)
+        };
+        for retained in [false, true] {
+            assert_eq!(render(retained, 0, 12), render(retained, 0, 24));
+            assert_ne!(render(retained, 8, 12), render(retained, 8, 24));
+        }
+    }
+
+    #[test]
     fn dialog_application_cdef_drawing_preserves_underlying_content() {
         for retained in [false, true] {
             for (proc_id, callable) in [(16032, true), (16032, false), (0, true)] {
@@ -22913,3 +26515,22 @@
             );
         }
     }
+
+#[test]
+fn te_hilite_region_bands_produce_inversion_points() {
+    // A two-line TextEdit selection highlights the first line from the
+    // selection start to the right edge and the second line up to the
+    // selection end; region data lists each scanline's inversion points.
+    let bands = [(10, 22, 30, 200), (22, 34, 4, 60)];
+    let (bbox, data) = TrapDispatcher::region_from_bands(&bands);
+    assert_eq!(bbox, Some((10, 4, 34, 200)));
+    assert_eq!(
+        data,
+        vec![10, 30, 200, 0x7FFF, 22, 4, 30, 60, 200, 0x7FFF, 34, 4, 60, 0x7FFF, 0x7FFF]
+    );
+    // A selection on one line is a plain rectangle.
+    let (bbox, data) = TrapDispatcher::region_from_bands(&[(10, 22, 30, 50)]);
+    assert_eq!((bbox, data.is_empty()), (Some((10, 30, 22, 50)), true));
+    // An insertion point highlights nothing.
+    assert_eq!(TrapDispatcher::region_from_bands(&[]), (None, Vec::new()));
+}

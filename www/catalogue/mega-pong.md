@@ -11,6 +11,8 @@ architectures:
 - 68k
 default_architecture: 68k
 category: Arcade
+aliases:
+- /megapong
 launch_enabled: true
 compatibility:
   status: playable
@@ -43,6 +45,20 @@ compatibility:
       full matches and audio remain unverified.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/5432
+  - date: "2026-10-02"
+    tester: Catalogue maintainer
+    systemless_version: 0.72.0 + deterministic play runner and release browser build
+    architecture: 68k
+    environment: >-
+      The unchanged JFX Studios freeware package launched in 68K Systemless. File >
+      New Game started a match with a moving ball and both paddles. Matched
+      deterministic runs showed Q move the left paddle up and A move it down while the idle run
+      left it centered. The optional Set Keys dialog stopped the CPU at an illegal
+      instruction; the main match used its default controls. The release browser build fetched
+      the same archive once, started a match, and showed A move the left paddle down
+      and Q move it back up while the ball remained in play.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/3815
 runtime:
   executable_path: MegaPong ƒ/MegaPong
   runtime_pacing:
@@ -62,12 +78,12 @@ artifacts:
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/mega-pong.hqx
     - https://github.com/benletchford/systemless/issues/5432
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/mega-pong.hqx
     license: Original noncommercial distribution notice
     rights_holder: JFX Studios
-    permission: >-
-      The bundled ReadMe permits free distribution for non-profit purposes. CD-ROM or
-      other for-profit distribution requires the authors' prior written consent.
-      Preserve the complete unchanged archive.
+    permission: The bundled ReadMe permits free distribution for non-profit purposes. CD-ROM or
+      other for-profit distribution requires the authors' prior written consent. Preserve the
+      complete unchanged archive.
     notes: The archive contains the 68K application and ReadMe.
 - id: gameplay-screenshot
   role: screenshot
@@ -86,8 +102,26 @@ artifacts:
     notes: >-
       Native 68K one-player match after the left paddle moves up, cropped to the
       court.
+- id: capture-megapong
+  role: screenshot
+  format: png
+  source:
+    type: sha256
+    sha256: 8fc5f380616c2544b138eb2aae9ac99c8d9f7b5d76402bc249d0bf02bd39ae41
+    size_bytes: 132749
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/3815
+    permission: Fresh Systemless gameplay capture from the unchanged freeware package. Underlying
+      artwork remains its owner's property.
+    notes: Content-only release browser crop with the ball and player paddle after moving down;
+      Classic Mac menu bar and emulator framing are excluded.
 references:
 - https://github.com/benletchford/systemless/issues/5432
+- https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/mega-pong.hqx
 ---
 
 ## Return the ball

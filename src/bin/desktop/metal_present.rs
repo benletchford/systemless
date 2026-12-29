@@ -23,11 +23,12 @@ use objc2::runtime::{NSObject, ProtocolObject};
 use objc2::{msg_send, msg_send_id};
 use objc2_foundation::{ns_string, CGRect, MainThreadMarker};
 use objc2_metal::{
-    MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice,
-    MTLDevice, MTLDrawable, MTLLibrary, MTLLoadAction, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
-    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
-    MTLRenderPipelineState, MTLResourceOptions, MTLStorageMode, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
+    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
+    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLLibrary,
+    MTLLoadAction, MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder,
+    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
+    MTLResourceOptions, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
+    MTLTextureUsage, MTLViewport,
 };
 use objc2_quartz_core::{
     kCAGravityBottom, CAAutoresizingMask, CALayer, CAMetalDrawable, CAMetalLayer,
@@ -165,6 +166,12 @@ struct GuestFrameMailboxState {
 }
 
 impl GuestFrameMailboxState {
+    /// Keep the latest frame queued until the worker can draw it.
+    fn take_for_drawable<D>(&mut self, drawable: Option<D>) -> Option<(D, GuestFrameSubmission)> {
+        let drawable = drawable?;
+        Some((drawable, self.pending.take()?))
+    }
+
     /// Return a submission's storage to the pool its format came from.
     fn recycle(&mut self, pixels: FramePixels) {
         match pixels {
@@ -585,11 +592,16 @@ impl GuestRenderWorker {
                 drop(drawable);
                 continue;
             }
-            let Some(submission) = state.pending.take() else {
+            let Some((drawable, submission)) = state.take_for_drawable(drawable) else {
                 state.drawable_in_use = false;
                 mailbox.changed.notify_all();
-                drop(state);
-                drop(drawable);
+                // nextDrawable can return immediately when the layer is unavailable.
+                // Back off while allowing shutdown or a transaction to interrupt us.
+                let _wait = mailbox.changed.wait_timeout_while(
+                    state,
+                    Duration::from_millis(16),
+                    |s| !s.shutdown && !s.paused,
+                ).unwrap_or_else(|error| error.into_inner());
                 continue;
             };
             state.active = true;
@@ -598,10 +610,7 @@ impl GuestRenderWorker {
             let render_start = Instant::now();
             // Command buffers, pass descriptors, and driver bookkeeping may
             // also autorelease objects while encoding the frame.
-            let result = autoreleasepool(|_| match drawable {
-                Some(drawable) => self.submit(&submission, &drawable),
-                None => Ok(()),
-            });
+            let result = autoreleasepool(|_| self.submit(&submission, &drawable));
             let render_time = render_start.elapsed();
 
             let mut state = mailbox
@@ -665,6 +674,7 @@ impl GuestRenderWorker {
                     drawable,
                     uniforms,
                     false,
+                    frame,
                 );
             }
         };
@@ -764,6 +774,38 @@ fn display_metal_device() -> Option<Retained<ProtocolObject<dyn MTLDevice>>> {
     unsafe { Retained::from_raw(CGDirectDisplayCopyCurrentMetalDevice(CGMainDisplayID())) }
 }
 
+/// An opaque Core Graphics colour, passed by reference to `CALayer`.
+#[repr(C)]
+struct CGColor {
+    _private: [u8; 0],
+}
+
+// SAFETY: `CGColorRef` is a pointer to the opaque `struct CGColor`, which is
+// how the Objective-C runtime encodes `CALayer.backgroundColor`.
+unsafe impl objc2::RefEncode for CGColor {
+    const ENCODING_REF: objc2::Encoding =
+        objc2::Encoding::Pointer(&objc2::Encoding::Struct("CGColor", &[]));
+}
+
+/// Give `layer` an opaque black background (`CALayer.backgroundColor`).
+fn set_layer_background_black(layer: &CAMetalLayer) {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGColorCreateGenericGray(gray: f64, alpha: f64) -> *mut CGColor;
+        fn CGColorRelease(color: *mut CGColor);
+    }
+    // SAFETY: CGColorCreateGenericGray returns a +1 reference or null. The
+    // layer retains the colour it is given, so ours is released afterwards.
+    unsafe {
+        let black = CGColorCreateGenericGray(0.0, 1.0);
+        if black.is_null() {
+            return;
+        }
+        let _: () = msg_send![layer, setBackgroundColor: black];
+        CGColorRelease(black);
+    }
+}
+
 impl MetalPresenter {
     pub fn new(window: Rc<Window>) -> Result<Self, String> {
         MainThreadMarker::new()
@@ -797,7 +839,8 @@ impl MetalPresenter {
         unsafe {
             layer.setDevice(Some(&device));
             layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-            layer.setFramebufferOnly(true);
+            // A drawable is readable only for the GPU verification diagnostic.
+            layer.setFramebufferOnly(!gpu_verify_enabled());
             layer.setMaximumDrawableCount(FRAME_RESOURCE_COUNT);
             layer.setPresentsWithTransaction(false);
             layer.setDisplaySyncEnabled(true);
@@ -811,6 +854,12 @@ impl MetalPresenter {
         // complete pre-dialog frame remains stationary until the resize
         // callback submits its replacement.
         layer.setContentsGravity(unsafe { kCAGravityBottom });
+        // That gravity leaves the layer's edges uncovered whenever its bounds
+        // run ahead of the drawable, as they do on every step of a live
+        // resize. Fill them with the black the presenter clears its margins
+        // to, rather than letting the window's background show through as
+        // bars at the edges.
+        set_layer_background_black(&layer);
         layer.setFrame(root_layer.bounds());
         layer.setAutoresizingMask(
             CAAutoresizingMask::kCALayerWidthSizable | CAAutoresizingMask::kCALayerHeightSizable,
@@ -930,6 +979,11 @@ impl MetalPresenter {
     /// transaction. This is used only while an AppKit window-frame mutation
     /// is in flight; normal gameplay keeps the lower-latency asynchronous
     /// Metal presentation path.
+    /// Whether presentations currently join the Core Animation transaction.
+    pub fn transactional_presentation(&self) -> bool {
+        unsafe { self.layer.presentsWithTransaction() }
+    }
+
     pub fn set_transactional_presentation(&self, enabled: bool) {
         if enabled {
             self.async_guest_presenter.pause_and_wait();
@@ -1191,6 +1245,26 @@ impl MetalPresenter {
         Ok(true)
     }
 
+    pub(super) fn worker_error(&self) -> Option<String> {
+        self.async_guest_presenter
+            .mailbox
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .error
+            .clone()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn inject_worker_error(&self) {
+        self.async_guest_presenter
+            .mailbox
+            .state
+            .lock()
+            .unwrap()
+            .error = Some("qualification: injected Metal worker failure".into());
+    }
+
     /// Whether retained text frames may be resolved by
     /// [`Self::present_compact`]. `SYSTEMLESS_METAL_COMPACT=0` keeps the CPU
     /// resampler for comparison.
@@ -1212,13 +1286,14 @@ impl MetalPresenter {
         let Some(uniforms) = compact_frame_uniforms(frame, crop, drawable_size) else {
             return Ok(false);
         };
-        let unchanged = self
-            .last_compact
-            .as_ref()
-            .is_some_and(|(last, last_uniforms)| {
-                Arc::ptr_eq(last, frame) && *last_uniforms == uniforms
-            });
-        if unchanged && !force_present && self.drawable_size == drawable_size {
+        if compact_submission_unchanged(
+            self.last_compact.as_ref(),
+            self.drawable_size,
+            frame,
+            &uniforms,
+            drawable_size,
+            force_present,
+        ) {
             return Ok(true);
         }
         self.resize_drawable(drawable_size.0, drawable_size.1);
@@ -1238,6 +1313,7 @@ impl MetalPresenter {
                 &drawable,
                 &uniforms,
                 true,
+                frame,
             )?;
         } else {
             self.async_guest_presenter
@@ -1341,6 +1417,21 @@ impl MetalPresenter {
             self.drawable_size = (width, height);
         }
     }
+}
+
+fn compact_submission_unchanged(
+    last_compact: Option<&(Arc<CompactPresentation>, CompactFrameUniforms)>,
+    last_drawable_size: (u32, u32),
+    frame: &Arc<CompactPresentation>,
+    uniforms: &CompactFrameUniforms,
+    drawable_size: (u32, u32),
+    force_present: bool,
+) -> bool {
+    !force_present
+        && last_drawable_size == drawable_size
+        && last_compact.is_some_and(|(last, last_uniforms)| {
+            Arc::ptr_eq(last, frame) && last_uniforms == uniforms
+        })
 }
 
 fn argb_bytes(pixels: &[u32]) -> &[u8] {
@@ -1496,6 +1587,7 @@ fn encode_compact_frame(
     drawable: &ProtocolObject<dyn CAMetalDrawable>,
     uniforms: &CompactFrameUniforms,
     transactional: bool,
+    frame: &CompactPresentation,
 ) -> Result<(), String> {
     let texture = unsafe { drawable.texture() };
     let pass = unsafe { MTLRenderPassDescriptor::new() };
@@ -1539,8 +1631,271 @@ fn encode_compact_frame(
     };
     encoder.endEncoding();
 
+    let size = (texture.width() as u32, texture.height() as u32);
+    let readback = if gpu_verify_due(size) {
+        Some(encode_drawable_readback(
+            command_queue,
+            &command_buffer,
+            &texture,
+            size,
+        )?)
+    } else {
+        None
+    };
     finish_presentation(&command_buffer, drawable, transactional);
+    if let Some(readback) = readback {
+        unsafe { command_buffer.waitUntilCompleted() };
+        verify_compact_readback(frame, uniforms, size, &readback);
+    }
+    if compact_gpu_profile_enabled() {
+        COMPACT_GPU_PROFILE.with_borrow_mut(|profile| profile.submitted(command_buffer));
+    }
     Ok(())
+}
+
+/// Diagnostic only: `SYSTEMLESS_PROFILE_METAL_FRAMES` also reports how long
+/// the GPU spent executing compact submissions.
+fn compact_gpu_profile_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("SYSTEMLESS_PROFILE_METAL_FRAMES").is_some())
+}
+
+/// A compact submission whose GPU execution took at least this long is
+/// counted and logged by itself, so one stall is not averaged away.
+const COMPACT_GPU_OUTLIER: Duration = Duration::from_millis(50);
+/// Completed compact submissions per `[METAL-PROFILE]` report line.
+const COMPACT_GPU_REPORT_INTERVAL: u64 = 600;
+
+/// GPU execution time of compact submissions, read from each command
+/// buffer's timestamps once Metal has completed it. A submission is checked
+/// when a later one is made on the same thread, so nothing waits on the GPU.
+#[derive(Default)]
+struct CompactGpuProfile {
+    pending: Vec<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+    completed: u64,
+    failed: u64,
+    gpu_time: Duration,
+    max_gpu_time: Duration,
+    outliers: u64,
+}
+
+thread_local! {
+    static COMPACT_GPU_PROFILE: std::cell::RefCell<CompactGpuProfile> =
+        std::cell::RefCell::new(CompactGpuProfile::default());
+}
+
+impl CompactGpuProfile {
+    fn submitted(&mut self, command_buffer: Retained<ProtocolObject<dyn MTLCommandBuffer>>) {
+        let mut pending = std::mem::take(&mut self.pending);
+        pending.retain(|command| match command.status() {
+            MTLCommandBufferStatus::Completed => {
+                let seconds = unsafe { command.GPUEndTime() - command.GPUStartTime() };
+                self.record(Duration::from_secs_f64(seconds.max(0.0)));
+                false
+            }
+            MTLCommandBufferStatus::Error => {
+                self.failed += 1;
+                false
+            }
+            _ => true,
+        });
+        pending.push(command_buffer);
+        self.pending = pending;
+    }
+
+    fn record(&mut self, gpu_time: Duration) {
+        self.completed += 1;
+        self.gpu_time += gpu_time;
+        self.max_gpu_time = self.max_gpu_time.max(gpu_time);
+        if gpu_time >= COMPACT_GPU_OUTLIER {
+            self.outliers += 1;
+            eprintln!(
+                "[METAL-PROFILE] compact GPU outlier: {:.1}ms (submission {})",
+                gpu_time.as_secs_f64() * 1_000.0,
+                self.completed,
+            );
+        }
+        if self.completed.is_multiple_of(COMPACT_GPU_REPORT_INTERVAL) {
+            eprintln!("{}", self.report());
+        }
+    }
+
+    fn report(&self) -> String {
+        format!(
+            "[METAL-PROFILE] compact completed={} failed={} gpu={:.1}us/submission gpu_max={:.1}us gpu_over_{}ms={}",
+            self.completed,
+            self.failed,
+            self.gpu_time.as_secs_f64() * 1_000_000.0 / self.completed.max(1) as f64,
+            self.max_gpu_time.as_secs_f64() * 1_000_000.0,
+            COMPACT_GPU_OUTLIER.as_millis(),
+            self.outliers,
+        )
+    }
+}
+
+/// Diagnostic only: `SYSTEMLESS_GPU_VERIFY` reads presented compact frames
+/// back and compares them with the CPU coverage oracle, as the Direct3D
+/// presenter does. The readback is synchronous; never set it while
+/// measuring performance.
+fn gpu_verify_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("SYSTEMLESS_GPU_VERIFY").is_some())
+}
+
+/// Whether to verify the frame now: at each new drawable size, then every
+/// 240th compact frame.
+fn gpu_verify_due(size: (u32, u32)) -> bool {
+    static STATE: std::sync::Mutex<(Option<(u32, u32)>, u64)> = std::sync::Mutex::new((None, 0));
+    if !gpu_verify_enabled() {
+        return false;
+    }
+    let mut state = STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let due = state.0 != Some(size) || state.1 % 240 == 0;
+    state.0 = Some(size);
+    state.1 += 1;
+    due
+}
+
+/// Copy the drawable into a CPU-visible buffer at the end of the frame's
+/// command buffer.
+fn encode_drawable_readback(
+    command_queue: &ProtocolObject<dyn MTLCommandQueue>,
+    command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+    texture: &ProtocolObject<dyn MTLTexture>,
+    size: (u32, u32),
+) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, String> {
+    let bytes_per_row = size.0 as usize * 4;
+    let buffer = command_queue
+        .device()
+        .newBufferWithLength_options(
+            bytes_per_row * size.1 as usize,
+            MTLResourceOptions::MTLResourceStorageModeShared,
+        )
+        .ok_or_else(|| "Metal failed to create the verification buffer".to_string())?;
+    let blit = command_buffer
+        .blitCommandEncoder()
+        .ok_or_else(|| "Metal failed to create a blit encoder".to_string())?;
+    unsafe {
+        blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
+            texture,
+            0,
+            0,
+            objc2_metal::MTLOrigin { x: 0, y: 0, z: 0 },
+            objc2_metal::MTLSize {
+                width: size.0 as usize,
+                height: size.1 as usize,
+                depth: 1,
+            },
+            &buffer,
+            0,
+            bytes_per_row,
+            bytes_per_row * size.1 as usize,
+        );
+    }
+    blit.endEncoding();
+    Ok(buffer)
+}
+
+fn verify_compact_readback(
+    frame: &CompactPresentation,
+    uniforms: &CompactFrameUniforms,
+    size: (u32, u32),
+    readback: &ProtocolObject<dyn MTLBuffer>,
+) {
+    let pixels = (size.0 * size.1) as usize;
+    // BGRA8Unorm bytes read as little-endian words are 0xAARRGGBB.
+    let actual: Vec<u32> = unsafe {
+        std::slice::from_raw_parts(readback.contents().as_ptr().cast::<u32>(), pixels).to_vec()
+    };
+    let expected = compact_oracle(frame, uniforms, size);
+    let mismatches: Vec<usize> = (0..pixels).filter(|&i| actual[i] != expected[i]).collect();
+    if let Some(&first) = mismatches.first() {
+        let channel_delta = |a: u32, b: u32| {
+            (0..3)
+                .map(|shift| ((a >> (shift * 8)) & 0xff).abs_diff((b >> (shift * 8)) & 0xff))
+                .max()
+                .unwrap_or(0)
+        };
+        let worst = mismatches
+            .iter()
+            .map(|&i| channel_delta(actual[i], expected[i]))
+            .max()
+            .unwrap_or(0);
+        eprintln!(
+            "[GPU-VERIFY] size={}x{} viewport=({},{} {}x{}) scale={} MISMATCH: {} of {} pixels, worst channel delta {}; first ({},{}) got {:08x}, expected {:08x}",
+            size.0, size.1, uniforms.ox, uniforms.oy, uniforms.dw, uniforms.dh, frame.scale,
+            mismatches.len(), pixels, worst,
+            first % size.0 as usize, first / size.0 as usize, actual[first], expected[first],
+        );
+    } else {
+        eprintln!(
+            "[GPU-VERIFY] size={}x{} viewport=({},{} {}x{}) scale={} exact",
+            size.0, size.1, uniforms.ox, uniforms.oy, uniforms.dw, uniforms.dh, frame.scale,
+        );
+    }
+    if let Some(directory) = std::env::var_os("SYSTEMLESS_GPU_CAPTURE_DIR") {
+        static CAPTURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let index = CAPTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let rgba: Vec<u8> = actual
+            .iter()
+            .flat_map(|&p| [(p >> 16) as u8, (p >> 8) as u8, p as u8, 255])
+            .collect();
+        let path = std::path::PathBuf::from(directory)
+            .join(format!("metal-{index}-{}x{}.png", size.0, size.1));
+        if let Err(error) =
+            image::save_buffer(&path, &rgba, size.0, size.1, image::ColorType::Rgba8)
+        {
+            eprintln!("[GPU-VERIFY] capture {} failed: {error}", path.display());
+        }
+    }
+}
+
+/// The drawable the compact shader should produce, computed on the CPU: the
+/// crop expanded to device pixels from its cells and detail blocks, resampled
+/// by area coverage into the viewport (`display::resize_argb_coverage`, the
+/// presenters' shared oracle), and opaque black elsewhere.
+fn compact_oracle(
+    frame: &CompactPresentation,
+    uniforms: &CompactFrameUniforms,
+    size: (u32, u32),
+) -> Vec<u32> {
+    let scale = frame.scale;
+    let (sw, sh) = (uniforms.crop_width * scale, uniforms.crop_height * scale);
+    let mut full = Vec::with_capacity((sw * sh) as usize);
+    for y in 0..sh {
+        for x in 0..sw {
+            let cell = frame.cells[((uniforms.crop_top + y / scale) * frame.width
+                + uniforms.crop_left
+                + x / scale) as usize];
+            let rgb = if cell >> 31 == 0 {
+                cell
+            } else {
+                frame.detail
+                    [(cell & 0x7fff_ffff) as usize + ((y % scale) * scale + x % scale) as usize]
+            };
+            full.push(rgb | 0xff00_0000);
+        }
+    }
+    let mut resampled = Vec::new();
+    systemless::systems::macintosh::display::resize_argb_coverage(
+        &full,
+        (sw, sh),
+        (uniforms.dw, uniforms.dh),
+        &mut resampled,
+    );
+    let (ox, oy, dw, dh) = (uniforms.ox, uniforms.oy, uniforms.dw, uniforms.dh);
+    (0..size.1)
+        .flat_map(|y| (0..size.0).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            if x >= ox && x < ox + dw && y >= oy && y < oy + dh {
+                resampled[((y - oy) * dw + x - ox) as usize]
+            } else {
+                0xff00_0000
+            }
+        })
+        .collect()
 }
 
 /// The integer aspect-fit rectangle `(left, top, width, height)` of `source`
@@ -1912,6 +2267,65 @@ fn copy_guest_visible_pixels_to_ptr(
 
 #[cfg(test)]
 pub(crate) mod tests {
+
+    #[test]
+    fn compact_gpu_profile_counts_a_stall_apart_from_the_mean() {
+        use super::{CompactGpuProfile, COMPACT_GPU_OUTLIER};
+        use std::time::Duration;
+        let mut profile = CompactGpuProfile::default();
+        for _ in 0..3 {
+            profile.record(Duration::from_micros(200));
+        }
+        profile.record(COMPACT_GPU_OUTLIER);
+        assert_eq!(profile.completed, 4);
+        assert_eq!(profile.outliers, 1, "only the stall counts as an outlier");
+        assert_eq!(profile.max_gpu_time, COMPACT_GPU_OUTLIER);
+        assert_eq!(
+            profile.report(),
+            "[METAL-PROFILE] compact completed=4 failed=0 gpu=12650.0us/submission gpu_max=50000.0us gpu_over_50ms=1"
+        );
+    }
+    #[test]
+    fn compact_oracle_expands_the_crop_and_letterboxes_it() {
+        use systemless::systems::macintosh::memory::CompactPresentation;
+        // Logical 4x2 at scale 2. Cell (2,0) is a detail block; the rest are
+        // flat colours. The crop is the middle two columns.
+        let mut frame = CompactPresentation {
+            width: 4,
+            height: 2,
+            scale: 2,
+            ..Default::default()
+        };
+        for cell in 0..8u32 {
+            if cell == 2 {
+                frame.cells.push(0x8000_0000 | frame.detail.len() as u32);
+                frame
+                    .detail
+                    .extend([0x0000_11, 0x0000_22, 0x0000_33, 0x0000_44]);
+            } else {
+                frame.cells.push(0x0010_0000 * (cell + 1));
+            }
+        }
+        let uniforms = super::compact_frame_uniforms(&frame, (1, 0, 2, 2), (6, 4)).unwrap();
+        // A 2x2 logical crop fits the 6x4 drawable as 4x4 at x = 1: one
+        // device pixel per source pixel, black on either side.
+        assert_eq!(
+            (uniforms.ox, uniforms.oy, uniforms.dw, uniforms.dh),
+            (1, 0, 4, 4)
+        );
+        let oracle = super::compact_oracle(&frame, &uniforms, (6, 4));
+        let black = 0xff00_0000;
+        let flat = |cell: u32| 0xff00_0000 | (0x0010_0000 * (cell + 1));
+        let detail = |sub: u32| 0xff00_0000 | (0x11 * (sub + 1));
+        let expected = [
+            [black, flat(1), flat(1), detail(0), detail(1), black],
+            [black, flat(1), flat(1), detail(2), detail(3), black],
+            [black, flat(5), flat(5), flat(6), flat(6), black],
+            [black, flat(5), flat(5), flat(6), flat(6), black],
+        ];
+        assert_eq!(oracle, expected.concat());
+    }
+
     use super::{
         argb_bytes, aspect_fit_viewport, copy_guest_visible_pixels, guest_cursor_data,
         guest_packed_content_left, guest_visible_byte_layout, guest_visible_pixels_equal,
@@ -2201,6 +2615,45 @@ pub(crate) mod tests {
         }
     }
     #[test]
+    #[ignore = "measurement harness; prints non-shrinking Metal compact GPU timings"]
+    fn compact_non_shrinking_gpu_microbench() {
+        use systemless::systems::macintosh::memory::CompactPresentation;
+        for text in [false, true] {
+            let mut frame = CompactPresentation {
+                width: 800,
+                height: 600,
+                scale: 2,
+                ..Default::default()
+            };
+            for y in 0..frame.height {
+                for x in 0..frame.width {
+                    if text && (y < 64 || y >= 520) && x % 8 < 5 {
+                        frame.cells.push(0x80000000 | frame.detail.len() as u32);
+                        frame.detail.extend(
+                            (0..4).map(|s| if (x + y + s) % 3 == 0 { 0xe0f0ff } else { 0x101820 }),
+                        );
+                    } else {
+                        frame.cells.push(((x * 7 + y * 13) & 0xff) * 0x010203);
+                    }
+                }
+            }
+            let suffix = if text { "text" } else { "ui" };
+            render_compact(
+                &frame,
+                (0, 0, frame.width, frame.height),
+                (1600, 1200),
+                Some(&format!("compact-800x600-s2-to-1600x1200-{suffix}")),
+            );
+            render_compact(
+                &frame,
+                (0, 0, frame.width, frame.height),
+                (1920, 1440),
+                Some(&format!("compact-800x600-s2-to-1920x1440-{suffix}")),
+            );
+        }
+    }
+
+    #[test]
     fn compact_shader_matches_cpu_coverage_for_crops_and_drawables() {
         use systemless::systems::macintosh::memory::CompactPresentation;
         let mut seed = 0x2545_f491u32;
@@ -2210,7 +2663,7 @@ pub(crate) mod tests {
             seed ^= seed << 5;
             seed
         };
-        for scale in [2u32, 3, 4] {
+        for scale in 1..=4 {
             let (width, height) = (13u32, 9u32);
             let mut frame = CompactPresentation {
                 width,
@@ -2529,6 +2982,8 @@ pub(crate) mod tests {
             layout,
             FrameMetadata::Guest(metadata.clone()),
         );
+        assert!(state.take_for_drawable(None::<()>).is_none());
+        assert_eq!(state.pending.as_ref().unwrap().pixels.as_bytes(), &[1, 2, 3, 4]);
         replace_pending_guest_frame(
             &mut state,
             &[5, 6, 7, 8],
@@ -2537,7 +2992,8 @@ pub(crate) mod tests {
         );
 
         assert_eq!(state.coalesced, 1);
-        let pending = state.pending.as_ref().unwrap();
+        let (_, pending) = state.take_for_drawable(Some(())).unwrap();
+        assert!(state.pending.is_none());
         assert_eq!(pending.pixels.as_bytes(), &[5u8, 6, 7, 8]);
         assert!(pending.metadata == FrameMetadata::Guest(metadata));
     }
@@ -2932,5 +3388,191 @@ pub(crate) mod tests {
         assert_eq!((uniforms.cursor_left, uniforms.cursor_top), (26, 17));
         assert_eq!(gpu.data_rows[0], 0x8001);
         assert_eq!(gpu.mask_rows[0], 0xC003);
+    }
+
+    #[test]
+    fn compact_submission_reuse_invalidates_on_snapshot_overlay_crop_resize_and_force() {
+        use std::sync::Arc;
+        use systemless::systems::macintosh::memory::CompactPresentation;
+
+        let first = Arc::new(CompactPresentation {
+            width: 8,
+            height: 6,
+            scale: 2,
+            cells: (0..48)
+                .map(|i| {
+                    if i == 0 {
+                        0x8000_0000
+                    } else {
+                        (i * 0x010203) & 0x00ff_ffff
+                    }
+                })
+                .collect(),
+            detail: vec![0x112233, 0x445566, 0x778899, 0xaabbcc],
+        });
+        let drawable = (16, 12);
+        let uniforms = super::compact_frame_uniforms(&first, (0, 0, 8, 6), drawable).unwrap();
+        let last = Some((Arc::clone(&first), uniforms));
+
+        assert!(super::compact_submission_unchanged(
+            last.as_ref(),
+            drawable,
+            &first,
+            &uniforms,
+            drawable,
+            false,
+        ));
+        assert!(!super::compact_submission_unchanged(
+            None, drawable, &first, &uniforms, drawable, false,
+        ));
+        assert!(!super::compact_submission_unchanged(
+            last.as_ref(),
+            drawable,
+            &first,
+            &uniforms,
+            drawable,
+            true,
+        ));
+        assert!(!super::compact_submission_unchanged(
+            last.as_ref(),
+            (32, 24),
+            &first,
+            &uniforms,
+            drawable,
+            false,
+        ));
+        let cropped = super::compact_frame_uniforms(&first, (1, 0, 7, 6), drawable).unwrap();
+        assert!(!super::compact_submission_unchanged(
+            last.as_ref(),
+            drawable,
+            &first,
+            &cropped,
+            drawable,
+            false,
+        ));
+
+        // Cloning through Arc::make_mut to patch a software cursor or debug
+        // overlay produces a distinct Arc and must trigger a fresh upload.
+        let guest = vec![0xff00_0000; 48];
+        let mut overlaid_guest = guest.clone();
+        overlaid_guest[0] = 0xfffe_dcba;
+        let mut overlaid = Arc::clone(&first);
+        assert!(Arc::make_mut(&mut overlaid).apply_overlay(&guest, &overlaid_guest));
+        assert!(!super::compact_submission_unchanged(
+            last.as_ref(),
+            drawable,
+            &overlaid,
+            &uniforms,
+            drawable,
+            false,
+        ));
+
+        // Even an identical cell copy in a fresh allocation invalidates ptr_eq.
+        let distinct_copy = Arc::new((*first).clone());
+        assert!(!super::compact_submission_unchanged(
+            last.as_ref(),
+            drawable,
+            &distinct_copy,
+            &uniforms,
+            drawable,
+            false,
+        ));
+
+        // Queued compact frames coalesce in the presenter mailbox and yield
+        // cleanly when a raster fallback replaces them.
+        let presenter = super::AsyncGuestPresenter {
+            mailbox: Arc::new(super::GuestFrameMailbox::default()),
+            thread: None,
+        };
+        presenter
+            .enqueue_compact(Arc::clone(&first), uniforms)
+            .unwrap();
+        presenter
+            .enqueue_compact(Arc::clone(&overlaid), cropped)
+            .unwrap();
+        {
+            let state = presenter.mailbox.state.lock().unwrap();
+            assert_eq!(state.coalesced, 1);
+            let pending = state.pending.as_ref().unwrap();
+            assert!(matches!(
+                &pending.pixels,
+                FramePixels::Compact(queued) if Arc::ptr_eq(queued, &overlaid)
+            ));
+            assert!(pending.metadata == FrameMetadata::Compact(cropped));
+        }
+        let spare = presenter
+            .enqueue_raster_owned(vec![0xff12_3456; 48], RasterLayout::whole((8, 6)), drawable)
+            .unwrap();
+        assert!(spare.is_empty());
+        let state = presenter.mailbox.state.lock().unwrap();
+        assert_eq!(state.coalesced, 2);
+        assert!(matches!(
+            state.pending.as_ref().unwrap().pixels,
+            FramePixels::Argb(_)
+        ));
+    }
+
+    #[test]
+    fn compact_shader_matches_cpu_coverage_with_software_overlays() {
+        use std::sync::Arc;
+        use systemless::systems::macintosh::{
+            display::{render_cursor_argb, render_debug_overlay_argb, CursorImage},
+            memory::CompactPresentation,
+        };
+
+        let (width, height) = (128u32, 48u32);
+        let cursor = CursorImage::mono([0xaa; 32], [0xff; 32], 2, 3);
+        for scale in [2u32, 4] {
+            let mut base = CompactPresentation {
+                width,
+                height,
+                scale,
+                cells: Vec::with_capacity((width * height) as usize),
+                detail: Vec::new(),
+            };
+            for i in 0..width * height {
+                if i % 5 == 0 {
+                    base.cells.push(0x8000_0000 | base.detail.len() as u32);
+                    for s in 0..scale * scale {
+                        base.detail
+                            .push(((i * 0x050709) ^ (s * 0x1f2e3d)) & 0x00ff_ffff);
+                    }
+                } else {
+                    base.cells.push((i * 0x030507) & 0x00ff_ffff);
+                }
+            }
+            let base = Arc::new(base);
+            let guest: Vec<u32> = (0..width * height)
+                .map(|i| 0xff00_0000 | ((i * 0x030507) & 0x00ff_ffff))
+                .collect();
+            let mut overlay = guest.clone();
+            render_cursor_argb(&mut overlay, width, height, &cursor, (12, 20));
+            render_debug_overlay_argb(&mut overlay, width, height, &["FPS 60".into()]);
+            assert_ne!(overlay, guest);
+
+            let mut patched = Arc::clone(&base);
+            assert!(Arc::make_mut(&mut patched).apply_overlay(&guest, &overlay));
+
+            for drawable in [(width * scale, height * scale), (192, 120), (111, 73)] {
+                let (ox, oy, dw, dh) = super::integer_aspect_fit((width, height), drawable);
+                let mut expected = Vec::new();
+                assert!(patched.render_argb_resized((dw, dh), &mut expected));
+                let actual = render_compact(&patched, (0, 0, width, height), drawable, None);
+                for y in 0..drawable.1 {
+                    for x in 0..drawable.0 {
+                        let want = if x >= ox && x < ox + dw && y >= oy && y < oy + dh {
+                            expected[((y - oy) * dw + x - ox) as usize]
+                        } else {
+                            0xff00_0000
+                        };
+                        assert_eq!(
+                            actual[(y * drawable.0 + x) as usize],
+                            want,
+                            "scale={scale} drawable={drawable:?} at ({x},{y})"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

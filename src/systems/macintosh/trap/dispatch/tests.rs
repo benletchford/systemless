@@ -909,7 +909,7 @@
 
                     cpu.write_reg(Register::PC, RETURN_PC);
                     cpu.write_reg(Register::A7, argument_sp);
-                    dispatcher.retire_returned_native_trap_call(&mut cpu);
+                    dispatcher.retire_returned_native_trap_call(&mut cpu, &bus);
                     assert!(
                         dispatcher.pending_native_trap_calls.is_empty(),
                         "{profile:?} retired ${raw_word:04X}"
@@ -998,7 +998,7 @@
                 assert_eq!(cpu.read_reg(Register::PC), raw_patch);
                 cpu.write_reg(Register::PC, RETURN_PC);
                 cpu.write_reg(Register::A7, SP);
-                dispatcher.retire_returned_native_trap_call(&mut cpu);
+                dispatcher.retire_returned_native_trap_call(&mut cpu, &bus);
                 assert!(dispatcher.pending_native_trap_calls.is_empty());
 
                 bus.write_long(raw_entry, initial_raw);
@@ -1094,15 +1094,16 @@
             let tick_cell = raw_trap_route(0xA975).table_address;
             bus.write_long(tick_cell, 0x1234_5678);
             dispatcher.current_trap_caller = Some(0x0020_1000);
-            dispatcher.pending_native_trap_calls.insert(
+            dispatcher.retain_native_trap_call(
                 0xA975,
-                vec![NativeTrapCallState {
+                NativeTrapCallState {
                     return_pc: 0x0020_2000,
                     argument_sp: 0x003f_ff00,
                     os_dispatch_frame: None,
+                    loadseg_stub: None,
                     preserved_d_regs: [1; 5],
                     preserved_a_regs: [2; 5],
-                }],
+                },
             );
             match failure {
                 0 => {
@@ -1477,17 +1478,20 @@
             .install_trap_address(&mut bus, protected_word, first_protected_patch)
             .expect("first protected patch must install");
         bus.write_long(direct_entry, first_direct_patch);
-        dispatcher.pending_native_trap_calls.insert(
+        dispatcher.retain_native_trap_call(
             0xA039,
-            vec![NativeTrapCallState {
+            NativeTrapCallState {
                 return_pc: 0x0023_0000,
                 argument_sp: 0x003F_FF00,
                 os_dispatch_frame: None,
+                loadseg_stub: None,
                 preserved_d_regs: [1; 5],
                 preserved_a_regs: [2; 5],
-            }],
+            },
         );
         dispatcher.current_trap_caller = Some(0x0023_1000);
+        dispatcher.sane_environment = 0x2000;
+        dispatcher.sane_halt_vector = 0x0023_2000;
 
         let fresh_second = dispatcher
             .create_trap_table_process_context(&mut bus, TrapTableProfile::PowerPc604)
@@ -1508,20 +1512,23 @@
         assert!(!dispatcher.has_native_trap_patch(&bus, direct_word));
         assert!(dispatcher.pending_native_trap_calls.is_empty());
         assert_eq!(dispatcher.current_trap_caller, None);
+        assert_eq!(dispatcher.sane_environment, 0);
+        assert_eq!(dispatcher.sane_halt_vector, 0);
 
         dispatcher
             .install_trap_address(&mut bus, protected_word, second_protected_patch)
             .expect("second protected patch must install");
         bus.write_long(direct_entry, second_direct_patch);
-        dispatcher.pending_native_trap_calls.insert(
+        dispatcher.retain_native_trap_call(
             0xA975,
-            vec![NativeTrapCallState {
+            NativeTrapCallState {
                 return_pc: 0x0024_0000,
                 argument_sp: 0x003F_FE00,
                 os_dispatch_frame: None,
+                loadseg_stub: None,
                 preserved_d_regs: [3; 5],
                 preserved_a_regs: [4; 5],
-            }],
+            },
         );
         dispatcher.current_trap_caller = Some(0x0024_1000);
 
@@ -1547,6 +1554,8 @@
         assert!(dispatcher.pending_native_trap_calls.contains_key(&0xA039));
         assert!(!dispatcher.pending_native_trap_calls.contains_key(&0xA975));
         assert_eq!(dispatcher.current_trap_caller, Some(0x0023_1000));
+        assert_eq!(dispatcher.sane_environment, 0x2000);
+        assert_eq!(dispatcher.sane_halt_vector, 0x0023_2000);
 
         let _first_context = dispatcher
             .switch_trap_table_process_context(&mut bus, second_context)
@@ -2113,7 +2122,7 @@
             cpu.write_reg(Register::PC, return_pc);
             cpu.write_reg(Register::A7, sp);
             cpu.set_ccr(0x1F);
-            dispatcher.retire_returned_native_trap_call(&mut cpu);
+            dispatcher.retire_returned_native_trap_call(&mut cpu, &bus);
 
             assert!(dispatcher.pending_native_trap_calls.is_empty());
             assert_eq!(cpu.read_reg(Register::D0), 0xCAFE_8000);
@@ -2246,7 +2255,7 @@
         cpu.write_reg(Register::A7, sp);
         cpu.write_reg(Register::PC, return_pc);
         cpu.set_ccr(0x1F);
-        dispatcher.retire_returned_native_trap_call(&mut cpu);
+        dispatcher.retire_returned_native_trap_call(&mut cpu, &bus);
 
         assert!(dispatcher.pending_native_trap_calls.is_empty());
         assert_eq!(cpu.read_reg(Register::D0), 0xCAFE_8000);
@@ -2486,6 +2495,7 @@
             scrollbar_action_proc: 0,
             scrollbar_part: 0,
             scrollbar_last_action_tick: 0,
+            scrollbar_repeat_stage: 0,
             scrollbar_idle_refires: 0,
             scrollbar_callback_pending: false,
         });
@@ -2512,12 +2522,15 @@
             hit_rect: (0, 0, 18, 18),
             highlight_rect: (3, 8, 14, 19),
             highlighted: true,
+            definition: None,
         });
     }
 
     fn install_region_tracking(disp: &mut TrapDispatcher) {
         disp.region_tracking = Some(RegionTrackingState {
             stack_ptr: 0,
+            region_handle: 0,
+            applied_offset: (0, 0),
             start_mouse: (0, 0),
             port_bounds_origin: (0, 0),
             limit_rect: None,
@@ -2527,6 +2540,10 @@
             outline_rect: None,
             outline_saved_pixels: Vec::new(),
             outline_pattern: [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55],
+            action_proc: 0,
+            callback_stub: 0,
+            last_callback_tick: None,
+            outline_runs: None,
         });
     }
 
@@ -2605,7 +2622,10 @@
     }
 
     #[test]
-    fn find_vfs_file_in_directory_falls_back_from_colon_path_to_basename() {
+    fn find_vfs_file_in_directory_does_not_flatten_a_missing_folder() {
+        // A partial pathname names its folders: ":Resources:Settings" is in a
+        // Resources folder, so the same name directly in the requested
+        // directory doesn't satisfy it.
         let mut disp = TrapDispatcher::new();
         disp.vfs
             .insert("Disk/App Folder/Settings".to_string(), vec![1, 2, 3]);
@@ -2613,9 +2633,15 @@
 
         assert_eq!(
             disp.find_vfs_file_in_directory(dir_id, ":Resources:Settings"),
+            None
+        );
+        assert_eq!(
+            disp.find_vfs_file_in_directory(dir_id, "Settings"),
             Some("Disk/App Folder/Settings".to_string())
         );
     }
+
+    use crate::systems::macintosh::file_manager::VFS_HFS_LITERAL_SLASH;
 
     #[test]
     fn hfs_path_encoding_preserves_literal_slashes_and_percent_sequences() {
@@ -2691,7 +2717,8 @@
     }
 
     #[test]
-    fn find_vfs_rsrc_file_in_directory_falls_back_from_colon_path_to_basename() {
+    fn find_vfs_rsrc_file_in_directory_does_not_flatten_a_missing_folder() {
+        // Same rule as data forks: a partial pathname names its folders.
         let mut disp = TrapDispatcher::new();
         disp.vfs_rsrc
             .insert("Disk/App Folder/Companion.rsrc".to_string(), vec![1, 2, 3]);
@@ -2699,6 +2726,10 @@
 
         assert_eq!(
             disp.find_vfs_rsrc_file_in_directory(dir_id, ":Resources:Companion.rsrc"),
+            None
+        );
+        assert_eq!(
+            disp.find_vfs_rsrc_file_in_directory(dir_id, "Companion.rsrc"),
             Some("Disk/App Folder/Companion.rsrc".to_string())
         );
     }
@@ -2811,7 +2842,7 @@
         assert_eq!(bus.read_bytes(resource_ptr, 7), b"payload");
         assert_eq!(
             disp.vfs.get("__rsrc__Game Folder/Game App"),
-            Some(&serialized),
+            Some(&serialized[..]),
             "native PBRead must see the open application resource fork"
         );
     }
@@ -3189,7 +3220,7 @@
         disp.front_window = dialog_ptr;
         disp.window_bounds = bounds;
         disp.dialog_items.insert(dialog_ptr, Vec::new());
-        disp.window_proc_ids.insert(dialog_ptr, 1);
+        disp.window_list.set_window_proc_id(dialog_ptr, 1);
         bus.write_byte(dialog_ptr + 110, 1);
         bus.write_long(dialog_ptr + 2, 0x0010_1000);
         bus.write_word(dialog_ptr + 6, 0);
@@ -3654,4 +3685,101 @@
                 capacity: 48,
             })
         );
+    }
+
+
+    #[test]
+    fn native_trap_watch_targets_preserve_duplicate_invocations_and_nested_removal() {
+        let (mut dispatcher, _cpu, _bus) = setup();
+        let targets: Vec<u32> = (0..64).map(|i| 0x0060_0000 + 4 * i).collect();
+        for i in 0..40_000 {
+            dispatcher.retain_native_trap_call(
+                0xA86E,
+                NativeTrapCallState {
+                    return_pc: targets[i % targets.len()],
+                    argument_sp: 0x0010_0000 - 4 * i as u32,
+                    os_dispatch_frame: None,
+                    loadseg_stub: None,
+                    preserved_d_regs: [0; 5],
+                    preserved_a_regs: [0; 5],
+                },
+            );
+        }
+        let started = std::time::Instant::now();
+        let mut watch = Vec::new();
+        for _ in 0..5_000 {
+            watch.clear();
+            watch.extend([0, targets[0]]);
+            dispatcher.append_pending_native_trap_return_pcs(&mut watch);
+            assert_eq!(watch.len(), targets.len() + 1);
+            assert!(targets.iter().all(|target| watch.contains(target)));
+        }
+        eprintln!(
+            "native watch benchmark: retained=40000 targets=64 batches=5000 elapsed_us={}",
+            started.elapsed().as_micros()
+        );
+        assert_eq!(dispatcher.pending_native_trap_call_count(), 40_000);
+        for i in (0..40_000).rev() {
+            let call = dispatcher.take_latest_native_trap_call(0xA86E).unwrap();
+            assert_eq!(call.return_pc, targets[i % targets.len()]);
+            if i < targets.len() {
+                watch.clear();
+                watch.push(0);
+                dispatcher.append_pending_native_trap_return_pcs(&mut watch);
+                assert_eq!(watch.len(), i + 1);
+                assert!(targets[..i].iter().all(|target| watch.contains(target)));
+                assert!(!watch.contains(&targets[i]));
+            }
+        }
+        assert_eq!(dispatcher.pending_native_trap_call_count(), 0);
+    }
+
+    #[test]
+    fn native_trap_watch_targets_follow_process_switch_and_teardown() {
+        let (mut dispatcher, _cpu, mut bus) = setup_with_trap_tables();
+        let make_call = |return_pc| NativeTrapCallState {
+            return_pc,
+            argument_sp: 0x003f_ff00,
+            os_dispatch_frame: None,
+            loadseg_stub: None,
+            preserved_d_regs: [0; 5],
+            preserved_a_regs: [0; 5],
+        };
+        let first = 0x0060_0000;
+        let second = 0x0060_1000;
+        dispatcher.retain_native_trap_call(0xA039, make_call(first));
+        dispatcher.retain_native_trap_call(0xA975, make_call(first));
+        dispatcher.take_latest_native_trap_call(0xA039).unwrap();
+        let mut watch = vec![0];
+        dispatcher.append_pending_native_trap_return_pcs(&mut watch);
+        assert_eq!(watch, vec![0, first]);
+
+        let fresh = dispatcher
+            .create_trap_table_process_context(&mut bus, TrapTableProfile::PowerPc604)
+            .unwrap();
+        let first_context = dispatcher
+            .switch_trap_table_process_context(&mut bus, fresh)
+            .unwrap();
+        watch.clear();
+        dispatcher.append_pending_native_trap_return_pcs(&mut watch);
+        assert!(watch.is_empty());
+        dispatcher.retain_native_trap_call(0xA039, make_call(second));
+        let second_context = dispatcher
+            .switch_trap_table_process_context(&mut bus, first_context)
+            .unwrap();
+        watch.clear();
+        dispatcher.append_pending_native_trap_return_pcs(&mut watch);
+        assert_eq!(watch, vec![first]);
+        assert_eq!(dispatcher.pending_native_trap_call_count(), 1);
+        dispatcher
+            .switch_trap_table_process_context(&mut bus, second_context)
+            .unwrap();
+        watch.clear();
+        dispatcher.append_pending_native_trap_return_pcs(&mut watch);
+        assert_eq!(watch, vec![second]);
+        dispatcher.teardown_trap_table_process_context();
+        watch.clear();
+        dispatcher.append_pending_native_trap_return_pcs(&mut watch);
+        assert!(watch.is_empty());
+        assert_eq!(dispatcher.pending_native_trap_call_count(), 0);
     }

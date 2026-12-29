@@ -12,8 +12,10 @@ const COMPACT_MAC_VIEWPORT_HEIGHT: usize = 342;
 const COMPACT_MAC_VIEWPORT_SIDE_PAD: usize = 1;
 const LETTERBOX_SAMPLE_STRIDE: usize = 8;
 const LETTERBOX_FLOOD_TOLERANCE: u8 = 4;
-const LETTERBOX_MIN_FLOOD_RATIO_NUM: usize = 3;
-const LETTERBOX_MIN_FLOOD_RATIO_DEN: usize = 4;
+// Rulers, palettes and scroll bars around a mostly white document window cover
+// about a tenth of the margins; a letterbox surround is uniform.
+const LETTERBOX_MIN_FLOOD_RATIO_NUM: usize = 19;
+const LETTERBOX_MIN_FLOOD_RATIO_DEN: usize = 20;
 const LETTERBOX_EDGE_TRIM_LIMIT: usize = 32;
 
 pub type RgbaPalette = [u32; 256];
@@ -372,6 +374,7 @@ pub fn render_screen_with_rgba_palette_into(
     let fb = bus.ram_slice(scrn_base, framebuffer_len);
 
     match pixel_size {
+        32 => render_32bpp_rgba_rows(fb, row_bytes, w, h, pixels),
         16 => render_16bpp_rgba_rows(fb, row_bytes, w, h, pixels),
         8 => render_8bpp_rgba_rows(fb, row_bytes, w, h, palette, pixels),
         4 => render_4bpp_rgba_rows(fb, row_bytes, w, h, palette, pixels),
@@ -405,7 +408,7 @@ fn packed_screen_framebuffer_len(
     }
     let bits_per_row = u32::from(width).checked_mul(u32::from(pixel_size))?;
     let minimum_row_bytes = match pixel_size {
-        1 | 2 | 4 | 8 | 16 => bits_per_row.checked_add(7)? / 8,
+        1 | 2 | 4 | 8 | 16 | 32 => bits_per_row.checked_add(7)? / 8,
         _ => return None,
     };
     if row_bytes < minimum_row_bytes {
@@ -517,6 +520,23 @@ fn normalize_centered_compact_mac_viewport_margins_rgba(
         content_right,
         content_bottom,
     );
+
+    // A centred viewport fills its rect edge to edge, so trimming stops on
+    // real content. When an edge is still flood after the trim budget, the
+    // flood is a flat desktop around a smaller window or dialog (Geneforge's
+    // first-run resolution dialog), not a letterbox; blacking it out would
+    // leave a stray desktop-coloured box around the window.
+    let edges = [
+        (content_left, content_top, content_right, content_top + 1),
+        (content_left, content_bottom - 1, content_right, content_bottom),
+        (content_left, content_top, content_left + 1, content_bottom),
+        (content_right - 1, content_top, content_right, content_bottom),
+    ];
+    if edges.iter().any(|&(left, top, right, bottom)| {
+        row_or_column_is_mostly_flood(pixels, width, flood, left, top, right, bottom)
+    }) {
+        return false;
+    }
 
     black_outside_rect_rgba(
         pixels,
@@ -748,6 +768,17 @@ fn render_8bpp_rgba_rows(
     }
 }
 
+// QuickDraw direct RGB32 stores an unused byte followed by red, green, blue.
+fn render_32bpp_rgba_rows(fb: &[u8], row_bytes: u32, w: u32, h: u32, pixels: &mut [u8]) {
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let src = y * row_bytes as usize + x * 4;
+            let dst = (y * w as usize + x) * 4;
+            pixels[dst..dst + 4].copy_from_slice(&[fb[src + 1], fb[src + 2], fb[src + 3], 0xff]);
+        }
+    }
+}
+
 fn render_16bpp_rgba_rows(fb: &[u8], row_bytes: u32, w: u32, h: u32, pixels: &mut [u8]) {
     for gy in 0..h as usize {
         let row_start = gy * row_bytes as usize;
@@ -881,6 +912,10 @@ pub fn screen_pixel_rgb_with_gamma(
     validated_screen_framebuffer_len(bus, screen_mode)?;
 
     match pixel_size {
+        32 => {
+            let addr = scrn_base + y * row_bytes + x * 4;
+            Some([bus.read_byte(addr + 1), bus.read_byte(addr + 2), bus.read_byte(addr + 3)])
+        }
         16 => {
             let addr = scrn_base + y * row_bytes + x * 2;
             Some(rgb555_to_rgb888(bus.read_word(addr)))
@@ -915,6 +950,76 @@ pub fn screen_pixel_rgb_with_gamma(
             Some(clut_to_rgba8_with_gamma(device_clut, device_gamma, pixel))
         }
         _ => None,
+    }
+}
+
+/// Owner-side capture cache. Exclusive access to the frame invalidates the
+/// guest memory and palette snapshots before the caller can edit it.
+#[derive(Default)]
+pub struct PackedScreenCapture {
+    frame: PackedScreenFrame,
+    palette_source: Option<Box<([[u16; 3]; 256], DisplayGamma)>>,
+    pixels_mark: Option<crate::memory::presentation::ScreenMark>,
+}
+
+impl std::ops::Deref for PackedScreenCapture {
+    type Target = PackedScreenFrame;
+
+    fn deref(&self) -> &Self::Target {
+        &self.frame
+    }
+}
+
+impl std::ops::DerefMut for PackedScreenCapture {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.palette_source = None;
+        self.pixels_mark = None;
+        &mut self.frame
+    }
+}
+
+impl PackedScreenCapture {
+    /// Refresh the owned pixels and palette from the current guest screen.
+    pub fn capture(
+        &mut self,
+        bus: &MacMemoryBus,
+        screen_mode: (u32, u32, u16, u16, u16),
+        device_clut: &[[u16; 3]; 256],
+        device_gamma: &DisplayGamma,
+    ) {
+        if self.frame.screen_mode != screen_mode {
+            self.frame.screen_mode = screen_mode;
+            self.pixels_mark = None;
+        }
+        if !self
+            .palette_source
+            .as_ref()
+            .is_some_and(|source| &source.0 == device_clut && &source.1 == device_gamma)
+        {
+            self.frame.palette = argb_palette_from_clut_with_gamma(device_clut, device_gamma);
+            match &mut self.palette_source {
+                Some(source) => {
+                    source.0 = *device_clut;
+                    source.1 = *device_gamma;
+                }
+                None => {
+                    self.palette_source = Some(Box::new((*device_clut, *device_gamma)));
+                }
+            }
+        }
+        if let Some(length) =
+            validated_screen_framebuffer_len(bus, screen_mode).filter(|&length| length != 0)
+        {
+            bus.capture_packed_screen(
+                screen_mode,
+                length,
+                &mut self.frame.pixels,
+                &mut self.pixels_mark,
+            );
+        } else {
+            self.frame.pixels.clear();
+            self.pixels_mark = None;
+        }
     }
 }
 
@@ -967,6 +1072,64 @@ impl PackedScreenFrame {
             &self.palette,
             output,
         );
+    }
+}
+
+/// The last packed frame converted to ARGB, so the next conversion redoes only
+/// the rows whose bytes changed. A static screen then costs one comparison per
+/// row instead of one palette lookup per pixel. A new screen mode, palette or
+/// buffer length converts the whole frame.
+#[derive(Default)]
+pub struct ArgbFrameCache {
+    screen_mode: Option<(u32, u32, u16, u16, u16)>,
+    palette: Vec<u32>,
+    pixels: Vec<u8>,
+    argb: Vec<u32>,
+    row: Vec<u32>,
+}
+
+impl ArgbFrameCache {
+    /// Write `frame` as ARGB into `output`, exactly as
+    /// [`PackedScreenFrame::render_argb`] does.
+    pub fn render(&mut self, frame: &PackedScreenFrame, output: &mut Vec<u32>) {
+        let (_, stride, width, height, depth) = frame.screen_mode;
+        let rows = usize::from(height);
+        let stride = stride as usize;
+        let reusable = self.screen_mode == Some(frame.screen_mode)
+            && self.palette == frame.palette
+            && self.pixels.len() == frame.pixels.len()
+            && packed_screen_framebuffer_len(stride as u32, width, height, depth)
+                .is_some_and(|length| length as usize <= frame.pixels.len())
+            && stride
+                .checked_mul(rows)
+                .is_some_and(|length| length <= frame.pixels.len())
+            && self.argb.len() == usize::from(width) * rows;
+        if !reusable {
+            frame.render_argb(&mut self.argb);
+            self.screen_mode = Some(frame.screen_mode);
+            self.palette.clear();
+            self.palette.extend_from_slice(&frame.palette);
+            self.pixels.clear();
+            self.pixels.extend_from_slice(&frame.pixels);
+        } else {
+            let width = usize::from(width);
+            for y in 0..rows {
+                let bytes = y * stride..(y + 1) * stride;
+                if self.pixels[bytes.clone()] == frame.pixels[bytes.clone()] {
+                    continue;
+                }
+                render_packed_screen_argb(
+                    &frame.pixels[bytes.clone()],
+                    (stride as u32, width as u16, 1, depth),
+                    &frame.palette,
+                    &mut self.row,
+                );
+                self.argb[y * width..(y + 1) * width].copy_from_slice(&self.row);
+                self.pixels[bytes.clone()].copy_from_slice(&frame.pixels[bytes]);
+            }
+        }
+        output.clear();
+        output.extend_from_slice(&self.argb);
     }
 }
 
@@ -1034,6 +1197,14 @@ pub fn render_packed_screen_argb(
     }
 
     match pixel_size {
+        32 => {
+            for y in 0..h {
+                for x in 0..w {
+                    let src = y * row_bytes as usize + x * 4;
+                    pixels[y * w + x] = 0xff000000 | (u32::from_be_bytes(fb[src..src + 4].try_into().unwrap()) & 0x00ffffff);
+                }
+            }
+        }
         16 => {
             for gy in 0..h {
                 let row_start = gy * row_bytes as usize;
@@ -1761,6 +1932,60 @@ const MAC_ROM_GAMMA_LUT: [u8; 256] = [
 #[cfg(test)]
 mod tests {
     #[test]
+    fn argb_frame_cache_matches_a_full_conversion_as_frames_change() {
+        use super::{ArgbFrameCache, PackedScreenFrame};
+        // A small xorshift keeps the frames reproducible.
+        let mut seed = 0x2545_f491_u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let mut cache = ArgbFrameCache::default();
+        let mut cached = Vec::new();
+        let mut full = Vec::new();
+        for depth in [1u16, 2, 4, 8, 16, 32, 8] {
+            let (width, height) = (37u16, 11u16);
+            let stride = (u32::from(width) * u32::from(depth)).div_ceil(8) + 3;
+            let mut frame = PackedScreenFrame {
+                screen_mode: (0, stride, width, height, depth),
+                pixels: (0..stride * u32::from(height))
+                    .map(|_| next() as u8)
+                    .collect(),
+                palette: std::array::from_fn(|_| 0xff00_0000 | (next() & 0x00ff_ffff)),
+            };
+            for step in 0..12 {
+                match step % 4 {
+                    // Unchanged frame.
+                    0 => {}
+                    // A few changed rows.
+                    1 | 2 => {
+                        for _ in 0..3 {
+                            let at = next() as usize % frame.pixels.len();
+                            frame.pixels[at] = frame.pixels[at].wrapping_add(1);
+                        }
+                    }
+                    // A new palette.
+                    _ => frame.palette[next() as usize % 256] ^= 0x0001_0101,
+                }
+                cache.render(&frame, &mut cached);
+                frame.render_argb(&mut full);
+                assert!(cached == full, "depth {depth} step {step}");
+            }
+        }
+        // A frame whose buffer is too short renders black, like the full path.
+        let short = PackedScreenFrame {
+            screen_mode: (0, 40, 40, 10, 8),
+            pixels: vec![1; 40],
+            palette: [0xff11_2233; 256],
+        };
+        cache.render(&short, &mut cached);
+        short.render_argb(&mut full);
+        assert!(cached == full);
+    }
+
+    #[test]
     fn output_scale_covers_aspect_fitted_drawable() {
         for (drawable, expected) in [
             ((800, 600), 1),
@@ -2215,6 +2440,63 @@ mod tests {
     }
 
     #[test]
+    fn compact_viewport_normalizer_keeps_flat_desktop_around_a_smaller_dialog() {
+        // Geneforge (PowerPC) opens a 404x294 resolution dialog at global
+        // (163,198)-(457,602) over the flat ClassicSystem7 desktop. The
+        // dialog does not fill the compact-Mac seed rect, so the trim stops
+        // at its budget on desktop pixels and nothing may be blacked out.
+        let width = 800usize;
+        let height = 600usize;
+        let desktop = [223u8, 246, 255, 0xFF];
+        let mut pixels = desktop.repeat(width * height);
+        let (left, top, right, bottom) = (198usize, 163usize, 602usize, 457usize);
+        for y in top..bottom {
+            for x in left..right {
+                let idx = (y * width + x) * 4;
+                let edge = x == left || x == right - 1 || y == top || y == bottom - 1;
+                let value = if edge { 0 } else { 255 };
+                pixels[idx..idx + 4].copy_from_slice(&[value, value, value, 0xFF]);
+            }
+        }
+        let before = pixels.clone();
+
+        assert!(!normalize_centered_compact_mac_viewport_margins_rgba(
+            &mut pixels,
+            width,
+            height
+        ));
+        assert_eq!(pixels, before);
+    }
+
+    #[test]
+    fn compact_viewport_normalizer_keeps_the_tools_around_a_white_document() {
+        // A page layout window: a detailed page spread fills the compact-Mac
+        // seed rect, and a tool palette and rulers sit in the white margins.
+        let width = 800usize;
+        let height = 600usize;
+        let mut pixels = vec![0xFFu8; width * height * 4];
+        let mut fill = |left: usize, top: usize, right: usize, bottom: usize| {
+            for y in top..bottom {
+                for x in left..right {
+                    let idx = (y * width + x) * 4;
+                    pixels[idx..idx + 3].copy_from_slice(&[(x & 0x7F) as u8, 0, (y & 0x7F) as u8]);
+                }
+            }
+        };
+        fill(143, 129, 657, 471);
+        fill(20, 56, 80, 264);
+        fill(0, 38, width, 54);
+        let before = pixels.clone();
+
+        assert!(!normalize_centered_compact_mac_viewport_margins_rgba(
+            &mut pixels,
+            width,
+            height
+        ));
+        assert_eq!(pixels, before);
+    }
+
+    #[test]
     fn compact_viewport_normalizer_preserves_detailed_outer_pixels() {
         let width = 800usize;
         let height = 600usize;
@@ -2443,12 +2725,25 @@ mod owned_frame_tests {
     }
 
     #[test]
+    fn rgb32_owned_rows_preserve_channels_stride_and_ignore_unused_byte() {
+        let bytes = [
+            0x7f, 0x12, 0x34, 0x56, 0x80, 0xab, 0xcd, 0xef, 0xee, 0xee, 0xee, 0xee, 0xff, 0xff, 0, 0,
+            0x33, 0, 0x80, 0xff, 0xdd, 0xdd, 0xdd, 0xdd,
+        ];
+        let mut output = Vec::new();
+        render_packed_screen_argb(&bytes, (12, 2, 2, 32), &[0; 256], &mut output);
+        assert_eq!(output, [0xff123456, 0xffabcdef, 0xffff0000, 0xff0080ff]);
+        render_packed_screen_argb(&bytes[..19], (12, 2, 2, 32), &[0; 256], &mut output);
+        assert_eq!(output, [BLACK_ARGB; 4]);
+    }
+
+    #[test]
     fn malformed_owned_layouts_keep_black_fallback() {
         let mut output = vec![0xffffffff; 9];
         for (bytes, layout) in [
             (vec![1; 5], (4, 4, 2, 8)),
             (vec![0xff; 2], (1, 9, 1, 1)),
-            (vec![0xff; 16], (16, 4, 1, 32)),
+            (vec![0xff; 16], (16, 4, 1, 24)),
         ] {
             render_packed_screen_argb(&bytes, layout, &[0xffffffff; 256], &mut output);
             assert_eq!(
@@ -2480,5 +2775,64 @@ mod owned_frame_tests {
         frame.capture(&bus, (base, 2, 2, 1, 8), &clut, &linear_display_gamma());
         frame.render_argb(&mut output);
         assert_eq!(output, [0xff0000ff, 0xff00ff00]);
+    }
+
+    #[test]
+    fn packed_screen_capture_reuses_unchanged_rows_and_palette_with_presentation() {
+        let mut bus = MacMemoryBus::new(1024 * 1024);
+        let base = 0x2000;
+        let mode = (base, 8, 8, 4, 8);
+        let mut clut = [[0u16; 3]; 256];
+        for i in 0..256 {
+            clut[i] = [(i as u16) << 8, ((255 - i) as u16) << 8, (i as u16) * 100];
+        }
+        let palette8: [[u8; 3]; 256] = std::array::from_fn(|i| {
+            [
+                (clut[i][0] >> 8) as u8,
+                (clut[i][1] >> 8) as u8,
+                (clut[i][2] >> 8) as u8,
+            ]
+        });
+        bus.prepare_outline_presentation(mode, palette8);
+        for i in 0..32u32 {
+            bus.write_byte(base + i, (i * 5) as u8);
+        }
+
+        let gamma = linear_display_gamma();
+        let mut cached = PackedScreenCapture::default();
+        let mut fresh = PackedScreenFrame::default();
+        let mut out_cached = Vec::new();
+        let mut out_fresh = Vec::new();
+
+        // Initial capture + unchanged repeat.
+        cached.capture(&bus, mode, &clut, &gamma);
+        cached.capture(&bus, mode, &clut, &gamma);
+        fresh.capture(&bus, mode, &clut, &gamma);
+        cached.render_argb(&mut out_cached);
+        fresh.render_argb(&mut out_fresh);
+        assert_eq!(out_cached, out_fresh);
+
+        cached.pixels[0] ^= 255;
+        cached.palette[0] ^= 255;
+        cached.capture(&bus, mode, &clut, &gamma);
+        assert_eq!(cached.pixels, fresh.pixels);
+        assert_eq!(cached.palette, fresh.palette);
+
+        // Single-row write + CLUT update.
+        bus.write_byte(base + 19, 200);
+        clut[200] = [65535, 16384, 32768];
+        cached.capture(&bus, mode, &clut, &gamma);
+        fresh = PackedScreenFrame::default();
+        fresh.capture(&bus, mode, &clut, &gamma);
+        cached.render_argb(&mut out_cached);
+        fresh.render_argb(&mut out_fresh);
+        assert_eq!(out_cached, out_fresh);
+
+        // Invalid range clears pixels and resets mark cleanly.
+        cached.capture(&bus, (0x00ff_fff0, 8, 8, 4, 8), &clut, &gamma);
+        assert!(cached.pixels.is_empty());
+        cached.capture(&bus, mode, &clut, &gamma);
+        cached.render_argb(&mut out_cached);
+        assert_eq!(out_cached, out_fresh);
     }
 }

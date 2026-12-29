@@ -1,7 +1,7 @@
 //! Complete presentation data owned independently of the Macintosh runner.
 
 use std::sync::Arc;
-use systemless::systems::macintosh::display::{CursorImage, PackedScreenFrame};
+use systemless::systems::macintosh::display::{CursorImage, PackedScreenCapture};
 use systemless::systems::macintosh::memory::CompactPresentation;
 #[cfg(target_os = "macos")]
 use systemless::systems::macintosh::trap::dispatch::ScreenCopyBitsRect;
@@ -12,7 +12,7 @@ pub(super) struct GuiFrame {
     pub sequence: u64,
     pub display_generation: u64,
     pub guest_tick: u32,
-    pub screen: PackedScreenFrame,
+    pub screen: PackedScreenCapture,
     pub retained: Option<Arc<CompactPresentation>>,
     pub cursor: Option<CursorImage>,
     pub mouse_position: (i16, i16),
@@ -25,6 +25,12 @@ pub(super) struct GuiFrame {
 #[derive(Default)]
 pub(super) struct CropObservations {
     pub dialog_bounds: Option<(i16, i16, i16, i16)>,
+    /// Structure bounds of the game's main document window, for
+    /// `--fit-game-window`.
+    pub main_window_bounds: Option<(i16, i16, i16, i16)>,
+    /// Smaller document windows in front of the main window, which some
+    /// games use as dialogs.
+    pub front_window_bounds: Option<(i16, i16, i16, i16)>,
     pub framed_rect: Option<ScreenCopyBitsRect>,
     pub manual_rect: Option<ScreenCopyBitsRect>,
     pub declared_rect: Option<ScreenCopyBitsRect>,

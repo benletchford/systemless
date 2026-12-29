@@ -3,11 +3,46 @@
 use super::*;
 use super::loaded_app::{PpcGlmCallbackOperation, PpcGlmCallbackState};
 
+/// Returns true when a `BlockMove` or `BlockZero` destination overlaps
+/// boundary-managed low-memory globals (such as `WindowList`, `ResErr`, or
+/// `CurDirStore`) or any live window's `nextWindow` link. Those copies fall
+/// back to the general import path so boundary reconciliation runs identically.
+fn block_copy_overlaps_boundary_state(
+    destination: u32,
+    byte_count: i32,
+    window_list: &crate::process_context::SharedProcessWindowList,
+) -> bool {
+    const LOW_MEMORY_GUARD_END: u32 = 0x2000;
+    if byte_count <= 0 {
+        return false;
+    }
+    let start = u64::from(destination);
+    let end = start + u64::from(byte_count as u32);
+    if start < u64::from(LOW_MEMORY_GUARD_END) {
+        return true;
+    }
+    window_list.with_ref(|windows| {
+        windows.iter().any(|&window| {
+            let link_start = u64::from(window.wrapping_add(PPC_CWINDOW_NEXT_WINDOW_OFFSET));
+            let link_end = link_start + 4;
+            start < link_end && link_start < end
+        })
+    })
+}
+
 fn ppc_rebase_mouse_warp(
     sprocket: &mut PpcInputSprocketState,
     input: PpcInputSnapshot,
     position: (i16, i16),
+    virtual_elements: &[PpcInputSprocketVirtualElementRecord],
 ) {
+    for record in virtual_elements {
+        let (h, v) = record.mouse_position.get();
+        record.mouse_position.set((
+            h.saturating_add(i32::from(position.1) - i32::from(input.mouse_h)),
+            v.saturating_add(i32::from(position.0) - i32::from(input.mouse_v)),
+        ));
+    }
     if let Some(anchor) = sprocket.device_mouse_v.as_mut() {
         sprocket.device_mouse_v_carry = sprocket
             .device_mouse_v_carry
@@ -195,7 +230,6 @@ impl PpcLoadedApp {
     ) -> PpcHleRunProbe {
         self.assert_cfm_execution_owner(process_cfm.as_deref());
         let guest_calls = self.toolbox_startup.execution.calls().shared_handle();
-        let trap_default_gateways = self.trap_default_gateways.clone();
         // Wakeup selects and prepares a saved context before any native step.
         guest_calls.resume_ready_task();
         if !guest_calls.current_task_is_running()
@@ -214,6 +248,10 @@ impl PpcLoadedApp {
                 fetch_histogram: None,
             };
         }
+        let mut input = self.current_input_snapshot();
+        self.mirror_input_low_memory(input);
+        let _ = self.current_tick();
+        let trap_default_gateways = &self.trap_default_gateways;
         let standalone_memory_manager = process_memory_manager
             .is_none()
             .then(|| self.process_memory_manager.0.clone());
@@ -231,124 +269,119 @@ impl PpcLoadedApp {
             );
             &mut standalone_memory_manager_borrow
         };
-        let mut import_run_state = PpcImportRunState::from_parts(
+        let mut import_run_state = PpcImportRunState::from_parts_with_cache(
             std::mem::take(&mut self.imports),
             self.import_count,
             ppc_import_layout(),
+            &mut self.import_indices_cache,
         );
-        let q3_start_rendering_import_index = import_run_state
-            .bindings()
-            .iter()
-            .find(|binding| {
-                binding.dispatcher_target == PpcImportDispatcherTarget::Q3ViewStartRendering
-            })
-            .map(|binding| binding.symbol_index);
-        let q3_end_rendering_import_index = import_run_state
-            .bindings()
-            .iter()
-            .find(|binding| {
-                binding.dispatcher_target == PpcImportDispatcherTarget::Q3ViewEndRendering
-            })
-            .map(|binding| binding.symbol_index);
-        let mut input = self.current_input_snapshot();
-        self.mirror_input_low_memory(input);
+        let mut scratch_binding = PpcImportBinding {
+            library_index: 0,
+            symbol_index: 0,
+            library_name: String::new(),
+            symbol_name: String::new(),
+            class: 0,
+            weak: false,
+            address: 0,
+            tvector_address: None,
+            trap_pc: 0,
+            dispatcher_target: PpcImportDispatcherTarget::Unsupported,
+        };
         let process_input = self.process_input.shared_handle();
-        let event_queue = std::mem::take(&mut self.event_queue);
+        let event_queue = &self.event_queue;
         let process_memory_manager = process_memory_manager.native_mut();
-        let _ = self.current_tick();
-        let tick_state = self.tick_state.shared_handle();
+        let tick_state = &self.tick_state;
         let clock_cycles_per_tick = self.clock_cycles_per_tick;
         let clock_cycle_phase = self.clock_cycle_phase;
         let stack_base = self.stack_base;
         let stack_top = self.stack_base + self.stack_size;
         let mut process_file_system = self.process_file_system.shared_handle();
         let current_resource_refnum = process_file_system.current_resource_file.shared_handle();
+        let selection_counter = process_file_system.resource_manager.shared_handle();
         let mut last_resource_error = self
             .memory
             .read_u16_be(crate::memory::globals::addr::RES_ERR)
             .unwrap_or(0) as i16;
         let resource_policy = process_file_system.policy.shared_handle();
         let native_exception_handler = Cell::new(self.native_exception_handler);
-        let mut native_exception_stack = std::mem::take(&mut self.native_exception_stack);
-        let mut stdc_qsort_stack = std::mem::take(&mut self.stdc_qsort_stack);
-        let mut stdc_bsearch_stack = std::mem::take(&mut self.stdc_bsearch_stack);
-        let mut dialog_callback_stack = std::mem::take(&mut self.dialog_callback_stack);
-        let mut collection_callback_stack = std::mem::take(&mut self.collection_callback_stack);
-        let mut picture_callback_stack = std::mem::take(&mut self.picture_callback_stack);
-        let mut drag_tracking_stack = std::mem::take(&mut self.drag_tracking_stack);
-        let mut pending_file_completions = std::mem::take(&mut self.pending_file_completions);
-        let mut apple_events = std::mem::take(&mut self.apple_events);
-        let mut standalone_cfm = if process_cfm.is_none() {
-            self.cfm.take()
-        } else {
-            None
-        };
+        let native_exception_stack = &mut self.native_exception_stack;
+        let mut stdc_qsort_stack = &mut self.stdc_qsort_stack;
+        let mut stdc_bsearch_stack = &mut self.stdc_bsearch_stack;
+        let mut dialog_callback_stack = &mut self.dialog_callback_stack;
+        let mut collection_callback_stack = &mut self.collection_callback_stack;
+        let mut picture_callback_stack = &mut self.picture_callback_stack;
+        let mut drag_tracking_stack = &mut self.drag_tracking_stack;
+        let pending_file_completions = &mut self.pending_file_completions;
+        let mut apple_events = &mut self.apple_events;
         let cfm = if let Some(cfm) = process_cfm.as_deref_mut() {
             cfm
         } else {
-            standalone_cfm.as_mut().expect("standalone CFM seed exists")
+            self.cfm.as_mut().expect("standalone CFM seed exists")
         };
         let (mut cfm_connections, mut cfm_library_fragments, mut next_cfm_connection_id) = (
             &mut cfm.connections,
             &mut cfm.library_fragments,
             &mut cfm.next_connection_id,
         );
-        let controls = std::mem::take(&mut self.controls);
-        let mut aliases = std::mem::take(&mut self.aliases);
-        let mut gworlds = std::mem::take(&mut self.gworlds);
-        let mut agl = std::mem::take(&mut self.agl);
-        let gworld_pixel_states = self.gworld_pixel_states.shared_handle();
-        let window_list = self.window_list.shared_handle();
-        let mut q3_objects = std::mem::take(&mut self.q3_objects);
-        let mut q3_object_refs = std::mem::take(&mut self.q3_object_refs);
-        let mut next_q3_object = self.next_q3_object;
-        let mut q3_error_state = self.q3_error_state;
-        let mut q3_lifecycle = self.q3_lifecycle;
-        let mut q3_memory_storages = std::mem::take(&mut self.q3_memory_storages);
-        let mut q3_files = std::mem::take(&mut self.q3_files);
-        let mut q3_group_memberships = std::mem::take(&mut self.q3_group_memberships);
-        let mut q3_file_groups = std::mem::take(&mut self.q3_file_groups);
-        let mut q3_views = std::mem::take(&mut self.q3_views);
-        let mut q3_submissions = std::mem::take(&mut self.q3_submissions);
-        let mut q3_view_transforms = std::mem::take(&mut self.q3_view_transforms);
-        let mut q3_submission_transforms = std::mem::take(&mut self.q3_submission_transforms);
-        let mut q3_view_materials = std::mem::take(&mut self.q3_view_materials);
-        let mut q3_submission_materials = std::mem::take(&mut self.q3_submission_materials);
-        let mut q3_submission_lights = std::mem::take(&mut self.q3_submission_lights);
-        let mut q3_view_state_stack = std::mem::take(&mut self.q3_view_state_stack);
-        let mut q3_completed_frames = std::mem::take(&mut self.q3_completed_frames);
-        let mut q3_retained_frames = std::mem::take(&mut self.q3_retained_frames);
-        let mut q3_state_only_completed_frame_batches =
-            std::mem::take(&mut self.q3_state_only_completed_frame_batches);
-        let mut q3_fog_styles = std::mem::take(&mut self.q3_fog_styles);
-        let mut q3_immediate_trimeshes = std::mem::take(&mut self.q3_immediate_trimeshes);
-        let mut q3_attributes = std::mem::take(&mut self.q3_attributes);
-        let mut q3_shader_uv_transforms = std::mem::take(&mut self.q3_shader_uv_transforms);
-        let mut q3_shader_boundaries = std::mem::take(&mut self.q3_shader_boundaries);
-        let mut q3_mipmap_textures = std::mem::take(&mut self.q3_mipmap_textures);
-        let mut q3_texture_shaders = std::mem::take(&mut self.q3_texture_shaders);
-        let mut q3_renderer_preferences = std::mem::take(&mut self.q3_renderer_preferences);
-        let mut q3_draw_contexts = std::mem::take(&mut self.q3_draw_contexts);
-        let mut q3_trimeshes = std::mem::take(&mut self.q3_trimeshes);
-        let mut q3_styles = std::mem::take(&mut self.q3_styles);
-        let mut q3_cameras = std::mem::take(&mut self.q3_cameras);
-        let mut q3_lights = std::mem::take(&mut self.q3_lights);
+        let controls = &self.controls;
+        let mut aliases = &mut self.aliases;
+        let mut gworlds = &mut self.gworlds;
+        let mut agl = &mut self.agl;
+        let gworld_pixel_states = &self.gworld_pixel_states;
+        let window_list = &self.window_list;
+        let mut q3_state = PpcQd3dDispatchState {
+            objects: &mut self.q3_objects,
+            object_refs: &mut self.q3_object_refs,
+            next_object: &mut self.next_q3_object,
+            error_state: &mut self.q3_error_state,
+            lifecycle: &mut self.q3_lifecycle,
+            memory_storages: &mut self.q3_memory_storages,
+            files: &mut self.q3_files,
+            group_memberships: &mut self.q3_group_memberships,
+            file_groups: &mut self.q3_file_groups,
+            views: &mut self.q3_views,
+            submissions: &mut self.q3_submissions,
+            view_transforms: &mut self.q3_view_transforms,
+            submission_transforms: &mut self.q3_submission_transforms,
+            view_materials: &mut self.q3_view_materials,
+            submission_materials: &mut self.q3_submission_materials,
+            submission_lights: &mut self.q3_submission_lights,
+            view_state_stack: &mut self.q3_view_state_stack,
+            completed_frames: &mut self.q3_completed_frames,
+            retained_frames: &mut self.q3_retained_frames,
+            state_only_completed_frame_batches: &mut self.q3_state_only_completed_frame_batches,
+            fog_styles: &mut self.q3_fog_styles,
+            immediate_trimeshes: &mut self.q3_immediate_trimeshes,
+            attributes: &mut self.q3_attributes,
+            shader_uv_transforms: &mut self.q3_shader_uv_transforms,
+            shader_boundaries: &mut self.q3_shader_boundaries,
+            mipmap_textures: &mut self.q3_mipmap_textures,
+            texture_shaders: &mut self.q3_texture_shaders,
+            renderer_preferences: &mut self.q3_renderer_preferences,
+            draw_contexts: &mut self.q3_draw_contexts,
+            trimeshes: &mut self.q3_trimeshes,
+            styles: &mut self.q3_styles,
+            cameras: &mut self.q3_cameras,
+            lights: &mut self.q3_lights,
+            present_pacing: &mut self.q3_present_pacing,
+        };
+        let q3 = &mut q3_state;
+        let q3_present_vsync = q3.present_pacing.enabled;
         let mut input_sprocket = self.input_sprocket;
-        let mut input_sprocket_virtual_elements =
-            std::mem::take(&mut self.input_sprocket_virtual_elements);
-        let mut toolbox_startup = std::mem::take(&mut self.toolbox_startup);
-        let mut quicktime = std::mem::take(&mut self.quicktime);
-        let mut sound = std::mem::take(&mut self.sound);
+        let mut input_sprocket_virtual_elements = &mut self.input_sprocket_virtual_elements;
+        let mut toolbox_startup = &mut self.toolbox_startup;
+        let mut quicktime = &mut self.quicktime;
+        let mut sound = &mut self.sound;
         let mut glm_mode = self.glm_mode;
         let mut glm_callbacks = self.glm_callbacks;
-        let mut glm_callback_stack = std::mem::take(&mut self.glm_callback_stack);
-        let mut glm_allocations = std::mem::take(&mut self.glm_allocations);
-        let mut rave = std::mem::take(&mut self.rave);
-        let mut glm_page_free_all_queue = std::mem::take(&mut self.glm_page_free_all_queue);
+        let mut glm_callback_stack = &mut self.glm_callback_stack;
+        let glm_allocations = &mut self.glm_allocations;
+        let mut rave = &mut self.rave;
+        let glm_page_free_all_queue = &mut self.glm_page_free_all_queue;
         let mut glm_error = self.glm_error;
-        let timer_tasks = std::mem::take(&mut self.timer_tasks);
-        let vbl_tasks = std::mem::take(&mut self.vbl_tasks);
-        let callback_scheduling = self.callback_scheduling.shared_handle();
+        let timer_tasks = &self.timer_tasks;
+        let vbl_tasks = &self.vbl_tasks;
+        let callback_scheduling = &self.callback_scheduling;
         // Keep File and Resource Manager records in their process-owned
         // managers for the whole native execution slice. The classic
         // adapter can enter through Mixed Mode while an import is running,
@@ -356,36 +389,38 @@ impl PpcLoadedApp {
         // would leave the process temporarily with an empty manager view.
         // (Inside Macintosh: Files, 1992, pp. 1-7–1-9; Inside Macintosh
         // Volume I, 1985, pp. I-109–I-110.)
-        let current_gworld = self.current_gworld.shared_handle();
-        let current_gdevice = self.current_gdevice.shared_handle();
-        let quickdraw_op_colors = self.quickdraw_op_colors.shared_handle();
-        let quickdraw_hilite_colors = self.quickdraw_hilite_colors.shared_handle();
+        let current_gworld = &self.current_gworld;
+        let current_gdevice = &self.current_gdevice;
+        let quickdraw_op_colors = &self.quickdraw_op_colors;
+        let quickdraw_hilite_colors = &self.quickdraw_hilite_colors;
         let screen_clut = self.screen_clut.shared_handle();
         let color_manager_clut = self.color_manager_clut.shared_handle();
-        let display_gamma = self.display_gamma.shared_handle();
+        let display_gamma = &self.display_gamma;
         let mut quickdraw_fore_color = self.quickdraw_fore_color;
-        let mut quickdraw_fore_indices = std::mem::take(&mut self.quickdraw_fore_indices);
+        let mut quickdraw_fore_indices = &mut self.quickdraw_fore_indices;
         let mut quickdraw_back_color = self.quickdraw_back_color;
         let mut quickdraw_pen_h = self.quickdraw_pen_h;
         let mut quickdraw_pen_v = self.quickdraw_pen_v;
         let mut quickdraw_text_mode = self.quickdraw_text_mode;
         let mut quickdraw_text_size = self.quickdraw_text_size;
         let process_quickdraw_port_state_attached = self.process_quickdraw_port_state_attached;
-        let cursor_state = std::mem::take(&mut self.cursor_state);
-        let vfs_volumes = self.vfs_volumes.shared_handle();
-        let vfs_directories = self.vfs_directories.shared_handle();
-        let next_vfs_dir_id = self.next_vfs_dir_id.shared_handle();
-        let default_dir_id = self.default_dir_id.shared_handle();
-        let working_directories = self.working_directories.shared_handle();
-        let next_working_directory_ref_num = self.next_working_directory_ref_num.shared_handle();
-        let application_working_directory_ref_num =
-            self.application_working_directory_ref_num.shared_handle();
-        let param_text = self.param_text.shared_handle();
-        let mut scrap = std::mem::take(&mut self.scrap);
-        let list_manager = std::mem::take(&mut self.list_manager);
+        let cursor_state = &self.cursor_state;
+        let vfs_volumes = process_file_system.vfs_volumes.shared_handle();
+        let vfs_directories = process_file_system.vfs_directories.shared_handle();
+        let next_vfs_dir_id = process_file_system.next_vfs_dir_id.shared_handle();
+        let default_dir_id = process_file_system.default_dir_id.shared_handle();
+        let working_directories = process_file_system.working_directories.shared_handle();
+        let next_working_directory_ref_num =
+            process_file_system.next_working_directory_ref_num.shared_handle();
+        let application_working_directory_ref_num = process_file_system
+            .application_working_directory_ref_num
+            .shared_handle();
+        let param_text = &self.param_text;
+        let mut scrap = &mut self.scrap;
+        let list_manager = &self.list_manager;
         let collections = self.collections.shared_handle();
         let drag_manager = self.drag_manager.shared_handle();
-        let mut draw_sprocket = std::mem::take(&mut self.draw_sprocket);
+        let mut draw_sprocket = &mut self.draw_sprocket;
         let mut handled_import_count = 0u32;
         let mut last_import_index = None;
         let mut unsupported_import_index = None;
@@ -416,6 +451,11 @@ impl PpcLoadedApp {
         let result = {
             type Mem = PpcSectionMem;
             let mut handle_import = |elapsed, index, cpu: &mut PpcCpu, memory: &mut Mem| {
+                // The import is a Toolbox call Systemless performs, not guest
+                // code; guest stores resume when it returns.
+                let presentation = memory.presentation();
+                presentation.set_guest_stores(false);
+                let _guest_stores_resume = PpcGuestStoresResume(presentation);
                 if index == PPC_THREAD_RETURN_IMPORT_INDEX {
                     // ThreadEntryProc returns its result in R3. Retire only
                     // after validating the successor and result destination.
@@ -540,6 +580,10 @@ impl PpcLoadedApp {
                             .execution
                             .resume_menu_call(GuestIsa::PowerPc)
                         {
+                            // A retained menu owns the press until mouse-up. Motion
+                            // after release must not change the selected row.
+                            let input = event_queue
+                                .with_mut(|queue| ppc_button_tracking_input(queue, input));
                             let heap = process_memory_manager
                                 .native_heap_state()
                                 .expect("native allocator registered during execution");
@@ -650,6 +694,42 @@ impl PpcLoadedApp {
                     unsupported_import_index = Some(index);
                     return PpcImportAction::Halt;
                 }
+                if index == PPC_GUEST_CALL_PREPARE_IMPORT_INDEX {
+                    // A 68K caller entered a RoutineDescriptor whose native
+                    // fragment needs preparing; prepare it and call main on
+                    // the caller's behalf.
+                    let Some((request, arguments)) = guest_calls.take_resource_preparation()
+                    else {
+                        return PpcImportAction::Halt;
+                    };
+                    let Some(native_heap) = process_memory_manager.native_heap_state() else {
+                        return PpcImportAction::Halt;
+                    };
+                    let mut heap_cursor = native_heap.heap_cursor;
+                    let mut last_mem_error = native_heap.last_mem_error;
+                    let heap_limit =
+                        process_memory_manager.native_allocation_limit(native_heap.heap_limit);
+                    let action = ppc_prepare_resource_for_m68k(
+                        cpu,
+                        memory,
+                        &mut *process_memory_manager,
+                        &guest_calls,
+                        &mut heap_cursor,
+                        heap_limit,
+                        &mut cfm_connections,
+                        &mut next_cfm_connection_id,
+                        &mut import_run_state,
+                        request,
+                        arguments,
+                    );
+                    ppc_apply_process_native_allocator(
+                        process_memory_manager,
+                        memory,
+                        &mut heap_cursor,
+                        &mut last_mem_error,
+                    );
+                    return action;
+                }
                 if index == PPC_STD_FILTER_IMPORT_INDEX {
                     return PpcImportAction::Return(ppc_standard_filter_proc(cpu, memory));
                 }
@@ -702,30 +782,35 @@ impl PpcLoadedApp {
                     elapsed,
                 );
                 let dispatcher_target = import_run_state.dispatcher_target_cloned(index);
-                let is_tick_count_import = dispatcher_target
-                    .as_ref()
-                    .is_some_and(|target| *target == PpcImportDispatcherTarget::TickCount);
-                // Most per-frame imports are handled by the small fast path
-                // below. Defer cloning their library and symbol strings until
-                // tracing or the general dispatcher actually needs them.
-                let mut binding = trace_recent_on_halt
-                    .then(|| import_run_state.binding_cloned(index))
-                    .flatten();
-                if !is_tick_count_import {
-                    tick_count_idle_poll.reset();
+                if let Some(target) = dispatcher_target.as_ref() {
+                    process_input.note_presentation_settled(target.settles_presentation());
                 }
+                // Most per-frame imports are handled by the small fast path
+                // below. Defer copying their library and symbol strings into
+                // the reusable scratch binding until tracing or the general
+                // dispatcher actually needs them.
+                let mut binding_loaded = trace_recent_on_halt
+                    && import_run_state.copy_binding_into(index, &mut scratch_binding);
+                tick_count_idle_poll.note_import(
+                    dispatcher_target.as_ref(),
+                    quicktime.movies_task_work_epoch,
+                    toolbox_startup.event_avail_work_epoch,
+                );
                 if !trace_imports && !trace_ppc && !trace_qd3d {
-                    if q3_start_rendering_import_index == Some(index) {
+                    if matches!(
+                        dispatcher_target,
+                        Some(PpcImportDispatcherTarget::Q3ViewStartRendering)
+                    ) {
                         let action =
                             PpcImportAction::Return(u32::from(ppc_q3_view_start_rendering(
                                 cpu,
-                                &mut q3_views,
-                                &q3_objects,
-                                &mut q3_submissions,
-                                &mut q3_submission_transforms,
-                                &mut q3_submission_materials,
-                                &mut q3_submission_lights,
-                                &mut q3_error_state,
+                                &mut q3.views,
+                                &q3.objects,
+                                &mut q3.submissions,
+                                &mut q3.submission_transforms,
+                                &mut q3.submission_materials,
+                                &mut q3.submission_lights,
+                                &mut q3.error_state,
                             )));
                         handled_import_count = handled_import_count.saturating_add(1);
                         return ppc_import_action_with_extra_cycles(
@@ -733,25 +818,44 @@ impl PpcLoadedApp {
                             PPC_Q3_HOT_IMPORT_EXTRA_CYCLES,
                         );
                     }
-                    if q3_end_rendering_import_index == Some(index) {
+                    if matches!(
+                        dispatcher_target,
+                        Some(PpcImportDispatcherTarget::Q3ViewEndRendering)
+                    ) {
+                        let is_q3_window_port = |port: u32| {
+                            ppc_is_window_manager_port(port)
+                                || port == draw_sprocket.front_buffer_gworld
+                                || window_list.contains_window(port)
+                        };
                         let action = dispatch_q3_view_end_rendering_import(
                             cpu,
-                            &mut q3_views,
-                            &q3_cameras,
-                            &q3_objects,
-                            &mut q3_submissions,
-                            &mut q3_submission_transforms,
-                            &mut q3_submission_materials,
-                            &mut q3_submission_lights,
-                            &mut q3_completed_frames,
-                            &mut q3_retained_frames,
-                            &mut q3_state_only_completed_frame_batches,
-                            &q3_draw_contexts,
-                            &q3_trimeshes,
+                            &mut q3.views,
+                            &q3.cameras,
+                            &q3.objects,
+                            &mut q3.submissions,
+                            &mut q3.submission_transforms,
+                            &mut q3.submission_materials,
+                            &mut q3.submission_lights,
+                            &mut q3.completed_frames,
+                            &mut q3.retained_frames,
+                            &mut q3.state_only_completed_frame_batches,
+                            &q3.draw_contexts,
+                            &q3.trimeshes,
                             &gworlds,
-                            *current_gworld,
-                            &mut q3_error_state,
+                            **current_gworld,
+                            &mut q3.error_state,
                             input.is_idle(),
+                            q3_present_vsync.then_some(PpcQ3PresentPacing {
+                                state: &mut q3.present_pacing,
+                                park_enabled: true,
+                                tick: import_tick_count,
+                                cycles_until_next_tick: ppc_cycles_until_next_tick(
+                                    clock_cycles_per_tick,
+                                    clock_cycle_phase,
+                                    elapsed,
+                                ),
+                                is_window_port: &is_q3_window_port,
+                            }),
                         );
                         handled_import_count = handled_import_count.saturating_add(1);
                         return ppc_import_action_with_extra_cycles(
@@ -782,12 +886,15 @@ impl PpcLoadedApp {
                 ) {
                     Ok(Some(action)) => {
                         if trace_imports {
-                            if binding.is_none() {
-                                binding = import_run_state.binding_cloned(index);
+                            if !binding_loaded {
+                                binding_loaded =
+                                    import_run_state.copy_binding_into(index, &mut scratch_binding);
                             }
-                            let binding = binding
-                                .as_ref()
-                                .expect("live trap import tracing resolves a known binding");
+                            debug_assert!(
+                                binding_loaded,
+                                "live trap import tracing resolves a known binding"
+                            );
+                            let binding = &scratch_binding;
                             push_ppc_hle_import_trace_entry(
                                 &mut import_trace,
                                 PpcHleImportTraceEntry {
@@ -810,9 +917,11 @@ impl PpcLoadedApp {
                     Err(()) => return PpcImportAction::Halt,
                 }
                 if trace_recent_on_halt {
-                    let binding = binding
-                        .as_ref()
-                        .expect("recent import tracing resolves a known binding");
+                    debug_assert!(
+                        binding_loaded,
+                        "recent import tracing resolves a known binding"
+                    );
+                    let binding = &scratch_binding;
                     let entry = PpcHleImportTraceEntry {
                         import_index: index,
                         library_name: binding.library_name.clone(),
@@ -834,6 +943,14 @@ impl PpcLoadedApp {
                         recent_imports.pop_front();
                     }
                 }
+                // A control definition returning to the import that queued
+                // it re-enters that import with the definition's registers.
+                // Only the general dispatch path resumes the queued messages,
+                // so no fast path may answer the re-entry. Inside Macintosh:
+                // Macintosh Toolbox Essentials (1992), p. 5-109: the Control
+                // Manager sends drawCntl for every visible control drawn.
+                let resuming_control_definition =
+                    ppc_definition_resume_pending(&toolbox_startup, cpu);
                 // A null event cannot select an item. Pending callbacks
                 // still need the general dispatch path.
                 let null_dialog_poll = matches!(
@@ -843,8 +960,77 @@ impl PpcLoadedApp {
                     )
                 ) && dialog_callback_stack.is_empty()
                     && memory.read_u16_be(cpu.gpr[3]) == Some(0);
+                let pure_toolbox_query = toolbox_startup.pending_launch.is_none()
+                    && match dispatcher_target {
+                        PpcImportDispatcherTarget::FrontWindow
+                            | PpcImportDispatcherTarget::GetWRefCon
+                            | PpcImportDispatcherTarget::GetPortBitMapForCopyBits
+                            | PpcImportDispatcherTarget::GetGWorldDevice
+                            | PpcImportDispatcherTarget::GetGWorldPixMap
+                            | PpcImportDispatcherTarget::QDDone
+                            | PpcImportDispatcherTarget::QDError => true,
+                        PpcImportDispatcherTarget::GetPort => {
+                            !block_copy_overlaps_boundary_state(cpu.gpr[3], 4, &window_list)
+                        }
+                        PpcImportDispatcherTarget::GetGWorld => [cpu.gpr[3], cpu.gpr[4]].into_iter()
+                            .filter(|address| *address != 0)
+                            .all(|address| !block_copy_overlaps_boundary_state(address, 4, &window_list)),
+                        _ => false,
+                    };
+                // Hot Toolbox operations that do not allocate handles, touch
+                // files or resources, or need the full dispatch context.
+                let safe_output = |address, size| {
+                    !block_copy_overlaps_boundary_state(address, size, &window_list)
+                };
+                let hot_toolbox_fast_path = toolbox_startup.pending_launch.is_none()
+                    && match dispatcher_target {
+                        PpcImportDispatcherTarget::SetPort
+                        | PpcImportDispatcherTarget::SetPortWindowPort
+                        | PpcImportDispatcherTarget::SetPortDialogPort
+                        | PpcImportDispatcherTarget::SetGWorld => {
+                            toolbox_startup.init_graf_global_ptr == 0
+                                || safe_output(toolbox_startup.init_graf_global_ptr, 4)
+                        }
+                        PpcImportDispatcherTarget::GetMouse => {
+                            (cpu.gpr[3] == 0 || safe_output(cpu.gpr[3], 4))
+                                && process_input.cursor_device_records().is_none_or(|records| {
+                                    records.data.checked_add(8).is_some_and(|addr| safe_output(addr, 12))
+                                })
+                        }
+                        PpcImportDispatcherTarget::SetEmptyRgn => ppc_rgn_ptr(memory, cpu.gpr[3])
+                            .is_none_or(|ptr| safe_output(ptr, 10)),
+                        // A due blink redraws, which needs the full dispatcher.
+                        PpcImportDispatcherTarget::TEIdle => {
+                            !dispatch_textedit::ppc_te_idle_blink_due(
+                                memory,
+                                cpu.gpr[3],
+                                import_tick_count,
+                            )
+                        }
+                        PpcImportDispatcherTarget::InitCursor
+                        | PpcImportDispatcherTarget::SetEventMask
+                        | PpcImportDispatcherTarget::SystemTask
+                        | PpcImportDispatcherTarget::GetMainDevice
+                        | PpcImportDispatcherTarget::GetDeviceList
+                        | PpcImportDispatcherTarget::DialogCompatibility(
+                            PpcDialogCompatibilityOperation::IsDialogEvent,
+                        ) => true,
+                        _ => false,
+                    };
+                let clip_rect_fast_rgn = (toolbox_startup.pending_launch.is_none()
+                    && matches!(dispatcher_target, PpcImportDispatcherTarget::ClipRect))
+                .then(|| {
+                    let port = current_gworld.get();
+                    port.checked_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET)
+                        .and_then(|addr| memory.read_u32_be(addr))
+                        .filter(|&clip_rgn| {
+                            ppc_rgn_ptr(memory, clip_rgn).is_some_and(|ptr| safe_output(ptr, 10))
+                        })
+                })
+                .flatten();
                 if !trace_ppc
-                    && (*dispatcher_target != PpcImportDispatcherTarget::TickCount
+                    && !resuming_control_definition
+                    && (!matches!(dispatcher_target, PpcImportDispatcherTarget::TickCount)
                         || !trace_imports)
                     && (matches!(
                         dispatcher_target,
@@ -860,15 +1046,42 @@ impl PpcLoadedApp {
                             | PpcImportDispatcherTarget::StdFilterProc
                             | PpcImportDispatcherTarget::EnableMenuItem
                             | PpcImportDispatcherTarget::DisableMenuItem
-                    ) || null_dialog_poll)
+                    ) || null_dialog_poll
+                        || pure_toolbox_query
+                        || hot_toolbox_fast_path
+                        || clip_rect_fast_rgn.is_some()
+                        // The general path traces some copies and reconciles
+                        // boundary-managed low-memory globals and window links.
+                        || match dispatcher_target {
+                            PpcImportDispatcherTarget::BlockMove => {
+                                !ppc_hle_trace_enabled()
+                                    && !block_copy_overlaps_boundary_state(
+                                        cpu.gpr[4],
+                                        cpu.gpr[5] as i32,
+                                        &window_list,
+                                    )
+                            }
+                            PpcImportDispatcherTarget::BlockZero => {
+                                !ppc_hle_trace_enabled()
+                                    && !block_copy_overlaps_boundary_state(
+                                        cpu.gpr[3],
+                                        cpu.gpr[4] as i32,
+                                        &window_list,
+                                    )
+                            }
+                            _ => false,
+                        })
                 {
                     if trace_imports {
-                        if binding.is_none() {
-                            binding = import_run_state.binding_cloned(index);
+                        if !binding_loaded {
+                            binding_loaded =
+                                import_run_state.copy_binding_into(index, &mut scratch_binding);
                         }
-                        let binding = binding
-                            .as_ref()
-                            .expect("import tracing resolves a known binding");
+                        debug_assert!(
+                            binding_loaded,
+                            "import tracing resolves a known binding"
+                        );
+                        let binding = &scratch_binding;
                         push_ppc_hle_import_trace_entry(
                             &mut import_trace,
                             PpcHleImportTraceEntry {
@@ -983,17 +1196,286 @@ impl PpcLoadedApp {
                                 process_memory_manager.native_handle_records(),
                                 cpu.gpr[3],
                                 cpu.gpr[4] as u16 as i16,
-                                *dispatcher_target == PpcImportDispatcherTarget::EnableMenuItem,
+                                matches!(
+                                    dispatcher_target,
+                                    PpcImportDispatcherTarget::EnableMenuItem
+                                ),
                             );
                             PpcImportAction::ReturnPreserve
                         }
+                        // Byte copies within guest memory: no handle, port or
+                        // process state to bring up to date around them.
+                        PpcImportDispatcherTarget::BlockMove => {
+                            ppc_block_move(cpu, memory);
+                            PpcImportAction::ReturnPreserve
+                        }
+                        PpcImportDispatcherTarget::BlockZero => {
+                            ppc_block_zero(cpu, memory);
+                            PpcImportAction::ReturnPreserve
+                        }
+                        PpcImportDispatcherTarget::FrontWindow => {
+                            let front_visible =
+                                ppc_front_visible_process_window(memory, &window_list);
+                            let window = crate::window_manager::evaluate_front_window(
+                                draw_sprocket
+                                    .active_context
+                                    .and(draw_sprocket.blanking_window),
+                                front_visible,
+                            );
+                            PpcImportAction::Return(window)
+                        }
+                        PpcImportDispatcherTarget::GetPort => {
+                            let port_ptr = cpu.gpr[3];
+                            if port_ptr != 0 && ppc_memory_can_write_bytes(memory, port_ptr, 4) {
+                                let _ = memory.write_u32_be(port_ptr, current_gworld.get());
+                            }
+                            PpcImportAction::ReturnPreserve
+                        }
+                        PpcImportDispatcherTarget::GetGWorld => {
+                            let port_ptr = cpu.gpr[3];
+                            let device_ptr = cpu.gpr[4];
+                            if ppc_optional_output_can_write(memory, port_ptr, 4)
+                                && ppc_optional_output_can_write(memory, device_ptr, 4)
+                            {
+                                if port_ptr != 0 {
+                                    let _ = memory.write_u32_be(port_ptr, current_gworld.get());
+                                }
+                                if device_ptr != 0 {
+                                    let _ = memory.write_u32_be(device_ptr, current_gdevice.get());
+                                }
+                            }
+                            PpcImportAction::ReturnPreserve
+                        }
+                        PpcImportDispatcherTarget::GetWRefCon => {
+                            let window = cpu.gpr[3];
+                            let ref_con = if window != 0 {
+                                memory.read_u32_be(
+                                    window.wrapping_add(PPC_CGRAF_PORT_WINDOW_REF_CON_OFFSET),
+                                )
+                            } else {
+                                None
+                            };
+                            let result =
+                                crate::window_manager::evaluate_get_w_ref_con(window, ref_con);
+                            PpcImportAction::Return(result)
+                        }
+                        PpcImportDispatcherTarget::GetPortBitMapForCopyBits => {
+                            let bits = (cpu.gpr[3] != 0)
+                                .then(|| cpu.gpr[3].checked_add(2))
+                                .flatten()
+                                .filter(|bits| ppc_memory_read_bytes(memory, *bits, 14).is_some())
+                                .unwrap_or(0);
+                            PpcImportAction::Return(bits)
+                        }
+                        PpcImportDispatcherTarget::GetGWorldDevice => PpcImportAction::Return(
+                            ppc_gworld_device(&gworlds, cpu.gpr[3]).unwrap_or(0),
+                        ),
+                        PpcImportDispatcherTarget::GetGWorldPixMap => {
+                            PpcImportAction::Return(ppc_gworld_pixmap(memory, &gworlds, cpu.gpr[3]))
+                        }
+                        PpcImportDispatcherTarget::QDDone => PpcImportAction::Return(1),
+                        PpcImportDispatcherTarget::QDError => PpcImportAction::Return(
+                            ppc_i16_result(*toolbox_startup.last_quickdraw_error),
+                        ),
+                        PpcImportDispatcherTarget::SetPort
+                        | PpcImportDispatcherTarget::SetPortWindowPort
+                        | PpcImportDispatcherTarget::SetPortDialogPort => {
+                            let port = match dispatcher_target {
+                                PpcImportDispatcherTarget::SetPortDialogPort => {
+                                    crate::dialog_manager::evaluate_set_port_dialog_port(cpu.gpr[3])
+                                }
+                                PpcImportDispatcherTarget::SetPortWindowPort => {
+                                    crate::window_manager::evaluate_set_port_window_port(cpu.gpr[3])
+                                }
+                                _ => cpu.gpr[3],
+                            };
+                            current_gworld.with_mut(|current_gworld| {
+                                current_gdevice.with_mut(|current_gdevice| {
+                                    *current_gworld = port;
+                                    *current_gdevice = ppc_gworld_device(&gworlds, *current_gworld)
+                                        .unwrap_or(*current_gdevice);
+                                    ppc_register_gdevice(&mut toolbox_startup, *current_gdevice);
+                                    ppc_restore_port_colors(
+                                        memory,
+                                        *current_gworld,
+                                        &mut quickdraw_fore_color,
+                                        &mut quickdraw_back_color,
+                                    );
+                                    if toolbox_startup.init_graf_global_ptr != 0 {
+                                        let _ = memory.write_u32_be(
+                                            toolbox_startup.init_graf_global_ptr,
+                                            *current_gworld,
+                                        );
+                                    }
+                                    if ppc_gworld_trace_enabled() {
+                                        eprintln!(
+                                            "[PPC-GWORLD-TRACE] SetPort port=${:08X} gdevice=${:08X}",
+                                            *current_gworld, *current_gdevice
+                                        );
+                                    }
+                                });
+                            });
+                            PpcImportAction::ReturnPreserve
+                        }
+                        PpcImportDispatcherTarget::SetGWorld => {
+                            current_gworld.with_mut(|current_gworld| {
+                                current_gdevice.with_mut(|current_gdevice| {
+                                    *current_gworld = cpu.gpr[3];
+                                    *current_gdevice = if cpu.gpr[4] != 0 {
+                                        cpu.gpr[4]
+                                    } else {
+                                        ppc_gworld_device(&gworlds, *current_gworld)
+                                            .unwrap_or(PPC_MAIN_GDEVICE)
+                                    };
+                                    if let Some((h, v)) = ppc_gworld_pen(memory, *current_gworld) {
+                                        quickdraw_pen_h = h;
+                                        quickdraw_pen_v = v;
+                                    }
+                                    ppc_restore_port_colors(
+                                        memory,
+                                        *current_gworld,
+                                        &mut quickdraw_fore_color,
+                                        &mut quickdraw_back_color,
+                                    );
+                                    if toolbox_startup.init_graf_global_ptr != 0 {
+                                        let _ = memory.write_u32_be(
+                                            toolbox_startup.init_graf_global_ptr,
+                                            *current_gworld,
+                                        );
+                                    }
+                                    if ppc_gworld_trace_enabled() {
+                                        eprintln!(
+                                            "[PPC-GWORLD-TRACE] SetGWorld port=${:08X} requested_gdevice=${:08X} gdevice=${:08X}",
+                                            *current_gworld, cpu.gpr[4], *current_gdevice
+                                        );
+                                    }
+                                });
+                            });
+                            PpcImportAction::ReturnPreserve
+                        }
+                        PpcImportDispatcherTarget::ClipRect => {
+                            let clip_rgn = clip_rect_fast_rgn.expect("checked clip region");
+                            let err = if let Some((top, left, bottom, right)) =
+                                ppc_read_rect(memory, cpu.gpr[3])
+                            {
+                                if ppc_write_rgn_bbox(memory, clip_rgn, top, left, bottom, right)
+                                    .is_some()
+                                {
+                                    PPC_NO_ERR
+                                } else {
+                                    PPC_PARAM_ERR
+                                }
+                            } else {
+                                PPC_PARAM_ERR
+                            };
+                            process_memory_manager.set_native_mem_error(err);
+                            PpcImportAction::ReturnPreserve
+                        }
+                        PpcImportDispatcherTarget::GetMouse => {
+                            let point_ptr = cpu.gpr[3];
+                            ppc_apply_pending_cursor_warp(memory);
+                            let mouse_point =
+                                memory.read_u32_be(crate::memory::globals::addr::MOUSE_LOC2);
+                            if point_ptr != 0 && ppc_memory_can_write_bytes(memory, point_ptr, 4) {
+                                let (global_v, global_h) = match mouse_point {
+                                    Some(point) => ((point >> 16) as u16, point as u16),
+                                    None => (input.mouse_v as u16, input.mouse_h as u16),
+                                };
+                                let _ = memory.write_u16_be(point_ptr, global_v);
+                                let _ = memory.write_u16_be(point_ptr + 2, global_h);
+                                let _ = ppc_transform_port_point(
+                                    memory,
+                                    current_gworld.get(),
+                                    point_ptr,
+                                    false,
+                                );
+                            }
+                            if crate::trap::dispatch::trace_input_enabled() {
+                                let local_v = memory
+                                    .read_u16_be(point_ptr)
+                                    .unwrap_or(input.mouse_v as u16)
+                                    as i16;
+                                let local_h = memory
+                                    .read_u16_be(point_ptr.saturating_add(2))
+                                    .unwrap_or(input.mouse_h as u16)
+                                    as i16;
+                                eprintln!(
+                                    "[INPUT] PPC GetMouse ptr=${point_ptr:08X} -> ({}, {})",
+                                    local_v, local_h
+                                );
+                            }
+                            if let Some(point) = mouse_point {
+                                let (v, h) = ((point >> 16) as i16, point as i16);
+                                if (v, h) != (input.mouse_v, input.mouse_h) {
+                                    ppc_rebase_mouse_warp(
+                                        &mut input_sprocket,
+                                        input,
+                                        (v, h),
+                                        &input_sprocket_virtual_elements,
+                                    );
+                                }
+                                input.mouse_v = v;
+                                input.mouse_h = h;
+                                process_input.set_mouse_position((v, h));
+                                if let Some(records) = process_input.cursor_device_records() {
+                                    let _ = memory.write_bytes(
+                                        records.data + 8,
+                                        &crate::cursor_manager::cursor_device_position_bytes((
+                                            v, h,
+                                        )),
+                                    );
+                                }
+                            }
+                            PpcImportAction::ReturnPreserve
+                        }
+                        PpcImportDispatcherTarget::InitCursor => {
+                            let _action = crate::cursor_manager::evaluate_init_cursor();
+                            cursor_state.init();
+                            PpcImportAction::ReturnPreserve
+                        }
+                        PpcImportDispatcherTarget::SetEmptyRgn => {
+                            let _ = ppc_set_empty_rgn(memory, cpu.gpr[3]);
+                            PpcImportAction::ReturnPreserve
+                        }
+                        PpcImportDispatcherTarget::SetEventMask => {
+                            let _ = memory.write_u16_be(
+                                crate::memory::globals::addr::SYS_EVT_MASK,
+                                cpu.gpr[3] as u16,
+                            );
+                            PpcImportAction::ReturnPreserve
+                        }
+                        PpcImportDispatcherTarget::SystemTask => {
+                            let _action = crate::desk_manager::evaluate_system_task();
+                            PpcImportAction::ReturnPreserve
+                        }
+                        PpcImportDispatcherTarget::TEIdle => {
+                            dispatch_textedit::dispatch_te_idle_fast(cpu, memory, import_tick_count)
+                        }
+                        PpcImportDispatcherTarget::GetMainDevice
+                        | PpcImportDispatcherTarget::GetDeviceList => {
+                            PpcImportAction::Return(PPC_MAIN_GDEVICE)
+                        }
+                        PpcImportDispatcherTarget::DialogCompatibility(
+                            PpcDialogCompatibilityOperation::IsDialogEvent,
+                        ) => dispatch_dialog::dispatch_is_dialog_event_fast(
+                            cpu,
+                            memory,
+                            &window_list,
+                            draw_sprocket
+                                .active_context
+                                .and(draw_sprocket.blanking_window),
+                            &gworlds,
+                        ),
                         _ => unreachable!(),
                     };
                     handled_import_count = handled_import_count.saturating_add(1);
                     return action;
                 }
-                let Some(binding) = binding.or_else(|| import_run_state.binding_cloned(index))
-                else {
+                if !binding_loaded {
+                    binding_loaded =
+                        import_run_state.copy_binding_into(index, &mut scratch_binding);
+                }
+                if !binding_loaded {
                     unsupported_import_index = Some(index);
                     if trace_ppc {
                         eprintln!(
@@ -1004,10 +1486,13 @@ impl PpcLoadedApp {
                         );
                     }
                     return PpcImportAction::Halt;
-                };
-                let binding = &binding;
+                }
+                let binding = &scratch_binding;
                 if !trace_ppc && !trace_qd3d {
-                    if q3_start_rendering_import_index == Some(index) {
+                    if matches!(
+                        binding.dispatcher_target,
+                        PpcImportDispatcherTarget::Q3ViewStartRendering
+                    ) {
                         if trace_imports {
                             push_ppc_hle_import_trace_entry(
                                 &mut import_trace,
@@ -1027,13 +1512,13 @@ impl PpcLoadedApp {
                         let action =
                             PpcImportAction::Return(u32::from(ppc_q3_view_start_rendering(
                                 cpu,
-                                &mut q3_views,
-                                &q3_objects,
-                                &mut q3_submissions,
-                                &mut q3_submission_transforms,
-                                &mut q3_submission_materials,
-                                &mut q3_submission_lights,
-                                &mut q3_error_state,
+                                &mut q3.views,
+                                &q3.objects,
+                                &mut q3.submissions,
+                                &mut q3.submission_transforms,
+                                &mut q3.submission_materials,
+                                &mut q3.submission_lights,
+                                &mut q3.error_state,
                             )));
                         handled_import_count = handled_import_count.saturating_add(1);
                         return ppc_import_action_with_extra_cycles(
@@ -1041,7 +1526,10 @@ impl PpcLoadedApp {
                             ppc_import_extra_cycles_for_binding(binding),
                         );
                     }
-                    if q3_end_rendering_import_index == Some(index) {
+                    if matches!(
+                        binding.dispatcher_target,
+                        PpcImportDispatcherTarget::Q3ViewEndRendering
+                    ) {
                         if trace_imports {
                             push_ppc_hle_import_trace_entry(
                                 &mut import_trace,
@@ -1058,24 +1546,40 @@ impl PpcLoadedApp {
                                 },
                             );
                         }
+                        let is_q3_window_port = |port: u32| {
+                            ppc_is_window_manager_port(port)
+                                || port == draw_sprocket.front_buffer_gworld
+                                || window_list.contains_window(port)
+                        };
                         let action = dispatch_q3_view_end_rendering_import(
                             cpu,
-                            &mut q3_views,
-                            &q3_cameras,
-                            &q3_objects,
-                            &mut q3_submissions,
-                            &mut q3_submission_transforms,
-                            &mut q3_submission_materials,
-                            &mut q3_submission_lights,
-                            &mut q3_completed_frames,
-                            &mut q3_retained_frames,
-                            &mut q3_state_only_completed_frame_batches,
-                            &q3_draw_contexts,
-                            &q3_trimeshes,
+                            &mut q3.views,
+                            &q3.cameras,
+                            &q3.objects,
+                            &mut q3.submissions,
+                            &mut q3.submission_transforms,
+                            &mut q3.submission_materials,
+                            &mut q3.submission_lights,
+                            &mut q3.completed_frames,
+                            &mut q3.retained_frames,
+                            &mut q3.state_only_completed_frame_batches,
+                            &q3.draw_contexts,
+                            &q3.trimeshes,
                             &gworlds,
-                            *current_gworld,
-                            &mut q3_error_state,
+                            **current_gworld,
+                            &mut q3.error_state,
                             input.is_idle(),
+                            q3_present_vsync.then_some(PpcQ3PresentPacing {
+                                state: &mut q3.present_pacing,
+                                park_enabled: true,
+                                tick: import_tick_count,
+                                cycles_until_next_tick: ppc_cycles_until_next_tick(
+                                    clock_cycles_per_tick,
+                                    clock_cycle_phase,
+                                    elapsed,
+                                ),
+                                is_window_port: &is_q3_window_port,
+                            }),
                         );
                         handled_import_count = handled_import_count.saturating_add(1);
                         return ppc_import_action_with_extra_cycles(
@@ -1115,23 +1619,7 @@ impl PpcLoadedApp {
                     cpu.gpr[3], cpu.gpr[4], cpu.gpr[5], cpu.gpr[6], cpu.gpr[7], cpu.gpr[8],
                 ];
                 let qd3d_before = if trace_this_qd3d {
-                    Some(qd3d_trace_snapshot(
-                        &q3_objects,
-                        &q3_views,
-                        &q3_submissions,
-                        &q3_completed_frames,
-                        &q3_state_only_completed_frame_batches,
-                        &q3_memory_storages,
-                        &q3_files,
-                        &q3_group_memberships,
-                        &q3_trimeshes,
-                        &q3_draw_contexts,
-                        &q3_mipmap_textures,
-                        &q3_texture_shaders,
-                        &q3_styles,
-                        &q3_cameras,
-                        &q3_lights,
-                    ))
+                    Some(q3.trace_snapshot())
                 } else {
                     None
                 };
@@ -1159,7 +1647,7 @@ impl PpcLoadedApp {
                 if process_quickdraw_port_state_attached {
                     ppc_restore_process_port_draw_state(
                         memory,
-                        *current_gworld,
+                        **current_gworld,
                         &mut quickdraw_fore_color,
                         &mut quickdraw_back_color,
                         &mut quickdraw_pen_h,
@@ -1168,7 +1656,23 @@ impl PpcLoadedApp {
                         &mut quickdraw_text_size,
                     );
                 }
-                let action = if binding.dispatcher_target == PpcImportDispatcherTarget::GlmPageFreeAll {
+                let is_glm_rave_or_getkeys = matches!(
+                    binding.dispatcher_target,
+                    PpcImportDispatcherTarget::GlmPageFreeAll
+                        | PpcImportDispatcherTarget::GlmRealloc
+                        | PpcImportDispatcherTarget::GlmMalloc
+                        | PpcImportDispatcherTarget::GlmCalloc
+                        | PpcImportDispatcherTarget::GlmFree
+                        | PpcImportDispatcherTarget::GlmSetMode
+                        | PpcImportDispatcherTarget::GlmGetInteger
+                        | PpcImportDispatcherTarget::GlmGetError
+                        | PpcImportDispatcherTarget::GlmSetFunc
+                        | PpcImportDispatcherTarget::Rave(_)
+                        | PpcImportDispatcherTarget::GetKeys
+                );
+                let action = if !is_glm_rave_or_getkeys {
+                    None
+                } else if binding.dispatcher_target == PpcImportDispatcherTarget::GlmPageFreeAll {
                     let pending = (cpu.lr == cpu.pc)
                         .then(|| glm_callback_stack.last().copied())
                         .flatten()
@@ -1726,100 +2230,10 @@ impl PpcLoadedApp {
                         input,
                         Some(&mut idle_poll_counts),
                     ))
-                } else if let Some(action) = dispatch_qd3d::dispatch_q3_math_import_fast(
-                    dispatch_qd3d::PpcQ3MathDispatchContext {
-                        target: &binding.dispatcher_target,
-                        cpu,
-                        memory,
-                        q3_objects: &mut q3_objects,
-                        next_q3_object: &mut next_q3_object,
-                        q3_error_state: &mut q3_error_state,
-                    },
-                ) {
-                    Some(action)
-                } else if let Some(action) = dispatch_qd3d::dispatch_q3_shader_style_import_fast(
-                    dispatch_qd3d::PpcQ3ShaderStyleDispatchContext {
-                        target: &binding.dispatcher_target,
-                        cpu,
-                        memory,
-                        q3_objects: &mut q3_objects,
-                        q3_object_refs: &mut q3_object_refs,
-                        q3_error_state: &mut q3_error_state,
-                        next_q3_object: &mut next_q3_object,
-                        q3_texture_shaders: &mut q3_texture_shaders,
-                        q3_mipmap_textures: &mut q3_mipmap_textures,
-                        q3_shader_uv_transforms: &mut q3_shader_uv_transforms,
-                        q3_shader_boundaries: &mut q3_shader_boundaries,
-                        q3_styles: &mut q3_styles,
-                    },
-                ) {
-                    Some(action)
-                } else if let Some(action) = dispatch_qd3d::dispatch_q3_scene_import_fast(
-                    dispatch_qd3d::PpcQ3SceneDispatchContext {
-                        target: &binding.dispatcher_target,
-                        cpu,
-                        memory,
-                        q3_objects: &mut q3_objects,
-                        next_q3_object: &mut next_q3_object,
-                        q3_cameras: &mut q3_cameras,
-                        q3_lights: &mut q3_lights,
-                        q3_error_state: &mut q3_error_state,
-                    },
-                ) {
-                    Some(action)
-                } else if let Some(action) = dispatch_qd3d::dispatch_q3_object_renderer_import_fast(
-                    dispatch_qd3d::PpcQ3ObjectRendererDispatchContext {
-                        target: &binding.dispatcher_target,
-                        cpu,
-                        memory,
-                        stores: PpcQ3ObjectStores {
-                            q3_objects: &mut q3_objects,
-                            q3_object_refs: &mut q3_object_refs,
-                            q3_renderer_preferences: &mut q3_renderer_preferences,
-                            q3_files: &mut q3_files,
-                            q3_group_memberships: &mut q3_group_memberships,
-                            q3_file_groups: &mut q3_file_groups,
-                            q3_views: &mut q3_views,
-                            q3_submissions: &mut q3_submissions,
-                            q3_view_transforms: &mut q3_view_transforms,
-                            q3_submission_transforms: &mut q3_submission_transforms,
-                            q3_view_materials: &mut q3_view_materials,
-                            q3_submission_materials: &mut q3_submission_materials,
-                            q3_submission_lights: &mut q3_submission_lights,
-                            q3_view_state_stack: &mut q3_view_state_stack,
-                            q3_completed_frames: &mut q3_completed_frames,
-                            q3_retained_frames: &mut q3_retained_frames,
-                            q3_fog_styles: &mut q3_fog_styles,
-                            q3_memory_storages: &mut q3_memory_storages,
-                            q3_attributes: &mut q3_attributes,
-                            q3_shader_uv_transforms: &mut q3_shader_uv_transforms,
-                            q3_shader_boundaries: &mut q3_shader_boundaries,
-                            q3_mipmap_textures: &mut q3_mipmap_textures,
-                            q3_texture_shaders: &mut q3_texture_shaders,
-                            q3_draw_contexts: &mut q3_draw_contexts,
-                            q3_trimeshes: &mut q3_trimeshes,
-                            q3_styles: &mut q3_styles,
-                            q3_cameras: &mut q3_cameras,
-                            q3_lights: &mut q3_lights,
-                        },
-                        q3_error_state: &mut q3_error_state,
-                        next_q3_object: &mut next_q3_object,
-                    },
-                ) {
-                    Some(action)
-                } else if let Some(action) = dispatch_qd3d::dispatch_q3_object_group_import_fast(
-                    dispatch_qd3d::PpcQ3ObjectGroupDispatchContext {
-                        target: &binding.dispatcher_target,
-                        cpu,
-                        memory,
-                        q3_objects: &q3_objects,
-                        q3_object_refs: &mut q3_object_refs,
-                        q3_group_memberships: &q3_group_memberships,
-                        q3_file_groups: &mut q3_file_groups,
-                        q3_lights: &q3_lights,
-                        q3_error_state: &mut q3_error_state,
-                    },
-                ) {
+                } else {
+                    None
+                };
+                let action = if let Some(action) = action {
                     Some(action)
                 } else if let Some(action) = dispatch_simple_hot_import_fast(
                     &binding.dispatcher_target,
@@ -1833,34 +2247,60 @@ impl PpcLoadedApp {
                     ),
                 ) {
                     Some(action)
-                } else if let Some(action) = dispatch_qd3d::dispatch_q3_submit_import_fast(
-                    dispatch_qd3d::PpcQ3SubmitDispatchContext {
-                        target: &binding.dispatcher_target,
-                        cpu,
-                        memory,
-                        q3_objects: &q3_objects,
-                        q3_group_memberships: &q3_group_memberships,
-                        q3_views: &mut q3_views,
-                        q3_view_transforms: &mut q3_view_transforms,
-                        q3_submissions: &mut q3_submissions,
-                        q3_submission_transforms: &mut q3_submission_transforms,
-                        q3_view_materials: &mut q3_view_materials,
-                        q3_submission_materials: &mut q3_submission_materials,
-                        q3_submission_lights: &mut q3_submission_lights,
-                        q3_view_state_stack: &mut q3_view_state_stack,
-                        q3_attributes: &q3_attributes,
-                        q3_styles: &q3_styles,
-                        q3_shader_boundaries: &q3_shader_boundaries,
-                        q3_shader_uv_transforms: &q3_shader_uv_transforms,
-                        q3_texture_shaders: &q3_texture_shaders,
-                        q3_mipmap_textures: &q3_mipmap_textures,
-                        q3_trimeshes: &q3_trimeshes,
-                        q3_fog_styles: &mut q3_fog_styles,
-                        q3_lights: &q3_lights,
-                        q3_immediate_trimeshes: &mut q3_immediate_trimeshes,
-                        q3_error_state: &mut q3_error_state,
-                    },
+                } else if !binding
+                    .symbol_name
+                    .as_bytes()
+                    .get(..2)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"q3"))
+                    && !is_quickdraw_3d_library(&binding.library_name)
+                {
+                    None
+                } else if let Some(action) = dispatch_qd3d::dispatch_q3_math_import_fast(
+                    &binding.dispatcher_target,
+                    cpu,
+                    memory,
+                    q3,
                 ) {
+                    Some(action)
+                } else if let Some(action) = dispatch_qd3d::dispatch_q3_shader_style_import_fast(
+                    &binding.dispatcher_target,
+                    cpu,
+                    memory,
+                    q3,
+                ) {
+                    Some(action)
+                } else if let Some(action) = dispatch_qd3d::dispatch_q3_scene_import_fast(
+                    &binding.dispatcher_target,
+                    cpu,
+                    memory,
+                    q3,
+                ) {
+                    Some(action)
+                } else if let Some(action) = dispatch_qd3d::dispatch_q3_object_renderer_import_fast(
+                    &binding.dispatcher_target,
+                    cpu,
+                    memory,
+                    q3,
+                ) {
+                    Some(action)
+                } else if let Some(action) = dispatch_qd3d::dispatch_q3_object_group_import_fast(
+                    &binding.dispatcher_target,
+                    cpu,
+                    memory,
+                    q3,
+                ) {
+                    Some(action)
+                } else if let Some(action) = dispatch_qd3d::dispatch_q3_submit_import_fast(
+                    &binding.dispatcher_target,
+                    cpu,
+                    memory,
+                    q3,
+                ) {
+                    Some(action)
+                } else {
+                    None
+                };
+                let action = if let Some(action) = action {
                     Some(action)
                 } else {
                     // Borrow process-owned File and Resource Manager records
@@ -1870,8 +2310,8 @@ impl PpcLoadedApp {
                     // may outlive this dispatch call or be retained in its
                     // returned action.
                     let action = process_file_system.with_mut(|file_system| {
-                        let launched_app_path = file_system.launched_app_path.clone();
                         let ProcessFileSystemState {
+                            launched_app_path,
                             files,
                             writable_refnums,
                             stdio_streams,
@@ -1879,6 +2319,9 @@ impl PpcLoadedApp {
                             deleted_vfs_file_paths,
                             resource_manager,
                             next_file_ref_num,
+                            classic_vfs_metadata,
+                            classic_next_vfs_file_id,
+                            classic_next_vfs_timestamp,
                             ..
                         } = file_system;
                         screen_clut.with_mut(|screen_clut| {
@@ -1898,18 +2341,46 @@ impl PpcLoadedApp {
                                                 resource_files,
                                                 vfs_resource_files,
                                                 vfs_resources,
+                                                powerpc_selections,
                                                 ..
                                             } = resource_manager;
                                             current_gworld.with_mut(|current_gworld| {
                                             current_gdevice.with_mut(|current_gdevice| {
                                             files.with_mut(|files| {
-                                            let resumed_control = ppc_control_definition_continuation(
+                                            let q3_present_tick = import_tick_count;
+                                            let dsp_front_buffer = draw_sprocket.front_buffer_gworld;
+                                            let is_q3_window_port = |port: u32| {
+                                                ppc_is_window_manager_port(port)
+                                                    || port == dsp_front_buffer
+                                                    || window_list.contains_window(port)
+                                            };
+                                            let window = cpu.gpr[3];
+                                            if matches!(binding.dispatcher_target,
+                                                PpcImportDispatcherTarget::CloseWindow | PpcImportDispatcherTarget::CloseDialog
+                                                | PpcImportDispatcherTarget::DisposeDialog
+                                                | PpcImportDispatcherTarget::LegacyWindow(PpcLegacyWindowOperation::DisposeWindow))
+                                                && !ppc_definition_resume_pending(&toolbox_startup, cpu)
+                                                && ppc_window_is_visible(memory, window)
+                                                && crate::systems::macintosh::window_definition::is_application_definition(ppc_window_proc_id(window_list, window))
+                                            {
+                                                let mut handles = process_memory_manager.native_handle_records().to_vec();
+                                                ppc_hide_window(window, memory, &mut *process_memory_manager, window_list,
+                                                    &gworlds, &mut heap_cursor, heap_limit, &mut last_mem_error, &mut handles,
+                                                    &mut toolbox_startup, event_queue, import_tick_count, input, current_gdevice,
+                                                    screen_clut, color_manager_clut);
+                                            }
+                                            let resumed_control = ppc_definition_continuation(
                                                 binding, cpu, memory, &mut *process_memory_manager, &mut heap_cursor,
-                                                heap_limit, &mut last_mem_error, controls, &gworlds,
+                                                heap_limit, &mut last_mem_error, controls, &gworlds, window_list,
                                                 vfs_resources, *current_resource_refnum, &mut last_resource_error,
-                                                &mut toolbox_startup, current_gworld, current_gdevice, None,
+                                                &mut toolbox_startup, list_manager, current_gworld, current_gdevice, &mut cfm_connections,
+                                                &mut next_cfm_connection_id, &mut import_run_state, None,
                                             );
                                             let action = if let Some(action) = resumed_control { Some(action) } else {
+                                            let previous_file = *current_resource_refnum;
+                                            let open_maps_before = resource_files.len();
+                                            let closing_current = binding.dispatcher_target == PpcImportDispatcherTarget::CloseResFile
+                                                && ppc_internal_resource_refnum(memory, cpu.gpr[3] as u16 as i16) == previous_file;
                                             let action = dispatch_supported_import(PpcDispatchContext {
                                             binding,
                                             agl: &mut agl,
@@ -1944,39 +2415,7 @@ impl PpcLoadedApp {
                                             gworlds: &mut gworlds,
                                             gworld_pixel_states: &gworld_pixel_states,
                                             window_list: &window_list,
-                                            q3_objects: &mut q3_objects,
-                                            q3_object_refs: &mut q3_object_refs,
-                                            next_q3_object: &mut next_q3_object,
-                                            q3_error_state: &mut q3_error_state,
-                                            q3_lifecycle: &mut q3_lifecycle,
-                                            q3_memory_storages: &mut q3_memory_storages,
-                                            q3_files: &mut q3_files,
-                                            q3_group_memberships: &mut q3_group_memberships,
-                                            q3_file_groups: &mut q3_file_groups,
-                                            q3_views: &mut q3_views,
-                                            q3_submissions: &mut q3_submissions,
-                                            q3_view_transforms: &mut q3_view_transforms,
-                                            q3_submission_transforms: &mut q3_submission_transforms,
-                                            q3_view_materials: &mut q3_view_materials,
-                                            q3_submission_materials: &mut q3_submission_materials,
-                                            q3_submission_lights: &mut q3_submission_lights,
-                                            q3_view_state_stack: &mut q3_view_state_stack,
-                                            q3_completed_frames: &mut q3_completed_frames,
-                                            q3_retained_frames: &mut q3_retained_frames,
-                                            q3_state_only_completed_frame_batches:
-                                                &mut q3_state_only_completed_frame_batches,
-                                            q3_fog_styles: &mut q3_fog_styles,
-                                            q3_attributes: &mut q3_attributes,
-                                            q3_shader_uv_transforms: &mut q3_shader_uv_transforms,
-                                            q3_shader_boundaries: &mut q3_shader_boundaries,
-                                            q3_mipmap_textures: &mut q3_mipmap_textures,
-                                            q3_texture_shaders: &mut q3_texture_shaders,
-                                            q3_renderer_preferences: &mut q3_renderer_preferences,
-                                            q3_draw_contexts: &mut q3_draw_contexts,
-                                            q3_trimeshes: &mut q3_trimeshes,
-                                            q3_styles: &mut q3_styles,
-                                            q3_cameras: &mut q3_cameras,
-                                            q3_lights: &mut q3_lights,
+                                            q3: q3.reborrow(),
                                             input_sprocket: &mut input_sprocket,
                                             input_sprocket_virtual_elements:
                                                 &mut input_sprocket_virtual_elements,
@@ -1989,6 +2428,11 @@ impl PpcLoadedApp {
                                             files,
                                             writable_refnums,
                                             vfs_files,
+                                            vfs_metadata: crate::process_context::NativeCatalogMetadata {
+                                                entries: classic_vfs_metadata,
+                                                next_file_id: classic_next_vfs_file_id,
+                                                next_timestamp: classic_next_vfs_timestamp,
+                                            },
                                             stdio_streams,
                                             deleted_vfs_file_paths,
                                             resource_files,
@@ -2020,28 +2464,54 @@ impl PpcLoadedApp {
                                             launched_app_path: launched_app_path.as_deref(),
                                             param_text: &param_text,
                                             scrap: &mut scrap,
-                                            list_manager,
+                                            list_manager: &mut *list_manager,
                                             collections: &collections,
                                             drag_manager: &drag_manager,
                                             input,
+                                            process_input: &process_input,
                                             event_queue,
+                                            q3_present_clock: q3_present_vsync.then_some(PpcQ3PresentClock {
+                                                park_enabled: true,
+                                                tick: q3_present_tick,
+                                                cycles_until_next_tick: ppc_cycles_until_next_tick(
+                                                    clock_cycles_per_tick,
+                                                    clock_cycle_phase,
+                                                    elapsed,
+                                                ),
+                                                is_window_port: &is_q3_window_port,
+                                            }),
                                             draw_sprocket: &mut draw_sprocket,
                                             });
-                                            action.and_then(|action| ppc_control_definition_continuation(
+                                            use PpcImportDispatcherTarget as Target;
+                                            let selected = match binding.dispatcher_target {
+                                                Target::UseResFile | Target::LMSetCurMap => true,
+                                                Target::OpenResFile | Target::OpenResFileCString | Target::OpenRFPerm
+                                                | Target::HOpenResFile => resource_files.len() > open_maps_before,
+                                                Target::FSpOpenResFile => last_resource_error == PPC_NO_ERR,
+                                                Target::CloseResFile => closing_current && resource_files.len() < open_maps_before,
+                                                _ => false,
+                                            };
+                                            if selected {
+                                                *powerpc_selections = powerpc_selections.wrapping_add(1);
+                                            }
+                                            action.and_then(|action| ppc_definition_continuation(
                                                 binding, cpu, memory, &mut *process_memory_manager, &mut heap_cursor,
-                                                heap_limit, &mut last_mem_error, controls, &gworlds,
+                                                heap_limit, &mut last_mem_error, controls, &gworlds, window_list,
                                                 vfs_resources, *current_resource_refnum, &mut last_resource_error,
-                                                &mut toolbox_startup, current_gworld, current_gdevice, Some(action),
+                                                &mut toolbox_startup, list_manager, current_gworld, current_gdevice, &mut cfm_connections,
+                                                &mut next_cfm_connection_id, &mut import_run_state, Some(action),
                                             ))
                                             };
                                             // QDGlobals.thePort is guest-visible state. Keep it
-                                            // consistent with every explicit port selection,
+                                            // consistent with port opening and explicit selection,
                                             // including reselection after a window operation
                                             // already changed the host's current port.
                                             if toolbox_startup.init_graf_global_ptr != 0
                                                 && matches!(
                                                     binding.dispatcher_target,
                                                     PpcImportDispatcherTarget::SetPort
+                                                        | PpcImportDispatcherTarget::OpenPort
+                                                        | PpcImportDispatcherTarget::OpenCPort
                                                         | PpcImportDispatcherTarget::SetPortWindowPort
                                                         | PpcImportDispatcherTarget::SetPortDialogPort
                                                         | PpcImportDispatcherTarget::SetGWorld
@@ -2073,11 +2543,18 @@ impl PpcLoadedApp {
                     action
                 };
 
-                let cursor_device_move = binding.dispatcher_target
-                    == PpcImportDispatcherTarget::SystemCompatibility(
-                        PpcSystemCompatibilityOperation::CursorDeviceMove,
-                    );
-                if (cursor_device_move || binding.dispatcher_target == PpcImportDispatcherTarget::GetMouse)
+                let cursor_device_move = matches!(
+                    binding.dispatcher_target,
+                    PpcImportDispatcherTarget::CrsrDevMoveTo
+                        | PpcImportDispatcherTarget::SystemCompatibility(
+                            PpcSystemCompatibilityOperation::CursorDeviceMove,
+                        )
+                );
+                if (cursor_device_move
+                    || matches!(
+                        binding.dispatcher_target,
+                        PpcImportDispatcherTarget::GetMouse
+                    ))
                     && action.is_some()
                 {
                     if let Some(point) = memory.read_u32_be(crate::memory::globals::addr::MOUSE_LOC2) {
@@ -2085,11 +2562,17 @@ impl PpcLoadedApp {
                         if cursor_device_move || (v, h) != (input.mouse_v, input.mouse_h) {
                             // A programmatic warp is not physical mouse movement.
                             // Preserve unread motion while rebasing the anchors.
-                            ppc_rebase_mouse_warp(&mut input_sprocket, input, (v, h));
+                            ppc_rebase_mouse_warp(&mut input_sprocket, input, (v, h), &input_sprocket_virtual_elements);
                         }
                         input.mouse_v = v;
                         input.mouse_h = h;
                         process_input.set_mouse_position((v, h));
+                        if let Some(records) = process_input.cursor_device_records() {
+                            let _ = memory.write_bytes(
+                                records.data + 8,
+                                &crate::cursor_manager::cursor_device_position_bytes((v, h)),
+                            );
+                        }
                     }
                 }
                 ppc_sync_process_window_list(memory, &window_list);
@@ -2156,6 +2639,50 @@ impl PpcLoadedApp {
                             action,
                             ppc_import_extra_cycles_for_binding(binding),
                         );
+                        let cycles_until_boundary = || {
+                            ppc_cycles_until_next_tick(
+                                clock_cycles_per_tick,
+                                clock_cycle_phase,
+                                elapsed,
+                            )
+                            .min(max_cycles.saturating_sub(elapsed))
+                        };
+                        let action = match binding.dispatcher_target {
+                            PpcImportDispatcherTarget::GetOSEvent => ppc_event_idle_poll_action(
+                                action,
+                                cpu.lr,
+                                import_tick_count,
+                                cycles_until_boundary(),
+                                &mut toolbox_startup.event_idle_poll,
+                            ),
+                            PpcImportDispatcherTarget::GetNextEvent(op) => {
+                                let action = if op == PpcEventPollOperation::GetNextEvent {
+                                    ppc_event_idle_poll_action(
+                                        action,
+                                        cpu.lr,
+                                        import_tick_count,
+                                        cycles_until_boundary(),
+                                        &mut toolbox_startup.event_idle_poll,
+                                    )
+                                } else {
+                                    action
+                                };
+                                let recurring_update =
+                                    toolbox_startup.recurring_update_poll.last_reenqueued.take();
+                                event_queue.with_ref(|event_queue| {
+                                    ppc_recurring_update_poll_action(
+                                        action,
+                                        cpu.lr,
+                                        import_tick_count,
+                                        recurring_update,
+                                        event_queue,
+                                        cycles_until_boundary(),
+                                        &mut toolbox_startup.recurring_update_poll,
+                                    )
+                                })
+                            }
+                            _ => action,
+                        };
                         if trace_imports {
                             if let (Some(action_name), Some(result)) = (
                                 ppc_draw_sprocket_action_name(&binding.dispatcher_target),
@@ -2208,23 +2735,7 @@ impl PpcLoadedApp {
                             if let (Some(entry), Some(before)) =
                                 (entry.as_ref(), qd3d_before.as_ref())
                             {
-                                let after = qd3d_trace_snapshot(
-                                    &q3_objects,
-                                    &q3_views,
-                                    &q3_submissions,
-                                    &q3_completed_frames,
-                                    &q3_state_only_completed_frame_batches,
-                                    &q3_memory_storages,
-                                    &q3_files,
-                                    &q3_group_memberships,
-                                    &q3_trimeshes,
-                                    &q3_draw_contexts,
-                                    &q3_mipmap_textures,
-                                    &q3_texture_shaders,
-                                    &q3_styles,
-                                    &q3_cameras,
-                                    &q3_lights,
-                                );
+                                let after = q3.trace_snapshot();
                                 eprintln!(
                                     "{}",
                                     format_qd3d_trace(
@@ -2260,23 +2771,7 @@ impl PpcLoadedApp {
                             if let (Some(entry), Some(before)) =
                                 (entry.as_ref(), qd3d_before.as_ref())
                             {
-                                let after = qd3d_trace_snapshot(
-                                    &q3_objects,
-                                    &q3_views,
-                                    &q3_submissions,
-                                    &q3_completed_frames,
-                                    &q3_state_only_completed_frame_batches,
-                                    &q3_memory_storages,
-                                    &q3_files,
-                                    &q3_group_memberships,
-                                    &q3_trimeshes,
-                                    &q3_draw_contexts,
-                                    &q3_mipmap_textures,
-                                    &q3_texture_shaders,
-                                    &q3_styles,
-                                    &q3_cameras,
-                                    &q3_lights,
-                                );
+                                let after = q3.trace_snapshot();
                                 eprintln!(
                                     "{}",
                                     format_qd3d_trace(
@@ -2303,6 +2798,8 @@ impl PpcLoadedApp {
                         cycles: total_cycles,
                     };
                 }
+                let presentation = self.memory.presentation();
+                presentation.set_guest_stores(true);
                 let mut step_result = if let Some(range) = ppc_watch_range() {
                     let mut write_observer = PpcWatchObserver { range };
                     self.cpu.run_with_imports_and_observers_and_cycle_handler(
@@ -2327,15 +2824,45 @@ impl PpcLoadedApp {
                             &mut handle_import,
                         )
                 } else {
-                    self.cpu.run_with_imports_and_cycle_handler(
-                        &mut self.memory,
-                        remaining_cycles,
-                        self.halt_pc,
-                        self.import_trap_base,
-                        PPC_IMPORT_SLOT_COUNT,
-                        &mut handle_import,
-                    )
+                    #[cfg(feature = "ppc-jit-wasm")]
+                    {
+                        if self.wasm_jit.is_enabled() {
+                            let wasm_jit = &mut self.wasm_jit;
+                            self.cpu.run_with_imports_and_cycle_handler_and_trace(
+                                &mut self.memory,
+                                remaining_cycles,
+                                self.halt_pc,
+                                self.import_trap_base,
+                                PPC_IMPORT_SLOT_COUNT,
+                                &mut handle_import,
+                                |cpu, mem, rem, halt, trap, imp| {
+                                    wasm_jit.trace_hook(cpu, mem, rem, halt, trap, imp)
+                                },
+                            )
+                        } else {
+                            self.cpu.run_with_imports_and_cycle_handler(
+                                &mut self.memory,
+                                remaining_cycles,
+                                self.halt_pc,
+                                self.import_trap_base,
+                                PPC_IMPORT_SLOT_COUNT,
+                                &mut handle_import,
+                            )
+                        }
+                    }
+                    #[cfg(not(feature = "ppc-jit-wasm"))]
+                    {
+                        self.cpu.run_with_imports_and_cycle_handler(
+                            &mut self.memory,
+                            remaining_cycles,
+                            self.halt_pc,
+                            self.import_trap_base,
+                            PPC_IMPORT_SLOT_COUNT,
+                            &mut handle_import,
+                        )
+                    }
                 };
+                presentation.set_guest_stores(false);
                 total_cycles = total_cycles.saturating_add(ppc_run_result_cycles(step_result));
 
                 if let PpcRunResult::Exception {
@@ -2410,7 +2937,14 @@ impl PpcLoadedApp {
                         }
                         self.cpu.install_execution_context(parked.interrupted);
                         if let Some(refnum) = parked.interrupted_refnum {
-                            self.set_current_resource_refnum(refnum);
+                            current_resource_refnum.with_mut(|current_file| {
+                                ppc_set_current_resource_refnum(
+                                    &mut self.memory,
+                                    current_file,
+                                    refnum,
+                                );
+                            });
+                            selection_counter.with_mut(|manager| manager.powerpc_selections += 1);
                         }
                         // VBL and sound records are out of `self` until the
                         // slice ends; finish their work once they are back.
@@ -2495,11 +3029,20 @@ impl PpcLoadedApp {
 
         // A guest can update Mouse immediately before a slice ends, without
         // calling GetMouse. Publish that warp before the next input mirror.
+        // A RawMouse/MTemp warp flagged through CrsrNew reaches Mouse here,
+        // as the cursor VBL task would publish it.
+        ppc_apply_pending_cursor_warp(&mut self.memory);
         if let Some(point) = self.memory.read_u32_be(crate::memory::globals::addr::MOUSE_LOC2) {
             let position = ((point >> 16) as i16, point as i16);
             if position != (input.mouse_v, input.mouse_h) {
-                ppc_rebase_mouse_warp(&mut input_sprocket, input, position);
+                ppc_rebase_mouse_warp(&mut input_sprocket, input, position, &input_sprocket_virtual_elements);
                 self.process_input.set_mouse_position(position);
+                if let Some(records) = self.process_input.cursor_device_records() {
+                    let _ = self.memory.write_bytes(
+                        records.data + 8,
+                        &crate::cursor_manager::cursor_device_position_bytes(position),
+                    );
+                }
             }
         }
 
@@ -2507,81 +3050,19 @@ impl PpcLoadedApp {
         // memory. Low-memory `Ticks` remains the source of truth, including
         // when a nested Mixed Mode callback changed it during this slice.
         self.native_exception_handler = native_exception_handler.get();
-        self.native_exception_stack = native_exception_stack;
-        self.stdc_qsort_stack = stdc_qsort_stack;
-        self.stdc_bsearch_stack = stdc_bsearch_stack;
-        self.dialog_callback_stack = dialog_callback_stack;
-        self.collection_callback_stack = collection_callback_stack;
-        self.picture_callback_stack = picture_callback_stack;
-        self.drag_tracking_stack = drag_tracking_stack;
-        self.pending_file_completions = pending_file_completions;
-        self.apple_events = apple_events;
-        self.cfm = standalone_cfm;
-        (self.imports, self.import_count) = import_run_state.into_parts();
-        self.controls = controls;
-        self.aliases = aliases;
-        self.gworlds = gworlds;
-        self.agl = agl;
-        self.q3_objects = q3_objects;
-        self.q3_object_refs = q3_object_refs;
-        self.next_q3_object = next_q3_object;
-        self.q3_error_state = q3_error_state;
-        self.q3_lifecycle = q3_lifecycle;
-        self.q3_memory_storages = q3_memory_storages;
-        self.q3_files = q3_files;
-        self.q3_group_memberships = q3_group_memberships;
-        self.q3_file_groups = q3_file_groups;
-        self.q3_views = q3_views;
-        self.q3_submissions = q3_submissions;
-        self.q3_view_transforms = q3_view_transforms;
-        self.q3_submission_transforms = q3_submission_transforms;
-        self.q3_view_materials = q3_view_materials;
-        self.q3_submission_materials = q3_submission_materials;
-        self.q3_submission_lights = q3_submission_lights;
-        self.q3_view_state_stack = q3_view_state_stack;
-        self.q3_completed_frames = q3_completed_frames;
-        self.q3_retained_frames = q3_retained_frames;
-        self.q3_state_only_completed_frame_batches = q3_state_only_completed_frame_batches;
-        self.q3_fog_styles = q3_fog_styles;
-        self.q3_immediate_trimeshes = q3_immediate_trimeshes;
-        self.q3_attributes = q3_attributes;
-        self.q3_shader_uv_transforms = q3_shader_uv_transforms;
-        self.q3_shader_boundaries = q3_shader_boundaries;
-        self.q3_mipmap_textures = q3_mipmap_textures;
-        self.q3_texture_shaders = q3_texture_shaders;
-        self.q3_renderer_preferences = q3_renderer_preferences;
-        self.q3_draw_contexts = q3_draw_contexts;
-        self.q3_trimeshes = q3_trimeshes;
-        self.q3_styles = q3_styles;
-        self.q3_cameras = q3_cameras;
-        self.q3_lights = q3_lights;
+        (self.imports, self.import_count) =
+            import_run_state.into_parts_with_cache(&mut self.import_indices_cache);
         self.input_sprocket = input_sprocket;
-        self.input_sprocket_virtual_elements = input_sprocket_virtual_elements;
-        self.toolbox_startup = toolbox_startup;
-        self.quicktime = quicktime;
-        self.sound = sound;
         self.glm_mode = glm_mode;
         self.glm_callbacks = glm_callbacks;
-        self.glm_callback_stack = glm_callback_stack;
-        self.glm_allocations = glm_allocations;
-        self.rave = rave;
-        self.glm_page_free_all_queue = glm_page_free_all_queue;
         self.glm_error = glm_error;
-        self.timer_tasks = timer_tasks;
-        self.vbl_tasks = vbl_tasks;
         self.quickdraw_fore_color = quickdraw_fore_color;
-        self.quickdraw_fore_indices = quickdraw_fore_indices;
         self.quickdraw_back_color = quickdraw_back_color;
         self.quickdraw_pen_h = quickdraw_pen_h;
         self.quickdraw_pen_v = quickdraw_pen_v;
         self.quickdraw_text_mode = quickdraw_text_mode;
         self.quickdraw_text_size = quickdraw_text_size;
-        self.cursor_state = cursor_state;
         process_file_system.with_mut(ProcessFileSystemState::publish_native_vfs_catalogue);
-        self.scrap = scrap;
-        self.list_manager = list_manager;
-        self.event_queue = event_queue;
-        self.draw_sprocket = draw_sprocket;
         if let Some(work) = interrupt_return_work {
             self.finish_interrupt_return_work(work);
         }
@@ -2783,5 +3264,15 @@ pub(crate) fn ppc_run_result_with_cycles(result: PpcRunResult, cycles: u64) -> P
             cycles,
         },
         PpcRunResult::FetchFault { pc, .. } => PpcRunResult::FetchFault { pc, cycles },
+    }
+}
+
+/// Marks stores as guest code's again when a Toolbox call returns, on every
+/// path out of the import handler.
+struct PpcGuestStoresResume(crate::memory::presentation::PresentationSlot);
+
+impl Drop for PpcGuestStoresResume {
+    fn drop(&mut self) {
+        self.0.set_guest_stores(true);
     }
 }

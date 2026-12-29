@@ -171,6 +171,11 @@ pub(crate) struct DragRecord {
     pub(crate) attributes: u32,
     pub(crate) origin: (i16, i16),
     pub(crate) mouse: (i16, i16),
+    /// Pinned mouse location set by SetDragMouse, if any.
+    pub(crate) pinned_mouse: Option<(i16, i16)>,
+    /// Drop location descriptor (descriptorType, dataHandle) set by
+    /// SetDropLocation; a null descriptor until then.
+    pub(crate) drop_location: Option<(u32, u32)>,
 }
 
 impl DragRecord {

@@ -258,11 +258,26 @@ use crate::sound::PendingSoundCallback;
 
         assert_eq!(probe.handled_import_count, 1);
         assert_eq!(probe.unsupported_import_index, None);
-        assert_eq!(loaded.cpu.gpr[3], PPC_HEAP_BASE);
+        assert_eq!(loaded.cpu.gpr[3], PPC_SOUND_MANAGER_VERSION);
         assert_eq!(
             loaded.memory.read_u32_be(PPC_HEAP_BASE),
             Some(PPC_SOUND_MANAGER_VERSION)
         );
+    }
+
+    #[test]
+    fn hle_sound_manager_version_supports_legacy_scalar_header() {
+        // Apple TN1048 records older headers declaring a long result.
+        // Such a caller supplies no structure-result pointer.
+        let pef = synthetic_pef_with_import(b"SndSoundManagerVersion");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        loaded.cpu.gpr[3] = 1;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(loaded.cpu.gpr[3], PPC_SOUND_MANAGER_VERSION);
     }
 
     #[test]
@@ -413,6 +428,39 @@ use crate::sound::PendingSoundCallback;
         let probe = loaded.run_with_hle_imports(64);
         assert_eq!(probe.unsupported_import_index, None);
         assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(-231));
+    }
+
+    #[test]
+    fn fresh_ppc_process_mixes_pcm_at_full_gain_on_both_channels() {
+        let pef = synthetic_pef_with_import(b"GetDefaultOutputVolume");
+        let loaded = load_pef_application(&pef).unwrap();
+        loaded.sound.manager.play_file_buffer(
+            0x0500_1000,
+            vec![0x20, 0xe0],
+            crate::sound::OUTPUT_RATE << 16,
+            None,
+        );
+        assert_eq!(
+            loaded.sound.manager.mix_frame_stereo(2),
+            vec![0x20, 0x20, 0xe0, 0xe0]
+        );
+    }
+
+    #[test]
+    fn hle_import_runner_reports_full_stereo_output_at_launch() {
+        let pef = synthetic_pef_with_import(b"GetDefaultOutputVolume");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let volume_out_ptr = PPC_HEAP_BASE;
+        loaded.memory.add_region(volume_out_ptr, vec![0; 4]);
+        loaded.cpu.gpr[3] = volume_out_ptr;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+        // Sound Manager packs right and left 8.8 gains into separate words.
+        assert_eq!(loaded.memory.read_u32_be(volume_out_ptr), Some(0x0100_0100));
     }
 
     #[test]
@@ -586,7 +634,7 @@ use crate::sound::PendingSoundCallback;
                 &test_handle_records!(loaded),
                 &mut loaded.sound,
             ),
-            PPC_NO_ERR
+            Ok(channel)
         );
         assert!(loaded.sound.file_playbacks.is_empty());
         assert_eq!(loaded.sound.manager.debug_buffer_cmd_count, 1);
@@ -707,7 +755,7 @@ use crate::sound::PendingSoundCallback;
                 &test_handle_records!(loaded),
                 &mut loaded.sound,
             ),
-            PPC_NO_ERR
+            Ok(channel)
         );
         assert_eq!(loaded.sound.manager.debug_buffer_cmd_count, 2);
         assert_eq!(loaded.sound.manager.channel_has_queued_commands(channel), Some(true));
@@ -1118,7 +1166,7 @@ use crate::sound::PendingSoundCallback;
 
         assert_eq!(probe.handled_import_count, 1);
         assert_eq!(probe.unsupported_import_index, None);
-        assert_eq!(loaded.cpu.gpr[3], version_ptr);
+        assert_eq!(loaded.cpu.gpr[3], PPC_SOUND_MANAGER_VERSION);
         for offset in 0..3 {
             assert_eq!(loaded.memory.read_u8(version_ptr + offset), Some(0xa1));
         }
@@ -2471,4 +2519,171 @@ fn parse_aiff_header_rejects_malformed_forms_and_chunk_offsets() {
     let mut trailing = valid;
     trailing.extend_from_slice(b"ignored bytes outside FORM");
     assert!(ppc_parse_aiff_header_fields(&trailing).is_some());
+}
+
+#[test]
+fn synchronous_snd_play_waits_once_and_preserves_async_and_nil_contracts() {
+    use super::super::sound::PpcSynchronousSoundOwner;
+    use super::super::dispatch_sound::ppc_dispatch_synchronous_snd_play;
+    use crate::execution_kernel::ExecutionTaskId;
+    for (channel, asynchronous, should_wait) in [(0, 0, true), (0, 1, true), (0x05001000, 0, true), (0x05001000, 1, false)] {
+        let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+        let handle = PPC_DATA_BASE + 0x1100;
+        let ptr = PPC_DATA_BASE + 0x1200;
+        let mut resource = vec![0; 40];
+        write_u16(&mut resource, 0, 2);
+        write_u16(&mut resource, 4, 1);
+        write_u16(&mut resource, 6, 0x8050);
+        write_u32(&mut resource, 10, 14);
+        write_u32(&mut resource, 18, 4);
+        write_u32(&mut resource, 22, crate::sound::OUTPUT_RATE << 16);
+        resource[35] = 60;
+        resource[36..].copy_from_slice(&[0xa0; 4]);
+        loaded.memory.add_region(handle, ptr.to_be_bytes().to_vec());
+        loaded.memory.add_region(ptr, resource.clone());
+        test_handles!(loaded).push(PpcHandleRecord {handle, ptr, size: 40, capacity: 40});
+        loaded.cpu.gpr[3] = channel;
+        loaded.cpu.gpr[4] = handle;
+        loaded.cpu.gpr[5] = asynchronous;
+        let owner = PpcSynchronousSoundOwner {task: ExecutionTaskId::APPLICATION, call: None, stack: 0x1000, import_pc: 0x2000};
+        let dispatch = |loaded: &mut PpcLoadedApp| ppc_dispatch_synchronous_snd_play(
+            &loaded.cpu, &mut loaded.memory, &test_handle_records!(loaded), &mut loaded.sound, owner);
+        let first = dispatch(&mut loaded);
+        assert_eq!(matches!(first, PpcImportAction::Yield(_)), should_wait);
+        assert_eq!(loaded.sound.manager.debug_buffer_cmd_count, 1);
+        if should_wait {
+            for _ in 0..3 {
+                assert!(matches!(dispatch(&mut loaded), PpcImportAction::Yield(_)));
+                assert_eq!(loaded.sound.manager.debug_buffer_cmd_count, 1);
+            }
+            let nested_owner = PpcSynchronousSoundOwner {stack: owner.stack - 32, ..owner};
+            let other_task = PpcSynchronousSoundOwner {task: ExecutionTaskId::from_thread_id(42), ..owner};
+            if channel != 0 {
+                for nested in [nested_owner, other_task] {
+                    let result = ppc_dispatch_synchronous_snd_play(&loaded.cpu, &mut loaded.memory,
+                        &test_handle_records!(loaded), &mut loaded.sound, nested);
+                    assert!(matches!(result, PpcImportAction::Yield(_)));
+                }
+                assert_eq!(loaded.sound.manager.debug_buffer_cmd_count, 3);
+            }
+            loaded.sound.manager.mix_frame(4);
+            loaded.sound.manager.mix_frame(1);
+            assert!(matches!(dispatch(&mut loaded), PpcImportAction::Return(0)));
+            if channel != 0 {
+                assert_eq!(loaded.sound.manager.channel_busy(channel), Some(true));
+                for nested in [nested_owner, other_task] {
+                    assert!(matches!(ppc_dispatch_synchronous_snd_play(&loaded.cpu, &mut loaded.memory,
+                        &test_handle_records!(loaded), &mut loaded.sound, nested), PpcImportAction::Yield(_)));
+                    loaded.sound.manager.mix_frame(4);
+                    loaded.sound.manager.mix_frame(1);
+                    assert!(matches!(ppc_dispatch_synchronous_snd_play(&loaded.cpu, &mut loaded.memory,
+                        &test_handle_records!(loaded), &mut loaded.sound, nested), PpcImportAction::Return(0)));
+                }
+            }
+            assert!(loaded.sound.synchronous_waits.is_empty());
+            assert_eq!(loaded.sound.manager.debug_buffer_cmd_count, if channel == 0 {1} else {3});
+        } else {
+            assert!(loaded.sound.synchronous_waits.is_empty());
+        }
+        loaded.cpu.gpr[4] = 0;
+        assert!(matches!(dispatch(&mut loaded), PpcImportAction::Return(result) if result == ppc_i16_result(-204)));
+        assert!(loaded.sound.synchronous_waits.is_empty());
+    }
+}
+
+#[test]
+fn repeated_file_playback_on_a_channel_replaces_its_previous_records() {
+    // Killing Time restarts its music with SndStartFilePlay every frame on
+    // one channel. Each start quiets the channel's previous file, so only the
+    // newest record per channel may be retained (each holds decoded samples).
+    let pef = synthetic_pef_with_import(b"SndStartFilePlay");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let ref_num = 128i16;
+    let path = "Music/Song03.aif";
+    let mut aiff = vec![0; 60];
+    aiff[0..4].copy_from_slice(b"FORM");
+    write_u32(&mut aiff, 4, 52);
+    aiff[8..12].copy_from_slice(b"AIFF");
+    aiff[12..16].copy_from_slice(b"COMM");
+    write_u32(&mut aiff, 16, 18);
+    write_u16(&mut aiff, 20, 1);
+    write_u32(&mut aiff, 22, 6);
+    write_u16(&mut aiff, 26, 8);
+    aiff[28..38].copy_from_slice(&[0x40, 0x0c, 0xac, 0x44, 0, 0, 0, 0, 0, 0]);
+    aiff[38..42].copy_from_slice(b"SSND");
+    write_u32(&mut aiff, 42, 14);
+    aiff[54..60].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+    loaded.push_test_open_file(PpcFileRecord {
+        ref_num,
+        path: path.to_string(),
+        position: 0,
+    });
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: path.to_string(),
+        data: aiff.into(),
+        creator: u32::from_be_bytes(*b"ttxt"),
+        file_type: u32::from_be_bytes(*b"AIFF"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    let music = 0x0500_1000;
+    let effects = 0x0500_2000;
+    let start = |loaded: &mut PpcLoadedApp, channel: u32| -> u32 {
+        loaded.cpu.gpr[3] = channel;
+        loaded.cpu.gpr[4] = ref_num as u16 as u32;
+        loaded.cpu.gpr[5] = 0;
+        loaded.cpu.gpr[6] = 20_480;
+        loaded.cpu.gpr[7] = 0;
+        loaded.cpu.gpr[8] = 0;
+        loaded.cpu.gpr[9] = 0;
+        loaded.cpu.gpr[10] = 1;
+        run_test_import(loaded, PpcImportDispatcherTarget::SndStartFilePlay);
+        loaded.cpu.gpr[3]
+    };
+    assert_eq!(start(&mut loaded, music), ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(start(&mut loaded, effects), ppc_i16_result(PPC_NO_ERR));
+    // Sound 1994, p. 2-125: a channel already playing a file is busy.
+    assert_eq!(start(&mut loaded, music), ppc_i16_result(-209));
+    assert_eq!(loaded.sound.start_count, 2);
+    // Once the file finishes, the channel accepts a new file, which
+    // supersedes the finished record instead of accumulating beside it.
+    for _ in 0..3 {
+        for _ in 0..64 {
+            loaded.sound.manager.with_mut(|manager| manager.mix_frame(8));
+        }
+        assert!(!loaded.sound.manager.channel_playing_file(music));
+        assert_eq!(start(&mut loaded, music), ppc_i16_result(PPC_NO_ERR));
+    }
+    assert_eq!(loaded.sound.start_count, 5);
+    let channels = |records: Vec<u32>| {
+        let mut records = records;
+        records.sort_unstable();
+        records
+    };
+    assert_eq!(
+        channels(loaded.sound.file_playbacks.iter().map(|r| r.channel).collect()),
+        vec![music, effects]
+    );
+    assert_eq!(
+        channels(
+            loaded
+                .sound
+                .decoded_file_playbacks
+                .iter()
+                .map(|r| r.channel)
+                .collect()
+        ),
+        vec![music, effects]
+    );
+    let music_index = loaded
+        .sound
+        .file_playbacks
+        .iter()
+        .position(|r| r.channel == music)
+        .unwrap() as u32;
+    assert!(loaded
+        .sound
+        .decoded_file_playbacks
+        .iter()
+        .any(|r| r.channel == music && r.file_playback_index == music_index));
 }

@@ -1,29 +1,74 @@
 name: Deploy website
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag or commit to deploy
+        required: true
+        type: string
+      audit_only:
+        description: Inspect hosting log configuration without deploying or changing it
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       tag:
         description: Release-please tag whose commit will be deployed
         required: true
         type: string
+      audit_only:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   deployments: write
 
 concurrency:
-  group: deploy-www-production
+  group: ${{ inputs.audit_only && 'inspect-hosting-production' || 'deploy-www-production' }}
   cancel-in-progress: false
 
 jobs:
+  inspect-hosting:
+    if: inputs.audit_only
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    environment: production
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Inspect selected hosting settings
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node www/scripts/inspect-hosting.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hosting-config-audit
+          path: hosting-config-audit.json
   deploy:
+    if: ${{ !inputs.audit_only }}
     runs-on: ubuntu-latest
     environment: production
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Configure popularity database
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_POPULARITY_DATABASE_ID: ${{ vars.CLOUDFLARE_POPULARITY_DATABASE_ID }}
+        run: node www/scripts/configure-popularity.cjs
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -39,5 +84,9 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy www/dist --project-name=systemless-org --branch=master
+          workingDirectory: www
+          wranglerVersion: 4.142.0
+          command: |
+            d1 migrations apply POPULARITY --remote
+            pages deploy dist --project-name=systemless-org --branch=master
           gitHubToken: ${{ secrets.GITHUB_TOKEN }}

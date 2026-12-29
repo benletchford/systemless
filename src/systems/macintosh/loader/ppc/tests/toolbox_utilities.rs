@@ -432,6 +432,37 @@ fn toolbox_random_uses_quickdraw_globals_seed_after_init_graf() {
 }
 
 #[test]
+fn hle_import_runner_bit_shift_shifts_left_and_right() {
+    let pef = synthetic_pef_with_import(b"BitShift");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    assert_eq!(
+        loaded.imports[0].dispatcher_target,
+        PpcImportDispatcherTarget::BitShift
+    );
+
+    for (value, count, expected) in [
+        (0x1234_5678u32, 4i16, 0x2345_6780u32),
+        (0x8000_0008u32, -3i16, 0x1000_0001u32),
+        (0x1234_5678u32, 0i16, 0x1234_5678u32),
+        (0x1234_5678u32, 32i16, 0u32),
+        (0x1234_5678u32, -32i16, 0u32),
+        (0x0000_0001u32, 81i16, 1u32 << 17),
+    ] {
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = value;
+        loaded.cpu.gpr[4] = count as i32 as u32;
+        let probe = loaded.run_with_hle_imports(64);
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(
+            loaded.cpu.gpr[3], expected,
+            "BitShift({value:#x}, {count})"
+        );
+    }
+}
+
+#[test]
 fn hle_import_runner_bit_tst_uses_msb_first_bit_offsets() {
     let pef = synthetic_pef_with_import(b"BitTst");
     let mut loaded = load_pef_application(&pef).unwrap();
@@ -1575,7 +1606,7 @@ fn qd_random_seed_weak_setter_updates_live_globals_and_random_sequence() {
 #[test]
 fn get_caret_time_reads_original_low_memory_interval_without_clobbering_arguments() {
     for library in ["CarbonLib", "InterfaceLib"] {
-        for symbol in ["GetCaretTime", "getcarettime"] {
+        for symbol in ["GetCaretTime", "getcarettime", "LMGetCaretTime"] {
             let pef = super::mixed_mode::relocated_dialog_upp_test_pef(
                 library.as_bytes(),
                 symbol.as_bytes(),
@@ -1769,7 +1800,6 @@ fn theme_pen_sets_current_port_solid_colors_and_preserves_pen_geometry() {
         .write_u16_be(port + PPC_CGRAF_PORT_PN_SIZE_OFFSET + 2, 7)
         .unwrap();
     loaded.quickdraw_fore_indices.insert(port, 103);
-    loaded.toolbox_startup.quickdraw_pen_pattern = [0x55; 8];
     for (brush, expected) in [
         (-1i16, PPC_RGB_BLACK),
         (-2, PPC_RGB_WHITE),
@@ -1809,7 +1839,7 @@ fn theme_pen_sets_current_port_solid_colors_and_preserves_pen_geometry() {
                 .read_u16_be(port + PPC_CGRAF_PORT_PN_SIZE_OFFSET + 2),
             Some(7)
         );
-        assert_eq!(loaded.toolbox_startup.quickdraw_pen_pattern, [0xff; 8]);
+        assert_eq!(ppc_port_pen_pattern(&mut loaded.memory, port), [0xff; 8]);
         assert!(!loaded.quickdraw_fore_indices.contains_key(&port));
         assert_eq!(
             ppc_memory_read_bytes(&mut loaded.memory, marker, 8),
@@ -1830,14 +1860,17 @@ fn theme_pen_rejects_invalid_or_unimplemented_brushes_without_mutation() {
         (5, 16, 0x100, -4),
     ] {
         let foreground = loaded.quickdraw_fore_color;
-        let pattern = loaded.toolbox_startup.quickdraw_pen_pattern;
+        let pattern = ppc_port_pen_pattern(&mut loaded.memory, PPC_MAIN_GWORLD);
         loaded.cpu.gpr[3] = brush as u32;
         loaded.cpu.gpr[4] = depth;
         loaded.cpu.gpr[5] = color_device;
         run_test_import(&mut loaded, PpcImportDispatcherTarget::SetThemePen);
         assert_eq!(loaded.cpu.gpr[3] as i32, error);
         assert_eq!(loaded.quickdraw_fore_color, foreground);
-        assert_eq!(loaded.toolbox_startup.quickdraw_pen_pattern, pattern);
+        assert_eq!(
+            ppc_port_pen_pattern(&mut loaded.memory, PPC_MAIN_GWORLD),
+            pattern
+        );
     }
 }
 
@@ -1873,4 +1906,46 @@ fn carbon_p2cstrcpy_and_c2pstrcpy_take_the_destination_first() {
         (0..4).map(|i| loaded.memory.read_u8(base + 32 + i)).collect::<Option<Vec<_>>>(),
         Some(b"\x03Oni".to_vec())
     );
+}
+
+#[test]
+fn date_time_imports_follow_the_time_low_memory_global() {
+    // Inside Macintosh Volume II (1985), p. II-378: GetDateTime and
+    // ReadDateTime copy the `Time` global, which advances once a second.
+    // Par Pyramid's high-score dates came from a frozen PPC constant.
+    let time = crate::memory::globals::addr::TIME;
+    for (symbol, target) in [
+        (&b"GetDateTime"[..], PpcImportDispatcherTarget::GetDateTime),
+        (&b"ReadDateTime"[..], PpcImportDispatcherTarget::ReadDateTime),
+    ] {
+        let pef = synthetic_pef_with_import(symbol);
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let secs_ptr = PPC_DATA_BASE + 0x1000;
+        loaded.memory.add_region(secs_ptr, vec![0; 4]);
+        for seconds in [0xE4F0_1234, 0xE4F0_1235] {
+            loaded.memory.write_u32_be(time, seconds).unwrap();
+            loaded.cpu.gpr[3] = secs_ptr;
+            run_test_import(&mut loaded, target);
+            assert_eq!(loaded.memory.read_u32_be(secs_ptr), Some(seconds));
+        }
+    }
+
+    let pef = synthetic_pef_with_import(b"LMGetTime");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.memory.write_u32_be(time, 0xE4F0_1234).unwrap();
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::LMGetTime);
+    assert_eq!(loaded.cpu.gpr[3], 0xE4F0_1234);
+}
+
+#[test]
+fn hle_import_runner_bit_xor_preserves_all_32_bits() {
+    let pef = synthetic_pef_with_import(b"BitXor");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = 0x8100_f0ac;
+    loaded.cpu.gpr[4] = 0x1100_30af;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], 0x9000_c003);
 }

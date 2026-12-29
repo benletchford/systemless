@@ -120,6 +120,7 @@ fn ppc_getkeys_reads_runner_key_map_with_classic_packed_bit_order() {
         q3_error_state: Default::default(),
         q3_lifecycle: Default::default(),
         q3_memory_storages: Vec::new(),
+        q3_gpu_texture_cache: Default::default(),
         q3_files: Vec::new(),
         q3_group_memberships: Vec::new(),
         q3_file_groups: Vec::new(),
@@ -147,6 +148,7 @@ fn ppc_getkeys_reads_runner_key_map_with_classic_packed_bit_order() {
         q3_styles: Vec::new(),
         q3_cameras: Vec::new(),
         q3_lights: Vec::new(),
+        q3_present_pacing: Default::default(),
         input_sprocket: Default::default(),
         input_sprocket_virtual_elements: Vec::new(),
         toolbox_startup: Default::default(),
@@ -196,6 +198,7 @@ fn ppc_getkeys_reads_runner_key_map_with_classic_packed_bit_order() {
             trap_pc: PPC_IMPORT_TRAP_BASE,
             dispatcher_target: PpcImportDispatcherTarget::GetKeys,
         }],
+        import_indices_cache: Default::default(),
         section_bases: Vec::new(),
         input: PpcInputSnapshot::default(),
         process_input: Default::default(),
@@ -209,6 +212,8 @@ fn ppc_getkeys_reads_runner_key_map_with_classic_packed_bit_order() {
         rave: Default::default(),
         glm_page_free_all_queue: VecDeque::new(),
         glm_error: 0,
+        #[cfg(feature = "ppc-jit-wasm")]
+        wasm_jit: Default::default(),
         draw_sprocket: PpcDrawSprocketState::default(),
     });
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
@@ -402,8 +407,16 @@ fn native_keyboard_preferences_control_initial_delay_and_repeat_rate() {
         let expected: &[u32] = match tick {
             1 | 2 => &[],
             3 | 4 => &[103],
-            _ => &[103, 105],
+            _ => &[105],
         };
         assert_eq!(repeats, expected);
+        if tick == 4 {
+            // The application consumes the first repeat; an undelivered one
+            // would otherwise stand for the next.
+            runner
+                .process_context
+                .event_queue()
+                .with_mut(|queue| queue.retain(|event| event.what != 5));
+        }
     }
 }

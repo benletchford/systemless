@@ -3,6 +3,47 @@ use crate::cpu::{CpuOps, Register};
 use crate::trap::test_helpers::{setup_with_port, MockCpu, TEST_SP};
 
 #[test]
+fn function_key_glyph_draws_ink_before_the_next_character() {
+    let mut app = load_pef_application(&synthetic_pef_with_import(b"DrawString")).unwrap();
+    let port = *app.current_gworld;
+    let front = ppc_live_front_buffer_for_gworld(&mut app.memory, &app.gworlds, port).unwrap();
+    let text = PPC_DATA_BASE + 0x1000;
+    app.memory.add_region(text, vec![0; 3]);
+    app.quickdraw_text_size = 12;
+    app.quickdraw_fore_indices.insert(port, 255);
+    let mut draw = |bytes: &[u8], start: u32| {
+        for row in 0..32 {
+            for column in 0..40 {
+                assert!(ppc_quickdraw_write_raw_pixel(&mut app.memory, front, (column, row), 0));
+            }
+        }
+        app.memory.write_u8(text, bytes.len() as u8).unwrap();
+        app.memory.write_bytes(text + 1, bytes).unwrap();
+        app.cpu.gpr[3] = start;
+        app.cpu.gpr[4] = 20;
+        run_test_import(&mut app, PpcImportDispatcherTarget::MoveTo);
+        app.cpu.gpr[3] = text;
+        run_test_import(&mut app, PpcImportDispatcherTarget::DrawString);
+        (0..32).flat_map(|row| (0..40).map(move |column| (column, row)))
+            .filter(|&point| ppc_quickdraw_read_pixel(&mut app.memory, front, point) == Some(255))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    for (byte, bearing, width, height, advance) in [(0x10, 1, 5, 10, 9), (0x04, 1, 11, 7, 13)] {
+        let ink = draw(&[byte], 4);
+        let left = ink.iter().map(|p| p.0).min().unwrap();
+        let right = ink.iter().map(|p| p.0).max().unwrap();
+        let top = ink.iter().map(|p| p.1).min().unwrap();
+        let bottom = ink.iter().map(|p| p.1).max().unwrap();
+        assert_eq!((left - 4, right - left + 1, bottom - top + 1), (bearing, width, height));
+        assert_eq!(ppc_text_byte_advance(byte, 12), advance);
+        let letter = draw(b"a", 4 + u32::try_from(advance).unwrap());
+        assert!(!letter.is_empty());
+        assert!(ink.is_disjoint(&letter));
+        assert_eq!(draw(&[byte, b'a'], 4), &ink | &letter);
+    }
+}
+
+#[test]
 fn draw_string_inverted_source_modes_apply_to_ink_and_character_cell() {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"DrawString")).unwrap();
     let port = *loaded.current_gworld;
@@ -45,6 +86,65 @@ fn draw_string_inverted_source_modes_apply_to_ink_and_character_cell() {
                 assert_eq!(actual, expected, "mode {mode}, pixel {index}");
             }
         }
+    }
+}
+
+#[test]
+fn draw_string_src_xor_and_src_bic_use_colour_semantics_on_direct_screens() {
+    // Inside Macintosh: Imaging With QuickDraw (1994), pp. 4-34..4-36: in a
+    // colour port srcXor inverts the destination where the glyph is set and
+    // srcBic paints it with the background colour. MaxZip (Spider and Web,
+    // So Far) draws its status line as black-foreground srcBic text over a
+    // black bar; treating the modes as `dst ^ fore` / `dst & !fore` made both
+    // no-ops for black (pixel 0) on the default 16-bit screen.
+    let mut loaded = load_pef_application_with_config(
+        &synthetic_pef_with_import(b"DrawString"),
+        PpcLoadConfig {
+            screen_depth: 16,
+            ..PpcLoadConfig::default()
+        },
+    )
+    .unwrap();
+    let port = *loaded.current_gworld;
+    let front = ppc_live_front_buffer_for_gworld(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    assert_eq!(front.depth, 16);
+    loaded.quickdraw_fore_color = PpcRgbColor { red: 0, green: 0, blue: 0 };
+    loaded.quickdraw_text_size = 12;
+    let text = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(text, b"\x01W".to_vec());
+    let red = [0xff, 0xff, 0, 0, 0, 0];
+    let white = [0xff; 6];
+    for (mode, background, expected) in [
+        (2, white, 0x7fff),
+        (3, white, 0x7fff),
+        (3, red, 0x7c00),
+    ] {
+        loaded
+            .memory
+            .write_bytes(port + PPC_CGRAF_PORT_RGB_BK_COLOR_OFFSET, &background)
+            .unwrap();
+        for y in 0..32 {
+            for x in 0..32 {
+                assert!(ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (x, y), 0));
+            }
+        }
+        loaded.cpu.gpr[3] = mode;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::TextMode);
+        loaded.cpu.gpr[3] = 5;
+        loaded.cpu.gpr[4] = 20;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::MoveTo);
+        loaded.cpu.gpr[3] = text;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::DrawString);
+        let pixels: Vec<_> = (0..32)
+            .flat_map(|y| (0..32).map(move |x| (x, y)))
+            .map(|point| ppc_quickdraw_read_pixel(&mut loaded.memory, front, point).unwrap())
+            .collect();
+        let ink = pixels.iter().filter(|&&pixel| pixel == expected).count();
+        assert!(ink > 10, "mode {mode} drew {ink} glyph pixels");
+        assert!(
+            pixels.iter().all(|&pixel| pixel == 0 || pixel == expected),
+            "mode {mode} must only touch glyph pixels"
+        );
     }
 }
 
@@ -181,8 +281,9 @@ fn char_extra_updates_color_port_and_nonspace_widths() {
 
     let packed = ppc_port_char_extra_packed(&mut loaded.memory, PPC_MAIN_GWORLD);
     assert_eq!(packed, 341);
-    assert_eq!(ppc_char_extra_width(packed, 12, b"A A"), 2);
-    assert_eq!(ppc_char_extra_width(packed, 12, b"   "), 0);
+    let extra = PpcTextExtra::of_port(&mut loaded.memory, PPC_MAIN_GWORLD);
+    assert_eq!(extra.width(12, b"A A"), 2);
+    assert_eq!(extra.width(12, b"   "), 0);
 
     loaded.cpu.gpr[3] = string;
     run_test_import(&mut loaded, PpcImportDispatcherTarget::StringWidth);
@@ -251,11 +352,7 @@ fn char_extra_updates_color_port_and_nonspace_widths() {
     loaded.cpu.gpr[3] = (-1i32 << 16) as u32;
     run_test_import(&mut loaded, PpcImportDispatcherTarget::CharExtra);
     assert_eq!(
-        ppc_char_extra_width(
-            ppc_port_char_extra_packed(&mut loaded.memory, PPC_MAIN_GWORLD),
-            12,
-            b"A A",
-        ),
+        PpcTextExtra::of_port(&mut loaded.memory, PPC_MAIN_GWORLD).width(12, b"A A"),
         -2
     );
 
@@ -277,6 +374,52 @@ fn char_extra_updates_color_port_and_nonspace_widths() {
         ppc_port_char_extra_packed(&mut loaded.memory, PPC_MAIN_GWORLD),
         341
     );
+}
+
+#[test]
+fn space_extra_widens_only_spaces_when_measuring_and_drawing() {
+    // Inside Macintosh Volume I (1985), p. I-171.
+    assert_eq!(
+        dispatcher_target_for_import("InterfaceLib", "SpaceExtra"),
+        PpcImportDispatcherTarget::SpaceExtra,
+    );
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"SpaceExtra")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let locations = scratch + 16;
+    loaded.memory.add_region(scratch, vec![0; 32]);
+    loaded.memory.write_bytes(scratch, b"\x05A B C").unwrap();
+    loaded.quickdraw_text_size = 12;
+
+    let measure = |loaded: &mut PpcLoadedApp, extra: i32| {
+        loaded.cpu.gpr[3] = extra as u32;
+        run_test_import(loaded, PpcImportDispatcherTarget::SpaceExtra);
+        loaded.cpu.gpr[3] = scratch;
+        run_test_import(loaded, PpcImportDispatcherTarget::StringWidth);
+        let string_width = loaded.cpu.gpr[3] as i32;
+        loaded.cpu.gpr[3] = 5;
+        loaded.cpu.gpr[4] = scratch + 1;
+        loaded.cpu.gpr[5] = locations;
+        run_test_import(loaded, PpcImportDispatcherTarget::MeasureText);
+        let measured: Vec<i32> = (0..6)
+            .map(|index| i32::from(loaded.memory.read_u16_be(locations + index * 2).unwrap()))
+            .collect();
+        loaded.quickdraw_pen_h = 20;
+        loaded.quickdraw_pen_v = 50;
+        loaded.cpu.gpr[3] = scratch;
+        run_test_import(loaded, PpcImportDispatcherTarget::DrawString);
+        let advance = i32::from(loaded.quickdraw_pen_h) - 20;
+        (string_width, measured, advance)
+    };
+
+    let (width, locs, advance) = measure(&mut loaded, 0);
+    assert_eq!(advance, width);
+    // Two and a half pixels: the fraction carries over to the second space.
+    let (wide, wide_locs, wide_advance) = measure(&mut loaded, 0x0002_8000);
+    assert_eq!((wide, wide_advance), (width + 5, width + 5));
+    let added: Vec<i32> = wide_locs.iter().zip(&locs).map(|(a, b)| a - b).collect();
+    assert_eq!(added, [0, 0, 3, 3, 5, 5]);
+    let (narrow, _, narrow_advance) = measure(&mut loaded, -0x0001_0000);
+    assert_eq!((narrow, narrow_advance), (width - 2, width - 2));
 }
 
 #[test]
@@ -570,6 +713,341 @@ fn open_and_close_rgn_preserve_powerpc_curved_shape_rows() {
             .unwrap()
             > 10
     );
+}
+
+#[test]
+fn text_calls_record_into_an_open_picture_and_respect_a_hidden_pen() {
+    // PageMaker 7 draws the copied text with DrawText between OpenPicture and
+    // ClosePicture, in a color port that shares the screen's pixels.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum When {
+        Drawn,
+        PenHidden,
+        Recorded,
+    }
+    let run = |target: PpcImportDispatcherTarget, when: When, scale: u32| {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(b"DrawText")).unwrap();
+        let text = PPC_DATA_BASE + 0x1800;
+        loaded.memory.add_region(text, vec![0; 64]);
+        loaded.memory.write_bytes(text, b"\x02HH").unwrap();
+        loaded.cpu.gpr[3] = 12;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::TextSize);
+        loaded.cpu.gpr[3] = 30;
+        loaded.cpu.gpr[4] = 40;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::MoveTo);
+        let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+        for v in 20..50 {
+            for h in 25..80 {
+                ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (h, v), 0);
+            }
+        }
+        match when {
+            When::Drawn => {}
+            When::PenHidden => run_test_import(&mut loaded, PpcImportDispatcherTarget::HidePen),
+            When::Recorded => {
+                loaded.toolbox_startup.open_picture =
+                    Some((1, PPC_MAIN_GWORLD, (0, 0, 60, 90), Vec::new()));
+            }
+        }
+        let (r3, r4, r5, r6) = match target {
+            PpcImportDispatcherTarget::DrawChar => (u32::from(b'H'), 0, 0, 0),
+            PpcImportDispatcherTarget::DrawText => (text, 1, 2, 0),
+            PpcImportDispatcherTarget::StdText => (2, text + 1, scale, 0x0001_0001),
+            _ => (text, 0, 0, 0),
+        };
+        loaded.cpu.gpr[3..7].copy_from_slice(&[r3, r4, r5, r6]);
+        run_test_import(&mut loaded, target);
+        let inked = (20..50).any(|v| {
+            (25..80).any(|h| ppc_quickdraw_read_pixel(&mut loaded.memory, front, (h, v)) != Some(0))
+        });
+        let open_picture = loaded.toolbox_startup.open_picture.take();
+        let commands = open_picture.map(|(_, _, _, commands)| commands);
+        (loaded.quickdraw_pen_h, inked, commands)
+    };
+    for target in [
+        PpcImportDispatcherTarget::DrawChar,
+        PpcImportDispatcherTarget::DrawText,
+        PpcImportDispatcherTarget::DrawString,
+        PpcImportDispatcherTarget::StdText,
+    ] {
+        let (pen, inked, _) = run(target, When::Drawn, 0x0001_0001);
+        assert!(inked && pen > 30, "{target:?}");
+        assert_eq!(
+            run(target, When::PenHidden, 0x0001_0001),
+            (pen, false, None),
+            "{target:?}"
+        );
+        let expected: &[u8] = if target == PpcImportDispatcherTarget::DrawChar {
+            &[0, 0x28, 0, 40, 0, 30, 1, b'H']
+        } else {
+            &[0, 0x28, 0, 40, 0, 30, 2, b'H', b'H', 0]
+        };
+        assert_eq!(
+            run(target, When::Recorded, 0x0001_0001),
+            (pen, false, Some(expected.to_vec())),
+            "{target:?}"
+        );
+    }
+
+    // Scaled text records its ratio and then restores the unit ratio.
+    let std_text = PpcImportDispatcherTarget::StdText;
+    let (pen, ..) = run(std_text, When::Drawn, 0x0002_0002);
+    let mut expected = vec![0, 0x10, 0, 2, 0, 2, 0, 1, 0, 1];
+    expected.extend([0, 0x28, 0, 40, 0, 30, 2, b'H', b'H', 0]);
+    expected.extend([0, 0x10, 0, 1, 0, 1, 0, 1, 0, 1]);
+    assert_eq!(
+        run(std_text, When::Recorded, 0x0002_0002),
+        (pen, false, Some(expected))
+    );
+}
+
+#[test]
+fn scaled_text_in_a_picture_replays_as_it_draws() {
+    // Doubled on both axes or on one, then unscaled. Sizes above 96 have no
+    // strike of their own, so 120 scales the 96-point one. srcXor (2) shows
+    // columns that a narrowed run puts on the same pixel. SpaceExtra and
+    // CharExtra amounts with a fraction add up within a run.
+    const UNIT: u32 = 0x0001_0001;
+    let std_text = PpcImportDispatcherTarget::StdText;
+    let [open, close] = [
+        PpcQuickDrawCompatibilityOperation::OpenPicture,
+        PpcQuickDrawCompatibilityOperation::ClosePicture,
+    ]
+    .map(PpcImportDispatcherTarget::QuickDrawCompatibility);
+    for (size, numer, mode, extra) in [
+        (12, 0x0002_0002, 1, (0, 0)),
+        (12, 0x0001_0002, 1, (0, 0)),
+        (12, 0x0002_0001, 1, (0, 0)),
+        (12, 0x0002_0001, 2, (0, 0)),
+        (60, 0x0002_0002, 1, (0, 0)),
+        (60, 0x0002_0001, 1, (0, 0)),
+        (12, UNIT, 1, (4 << 16, 0)),
+        (12, UNIT, 1, (0, 3 << 16)),
+        (12, UNIT, 1, (0x0004_8000, 0x0001_8000)),
+        (12, UNIT, 1, (-0x0001_8000, -0x0000_8000)),
+        (12, 0x0002_0002, 1, (0x0004_8000, 0x0001_8000)),
+        (12, 0x0001_0002, 1, (0x0004_8000, 0x0001_8000)),
+        (12, 0x0002_0001, 2, (0x0004_8000, 0x0001_8000)),
+        (60, 0x0002_0001, 1, (0x0004_8000, 0x0001_8000)),
+    ] {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(b"StdText")).unwrap();
+        let text = PPC_DATA_BASE + 0x1800;
+        let frame = text + 16;
+        loaded.memory.add_region(text, vec![0; 64]);
+        loaded.memory.write_bytes(text, b"H H").unwrap();
+        ppc_write_rect(&mut loaded.memory, frame, 0, 0, 150, 420).unwrap();
+        let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+        let run = |loaded: &mut PpcLoadedApp, calls: &[(PpcImportDispatcherTarget, [u32; 4])]| {
+            for (target, args) in calls {
+                loaded.cpu.gpr[3..7].copy_from_slice(args);
+                run_test_import(loaded, *target);
+            }
+        };
+        let set_text = |loaded: &mut PpcLoadedApp, font, size, mode, (space, ch): (i32, i32)| {
+            run(
+                loaded,
+                &[
+                    (PpcImportDispatcherTarget::TextFont, [font, 0, 0, 0]),
+                    (PpcImportDispatcherTarget::TextSize, [size, 0, 0, 0]),
+                    (PpcImportDispatcherTarget::TextMode, [mode, 0, 0, 0]),
+                    (
+                        PpcImportDispatcherTarget::SpaceExtra,
+                        [space as u32, 0, 0, 0],
+                    ),
+                    (PpcImportDispatcherTarget::CharExtra, [ch as u32, 0, 0, 0]),
+                ],
+            );
+        };
+        let draw = |loaded: &mut PpcLoadedApp| {
+            run(
+                loaded,
+                &[
+                    (PpcImportDispatcherTarget::MoveTo, [10, 110, 0, 0]),
+                    (std_text, [3, text, numer, UNIT]),
+                    (std_text, [3, text, UNIT, UNIT]),
+                ],
+            );
+        };
+        let clear = |loaded: &mut PpcLoadedApp| {
+            for v in 0..150 {
+                for h in 0..420 {
+                    ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (h, v), 0);
+                }
+            }
+        };
+        let ink = |loaded: &mut PpcLoadedApp| {
+            let mut ink = Vec::new();
+            for v in 0..150 {
+                for h in 0..420 {
+                    if ppc_quickdraw_read_pixel(&mut loaded.memory, front, (h, v)) != Some(0) {
+                        ink.push((v, h));
+                    }
+                }
+            }
+            ink
+        };
+        let replay = |loaded: &mut PpcLoadedApp, picture: &[u8]| {
+            loaded.cpu.gpr[3] = 1;
+            loaded.cpu.gpr[4] = frame;
+            assert!(with_test_color_manager_clut!(
+                loaded,
+                |color_manager_clut| ppc_draw_picture_bytes(
+                    &mut loaded.cpu,
+                    &mut loaded.memory,
+                    &loaded.process_file_system.vfs_resources,
+                    &loaded.gworlds,
+                    *loaded.current_gworld,
+                    &loaded.screen_clut,
+                    color_manager_clut,
+                    picture,
+                )
+            ));
+        };
+        clear(&mut loaded);
+        set_text(&mut loaded, 3, size, mode, extra);
+        assert_eq!(
+            PpcTextExtra::of_port(&mut loaded.memory, PPC_MAIN_GWORLD),
+            PpcTextExtra {
+                char_extra: (extra.1 / (size as i32 * 16)) as i16,
+                space_extra: extra.0,
+            }
+        );
+        draw(&mut loaded);
+        let drawn = ink(&mut loaded);
+        assert!(!drawn.is_empty());
+
+        // The attributes may be set before the picture opens or while it is open.
+        let mut pictures = Vec::new();
+        for set_before in [true, false] {
+            clear(&mut loaded);
+            if !set_before {
+                set_text(&mut loaded, 4, 9, 1, (2 << 16, 1 << 16));
+            }
+            loaded.cpu.gpr[3] = frame;
+            run_test_import(&mut loaded, open);
+            let handle = loaded.cpu.gpr[3];
+            if !set_before {
+                set_text(&mut loaded, 3, size, mode, extra);
+            }
+            draw(&mut loaded);
+            run_test_import(&mut loaded, close);
+            assert_eq!(ink(&mut loaded), []);
+            let records = test_handle_records!(loaded);
+            let picture = ppc_handle_bytes(&mut loaded.memory, &records, handle).unwrap();
+            replay(&mut loaded, &picture);
+            assert_eq!(
+                ink(&mut loaded),
+                drawn,
+                "{size} {numer:08X} {mode} {extra:?}"
+            );
+            pictures.push(picture);
+        }
+        let picture = &pictures[0];
+
+        // A clip region recorded first cuts stretched columns at its edges.
+        let mut clipped = picture[..14].to_vec();
+        clipped.extend([0, 1, 0, 10, 0, 95, 0, 13, 0, 104, 0, 30]);
+        clipped.extend(&picture[14..]);
+        clear(&mut loaded);
+        replay(&mut loaded, &clipped);
+        let mut inside = drawn;
+        inside.retain(|(v, h)| (95..104).contains(v) && (13..30).contains(h));
+        assert!(!inside.is_empty());
+        let replayed = ink(&mut loaded);
+        assert_eq!(replayed, inside, "{size} {numer:08X} {mode} {extra:?}");
+    }
+}
+
+#[test]
+fn a_picture_starts_with_the_text_attributes_and_colors_of_its_port() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"OpenPicture")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1800;
+    let color = scratch + 8;
+    loaded.memory.add_region(scratch, vec![0; 64]);
+    ppc_write_rect(&mut loaded.memory, scratch, 0, 0, 40, 40).unwrap();
+    let red = PpcRgbColor {
+        red: 0xDD6B,
+        green: 0x08C2,
+        blue: 0x06A2,
+    };
+    ppc_write_rgb_color(&mut loaded.memory, color, red).unwrap();
+    for (target, r3) in [
+        (PpcImportDispatcherTarget::TextFont, 4),
+        (PpcImportDispatcherTarget::TextFace, 1),
+        (PpcImportDispatcherTarget::TextMode, 2),
+        (PpcImportDispatcherTarget::TextSize, 9),
+        (PpcImportDispatcherTarget::SpaceExtra, 0x0004_8000),
+        (PpcImportDispatcherTarget::CharExtra, 0xFFFF_0000),
+        (PpcImportDispatcherTarget::RGBForeColor, color),
+        (
+            PpcImportDispatcherTarget::QuickDrawCompatibility(
+                PpcQuickDrawCompatibilityOperation::OpenPicture,
+            ),
+            scratch,
+        ),
+    ] {
+        loaded.cpu.gpr[3] = r3;
+        run_test_import(&mut loaded, target);
+    }
+    let (_, _, _, commands) = loaded.toolbox_startup.open_picture.take().unwrap();
+    let mut expected = vec![0, 3, 0, 4, 0, 4, 1, 0, 0, 5, 0, 2, 0, 0x0D, 0, 9];
+    // CharExtra(-1.0) at 9 points is -455 in 4.12 pixels per point.
+    expected.extend([0, 6, 0, 4, 0x80, 0, 0, 0x16, 0xFE, 0x39]);
+    expected.extend([0, 0x1A, 0xDD, 0x6B, 0x08, 0xC2, 0x06, 0xA2]);
+    assert_eq!(commands, expected);
+}
+
+#[test]
+fn long_scaled_text_records_each_run_where_the_text_before_it_ends() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"StdText")).unwrap();
+    let text = PPC_DATA_BASE + 0x1800;
+    loaded.memory.add_region(text, vec![b'i'; 1000]);
+    // Stretched by 8/7, so most widths have a fraction to round.
+    let (numer, denom) = (0x0001_0008, 0x0001_0007);
+    let std_text = PpcImportDispatcherTarget::StdText;
+    let mut record = |count: u32, h: i16, numer: u32, extra: u32| {
+        let h = u32::from(h as u16);
+        loaded.toolbox_startup.open_picture =
+            Some((1, PPC_MAIN_GWORLD, (0, 0, 40, 40), Vec::new()));
+        for (target, args) in [
+            (PpcImportDispatcherTarget::TextFont, [3, 0, 0, 0]),
+            (PpcImportDispatcherTarget::TextSize, [12, 0, 0, 0]),
+            (PpcImportDispatcherTarget::CharExtra, [extra, 0, 0, 0]),
+            (PpcImportDispatcherTarget::MoveTo, [h, 30, 0, 0]),
+            (std_text, [count, text, numer, denom]),
+        ] {
+            loaded.cpu.gpr[3..7].copy_from_slice(&args);
+            run_test_import(&mut loaded, target);
+        }
+        let (_, _, _, commands) = loaded.toolbox_startup.open_picture.take().unwrap();
+        (loaded.quickdraw_pen_h, commands)
+    };
+    // TxFont, TxSize, ChExtra and TxRatio come first: 4 + 4 + 4 + 10 bytes. A
+    // full run is 7 bytes of opcode, position and count, then its 255 bytes.
+    for extra in [0, 0x6000] {
+        let (_, commands) = record(1000, 10, numer, extra);
+        for run in 0..4 {
+            let at = 22 + run * 262;
+            assert_eq!(&commands[at..at + 4], [0, 0x28, 0, 30]);
+            let start = i16::from_be_bytes([commands[at + 4], commands[at + 5]]);
+            let (pen_h, _) = record(run as u32 * 255, 10, numer, extra);
+            assert_eq!(start, pen_h, "run {run} extra {extra:#x}");
+        }
+    }
+
+    // A run may start more than 32767 pixels from the pen.
+    let run_starts = |commands: &[u8]| -> Vec<i16> {
+        let runs = commands[22..].chunks(262);
+        runs.filter(|run| run.len() > 6 && run[..2] == [0, 0x28])
+            .map(|run| i16::from_be_bytes([run[4], run[5]]))
+            .collect()
+    };
+    let (_, commands) = record(1000, i16::MIN, 0x0001_0078, 0);
+    let starts = run_starts(&commands);
+    assert_eq!(starts.len(), 4);
+    let gap = i32::from(starts[1]) - i32::from(starts[0]);
+    assert!(gap * 3 > i32::from(i16::MAX), "gap {gap}");
+    assert!((i32::from(starts[3]) - i32::from(starts[0]) - gap * 3).abs() <= 3);
 }
 
 #[test]
@@ -1177,6 +1655,7 @@ fn hle_import_runner_inverts_one_bit_bitmap_before_region_conversion() {
         row_bytes: 1,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     });
     loaded
         .current_gworld
@@ -1313,6 +1792,7 @@ fn quickdraw_uses_the_live_pixmap_coordinate_origin_and_color_table() {
         row_bytes: 4,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     });
     loaded
         .current_gworld
@@ -1410,6 +1890,7 @@ fn onscreen_color_port_keeps_its_logical_pm_table_during_a_hardware_fade() {
         row_bytes: ppc_main_screen_row_bytes(),
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     });
     let screen_clut = [[0; 3]; 256];
     let color_manager_clut = [[0; 3]; 256];
@@ -1448,10 +1929,13 @@ fn hle_import_runner_draws_quickdraw_primitives_into_8bpp_current_gworld() {
         row_bytes: 16,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     });
     loaded
         .current_gworld
         .with_mut(|current_gworld| *current_gworld = port);
+    // NewGWorld makes a colour port (version bits at +6).
+    loaded.memory.write_u16_be(port + 6, 0xc000).unwrap();
     loaded
         .memory
         .write_u16_be(port + PPC_CGRAF_PORT_PN_SIZE_OFFSET, 1)
@@ -1584,13 +2068,16 @@ fn hle_import_runner_does_not_cross_short_two_bit_pixmap_rows() {
         row_bytes: 1,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     });
     loaded
         .current_gworld
         .with_mut(|current_gworld| *current_gworld = port);
     loaded.quickdraw_fore_indices.insert(port, 2);
     ppc_write_rect(&mut loaded.memory, rect, 0, 0, 1, 8).unwrap();
+    loaded.memory.write_bytes(rect + 8, &[0xff; 8]).unwrap();
     loaded.cpu.gpr[3] = rect;
+    loaded.cpu.gpr[4] = rect + 8;
 
     assert!(ppc_read_pixmap_bits(&mut loaded.memory, pixmap).is_none());
     run_test_import(&mut loaded, PpcImportDispatcherTarget::FillRect);
@@ -1630,10 +2117,13 @@ fn hle_import_runner_draws_representative_quickdraw_primitives_into_2bpp_gworld(
         row_bytes: ROW_BYTES,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     });
     loaded
         .current_gworld
         .with_mut(|current_gworld| *current_gworld = port);
+    // NewGWorld makes a colour port (version bits at +6).
+    loaded.memory.write_u16_be(port + 6, 0xc000).unwrap();
     loaded
         .memory
         .write_u16_be(port + PPC_CGRAF_PORT_PN_SIZE_OFFSET, 1)
@@ -1663,8 +2153,9 @@ fn hle_import_runner_draws_representative_quickdraw_primitives_into_2bpp_gworld(
     // FillRect begins at odd x=5 and spans the remaining fields of its
     // byte without changing the adjacent x=4 field.
     ppc_write_rect(&mut loaded.memory, rect_ptr, 1, 5, 2, 8).unwrap();
+    loaded.memory.write_bytes(rect_ptr + 8, &[0xff; 8]).unwrap();
     loaded.cpu.gpr[3] = rect_ptr;
-    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[4] = rect_ptr + 8;
     run_test_import(&mut loaded, PpcImportDispatcherTarget::FillRect);
     assert_eq!(loaded.memory.read_u8(pixels + ROW_BYTES), Some(0x55));
     assert_eq!(loaded.memory.read_u8(pixels + ROW_BYTES + 1), Some(0x6a));
@@ -1793,6 +2284,265 @@ fn hle_import_runner_round_trips_quickdraw_pen_state() {
     );
 }
 
+fn run_pen_pat(loaded: &mut PpcLoadedApp, pattern_ptr: u32) {
+    loaded.cpu.gpr[3] = pattern_ptr;
+    run_test_import(
+        loaded,
+        PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::PenPat,
+        ),
+    );
+}
+
+#[test]
+fn pen_pattern_belongs_to_the_port_that_set_it() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PaintRect")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x5000;
+    loaded.memory.add_region(scratch, vec![0; 0x400]);
+    let clear = scratch; // an all-zero pattern paints the background
+    let rect = scratch + 0x10;
+    loaded.memory.write_u16_be(rect + 4, 2).unwrap();
+    loaded.memory.write_u16_be(rect + 6, 2).unwrap();
+    let state = scratch + 0x20;
+    // A second colour port with no pen PixPat yet.
+    let other = scratch + 0x100;
+    loaded.memory.write_u16_be(other + 6, 0xc000).unwrap();
+    let main = PPC_MAIN_GWORLD;
+    assert_eq!(
+        loaded.memory.read_u16_be(main + 6).map(|v| v & 0xc000),
+        Some(0xc000)
+    );
+    let front = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, main)
+        .unwrap()
+        .front_buffer;
+
+    // PenPat in the other port...
+    loaded.cpu.gpr[3] = other;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetPort);
+    run_pen_pat(&mut loaded, clear);
+    assert_eq!(ppc_port_pen_pattern(&mut loaded.memory, other), [0; 8]);
+    // ...leaves the main port's pen black, so PaintRect there paints black.
+    loaded.cpu.gpr[3] = main;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetPort);
+    loaded.cpu.gpr[3] = state;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetPenState);
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, state + 10, 8),
+        Some(vec![0xff; 8])
+    );
+    loaded.cpu.gpr[3] = rect;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PaintRect);
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (1, 1)),
+        Some(255)
+    );
+    // The other port still has its own pattern when selected again.
+    loaded.cpu.gpr[3] = other;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetPort);
+    loaded.cpu.gpr[3] = state;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetPenState);
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, state + 10, 8),
+        Some(vec![0; 8])
+    );
+}
+
+#[test]
+fn pen_patterns_reuse_the_ports_own_pixpat_and_leave_a_callers_alone() {
+    let (mut loaded, port, state_ptr, caller) = color_port_pen_state_fixture();
+    let scratch = PPC_DATA_BASE + 0x5000;
+    loaded.memory.add_region(scratch, vec![0x11; 8]);
+    loaded.memory.add_region(scratch + 8, vec![0x22; 8]);
+    run_pen_pat(&mut loaded, scratch);
+    let own = loaded.memory.read_u32_be(port + 58).unwrap();
+    assert!(own != 0 && own != caller);
+    assert_eq!(ppc_port_pen_pattern(&mut loaded.memory, port), [0x11; 8]);
+    // Later patterns, from PenPat or SetPenState, rewrite the same PixPat.
+    run_pen_pat(&mut loaded, scratch + 8);
+    assert_eq!(loaded.memory.read_u32_be(port + 58), Some(own));
+    loaded
+        .memory
+        .write_bytes(
+            state_ptr,
+            &[0, 1, 0, 2, 0, 1, 0, 1, 0, 8, 9, 9, 9, 9, 9, 9, 9, 9],
+        )
+        .unwrap();
+    loaded.cpu.gpr[3] = state_ptr;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetPenState);
+    assert_eq!(loaded.memory.read_u32_be(port + 58), Some(own));
+    assert_eq!(ppc_port_pen_pattern(&mut loaded.memory, port), [9; 8]);
+    // After a caller's PixPat, PenPat goes back to the port's own one and
+    // leaves the caller's pattern as it was.
+    loaded.cpu.gpr[3] = caller;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PenPixPat);
+    run_pen_pat(&mut loaded, scratch);
+    assert_eq!(loaded.memory.read_u32_be(port + 58), Some(own));
+    let caller_record = loaded.memory.read_u32_be(caller).unwrap();
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, caller_record + 20, 8),
+        Some(vec![0x33; 8])
+    );
+}
+
+#[test]
+fn close_cport_releases_its_owned_pen_pattern() {
+    let (mut loaded, _, state, caller) = color_port_pen_state_fixture();
+    let port = PPC_DATA_BASE + 0x2000;
+    loaded.memory.add_region(port, vec![0; 256]);
+    loaded.cpu.gpr[3] = port;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::OpenCPort);
+    run_pen_pat(&mut loaded, state);
+    let owned = loaded.memory.read_u32_be(port + 58).unwrap();
+    assert_ne!(owned, caller);
+    assert_ne!(owned, 0);
+    loaded.cpu.gpr[3] = port;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::CloseCPort);
+    assert_eq!(loaded.memory.read_u32_be(owned), Some(0));
+    assert!(!loaded.toolbox_startup.quickdraw_pen_pixpats.contains_key(&port));
+    assert_ne!(loaded.memory.read_u32_be(caller), Some(0));
+}
+
+#[test]
+fn paint_rect_in_a_basic_port_uses_that_ports_pen_pattern() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PaintRect")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let port = scratch;
+    let pixels = scratch + 0x200;
+    let rect = scratch + 0x100;
+    let pattern = scratch + 0x120;
+    loaded.memory.add_region(scratch, vec![0; 0x400]);
+    loaded.gworlds.push(PpcGWorldRecord {
+        ui_theme: crate::ui_theme::UiThemeId::ClassicSystem7,
+        port,
+        pixmap_handle: 0,
+        pixmap: 0,
+        base_addr: pixels,
+        gdevice: PPC_MAIN_GDEVICE,
+        width: 16,
+        height: 16,
+        depth: 8,
+        row_bytes: 16,
+        pixels_locked: false,
+        pixels_no_purge: false,
+        private_gdevice: false,
+    });
+    // A basic GrafPort (no colour version bits) with a 1x1 pen.
+    loaded
+        .memory
+        .write_u16_be(port + PPC_CGRAF_PORT_PN_SIZE_OFFSET, 1)
+        .unwrap();
+    loaded
+        .memory
+        .write_u16_be(port + PPC_CGRAF_PORT_PN_SIZE_OFFSET + 2, 1)
+        .unwrap();
+    loaded
+        .memory
+        .write_bytes(pattern, &[0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa])
+        .unwrap();
+    loaded.cpu.gpr[3] = port;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetPort);
+    run_pen_pat(&mut loaded, pattern);
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, port + 58, 8),
+        Some(vec![0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa])
+    );
+    loaded.quickdraw_fore_color = PPC_RGB_BLACK;
+    loaded.quickdraw_back_color = PPC_RGB_WHITE;
+    ppc_write_rect(&mut loaded.memory, rect, 0, 0, 2, 2).unwrap();
+    loaded.cpu.gpr[3] = rect;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PaintRect);
+    let at = |loaded: &mut PpcLoadedApp, x: u32, y: u32| loaded.memory.read_u8(pixels + y * 16 + x);
+    // 0x55 on row 0 sets bits 1, 3, 5, 7: pixel 1 is ink, pixel 0 background.
+    let (ink, paper) = (at(&mut loaded, 1, 0), at(&mut loaded, 0, 0));
+    assert_ne!(ink, paper);
+    assert_eq!(at(&mut loaded, 0, 1), ink);
+    assert_eq!(at(&mut loaded, 1, 1), paper);
+}
+
+#[test]
+fn line_to_in_a_basic_port_draws_with_that_ports_pen_pattern() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"LineTo")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let port = scratch;
+    let pixels = scratch + 0x200;
+    let pattern = scratch + 0x120;
+    loaded.memory.add_region(scratch, vec![0; 0x400]);
+    loaded.gworlds.push(PpcGWorldRecord {
+        ui_theme: crate::ui_theme::UiThemeId::ClassicSystem7,
+        port,
+        pixmap_handle: 0,
+        pixmap: 0,
+        base_addr: pixels,
+        gdevice: PPC_MAIN_GDEVICE,
+        width: 16,
+        height: 16,
+        depth: 8,
+        row_bytes: 16,
+        pixels_locked: false,
+        pixels_no_purge: false,
+        private_gdevice: false,
+    });
+    loaded.cpu.gpr[3] = port;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetPort);
+    loaded.quickdraw_fore_color = PPC_RGB_BLACK;
+    loaded.quickdraw_back_color = PPC_RGB_WHITE;
+    loaded.memory.write_bytes(pixels, &[0x5a; 256]).unwrap();
+    let draw =
+        |loaded: &mut PpcLoadedApp, bits: [u8; 8], mode: u16, pen: (u16, u16), to: (u32, u32)| {
+            loaded.memory.write_bytes(pattern, &bits).unwrap();
+            run_pen_pat(loaded, pattern);
+            for (offset, value) in [(0, pen.1), (2, pen.0)] {
+                loaded
+                    .memory
+                    .write_u16_be(port + PPC_CGRAF_PORT_PN_SIZE_OFFSET + offset, value)
+                    .unwrap();
+            }
+            loaded
+                .memory
+                .write_u16_be(port + PPC_CGRAF_PORT_PN_MODE_OFFSET, mode)
+                .unwrap();
+            for (target, h, v) in [
+                (PpcImportDispatcherTarget::MoveTo, 3, 0),
+                (PpcImportDispatcherTarget::LineTo, to.0, to.1),
+            ] {
+                loaded.cpu.gpr[3] = h;
+                loaded.cpu.gpr[4] = v;
+                run_test_import(loaded, target);
+            }
+        };
+    let column = |loaded: &mut PpcLoadedApp, x: u32| -> Vec<u8> {
+        (0..12)
+            .map(|y| loaded.memory.read_u8(pixels + y * 16 + x).unwrap())
+            .collect()
+    };
+    // Solid lines give the ink and paper pixels.
+    draw(&mut loaded, [0xff; 8], 8, (1, 12), (3, 0));
+    let ink = column(&mut loaded, 3)[0];
+    draw(&mut loaded, [0xff; 8], 12, (1, 12), (3, 0));
+    let paper = column(&mut loaded, 3)[0];
+    assert_ne!(ink, paper);
+    assert!(ink != 0x5a && paper != 0x5a);
+
+    // A 1-by-12 pen stamped once, as a dotted guide is drawn: column 3 of
+    // this pattern is set on every fourth row.
+    let dotted = [0x88, 0x44, 0x22, 0x11, 0x88, 0x44, 0x22, 0x11];
+    loaded.memory.write_bytes(pixels, &[0x5a; 256]).unwrap();
+    draw(&mut loaded, dotted, 9, (1, 12), (3, 0));
+    let expected: Vec<u8> = (0..12)
+        .map(|y| if y % 4 == 3 { ink } else { 0x5a })
+        .collect();
+    assert_eq!(column(&mut loaded, 3), expected);
+    assert_eq!(column(&mut loaded, 2), vec![0x5a; 12]);
+    assert_eq!(column(&mut loaded, 4), vec![0x5a; 12]);
+
+    // patCopy also paints the background where the pattern is clear.
+    draw(&mut loaded, dotted, 8, (1, 12), (3, 0));
+    let expected: Vec<u8> = (0..12)
+        .map(|y| if y % 4 == 3 { ink } else { paper })
+        .collect();
+    assert_eq!(column(&mut loaded, 3), expected);
+}
+
 /// A colour port with live pnPixPat and fillPixPat handles, a PixPat whose
 /// pat1Data is `0x33`, and an 18-byte PenState buffer.
 fn color_port_pen_state_fixture() -> (PpcLoadedApp, u32, u32, u32) {
@@ -1823,7 +2573,6 @@ fn color_port_pen_state_fixture() -> (PpcLoadedApp, u32, u32, u32) {
 #[test]
 fn get_pen_state_reads_pat1_data_from_a_color_ports_pixpat() {
     let (mut loaded, port, state_ptr, handle) = color_port_pen_state_fixture();
-    loaded.toolbox_startup.quickdraw_pen_pattern = [0x77; 8];
     loaded.cpu.gpr[3] = state_ptr;
     run_test_import(&mut loaded, PpcImportDispatcherTarget::GetPenState);
     assert_eq!(
@@ -1834,21 +2583,20 @@ fn get_pen_state_reads_pat1_data_from_a_color_ports_pixpat() {
 }
 
 #[test]
-fn get_pen_state_reads_the_bit_pattern_when_a_color_port_has_no_pixpat() {
+fn get_pen_state_reads_black_when_a_color_port_has_no_pixpat() {
     let (mut loaded, port, state_ptr, _) = color_port_pen_state_fixture();
     loaded.memory.write_u32_be(port + 58, 0).unwrap();
-    loaded.toolbox_startup.quickdraw_pen_pattern = [0x77; 8];
     loaded.cpu.gpr[3] = state_ptr;
     run_test_import(&mut loaded, PpcImportDispatcherTarget::GetPenState);
     assert_eq!(
         ppc_memory_read_bytes(&mut loaded.memory, state_ptr + 10, 8).unwrap(),
-        [0x77; 8]
+        [0xff; 8]
     );
 }
 
 #[test]
 fn set_pen_state_on_a_color_port_keeps_handle_fields_and_restores_the_pen() {
-    let (mut loaded, port, state_ptr, _) = color_port_pen_state_fixture();
+    let (mut loaded, port, state_ptr, caller_handle) = color_port_pen_state_fixture();
     let fill_handle = loaded.memory.read_u32_be(port + 62).unwrap();
     let pn_vis = loaded.memory.read_u16_be(port + 66).unwrap();
     loaded
@@ -1866,14 +2614,21 @@ fn set_pen_state_on_a_color_port_keeps_handle_fields_and_restores_the_pen() {
         [0, 0x1e, 0, 0x28, 0, 4, 0, 5, 0, 9]
     );
     // Same result as PenPat: no pattern bytes land in the handle fields, and
-    // the PixPat gives way to the restored bit pattern.
-    assert_eq!(loaded.memory.read_u32_be(port + 58), Some(0));
-    assert_eq!(loaded.memory.read_u32_be(port + 62), Some(fill_handle));
-    assert_eq!(loaded.memory.read_u16_be(port + 66), Some(pn_vis));
+    // the restored bit pattern gets a PixPat of its own in place of the
+    // caller's, whose pattern is untouched.
+    let installed = loaded.memory.read_u32_be(port + 58).unwrap();
+    assert!(installed != 0 && installed != caller_handle);
     assert_eq!(
-        loaded.toolbox_startup.quickdraw_pen_pattern,
+        ppc_port_pen_pattern(&mut loaded.memory, port),
         [1, 2, 3, 4, 5, 6, 7, 8]
     );
+    let caller_record = loaded.memory.read_u32_be(caller_handle).unwrap();
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, caller_record + 20, 8),
+        Some(vec![0x33; 8])
+    );
+    assert_eq!(loaded.memory.read_u32_be(port + 62), Some(fill_handle));
+    assert_eq!(loaded.memory.read_u16_be(port + 66), Some(pn_vis));
     // pnLoc is vertical first; LineTo and GetPen read the dispatcher's copy.
     assert_eq!(
         (loaded.quickdraw_pen_h, loaded.quickdraw_pen_v),
@@ -3168,6 +3923,7 @@ fn hle_import_runner_draws_picture_handle_into_8bpp_current_gworld() {
         row_bytes: 8,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     });
     loaded
         .current_gworld
@@ -3217,6 +3973,7 @@ fn hle_import_runner_draws_picture_handle_into_4bpp_current_gworld() {
         row_bytes: 4,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     });
     loaded
         .current_gworld
@@ -3263,6 +4020,7 @@ fn basic_grafport_uses_port_rect_when_copied_bitmap_bounds_exceed_row_bytes() {
         row_bytes: 1,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     });
 
     let surface =
@@ -3354,6 +4112,7 @@ fn hle_import_runner_draws_raw_quilt_picture_frame_into_8bpp_current_gworld() {
         row_bytes: 8,
         pixels_locked: false,
         pixels_no_purge: false,
+        private_gdevice: false,
     });
     loaded
         .current_gworld
@@ -3612,7 +4371,7 @@ fn hle_import_runner_handles_get_gworld_outputs() {
 
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
-    assert_eq!(loaded.memory.read_u32_be(port_ptr), Some(PPC_MAIN_GWORLD));
+    assert_eq!(loaded.memory.read_u32_be(port_ptr), Some(PPC_WMGR_PORT));
 }
 
 #[test]
@@ -3728,6 +4487,106 @@ fn hle_import_runner_scrollrect_clips_and_reports_exact_l_shape() {
 }
 
 #[test]
+fn scroll_rect_leaves_covered_pixels_alone_and_reports_what_they_hid() {
+    let pef = synthetic_pef_with_import(b"ScrollRect");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_HEAP_BASE + 0x14000;
+    let rect_ptr = scratch + 0x80;
+    loaded.memory.add_region(scratch, vec![0; 0x300]);
+    ppc_write_pixmap(
+        &mut loaded.memory,
+        PPC_MAIN_PIXMAP,
+        scratch,
+        8,
+        0,
+        0,
+        8,
+        8,
+        8,
+    )
+    .unwrap();
+    for offset in 0..64u32 {
+        loaded
+            .memory
+            .write_u8(scratch + offset, (100 + offset) as u8)
+            .unwrap();
+    }
+    loaded.toolbox_startup.quickdraw_back_pattern = [0; 8];
+    let mut new_region = || {
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::NewRgn);
+        loaded.cpu.gpr[3]
+    };
+    let (update, clip) = (new_region(), new_region());
+    // A window covers columns 2-3 of rows 2-3, and the clip region leaves
+    // out the last column.
+    let mut rows = vec![vec![0i16, 8]; 8];
+    for row in &mut rows[2..4] {
+        *row = vec![0, 2, 4, 8];
+    }
+    let vis_storage = ppc_region_storage_from_rows(0, &rows).unwrap();
+    let vis = scratch + 0x200;
+    loaded.memory.write_u32_be(vis, vis + 4).unwrap();
+    loaded.memory.write_bytes(vis + 4, &vis_storage).unwrap();
+    ppc_set_rect_rgn(&mut loaded.memory, clip, 0, 0, 7, 8).unwrap();
+    for (offset, region) in [
+        (PPC_CGRAF_PORT_VIS_RGN_OFFSET, vis),
+        (PPC_CGRAF_PORT_CLIP_RGN_OFFSET, clip),
+    ] {
+        loaded
+            .memory
+            .write_u32_be(PPC_MAIN_GWORLD + offset, region)
+            .unwrap();
+    }
+    ppc_write_rect(&mut loaded.memory, rect_ptr, 0, 0, 8, 8).unwrap();
+    let scroll = |loaded: &mut PpcLoadedApp, dv: u32| {
+        loaded.cpu.gpr[3] = rect_ptr;
+        loaded.cpu.gpr[4] = 0;
+        loaded.cpu.gpr[5] = dv;
+        loaded.cpu.gpr[6] = update;
+        run_test_import(
+            loaded,
+            PpcImportDispatcherTarget::QuickDrawCompatibility(
+                PpcQuickDrawCompatibilityOperation::ScrollRect,
+            ),
+        );
+    };
+
+    scroll(&mut loaded, 2);
+
+    let storage = ppc_region_storage(&mut loaded.memory, update).unwrap();
+    for v in 0..8u32 {
+        for h in 0..8u32 {
+            let original = 100 + v * 8 + h;
+            let covered = (2..4).contains(&v) && (2..4).contains(&h);
+            let below_covered = (4..6).contains(&v) && (2..4).contains(&h);
+            let exposed = h < 7 && (v < 2 || below_covered);
+            let expected = if covered || h == 7 {
+                original
+            } else if exposed {
+                0
+            } else {
+                original - 16
+            };
+            assert_eq!(
+                loaded.memory.read_u8(scratch + v * 8 + h),
+                Some(expected as u8),
+                "pixel ({v}, {h})"
+            );
+            assert_eq!(
+                ppc_point_in_region_storage(&storage, v as i16, h as i16),
+                exposed,
+                "update region at ({v}, {h})"
+            );
+        }
+    }
+
+    // Scrolling by nothing exposes nothing.
+    scroll(&mut loaded, 0);
+    let storage = ppc_region_storage(&mut loaded.memory, update).unwrap();
+    assert_eq!(ppc_region_storage_bbox(&storage), None);
+}
+
+#[test]
 fn hle_import_runner_backpat_and_backpixpat_install_fill_patterns() {
     let backpat_pef = synthetic_pef_with_import(b"BackPat");
     let mut loaded = load_pef_application(&backpat_pef).unwrap();
@@ -3778,6 +4637,78 @@ fn hle_import_runner_backpat_and_backpixpat_install_fill_patterns() {
         loaded.toolbox_startup.quickdraw_back_pattern,
         [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0]
     );
+}
+
+#[test]
+fn back_pat_in_one_color_port_does_not_change_another_ports_background() {
+    // BackPat changes the current port's bkPixPat only: Imaging With
+    // QuickDraw (1994), p. 3-48.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"BackPat")).unwrap();
+    let port = PPC_DATA_BASE + 0x2000;
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(port, vec![0; 256]);
+    loaded.memory.add_region(scratch, vec![0; 16]);
+    loaded.memory.write_bytes(scratch, &[0xff; 8]).unwrap();
+    ppc_write_rect(&mut loaded.memory, scratch + 8, 10, 10, 20, 20).unwrap();
+    let back_pat = PpcImportDispatcherTarget::QuickDrawCompatibility(
+        PpcQuickDrawCompatibilityOperation::BackPat,
+    );
+    loaded.cpu.gpr[3] = port;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::OpenCPort);
+    loaded.cpu.gpr[3] = scratch;
+    run_test_import(&mut loaded, back_pat);
+
+    loaded.cpu.gpr[3] = PPC_MAIN_GWORLD;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetPort);
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let erased_pixel = |loaded: &mut PpcLoadedApp| {
+        ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (15, 15), 17);
+        loaded.cpu.gpr[3] = scratch + 8;
+        run_test_import(loaded, PpcImportDispatcherTarget::EraseRect);
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (15, 15)).unwrap()
+    };
+    let background = erased_pixel(&mut loaded);
+    loaded.cpu.gpr[3] = scratch;
+    run_test_import(&mut loaded, back_pat);
+    let patterned = erased_pixel(&mut loaded);
+    assert_ne!(background, 17);
+    assert_ne!(background, patterned, "the other port's pattern was used");
+
+    // The public field sets the main port's pattern and no other's.
+    loaded.toolbox_startup.quickdraw_back_pattern = [0; 8];
+    assert_eq!(erased_pixel(&mut loaded), background);
+    assert_eq!(loaded.toolbox_startup.port_back_pattern(port), [0xff; 8]);
+    loaded.toolbox_startup.quickdraw_back_pattern = [0xff; 8];
+    assert_eq!(erased_pixel(&mut loaded), patterned);
+
+    // Reopening the first port gives it a white background pattern again.
+    loaded.cpu.gpr[3] = port;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::OpenCPort);
+    assert_eq!(loaded.toolbox_startup.port_back_pattern(port), [0; 8]);
+}
+
+#[test]
+fn rectangle_intersection_does_not_snapshot_unrelated_handles() {
+    let pef = synthetic_pef_with_import(b"SectRect");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    for _ in 0..64 {
+        assert_ne!(loaded.process_memory_manager.0.borrow_mut()
+            .new_native_handle(&mut loaded.memory, 32, true), 0);
+    }
+    let rect = PPC_HEAP_BASE + 0x18000;
+    loaded.memory.add_region(rect, vec![0; 16]);
+    ppc_write_rect(&mut loaded.memory, rect, 0, 0, 20, 20).unwrap();
+    ppc_write_rect(&mut loaded.memory, rect + 8, 10, 5, 30, 40).unwrap();
+    loaded.cpu.gpr[3] = rect;
+    loaded.cpu.gpr[4] = rect + 8;
+    loaded.cpu.gpr[5] = rect;
+    let snapshots = super::super::dispatch_imports::handle_snapshot_count;
+    let before = snapshots();
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(loaded.cpu.gpr[3], 1);
+    assert_eq!(ppc_read_rect(&mut loaded.memory, rect), Some((10, 5, 20, 20)));
+    assert_eq!(snapshots(), before);
 }
 
 #[test]
@@ -4401,6 +5332,56 @@ fn hle_import_runner_handles_color_cursor_resources() {
 }
 
 #[test]
+fn get_ccursor_materializes_independent_live_pixmap_and_color_table_handles() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"GetCCursor")).unwrap();
+    loaded.set_current_resource_refnum(5);
+    let mut data = vec![0; 2458];
+    data[0..2].copy_from_slice(&0x8001u16.to_be_bytes());
+    data[2..6].copy_from_slice(&96u32.to_be_bytes());
+    data[6..10].copy_from_slice(&146u32.to_be_bytes());
+    data[100..102].copy_from_slice(&0x8010u16.to_be_bytes());
+    data[106..108].copy_from_slice(&16u16.to_be_bytes());
+    data[108..110].copy_from_slice(&16u16.to_be_bytes());
+    data[128..130].copy_from_slice(&8u16.to_be_bytes());
+    data[138..142].copy_from_slice(&402u32.to_be_bytes());
+    data[146] = 0x42;
+    data[408..410].copy_from_slice(&255u16.to_be_bytes());
+    loaded.process_file_system.push_vfs_resource(PpcVfsResourceRecord {
+        ref_num: 5,
+        path: "Color Cursor Fixture".to_string(),
+        res_type: u32::from_be_bytes(*b"crsr"),
+        res_id: 9999,
+        name: vec![],
+        data: data.into(),
+        raw_data: None,
+        raw_attrs: None,
+        attrs: 0,
+        handle: 0,
+    });
+    loaded.cpu.gpr[3] = 9999;
+
+    assert_eq!(loaded.run_with_hle_imports(64).handled_import_count, 1);
+    let cursor_handle = loaded.cpu.gpr[3];
+    let cursor = loaded.memory.read_u32_be(cursor_handle).unwrap();
+    let map_handle = loaded.memory.read_u32_be(cursor + 2).unwrap();
+    let map = loaded.memory.read_u32_be(map_handle).unwrap();
+    let pixel_handle = loaded.memory.read_u32_be(cursor + 6).unwrap();
+    let pixels = loaded.memory.read_u32_be(pixel_handle).unwrap();
+    let table_handle = loaded.memory.read_u32_be(map + 42).unwrap();
+    let table = loaded.memory.read_u32_be(table_handle).unwrap();
+    assert_eq!(loaded.memory.read_u32_be(map), Some(pixels));
+    assert_eq!(loaded.memory.read_u8(pixels), Some(0x42));
+    assert_eq!(loaded.memory.read_u16_be(table + 6), Some(255));
+    assert_eq!(loaded.process_file_system.vfs_resources[0].handle, 0);
+
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::DisposeCCursor);
+    assert!(test_handle_records!(loaded).is_empty());
+    for handle in [cursor_handle, map_handle, pixel_handle, table_handle] {
+        assert_eq!(loaded.memory.read_u32_be(handle), Some(0));
+    }
+}
+
+#[test]
 fn hle_import_runner_handles_cursor_resources_and_system_fallbacks() {
     let pef = synthetic_pef_with_import(b"GetCursor");
     let mut loaded = load_pef_application(&pef).unwrap();
@@ -4667,6 +5648,51 @@ fn hle_import_runner_handles_index2_color() {
         ppc_read_rgb_color(&mut loaded.memory, color_ptr),
         Some(PpcRgbColor { red, green, blue })
     );
+}
+
+#[test]
+fn index2_color_reverses_color2_index_on_direct_devices() {
+    let pef = synthetic_pef_with_import(b"Color2Index");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let color_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(color_ptr, vec![0; 8]);
+    let gdevice = loaded.memory.read_u32_be(PPC_MAIN_GDEVICE).unwrap();
+    let pixmap_handle = loaded.memory.read_u32_be(gdevice + 22).unwrap();
+    let pixmap = loaded.memory.read_u32_be(pixmap_handle).unwrap();
+    let color = PpcRgbColor {
+        red: 0xFFFF,
+        green: 0x7FFF,
+        blue: 0,
+    };
+    for (depth, pixel, displayed) in [
+        (16, 0x7DE0, [0xFFFF, 0x7BDE, 0]),
+        (32, 0x00FF_7F00, [0xFFFF, 0x7F7F, 0]),
+    ] {
+        loaded.memory.write_u16_be(pixmap + 30, 16).unwrap();
+        loaded.memory.write_u16_be(pixmap + 32, depth).unwrap();
+        ppc_write_rgb_color(&mut loaded.memory, color_ptr, color).unwrap();
+        for (target, argument) in [
+            (PpcImportDispatcherTarget::Color2Index, color_ptr),
+            (PpcImportDispatcherTarget::Index2Color, pixel),
+        ] {
+            loaded.imports[0].dispatcher_target = target;
+            loaded.cpu.pc = loaded.entry_pc;
+            loaded.cpu.lr = PPC_HALT_PC;
+            loaded.cpu.gpr[3] = argument;
+            loaded.cpu.gpr[4] = color_ptr;
+            let probe = loaded.run_with_hle_imports(64);
+            assert_eq!(probe.unsupported_import_index, None);
+            if target == PpcImportDispatcherTarget::Color2Index {
+                assert_eq!(loaded.cpu.gpr[3], pixel, "depth {depth}");
+            }
+        }
+        let [red, green, blue] = displayed;
+        assert_eq!(
+            ppc_read_rgb_color(&mut loaded.memory, color_ptr),
+            Some(PpcRgbColor { red, green, blue }),
+            "depth {depth}"
+        );
+    }
 }
 
 #[test]
@@ -5030,6 +6056,61 @@ fn protected_ppc_clut_entries_are_unchanged_by_set_entries() {
 }
 
 #[test]
+fn black_stays_on_the_last_clut_entry_after_a_set_entries_fade_to_black() {
+    // Escape Velocity fades the 8-bit screen to black by calling SetEntries
+    // with every entry black, paints the screen black, and fades back in.
+    // Black must land on entry 255, not the first tied entry (white once
+    // the palette is restored). Imaging With QuickDraw (1994), p. 4-82.
+    let table = 0x2000;
+    let mut memory = PpcSectionMem::new();
+    memory.add_region(table, vec![0; 256 * 8]);
+    let mut screen_clut = TrapDispatcher::standard_mac_8bpp_clut();
+    let mut startup = PpcToolboxStartupState::default();
+    assert!(ppc_apply_set_entries(
+        &mut memory,
+        0,
+        255,
+        table,
+        0,
+        &mut screen_clut,
+        &[false; 256],
+        None,
+        true,
+        &mut startup,
+    ));
+    assert!(screen_clut.iter().all(|entry| *entry == [0; 3]));
+
+    assert_eq!(ppc_rgb_color_to_index_in_clut(PPC_RGB_BLACK, &screen_clut, 256), 255);
+    let bits = PpcPixMapBits {
+        base_addr: 0,
+        row_bytes: 1,
+        top: 0,
+        left: 0,
+        bottom: 1,
+        right: 1,
+        width: 1,
+        height: 1,
+        depth: 8,
+    };
+    assert_eq!(ppc_rgb_to_pixmap_pixel(bits, [0; 3], Some(&screen_clut)), Some(255));
+    // A 4-bit destination pins black to its own last entry.
+    assert_eq!(ppc_rgb_color_to_index_in_clut(PPC_RGB_BLACK, &screen_clut, 16), 15);
+
+    // With the standard palette back, white and black keep their reserved
+    // endpoints and other colours still match by distance.
+    let standard = TrapDispatcher::standard_mac_8bpp_clut();
+    assert_eq!(ppc_rgb_color_to_index_in_clut(PPC_RGB_WHITE, &standard, 256), 0);
+    assert_eq!(ppc_rgb_color_to_index_in_clut(PPC_RGB_BLACK, &standard, 256), 255);
+    let red = PpcRgbColor {
+        red: 0xffff,
+        green: 0,
+        blue: 0,
+    };
+    let red_index = ppc_rgb_color_to_index_in_clut(red, &standard, 256);
+    assert_eq!(standard[usize::from(red_index)], [0xffff, 0, 0]);
+}
+
+#[test]
 fn ppc_clut_entry_flags_ignore_invalid_indices_and_can_be_cleared() {
     let mut flags = [false; 256];
     ppc_set_clut_entry_flag(&mut flags, 3, true);
@@ -5113,7 +6194,7 @@ fn make_itable_resizes_target_and_excludes_reserved_colors() {
         &mut last_mem_error,
         &mut handles,
         PPC_MAIN_GDEVICE,
-        &[[0; 3]; 256],
+        &mut [[0; 3]; 256],
         &mut startup,
     );
 
@@ -5162,7 +6243,7 @@ fn make_itable_reports_invalid_resolution_without_touching_target() {
         &mut last_mem_error,
         &mut handles,
         0,
-        &[[0; 3]; 256],
+        &mut [[0; 3]; 256],
         &mut startup,
     );
 
@@ -5671,15 +6752,19 @@ fn drawing_imports_charge_guest_time_below_one_tick_per_redraw() {
 fn hle_import_runner_handles_text_width() {
     let pef = synthetic_pef_with_import(b"TextWidth");
     let mut loaded = load_pef_application(&pef).unwrap();
-    loaded.cpu.gpr[3] = PPC_DATA_BASE;
+    // Chicago 12 advances for Home, End, Help, Page Up and Page Down.
+    let text = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(text, vec![0x01, 0x04, 0x05, 0x0b, 0x0c]);
+    loaded.quickdraw_text_size = 12;
+    loaded.cpu.gpr[3] = text;
     loaded.cpu.gpr[4] = 0;
-    loaded.cpu.gpr[5] = 7;
+    loaded.cpu.gpr[5] = 5;
 
     let probe = loaded.run_with_hle_imports(64);
 
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
-    assert_eq!(loaded.cpu.gpr[3], 42);
+    assert_eq!(loaded.cpu.gpr[3], 6 + 13 + 14 + 14 + 14);
 }
 
 #[test]
@@ -5745,6 +6830,159 @@ fn set_origin_keeps_visible_screen_pixels_inside_the_port_region() {
         ppc_quickdraw_read_pixel(&mut loaded.memory, front, (0, 0)),
         Some(255)
     );
+}
+
+#[test]
+fn frame_rect_is_clipped_to_clip_and_visible_regions() {
+    // Angband frames each terminal window in white; a back window's frame
+    // must not draw through the window in front of it.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"FrameRect")).unwrap();
+    let rect = PPC_DATA_BASE + 0x1000;
+    let clip = rect + 8;
+    loaded.memory.add_region(rect, vec![0; 16]);
+    ppc_write_rect(&mut loaded.memory, rect, 10, 10, 30, 30).unwrap();
+    ppc_write_rect(&mut loaded.memory, clip, 0, 20, 40, 40).unwrap();
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    for y in 0..40 {
+        for x in 0..40 {
+            ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (x, y), 17);
+        }
+    }
+    let vis_rgn = loaded
+        .memory
+        .read_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_VIS_RGN_OFFSET)
+        .unwrap();
+    let vis_before = ppc_read_rgn_bbox(&mut loaded.memory, vis_rgn).unwrap();
+
+    loaded.cpu.gpr[3] = clip;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ClipRect);
+    loaded.cpu.gpr[3] = rect;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::FrameRect);
+    let ink = ppc_quickdraw_read_pixel(&mut loaded.memory, front, (25, 10)).unwrap();
+    assert_ne!(ink, 17, "top edge inside clipRgn");
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (29, 20)),
+        Some(ink),
+        "right edge inside clipRgn"
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (10, 20)),
+        Some(17),
+        "left edge outside clipRgn"
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (15, 10)),
+        Some(17),
+        "top edge outside clipRgn"
+    );
+
+    // Same frame with an unrestricted clipRgn but a visRgn that excludes
+    // the bottom half, as for a window partly covered by another.
+    for y in 0..40 {
+        for x in 0..40 {
+            ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (x, y), 17);
+        }
+    }
+    ppc_write_rect(&mut loaded.memory, clip, -32768, -32768, 32767, 32767).unwrap();
+    loaded.cpu.gpr[3] = clip;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ClipRect);
+    ppc_write_rgn_bbox(&mut loaded.memory, vis_rgn, 0, 0, 20, 640).unwrap();
+    loaded.cpu.gpr[3] = rect;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::FrameRect);
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (15, 10)),
+        Some(ink),
+        "top edge inside visRgn"
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (10, 19)),
+        Some(ink),
+        "left edge inside visRgn"
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (10, 25)),
+        Some(17),
+        "left edge outside visRgn"
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (15, 29)),
+        Some(17),
+        "bottom edge outside visRgn"
+    );
+    let (top, left, bottom, right) = vis_before;
+    ppc_write_rgn_bbox(&mut loaded.memory, vis_rgn, top, left, bottom, right).unwrap();
+}
+
+#[test]
+fn invert_rect_is_clipped_to_clip_and_visible_regions() {
+    // Odyssey clips its Objects list to the column left of the window's
+    // scroll bar, then inverts a selection bar that is far wider; only the
+    // clipped part may change.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"InvertRect")).unwrap();
+    let rect = PPC_DATA_BASE + 0x1000;
+    let clip = rect + 8;
+    loaded.memory.add_region(rect, vec![0; 16]);
+    ppc_write_rect(&mut loaded.memory, rect, 10, 5, 20, 60).unwrap();
+    ppc_write_rect(&mut loaded.memory, clip, 0, 0, 40, 30).unwrap();
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    for y in 0..40 {
+        for x in 0..70 {
+            ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (x, y), 17);
+        }
+    }
+    let vis_rgn = loaded
+        .memory
+        .read_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_VIS_RGN_OFFSET)
+        .unwrap();
+    let vis_before = ppc_read_rgn_bbox(&mut loaded.memory, vis_rgn).unwrap();
+
+    loaded.cpu.gpr[3] = clip;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ClipRect);
+    loaded.cpu.gpr[3] = rect;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::InvertRect);
+    let inverted = ppc_quickdraw_read_pixel(&mut loaded.memory, front, (5, 10)).unwrap();
+    assert_ne!(inverted, 17, "inside rect and clipRgn");
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (29, 19)),
+        Some(inverted),
+        "last column inside clipRgn"
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (30, 10)),
+        Some(17),
+        "first column outside clipRgn"
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (59, 15)),
+        Some(17),
+        "far end of the bar outside clipRgn"
+    );
+
+    // An unrestricted clipRgn with a visRgn covering only the top rows, as
+    // for a window partly behind another.
+    for y in 0..40 {
+        for x in 0..70 {
+            ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (x, y), 17);
+        }
+    }
+    ppc_write_rect(&mut loaded.memory, clip, -32768, -32768, 32767, 32767).unwrap();
+    loaded.cpu.gpr[3] = clip;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ClipRect);
+    ppc_write_rgn_bbox(&mut loaded.memory, vis_rgn, 0, 0, 15, 640).unwrap();
+    loaded.cpu.gpr[3] = rect;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::InvertRect);
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (59, 14)),
+        Some(inverted),
+        "inside visRgn"
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (59, 15)),
+        Some(17),
+        "outside visRgn"
+    );
+    let (top, left, bottom, right) = vis_before;
+    ppc_write_rgn_bbox(&mut loaded.memory, vis_rgn, top, left, bottom, right).unwrap();
 }
 
 #[test]
@@ -6079,6 +7317,71 @@ fn classic_port_drawing_is_visible_without_a_quartz_flush() {
 }
 
 #[test]
+fn qd_global_black_weak_import_copies_live_pattern_and_guards_destination() {
+    for library in ["InterfaceLib", "CarbonLib"] {
+        for symbol in ["GetQDGlobalsBlack", "getqdglobalsblack"] {
+            let loader = synthetic_loader_with_symbol_class(
+                library.as_bytes(),
+                symbol.as_bytes(),
+                0x82,
+                &[run_reloc(0x23, 1)],
+            );
+            let mut loaded = load_pef_application(&synthetic_pef_with_loader(loader)).unwrap();
+            let target = PpcImportDispatcherTarget::GetQDGlobalsBlack;
+            assert!(loaded.imports[0].weak);
+            assert_ne!(loaded.imports[0].address, 0);
+            assert_eq!(loaded.imports[0].dispatcher_target, target);
+            let destination = PPC_DATA_BASE + 0x2400;
+            loaded.memory.add_region(destination - 1, vec![0xA5; 10]);
+            loaded.cpu.gpr[3] = destination;
+            run_test_import(&mut loaded, target.clone());
+            assert_eq!(loaded.cpu.gpr[3], destination);
+            assert_eq!(
+                ppc_memory_read_bytes(&mut loaded.memory, destination, 8),
+                Some(vec![0xff; 8])
+            );
+            let globals = PPC_DATA_BASE + 0x2800;
+            loaded.memory.add_region(globals - 126, vec![0; 130]);
+            loaded.cpu.gpr[3] = globals;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::InitGraf);
+            assert_eq!(
+                ppc_memory_read_bytes(&mut loaded.memory, globals - 16, 8),
+                Some(vec![0xff; 8])
+            );
+            let pattern = [0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0];
+            loaded.memory.write_bytes(globals - 16, &pattern).unwrap();
+            loaded.cpu.gpr[3] = destination;
+            run_test_import(&mut loaded, target.clone());
+            assert_eq!(loaded.cpu.gpr[3], destination);
+            assert_eq!(
+                ppc_memory_read_bytes(&mut loaded.memory, destination, 8),
+                Some(pattern.to_vec())
+            );
+            assert_eq!(loaded.memory.read_u8(destination - 1), Some(0xA5));
+            assert_eq!(loaded.memory.read_u8(destination + 8), Some(0xA5));
+            // Reading precedes writing even when caller and global overlap.
+            loaded.cpu.gpr[3] = globals - 15;
+            run_test_import(&mut loaded, target.clone());
+            assert_eq!(
+                ppc_memory_read_bytes(&mut loaded.memory, globals - 15, 8),
+                Some(pattern.to_vec())
+            );
+            let short = 0x70000000;
+            loaded.memory.add_region(short, vec![0x5A; 7]);
+            for invalid in [0, short, u32::MAX - 3] {
+                loaded.cpu.gpr[3] = invalid;
+                run_test_import(&mut loaded, target.clone());
+                assert_eq!(loaded.cpu.gpr[3], 0);
+            }
+            assert_eq!(
+                ppc_memory_read_bytes(&mut loaded.memory, short, 7),
+                Some(vec![0x5A; 7])
+            );
+        }
+    }
+}
+
+#[test]
 fn qd_global_white_weak_import_copies_live_pattern_and_guards_destination() {
     for library in ["InterfaceLib", "CarbonLib"] {
         for symbol in ["GetQDGlobalsWhite", "getqdglobalswhite"] {
@@ -6349,6 +7652,89 @@ fn fillcrgn_clips_to_port_clip_and_vis_regions() {
     assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (1, 0)), Some(8));
     assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (2, 0)), Some(9));
     assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (3, 0)), Some(0));
+}
+
+#[test]
+fn paint_erase_and_frame_rgn_are_clipped_to_clip_and_visible_regions() {
+    for operation in [
+        PpcImportDispatcherTarget::PaintRgn,
+        PpcImportDispatcherTarget::EraseRgn,
+        PpcImportDispatcherTarget::FrameRgn,
+    ] {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PaintRgn")).unwrap();
+        let scratch = PPC_DATA_BASE + 0x3000;
+        loaded.memory.add_region(scratch, vec![0; 0x400]);
+        let mut region = |offset: u32, top: i16, rows: &[Vec<i16>]| {
+            let handle = scratch + offset;
+            let storage = ppc_region_storage_from_rows(top, rows).unwrap();
+            loaded.memory.write_u32_be(handle, handle + 0x10).unwrap();
+            loaded.memory.write_bytes(handle + 0x10, &storage).unwrap();
+            handle
+        };
+        let shape = region(0, 0, &vec![vec![0, 6]; 6]);
+        // Row 2 of the visible region has a hole at x = 1.
+        let visible = region(
+            0x100,
+            0,
+            &[
+                vec![0, 4],
+                vec![0, 4],
+                vec![0, 1, 2, 4],
+                vec![0, 4],
+                vec![0, 4],
+                vec![0, 4],
+            ],
+        );
+        let clip = region(0x200, 1, &vec![vec![0, 6]; 5]);
+        for (offset, handle) in [
+            (PPC_CGRAF_PORT_VIS_RGN_OFFSET, visible),
+            (PPC_CGRAF_PORT_CLIP_RGN_OFFSET, clip),
+        ] {
+            loaded
+                .memory
+                .write_u32_be(PPC_MAIN_GWORLD + offset, handle)
+                .unwrap();
+        }
+        let front =
+            ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+                .unwrap()
+                .front_buffer;
+        for y in 0..6 {
+            for x in 0..6 {
+                ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (x, y), 7);
+            }
+        }
+        loaded.cpu.gpr[3] = shape;
+        run_test_import(&mut loaded, operation.clone());
+
+        let frame = operation == PpcImportDispatcherTarget::FrameRgn;
+        for y in 0..6 {
+            for x in 0..6 {
+                let inside = y >= 1 && x < 4 && (x, y) != (1, 2);
+                let outline = x == 0 || x == 5 || y == 0 || y == 5;
+                let drawn = inside && (!frame || outline);
+                let pixel = ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)).unwrap();
+                assert_eq!(pixel != 7, drawn, "{operation:?} at ({x}, {y})");
+            }
+        }
+    }
+}
+
+#[test]
+fn paint_rgn_draws_the_visible_part_of_a_region_taller_than_an_i16() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PaintRgn")).unwrap();
+    let handle = PPC_DATA_BASE + 0x3000;
+    loaded.memory.add_region(handle, vec![0; 0x20]);
+    loaded.memory.write_u32_be(handle, handle + 0x10).unwrap();
+    loaded.memory.write_u16_be(handle + 0x10, 10).unwrap();
+    ppc_write_rect(&mut loaded.memory, handle + 0x12, -20000, 0, 20000, 4).unwrap();
+    let front = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+        .unwrap()
+        .front_buffer;
+    ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (2, 30), 7);
+    loaded.cpu.gpr[3] = handle;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PaintRgn);
+    assert_ne!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (2, 30)), Some(7));
 }
 
 #[test]
@@ -6672,6 +8058,64 @@ fn ppc_plot_icon_suite_draws_selected_members_and_preserves_handles() {
 }
 
 #[test]
+fn ppc_pt_in_icon_suite_hit_tests_the_aligned_mask() {
+    // Quake's Options dialog hit-tests its speaker icons with PtInIconSuite;
+    // the unsupported import used to halt the game on the first click.
+    assert_eq!(
+        dispatcher_target_for_import("InterfaceLib", "PtInIconSuite"),
+        PpcImportDispatcherTarget::PtInIconSuite
+    );
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PtInIconSuite")).unwrap();
+    let ref_num = *loaded.process_file_system.current_resource_file;
+    let mut mono = vec![0; 64];
+    mono[32] = 0xc0; // Two opaque pixels in the top-left of the mask.
+    loaded
+        .process_file_system
+        .push_vfs_resource(PpcVfsResourceRecord {
+            ref_num,
+            path: "Icon suite fixture".to_string(),
+            res_type: u32::from_be_bytes(*b"ics#"),
+            res_id: 128,
+            name: vec![],
+            data: mono.into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 32]);
+    loaded.cpu.gpr[3] = scratch;
+    loaded.cpu.gpr[4] = 128;
+    loaded.cpu.gpr[5] = 0x0000_0500;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetIconSuite);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    let suite = loaded.memory.read_u32_be(scratch).unwrap();
+    let rect = scratch + 8;
+    ppc_write_rect(&mut loaded.memory, rect, 1, 2, 17, 18).unwrap();
+
+    let mut hit = |v: i16, h: i16, alignment: u32| {
+        loaded.cpu.gpr[3] = (u32::from(v as u16) << 16) | u32::from(h as u16);
+        loaded.cpu.gpr[4] = rect;
+        loaded.cpu.gpr[5] = alignment;
+        loaded.cpu.gpr[6] = suite;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::PtInIconSuite);
+        loaded.cpu.gpr[3]
+    };
+    // Unaligned: only the two masked pixels hit, not the rest of the rect.
+    assert_eq!(hit(1, 2, 0), 1);
+    assert_eq!(hit(1, 3, 0), 1);
+    assert_eq!(hit(1, 4, 0), 0);
+    assert_eq!(hit(2, 2, 0), 0);
+    assert_eq!(hit(0, 2, 0), 0);
+    // kAlignAbsoluteCenter moves the mask to the middle of the rect.
+    assert_eq!(hit(1, 2, 5), 0);
+    assert_eq!(hit(8, 9, 5), 1);
+    assert_eq!(hit(8, 10, 5), 1);
+    assert_eq!(hit(9, 9, 5), 0);
+}
+
+#[test]
 fn hle_plot_icon_id_uses_current_resource_mask_and_returns_errors() {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PlotIconID")).unwrap();
     loaded.set_current_resource_refnum(5);
@@ -6806,6 +8250,131 @@ fn hle_plot_icon_id_monochrome_families_obey_port_clip_and_reject_short_masks() 
         run_test_import(&mut loaded, PpcImportDispatcherTarget::PlotIconID);
         assert_eq!(loaded.cpu.gpr[3] as i32, i32::from(PPC_PARAM_ERR));
     }
+}
+
+#[test]
+fn hle_icon_id_to_rgn_returns_the_mask_plot_icon_id_would_draw() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"IconIDToRgn")).unwrap();
+    loaded.set_current_resource_refnum(5);
+    // A 16 by 16 mask with ink in rows 2 to 5, columns 3 to 9.
+    let mut small = vec![0u8; 64];
+    for row in 2..6 {
+        small[32 + row * 2..34 + row * 2].copy_from_slice(&0x1fc0u16.to_be_bytes());
+    }
+    for (id, data) in [(700, small), (701, vec![0; 64]), (702, vec![0xff; 40])] {
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num: 5,
+                path: "family".into(),
+                res_type: u32::from_be_bytes(*b"ics#"),
+                res_id: id,
+                name: vec![],
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    let rect = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(rect, vec![0; 8]);
+    let port = *loaded.current_gworld;
+    let region = loaded
+        .memory
+        .read_u32_be(port + PPC_CGRAF_PORT_CLIP_RGN_OFFSET)
+        .unwrap();
+    let mut run = |bounds: (i16, i16, i16, i16), alignment: u32, id: u32, region: u32| {
+        let (top, left, bottom, right) = bounds;
+        ppc_write_rect(&mut loaded.memory, rect, top, left, bottom, right).unwrap();
+        loaded.cpu.gpr[3] = region;
+        loaded.cpu.gpr[4] = rect;
+        loaded.cpu.gpr[5] = alignment;
+        loaded.cpu.gpr[6] = id;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::IconIDToRgn);
+        (
+            loaded.cpu.gpr[3] as i32,
+            ppc_read_rgn_bbox(&mut loaded.memory, region),
+        )
+    };
+    let square = (10, 20, 26, 36);
+    assert_eq!(run(square, 0, 700, region), (0, Some((12, 23, 16, 30))));
+    // Alignment 0xA places the inked edges at the top left.
+    assert_eq!(run(square, 0xa, 700, region), (0, Some((10, 20, 14, 27))));
+    // A 32 by 32 rectangle stretches the only size present.
+    assert_eq!(
+        run((0, 0, 32, 32), 0, 700, region),
+        (0, Some((4, 6, 12, 20)))
+    );
+    let unchanged = Some((4, 6, 12, 20));
+    for (alignment, id, error) in [
+        (0, 703, PPC_RES_NOT_FOUND_ERR),
+        (0, 702, PPC_PARAM_ERR),
+        (0x10, 700, PPC_PARAM_ERR),
+    ] {
+        assert_eq!(
+            run(square, alignment, id, region),
+            (i32::from(error), unchanged)
+        );
+    }
+    // An empty mask gives an empty region, not an error.
+    assert_eq!(run(square, 0, 701, region), (0, Some((0, 0, 0, 0))));
+    assert_eq!(run(square, 0, 700, 0).0, i32::from(PPC_PARAM_ERR));
+    // The largest rectangle, plain and aligned at the bottom right.
+    let largest = (i16::MIN, i16::MIN, i16::MAX, i16::MAX);
+    assert_eq!(
+        run(largest, 0, 700, region),
+        (0, Some((-24576, -20480, -8192, 8192)))
+    );
+    assert_eq!(
+        run(largest, 0xf, 700, region),
+        (0, Some((16383, 4095, 32767, 32767)))
+    );
+    assert_eq!(run(largest, 0, 701, region), (0, Some((0, 0, 0, 0))));
+}
+
+#[test]
+fn icon_mask_rows_match_hit_testing_at_every_scale_and_alignment() {
+    use super::super::dispatch_cursor::PpcPlacedIconMask;
+    // Separate runs, single pixels and both edges of a 16 by 16 mask.
+    let mut mask = [0u8; 32];
+    let inked = [(0, 0x8001u16), (3, 0x5a5a), (4, 0xffff), (15, 0xc003)];
+    for (row, bits) in inked {
+        mask[row * 2..row * 2 + 2].copy_from_slice(&bits.to_be_bytes());
+    }
+    for clip in [(0, 0, 16, 16), (-7, 5, 4, 42), (3, -20, 40, -13)] {
+        for alignment in 0..16 {
+            let placed = PpcPlacedIconMask::new(&mask, 16, 16, clip, alignment).unwrap();
+            let rows = placed.rows(clip);
+            assert_eq!(rows.len(), (clip.2 - clip.0) as usize);
+            for (v, row) in (clip.0..clip.2).zip(&rows) {
+                for h in clip.1..clip.3 {
+                    let inside = row.iter().filter(|edge| **edge <= h).count() % 2 == 1;
+                    assert_eq!(
+                        inside,
+                        placed.covers(i32::from(v), i32::from(h)),
+                        "clip {clip:?}, alignment {alignment}, pixel ({v}, {h})"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn icon_mask_runs_that_touch_after_scaling_become_one_run() {
+    use super::super::dispatch_cursor::PpcPlacedIconMask;
+    let mut mask = [0u8; 32];
+    mask[0] = 0xa0;
+    let rect = (0, 0, 16, 8);
+    let placed = PpcPlacedIconMask::new(&mask, 16, 16, rect, 0).unwrap();
+    let rows = placed.rows(rect);
+    assert_eq!(rows[0], [0, 2]);
+    assert!(rows[1..].iter().all(Vec::is_empty));
+    assert_eq!(
+        ppc_region_storage_from_rows(0, &rows).unwrap(),
+        [0, 10, 0, 0, 0, 0, 0, 1, 0, 2]
+    );
 }
 
 #[test]
@@ -7350,6 +8919,194 @@ fn draw_picture_reads_guest_get_pic_proc_until_end_without_overreading() {
     );
 }
 
+/// Version 1 picture with one indexed 8-bit PackBitsRect (rowBytes < 8, so
+/// unpacked) and an optional extra operation before EndOfPicture. The frame
+/// is (0,0,2,4); pixels are `[1,2,3,0, 3,2,1,0]`.
+fn indexed_bits_picture(extra: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0, 0, 0, 0, 0, 0, 0, 2, 0, 4, 0x11, 1, 0x98];
+    let mut pm = [0u8; 46];
+    pm[0..2].copy_from_slice(&0x8004u16.to_be_bytes());
+    pm[6..8].copy_from_slice(&2u16.to_be_bytes());
+    pm[8..10].copy_from_slice(&4u16.to_be_bytes());
+    pm[28..30].copy_from_slice(&8u16.to_be_bytes());
+    pm[30..32].copy_from_slice(&1u16.to_be_bytes());
+    pm[32..34].copy_from_slice(&8u16.to_be_bytes());
+    bytes.extend_from_slice(&pm);
+    bytes.extend_from_slice(&[
+        0, 0, 0, 77, 0x80, 0, 0, 3, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 1, 0x11, 0x11,
+        0x22, 0x22, 0x33, 0x33, 0, 2, 0x44, 0x44, 0x55, 0x55, 0x66, 0x66, 0, 3, 0x77, 0x77, 0x88,
+        0x88, 0x99, 0x99,
+    ]);
+    let source_rect = [0, 0, 0, 0, 0, 2, 0, 4];
+    bytes.extend_from_slice(&source_rect);
+    bytes.extend_from_slice(&source_rect);
+    bytes.extend_from_slice(&[0, 0]); // srcCopy
+    bytes.extend_from_slice(&[1, 2, 3, 0, 3, 2, 1, 0]);
+    bytes.extend_from_slice(extra);
+    bytes.push(0xff);
+    bytes
+}
+
+/// Install a PowerPC bitsProc that records its arguments and what they point
+/// to at its rtoc, counts its calls at rtoc+52 and draws nothing.
+fn install_recording_bits_proc(loaded: &mut PpcLoadedApp, procs: u32) -> u32 {
+    let descriptor = procs + 0x1000;
+    let rtoc = procs + 0x2000;
+    super::mixed_mode::install_test_powerpc_callback(
+        loaded,
+        descriptor,
+        descriptor + 64,
+        procs + 0x3000,
+        rtoc,
+        0xefc0, // bitsProc: four longs and a short, Pascal
+        &[
+            0x9062_0000, // stw r3,0(r2): srcBits
+            0x9082_0004, // stw r4,4(r2): srcRect
+            0x90a2_0008, // stw r5,8(r2): dstRect
+            0x90c2_000c, // stw r6,12(r2): mode
+            0x90e2_0010, // stw r7,16(r2): maskRgn
+            0x8103_0000, // lwz r8,0(r3): baseAddr
+            0x8128_0000, // lwz r9,0(r8)
+            0x9122_0014, // stw r9,20(r2)
+            0x8128_0004, // lwz r9,4(r8)
+            0x9122_0018, // stw r9,24(r2)
+            0x8143_002a, // lwz r10,42(r3): pmTable
+            0x814a_0000, // lwz r10,0(r10)
+            0x816a_0000, // lwz r11,0(r10): ctSeed
+            0x9162_001c, // stw r11,28(r2)
+            0x816a_0010, // lwz r11,16(r10): entry 1 value and red
+            0x9162_0020, // stw r11,32(r2)
+            0x8184_0000, // lwz r12,0(r4)
+            0x9182_0024, // stw r12,36(r2)
+            0x8184_0004, // lwz r12,4(r4)
+            0x9182_0028, // stw r12,40(r2)
+            0x8185_0000, // lwz r12,0(r5)
+            0x9182_002c, // stw r12,44(r2)
+            0x8185_0004, // lwz r12,4(r5)
+            0x9182_0030, // stw r12,48(r2)
+            0x8182_0034, // lwz r12,52(r2)
+            0x398c_0001, // addi r12,r12,1
+            0x9182_0034, // stw r12,52(r2)
+            0x4e80_0020, // blr
+        ],
+    );
+    loaded.memory.write_u32_be(procs + 32, descriptor).unwrap();
+    rtoc
+}
+
+fn run_draw_picture_with_bits_proc(picture: &[u8]) -> (PpcLoadedApp, u32, PpcFrontBuffer) {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"DrawPicture")).unwrap();
+    let procs = 0x1800_0000;
+    loaded.memory.add_region(procs, vec![0; 0x1000]);
+    let rtoc = install_recording_bits_proc(&mut loaded, procs);
+    let handle = ppc_alloc_handle_with_bytes(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        test_handles!(loaded),
+        picture,
+    );
+    assert_ne!(handle, 0);
+    let port = *loaded.current_gworld;
+    loaded.memory.write_u32_be(port + 104, procs).unwrap();
+    ppc_write_rect(&mut loaded.memory, procs + 0x100, 10, 20, 14, 28).unwrap();
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    ppc_quickdraw_write_raw_pixel(&mut loaded.memory, surface.front_buffer, (20, 10), 0x42);
+    loaded.cpu.gpr[3] = handle;
+    loaded.cpu.gpr[4] = procs + 0x100;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::DrawPicture;
+    let probe = loaded.run_with_hle_imports(1_000_000);
+    assert_eq!(probe.unsupported_import_index, None);
+    assert!(loaded.picture_callback_stack.is_empty());
+    assert_eq!(loaded.cpu.gpr[3], handle);
+    assert_eq!(loaded.cpu.gpr[4], procs + 0x100);
+    (loaded, rtoc, surface.front_buffer)
+}
+
+#[test]
+fn draw_picture_passes_indexed_picture_bits_to_a_powerpc_bits_proc() {
+    // Civilization II PPC installs a bitsProc for every picture and copies
+    // the indexed pixels into its own palette's offscreen worlds. DrawPicture
+    // must hand it the PixMap rather than colour-matching the pixels itself.
+    let (mut loaded, rtoc, front) = run_draw_picture_with_bits_proc(&indexed_bits_picture(&[]));
+    let word = |loaded: &mut PpcLoadedApp, offset: u32| loaded.memory.read_u32_be(rtoc + offset);
+    assert_eq!(word(&mut loaded, 52), Some(1), "one bitsProc call");
+    assert_eq!(word(&mut loaded, 12), Some(0), "srcCopy");
+    assert_eq!(word(&mut loaded, 16), Some(0), "no maskRgn");
+    // Source indices and the picture's own ColorTable, unmatched.
+    assert_eq!(word(&mut loaded, 20), Some(0x0102_0300));
+    assert_eq!(word(&mut loaded, 24), Some(0x0302_0100));
+    assert_eq!(word(&mut loaded, 28), Some(77), "ctSeed");
+    assert_eq!(word(&mut loaded, 32), Some(0x0001_1111), "entry 1");
+    // srcRect is the bitmap's own; dstRect is mapped from the (0,0,2,4)
+    // frame into DrawPicture's (10,20,14,28).
+    assert_eq!(word(&mut loaded, 36), Some(0));
+    assert_eq!(word(&mut loaded, 40), Some(0x0002_0004));
+    assert_eq!(word(&mut loaded, 44), Some(0x000a_0014));
+    assert_eq!(word(&mut loaded, 48), Some(0x000e_001c));
+    // The callback owns the drawing: nothing is rendered behind its back.
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (20, 10)),
+        Some(0x42)
+    );
+    // The PixMap, its pixels and rects are released once the callback returns.
+    let pixmap = word(&mut loaded, 0).unwrap();
+    assert!(loaded
+        .process_memory_manager
+        .0
+        .borrow_mut()
+        .native_ptr_records()
+        .iter()
+        .all(|record| record.ptr != pixmap));
+}
+
+#[test]
+fn draw_picture_keeps_native_rendering_for_streams_the_bits_proc_path_cannot_replay() {
+    // A drawing operation beside the bitmap would need the full picture
+    // interpreter; the stream must not be partially executed.
+    let paint_rect = [0x31, 0, 0, 0, 0, 0, 1, 0, 1];
+    let (mut loaded, rtoc, front) =
+        run_draw_picture_with_bits_proc(&indexed_bits_picture(&paint_rect));
+    assert_eq!(loaded.memory.read_u32_be(rtoc + 52), Some(0));
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (20, 10)),
+        Some(u16::from(ppc_rgb_color_to_8bpp_index(PPC_RGB_BLACK)))
+    );
+}
+
+
+#[test]
+fn paintrect_not_pat_copy_paints_a_solid_pattern_in_the_background_color() {
+    let mut loaded = load_pef_application_with_config(
+        &synthetic_pef_with_import(b"PaintRect"),
+        PpcLoadConfig {
+            screen_depth: 8,
+            ..PpcLoadConfig::default()
+        },
+    )
+    .unwrap();
+    let rect = PPC_DATA_BASE + 0x5000;
+    loaded.memory.add_region(rect, vec![0; 8]);
+    loaded.memory.write_u16_be(rect + 4, 2).unwrap();
+    loaded.memory.write_u16_be(rect + 6, 2).unwrap();
+    let front = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+        .unwrap()
+        .front_buffer;
+    for (mode, expected) in [(8, 255), (12, 0)] {
+        ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (0, 0), 17);
+        loaded.cpu.gpr[3] = mode;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::PenMode);
+        loaded.cpu.gpr[3] = rect;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::PaintRect);
+        assert_eq!(
+            ppc_quickdraw_read_pixel(&mut loaded.memory, front, (0, 0)),
+            Some(expected),
+            "mode={mode}"
+        );
+    }
+}
 
 #[test]
 fn paintrect_uses_color_pen_pattern_clipping_modes_and_resets() {
@@ -7395,7 +9152,10 @@ fn paintrect_uses_color_pen_pattern_clipping_modes_and_resets() {
                 ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (x, y), 17);
             }
         }
-        assert_eq!(loaded.toolbox_startup.quickdraw_pen_pattern, [0xff; 8]);
+        assert_eq!(
+            ppc_port_pen_pattern(&mut loaded.memory, PPC_MAIN_GWORLD),
+            [0xff; 8]
+        );
         loaded.cpu.gpr[3] = scratch;
         run_test_import(&mut loaded, PpcImportDispatcherTarget::PenPixPat);
         loaded.cpu.gpr[3] = rect;
@@ -7444,7 +9204,10 @@ fn paintrect_uses_color_pen_pattern_clipping_modes_and_resets() {
                 PpcQuickDrawCompatibilityOperation::PenPat,
             ),
         );
-        assert_eq!(loaded.memory.read_u32_be(PPC_MAIN_GWORLD + 58), Some(0));
+        assert_eq!(
+            ppc_port_pen_pattern(&mut loaded.memory, PPC_MAIN_GWORLD),
+            [0; 8]
+        );
         loaded.cpu.gpr[3] = rect;
         run_test_import(&mut loaded, PpcImportDispatcherTarget::PaintRect);
         assert_eq!(
@@ -7717,4 +9480,691 @@ fn rectangular_boolean_imports_allow_either_source_as_destination() {
             assert_eq!(ppc_region_storage(&mut loaded.memory, handles[destination]), Some(expected));
         }
     }
+}
+
+#[test]
+fn eraserect_uses_live_color_background_with_clipping_and_port_phase() {
+    for depth in [8, 16] {
+        let mut loaded = load_pef_application_with_config(
+            &synthetic_pef_with_import(b"EraseRect"),
+            PpcLoadConfig {
+                screen_depth: depth,
+                ..PpcLoadConfig::default()
+            },
+        )
+        .unwrap();
+        let scratch = PPC_DATA_BASE + 0x5000;
+        loaded.memory.add_region(scratch, vec![0; 0x1000]);
+        let pattern = make_test_ppc_raw_color_pixpat_handle(&mut loaded.memory, scratch);
+        let ctable = loaded.memory.read_u32_be(PPC_MAIN_CTABLE_HANDLE).unwrap();
+        for (index, rgb) in [
+            (7u32, [0x1111u16, 0, 0]),
+            (8, [0, 0x2222, 0]),
+            (9, [0, 0, 0x3333]),
+        ] {
+            for channel in 0..3 {
+                loaded
+                    .memory
+                    .write_u16_be(
+                        ctable + 8 + index * 8 + 2 + channel as u32 * 2,
+                        rgb[channel],
+                    )
+                    .unwrap();
+            }
+        }
+        loaded.screen_clut.with_mut(|clut| {
+            clut[7] = [0x1111, 0, 0];
+            clut[8] = [0, 0x2222, 0];
+            clut[9] = [0, 0, 0x3333];
+        });
+        loaded.cpu.gpr[3] = pattern;
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::QuickDrawCompatibility(
+                PpcQuickDrawCompatibilityOperation::BackPixPat,
+            ),
+        );
+        ppc_set_port_origin(&mut loaded.memory, PPC_MAIN_GWORLD, -1, -1).unwrap();
+        let clip = loaded
+            .memory
+            .read_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_CLIP_RGN_OFFSET)
+            .unwrap();
+        ppc_write_rgn_bbox(&mut loaded.memory, clip, 0, 0, 2, 2).unwrap();
+        let front =
+            ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+                .unwrap()
+                .front_buffer;
+        for y in 0..4 {
+            for x in 0..4 {
+                ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (x, y), 17);
+            }
+        }
+        loaded.cpu.gpr[3] = 10;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::PenMode);
+        loaded.memory.add_region(scratch + 0x280, vec![0x33; 8]);
+        loaded.cpu.gpr[3] = scratch + 0x280;
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::QuickDrawCompatibility(
+                PpcQuickDrawCompatibilityOperation::PenPat,
+            ),
+        );
+        for (left, right) in [(-1, 1), (1, 3)] {
+            ppc_write_rect(&mut loaded.memory, scratch + 0x200, -1, left, 3, right).unwrap();
+            loaded.cpu.gpr[3] = scratch + 0x200;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::EraseRect);
+        }
+        let colors = if depth == 8 {
+            [7, 8, 9]
+        } else {
+            [0x0800, 0x0080, 0x0006]
+        };
+        for y in 0..4 {
+            for x in 0..4 {
+                let expected = match (x, y) {
+                    (1, 1) => colors[0],
+                    (2, 1) | (2, 2) => colors[1],
+                    (1, 2) => colors[2],
+                    _ => 17,
+                };
+                assert_eq!(
+                    ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)),
+                    Some(expected),
+                    "depth={depth} ({x},{y})"
+                );
+            }
+        }
+        assert_eq!(
+            ppc_port_pen_pattern(&mut loaded.memory, PPC_MAIN_GWORLD),
+            [0x33; 8]
+        );
+        assert_eq!(loaded.memory.read_u16_be(PPC_MAIN_GWORLD + 56), Some(10));
+    }
+}
+
+#[test]
+fn eraserect_uses_backpat_and_mono_pixpat_at_every_supported_depth() {
+    for depth in [1, 2, 4, 8, 16] {
+        for pixpat in [false, true] {
+            let mut loaded = load_pef_application_with_config(
+                &synthetic_pef_with_import(b"EraseRect"),
+                PpcLoadConfig {
+                    screen_depth: depth,
+                    ..PpcLoadConfig::default()
+                },
+            )
+            .unwrap();
+            let scratch = PPC_DATA_BASE + 0x5000;
+            loaded.memory.add_region(scratch, vec![0; 0x400]);
+            let pattern = [0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55];
+            if pixpat {
+                loaded.memory.write_u32_be(scratch, scratch + 16).unwrap();
+                loaded.memory.write_bytes(scratch + 36, &pattern).unwrap();
+            } else {
+                loaded.memory.write_bytes(scratch, &pattern).unwrap();
+            }
+            loaded.cpu.gpr[3] = scratch;
+            run_test_import(
+                &mut loaded,
+                PpcImportDispatcherTarget::QuickDrawCompatibility(if pixpat {
+                    PpcQuickDrawCompatibilityOperation::BackPixPat
+                } else {
+                    PpcQuickDrawCompatibilityOperation::BackPat
+                }),
+            );
+            ppc_set_port_origin(&mut loaded.memory, PPC_MAIN_GWORLD, -1, -1).unwrap();
+            let clip = loaded
+                .memory
+                .read_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_CLIP_RGN_OFFSET)
+                .unwrap();
+            ppc_write_rgn_bbox(&mut loaded.memory, clip, 0, 0, 2, 2).unwrap();
+            let front =
+                ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+                    .unwrap()
+                    .front_buffer;
+            let sentinel = if depth == 16 { 0x1234 } else { 1 };
+            for y in 0..4 {
+                for x in 0..4 {
+                    ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (x, y), sentinel);
+                }
+            }
+            ppc_write_rect(&mut loaded.memory, scratch + 0x200, -1, -1, 3, 3).unwrap();
+            loaded.cpu.gpr[3] = scratch + 0x200;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::EraseRect);
+            let black = if depth == 16 { 0 } else { (1u16 << depth) - 1 };
+            let white = if depth == 16 { 0x7fff } else { 0 };
+            for y in 0..4 {
+                for x in 0..4 {
+                    let expected = if !(1..3).contains(&x) || !(1..3).contains(&y) {
+                        sentinel
+                    } else if (x + y) % 2 == 0 {
+                        black
+                    } else {
+                        white
+                    };
+                    assert_eq!(
+                        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)),
+                        Some(expected),
+                        "depth={depth} pixpat={pixpat} ({x},{y})"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ppc_hsl2rgb_supports_overlapping_buffers_and_preserves_neighbors() {
+    let mut memory = PpcSectionMem::new();
+    memory.add_region(0x2000, vec![0x5a; 16]);
+    for destination in [0x2002, 0x2004, 0x2008] {
+        memory.write_u16_be(0x2002, 0x5555).unwrap();
+        memory.write_u16_be(0x2004, 0xffff).unwrap();
+        memory.write_u16_be(0x2006, 0x7fff).unwrap();
+        assert!(ppc_hsl2rgb(&mut memory, 0x2002, destination));
+        for (offset, value) in [(0, 0), (2, 0xfffe), (4, 0)] {
+            assert_eq!(memory.read_u16_be(destination + offset), Some(value));
+        }
+        assert_eq!(memory.read_u16_be(0x2000), Some(0x5a5a));
+        assert_eq!(memory.read_u16_be(0x200e), Some(0x5a5a));
+    }
+}
+
+#[test]
+fn ppc_hsl2rgb_rejects_invalid_buffers_without_partial_writes() {
+    let mut memory = PpcSectionMem::new();
+    memory.add_region(0x2000, vec![0x5a; 16]);
+    for (source, destination) in [
+        (0, 0x2008),
+        (0x2000, 0),
+        (u32::MAX - 2, 0x2008),
+        (0x2000, u32::MAX - 2),
+        (0x200c, 0x2008),
+        (0x2000, 0x200c),
+    ] {
+        assert!(!ppc_hsl2rgb(&mut memory, source, destination));
+        for offset in (0..16).step_by(2) {
+            assert_eq!(memory.read_u16_be(0x2000 + offset), Some(0x5a5a));
+        }
+    }
+}
+
+#[test]
+fn ppc_hsl2rgb_import_dispatches_and_preserves_argument_registers() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"HSL2RGB")).unwrap();
+    assert_eq!(
+        loaded.imports[0].dispatcher_target,
+        PpcImportDispatcherTarget::HSL2RGB
+    );
+    let color = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(color, vec![0x5a; 10]);
+    loaded.memory.write_u16_be(color + 2, 0xaaaa).unwrap();
+    loaded.memory.write_u16_be(color + 4, 0xffff).unwrap();
+    loaded.memory.write_u16_be(color + 6, 0x7fff).unwrap();
+    loaded.cpu.gpr[3] = color + 2;
+    loaded.cpu.gpr[4] = color + 2;
+    loaded.cpu.gpr[5] = 0x12345678;
+    let stack = loaded.cpu.gpr[1];
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HSL2RGB);
+    assert_eq!(loaded.cpu.gpr[1], stack);
+    assert_eq!(loaded.cpu.gpr[3], color + 2);
+    assert_eq!(loaded.cpu.gpr[4], color + 2);
+    assert_eq!(loaded.cpu.gpr[5], 0x12345678);
+    assert_eq!(loaded.memory.read_u16_be(color), Some(0x5a5a));
+    assert_eq!(loaded.memory.read_u16_be(color + 2), Some(0));
+    assert_eq!(loaded.memory.read_u16_be(color + 4), Some(0));
+    assert_eq!(loaded.memory.read_u16_be(color + 6), Some(0xfffe));
+    assert_eq!(loaded.memory.read_u16_be(color + 8), Some(0x5a5a));
+}
+
+#[test]
+fn color_pixpat_fill_batches_clipped_intervals_without_touching_neighbors() {
+    use crate::memory::write_log;
+
+    for depth in [8, 16] {
+        let mut loaded = load_pef_application_with_config(
+            &synthetic_pef_with_import(b"FillCRgn"),
+            PpcLoadConfig {
+                screen_depth: depth,
+                ..PpcLoadConfig::default()
+            },
+        )
+        .unwrap();
+        let colors = [[0x1111, 0, 0], [0, 0x2222, 0], [0, 0, 0x3333]];
+        let ctable = loaded.memory.read_u32_be(PPC_MAIN_CTABLE_HANDLE).unwrap();
+        for (i, color) in colors.iter().enumerate() {
+            let index = 7 + i as u32;
+            for (component, value) in color.iter().enumerate() {
+                loaded
+                    .memory
+                    .write_u16_be(ctable + 8 + index * 8 + 2 + component as u32 * 2, *value)
+                    .unwrap();
+            }
+            loaded
+                .screen_clut
+                .with_mut(|clut| clut[index as usize] = *color);
+        }
+        let scratch = PPC_DATA_BASE + 0x5000;
+        loaded.memory.add_region(scratch, vec![0; 0x1000]);
+        let pattern = make_test_ppc_raw_color_pixpat_handle(&mut loaded.memory, scratch);
+        for (offset, rows) in [
+            (0x300, vec![vec![0, 8], vec![1, 7]]),
+            (0x500, vec![vec![1, 3, 5, 8], vec![0, 6]]),
+        ] {
+            let handle = scratch + offset;
+            loaded.memory.write_u32_be(handle, handle + 16).unwrap();
+            loaded
+                .memory
+                .write_bytes(
+                    handle + 16,
+                    &ppc_region_storage_from_rows(0, &rows).unwrap(),
+                )
+                .unwrap();
+        }
+        loaded
+            .memory
+            .write_u32_be(
+                PPC_MAIN_GWORLD + PPC_CGRAF_PORT_CLIP_RGN_OFFSET,
+                scratch + 0x500,
+            )
+            .unwrap();
+        let front =
+            ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+                .unwrap()
+                .front_buffer;
+        for y in 0..3 {
+            for x in 0..10 {
+                assert!(ppc_quickdraw_write_raw_pixel(
+                    &mut loaded.memory,
+                    front,
+                    (x, y),
+                    42
+                ));
+            }
+        }
+        loaded.cpu.gpr[3] = scratch + 0x300;
+        loaded.cpu.gpr[4] = pattern;
+        write_log::start();
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::FillCRgn);
+        let writes = write_log::take();
+        let pixel_values = if depth == 8 {
+            [7, 8, 9]
+        } else {
+            [0x0800, 0x0080, 0x0006]
+        };
+        for y in 0..3 {
+            for x in 0..10 {
+                let filled = (y == 0 && ((1..3).contains(&x) || (5..8).contains(&x)))
+                    || (y == 1 && (1..6).contains(&x));
+                let tile = if y % 2 == 0 {
+                    [0, 1, 2, 1]
+                } else {
+                    [2, 1, 0, 1]
+                };
+                let expected = if filled {
+                    pixel_values[tile[x as usize % 4]]
+                } else {
+                    42
+                };
+                assert_eq!(
+                    ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)),
+                    Some(expected),
+                    "depth={depth} x={x} y={y}"
+                );
+            }
+        }
+        let bytes = depth as usize / 8;
+        let framebuffer_writes: Vec<_> = writes
+            .into_iter()
+            .filter(|(a, _)| {
+                *a >= front.base_addr && *a < front.base_addr + front.row_bytes * front.height
+            })
+            .collect();
+        assert_eq!(
+            framebuffer_writes,
+            vec![
+                (front.base_addr + bytes as u32, 2 * bytes),
+                (front.base_addr + 5 * bytes as u32, 3 * bytes),
+                (front.base_addr + front.row_bytes + bytes as u32, 5 * bytes),
+            ],
+            "one presentation-aware store per clipped interval, depth={depth}"
+        );
+    }
+}
+
+#[test]
+fn color_pixpat_fill_preserves_valid_pixels_around_an_unmapped_gap() {
+    let mut loaded = load_pef_application_with_config(
+        &synthetic_pef_with_import(b"FillCRect"),
+        PpcLoadConfig {
+            screen_depth: 16,
+            ..PpcLoadConfig::default()
+        },
+    )
+    .unwrap();
+    let scratch = PPC_DATA_BASE + 0x5000;
+    loaded.memory.add_region(scratch, vec![0; 0x1000]);
+    let pattern = make_test_ppc_raw_color_pixpat_handle(&mut loaded.memory, scratch);
+    let base = loaded.memory.mapping_holes(0x4000_0000, 0x7000_0000)
+        .into_iter().find(|(start, end)| end - start >= 16)
+        .expect("fixture needs an unmapped span").0;
+    loaded.memory.add_region(base, vec![0; 10]);
+    loaded.memory.add_region(base + 12, vec![0; 4]);
+    loaded.memory.write_u32_be(PPC_MAIN_PIXMAP, base).unwrap();
+    assert_eq!(
+        loaded.memory.read_u16_be(base + 10),
+        None,
+        "fixture gap must be unmapped before drawing"
+    );
+    assert!(ppc_fill_color_rect(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        PPC_MAIN_GWORLD,
+        (0, 0, 1, 8),
+        pattern,
+        PPC_RGB_BLACK,
+        None,
+        PPC_RGB_WHITE,
+        None,
+    ));
+    let front = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+        .unwrap()
+        .front_buffer;
+    assert_eq!(front.base_addr, base);
+    let values = [0x0800, 0x0080, 0x0006, 0x0080];
+    for x in 0..8 {
+        assert_eq!(
+            ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, 0)),
+            if x == 5 {
+                None
+            } else {
+                Some(values[x as usize % 4])
+            },
+            "x={x}"
+        );
+    }
+}
+
+#[test]
+fn opening_ports_publishes_current_port_to_qd_globals() {
+    for target in [
+        PpcImportDispatcherTarget::OpenPort,
+        PpcImportDispatcherTarget::OpenCPort,
+    ] {
+        let pef = synthetic_pef_with_import(b"InitGraf");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let globals = PPC_DATA_BASE + 0x2000;
+        let port = PPC_DATA_BASE + 0x3000;
+        loaded.memory.add_region(globals - 126, vec![0; 130]);
+        loaded
+            .memory
+            .add_region(port, vec![0; PPC_CGRAF_PORT_SIZE as usize]);
+        loaded.cpu.gpr[3] = globals;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::InitGraf);
+        loaded.cpu.gpr[3] = port;
+        run_test_import(&mut loaded, target);
+        // Both the accessor and the direct application global must agree.
+        loaded.cpu.gpr[3] = globals - 126;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::GetPort);
+        assert_eq!(loaded.memory.read_u32_be(globals - 126), Some(port));
+        assert_eq!(loaded.memory.read_u32_be(globals), Some(port));
+    }
+}
+
+#[test]
+fn set_std_cprocs_fills_standard_bottlenecks_so_draw_picture_reads_the_handle() {
+    // Doom's PowerPC title code calls SetStdCProcs on an uninitialised stack
+    // CQDProcs, replaces only bitsProc, installs the record as grafProcs and
+    // calls DrawPicture. SetStdCProcs must fill every bottleneck with the
+    // standard routine (IM:V V-77, V-91) so DrawPicture reads the picture
+    // through StdGetPic instead of jumping through stack garbage.
+    let pef = synthetic_pef_with_import(b"SetStdCProcs");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    const GATEWAY_BASE: u32 = 0x00f0_0000;
+    let table = ppc_raw_trap_table_entry(0xA800, true);
+    let mut entries = Vec::with_capacity(0x400 * 4);
+    for index in 0..0x400u32 {
+        entries.extend_from_slice(&(GATEWAY_BASE + index * 8).to_be_bytes());
+    }
+    loaded.memory.add_region(table, entries);
+    let gateway = |trap: u16| GATEWAY_BASE + u32::from(trap & 0x3ff) * 8;
+
+    let procs = PPC_DATA_BASE + 0x6000;
+    loaded.memory.add_region(procs, vec![0xa5; 88]);
+    loaded.cpu.gpr[3] = procs;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::SetStdCProcs,
+        ),
+    );
+    for (slot, trap) in [
+        0xA882u16, 0xA890, 0xA8A0, 0xA8AF, 0xA8B6, 0xA8BD, 0xA8C5, 0xA8D1, 0xA8EB, 0xA8F1,
+        0xA8ED, 0xA8EE, 0xA8F0, 0xABF8,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            loaded.memory.read_u32_be(procs + slot as u32 * 4),
+            Some(gateway(trap)),
+            "slot {slot}"
+        );
+    }
+    assert_eq!(loaded.memory.read_u32_be(procs + 56), Some(gateway(0xA89F)));
+    for slot in 15..20u32 {
+        assert_eq!(loaded.memory.read_u32_be(procs + slot * 4), Some(0));
+    }
+    // CQDProcs is 80 bytes; the caller's following bytes are untouched.
+    assert_eq!(loaded.memory.read_u32_be(procs + 80), Some(0xa5a5_a5a5));
+
+    // SetStdProcs fills only the 13 QDProcs slots.
+    let classic = PPC_DATA_BASE + 0x6100;
+    loaded.memory.add_region(classic, vec![0xa5; 56]);
+    loaded.cpu.gpr[3] = classic;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::SetStdProcs,
+        ),
+    );
+    assert_eq!(loaded.memory.read_u32_be(classic + 44), Some(gateway(0xA8EE)));
+    assert_eq!(loaded.memory.read_u32_be(classic + 48), Some(gateway(0xA8F0)));
+    assert_eq!(loaded.memory.read_u32_be(classic + 52), Some(0xa5a5_a5a5));
+
+    // A custom bitsProc beside the standard getPicProc still draws the
+    // picture from its handle without calling into the guest.
+    loaded.memory.write_u32_be(procs + 32, PPC_DATA_BASE + 0x6200).unwrap();
+    loaded.memory.write_u32_be(PPC_MAIN_GWORLD + 104, procs).unwrap();
+    let pict = test_v1_one_bit_packbits_pict();
+    let handle = ppc_alloc_handle_with_bytes(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        test_handles!(loaded),
+        &pict,
+    );
+    assert_ne!(handle, 0);
+    let rect_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(rect_ptr, vec![0; 8]);
+    ppc_write_rect(&mut loaded.memory, rect_ptr, 5, 6, 6, 14).unwrap();
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    loaded.cpu.gpr[3] = handle;
+    loaded.cpu.gpr[4] = rect_ptr;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::DrawPicture);
+    assert!(loaded.picture_callback_stack.is_empty());
+    assert!(loaded.guest_calls().is_empty());
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (6, 5)),
+        Some(u16::from(ppc_rgb_color_to_8bpp_index(PPC_RGB_BLACK)))
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (7, 5)),
+        Some(u16::from(ppc_rgb_color_to_8bpp_index(PPC_RGB_WHITE)))
+    );
+}
+
+#[test]
+fn make_itable_after_restoring_faded_screen_ctab_matches_logical_colors() {
+    // Antibody fades the screen to black with SetEntries, copies its real
+    // palette back into the main device's ColorTable, calls
+    // MakeITable(NIL, NIL, 0) and draws its red "Unregistered Copy" banner
+    // before fading back in. ITabMatch uses the rebuilt inverse table, not
+    // the faded hardware CLUT (ColorMgr.a), so red must stay red.
+    let pef = synthetic_pef_with_import(b"SetEntries");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let faded = scratch;
+    let rgb = scratch + 256 * 8;
+    loaded.memory.add_region(scratch, vec![0; 256 * 8 + 8]);
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = 255;
+    loaded.cpu.gpr[5] = faded;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetEntries);
+    assert!(loaded.screen_clut.iter().all(|entry| *entry == [0; 3]));
+
+    let standard = TrapDispatcher::standard_mac_8bpp_clut();
+    let ctab = loaded.memory.read_u32_be(PPC_MAIN_CTABLE_HANDLE).unwrap();
+    for (index, [red, green, blue]) in standard.iter().copied().enumerate() {
+        let entry = ctab + 8 + index as u32 * 8;
+        loaded.memory.write_u16_be(entry + 2, red).unwrap();
+        loaded.memory.write_u16_be(entry + 4, green).unwrap();
+        loaded.memory.write_u16_be(entry + 6, blue).unwrap();
+    }
+    loaded.memory.write_u32_be(ctab, 0x0000_4321).unwrap();
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::MakeITable);
+
+    let red = PpcRgbColor {
+        red: 0xffff,
+        green: 0,
+        blue: 0,
+    };
+    ppc_write_rgb_color(&mut loaded.memory, rgb, red).unwrap();
+    loaded.cpu.gpr[3] = rgb;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::RGBForeColor);
+
+    let red_index = ppc_rgb_color_to_index_in_clut(red, &standard, 256);
+    assert_eq!(
+        loaded.quickdraw_fore_indices.get(&PPC_MAIN_GWORLD).copied(),
+        Some(red_index)
+    );
+    // The hardware stays faded until the application fades it back in.
+    assert!(loaded.screen_clut.iter().all(|entry| *entry == [0; 3]));
+}
+
+#[test]
+fn erase_rect_records_into_an_open_picture_and_not_into_an_open_region() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"EraseRect")).unwrap();
+    let rect = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(rect, vec![0; 8]);
+    ppc_write_rect(&mut loaded.memory, rect, 10, 10, 30, 30).unwrap();
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (20, 20), 17);
+
+    // Imaging With QuickDraw (1994), p. A-8: eraseRect is opcode $0032.
+    loaded.toolbox_startup.open_picture = Some((1, PPC_MAIN_GWORLD, (0, 0, 40, 40), Vec::new()));
+    loaded.cpu.gpr[3] = rect;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::EraseRect);
+    assert_eq!(
+        loaded.toolbox_startup.open_picture.as_ref().unwrap().3,
+        [0, 0x32, 0, 10, 0, 10, 0, 30, 0, 30]
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (20, 20)),
+        Some(17)
+    );
+
+    // p. 3-87: only lines and framed shapes affect an open region. The pen
+    // stays visible here, so the rectangle is erased.
+    loaded.toolbox_startup.open_picture = None;
+    loaded.toolbox_startup.open_region_port = PPC_MAIN_GWORLD;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::EraseRect);
+    assert!(loaded.toolbox_startup.open_region_rows.is_none());
+    assert_ne!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (20, 20)),
+        Some(17)
+    );
+}
+
+#[test]
+fn set_entries_bulk_path_handles_contiguous_protected_sparse_and_atomic_errors() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"SetEntries")).unwrap();
+    loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+    loaded.cpu.gpr[4] = 8;
+    loaded.cpu.gpr[5] = 1;
+    loaded.cpu.gpr[6] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetDepth);
+
+    let table = PPC_DATA_BASE + 0x2000;
+    loaded.memory.add_region(table, vec![0; 6 * 8]);
+    // Entries 0..=5: protect index 2 so device color_table writes split into two runs (0..2 and 3..6).
+    for i in 0u16..6 {
+        let addr = table + u32::from(i) * 8;
+        loaded.memory.write_u16_be(addr, i).unwrap();
+        loaded.memory.write_u16_be(addr + 2, 0x1000 + i).unwrap();
+        loaded.memory.write_u16_be(addr + 4, 0x2000 + i).unwrap();
+        loaded.memory.write_u16_be(addr + 6, 0x3000 + i).unwrap();
+    }
+    ppc_set_clut_entry_flag(&mut loaded.toolbox_startup.clut_protected, 2, true);
+    let protected_before = loaded.screen_clut[2];
+
+    loaded.cpu.gpr[3] = 0; // start = 0
+    loaded.cpu.gpr[4] = 5; // count = 5 (6 entries)
+    loaded.cpu.gpr[5] = table;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetEntries);
+
+    assert_eq!(loaded.screen_clut[2], protected_before);
+    let ctable = loaded
+        .memory
+        .read_u32_be(PPC_MAIN_CTABLE_HANDLE)
+        .unwrap();
+    for i in [0usize, 1, 3, 4, 5] {
+        let expected = [0x1000 + i as u16, 0x2000 + i as u16, 0x3000 + i as u16];
+        assert_eq!(loaded.screen_clut[i], expected);
+        let entry = ctable + 8 + i as u32 * 8;
+        assert_eq!(loaded.memory.read_u16_be(entry), Some(i as u16));
+        assert_eq!(loaded.memory.read_u16_be(entry + 2), Some(expected[0]));
+        assert_eq!(loaded.memory.read_u16_be(entry + 4), Some(expected[1]));
+        assert_eq!(loaded.memory.read_u16_be(entry + 6), Some(expected[2]));
+    }
+
+    // Sparse `start == -1` with duplicate destination index (last write wins).
+    let sparse_table = PPC_DATA_BASE + 0x2400;
+    loaded.memory.add_region(sparse_table, vec![0; 3 * 8]);
+    for (slot, (idx, rgb)) in [
+        (9u16, [0x1111u16, 0x2222, 0x3333]),
+        (4u16, [0x4444u16, 0x5555, 0x6666]),
+        (9u16, [0xAAAAu16, 0xBBBB, 0xCCCC]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let addr = sparse_table + slot as u32 * 8;
+        loaded.memory.write_u16_be(addr, idx).unwrap();
+        loaded.memory.write_u16_be(addr + 2, rgb[0]).unwrap();
+        loaded.memory.write_u16_be(addr + 4, rgb[1]).unwrap();
+        loaded.memory.write_u16_be(addr + 6, rgb[2]).unwrap();
+    }
+    loaded.cpu.gpr[3] = (-1i16 as u16) as u32;
+    loaded.cpu.gpr[4] = 2; // 3 entries
+    loaded.cpu.gpr[5] = sparse_table;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetEntries);
+    assert_eq!(loaded.screen_clut[4], [0x4444, 0x5555, 0x6666]);
+    assert_eq!(loaded.screen_clut[9], [0xAAAA, 0xBBBB, 0xCCCC]);
+    let entry9 = ctable + 8 + 9 * 8;
+    assert_eq!(loaded.memory.read_u16_be(entry9), Some(9));
+    assert_eq!(loaded.memory.read_u16_be(entry9 + 2), Some(0xAAAA));
+    assert_eq!(loaded.memory.read_u16_be(entry9 + 4), Some(0xBBBB));
+    assert_eq!(loaded.memory.read_u16_be(entry9 + 6), Some(0xCCCC));
+
+    // Partially unmapped table (request 10 entries when only 6 are mapped) must fail atomically.
+    let clut_snapshot = *loaded.screen_clut;
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = 9;
+    loaded.cpu.gpr[5] = table;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetEntries);
+    assert_eq!(*loaded.screen_clut, clut_snapshot);
 }

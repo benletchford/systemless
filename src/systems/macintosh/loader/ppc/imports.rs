@@ -116,9 +116,11 @@ impl PpcImportBindingPlan {
                 dispatcher_target = PpcImportDispatcherTarget::UnresolvedWeak;
                 0
             } else {
+                // System libraries export functions as transition vectors,
+                // whichever code class the importer declared.
                 match import.class {
-                    2 => checked_slot_address(layout.tvector_base, symbol_index, 8)?,
-                    0 | 4 => trap_pc,
+                    0 | 2 => checked_slot_address(layout.tvector_base, symbol_index, 8)?,
+                    4 => trap_pc,
                     _ => 0,
                 }
             };
@@ -130,7 +132,7 @@ impl PpcImportBindingPlan {
                 class: import.class,
                 weak: import.weak,
                 address,
-                tvector_address: (import.class == 2
+                tvector_address: (matches!(import.class, 0 | 2)
                     && !unresolved_weak
                     && resolved_address.is_none())
                 .then_some(address),
@@ -188,6 +190,11 @@ fn checked_slot_address(
     .ok_or(PpcImportBindingError::BindingAddressOverflow)
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PpcImportIndexCache {
+    indices: Vec<Option<usize>>,
+}
+
 #[derive(Debug)]
 pub(crate) struct PpcImportRunState {
     bindings: Vec<PpcImportBinding>,
@@ -202,7 +209,23 @@ impl PpcImportRunState {
         count: u32,
         layout: PpcImportLayout,
     ) -> Self {
-        let indices = binding_indices(&bindings, count);
+        let indices = binding_indices(&bindings, count, Vec::new());
+        Self {
+            bindings,
+            count,
+            indices,
+            layout,
+        }
+    }
+
+    pub(crate) fn from_parts_with_cache(
+        bindings: Vec<PpcImportBinding>,
+        count: u32,
+        layout: PpcImportLayout,
+        cache: &mut PpcImportIndexCache,
+    ) -> Self {
+        // Public bindings may be reordered or edited in place between slices.
+        let indices = binding_indices(&bindings, count, std::mem::take(&mut cache.indices));
         Self {
             bindings,
             count,
@@ -215,10 +238,41 @@ impl PpcImportRunState {
         (self.bindings, self.count)
     }
 
+    pub(super) fn into_parts_with_cache(
+        self,
+        cache: &mut PpcImportIndexCache,
+    ) -> (Vec<PpcImportBinding>, u32) {
+        cache.indices = self.indices;
+        (self.bindings, self.count)
+    }
+
+    #[cfg(test)]
     pub(super) fn binding_cloned(&self, symbol_index: u32) -> Option<PpcImportBinding> {
         self.binding_index(symbol_index)
             .and_then(|binding_index| self.bindings.get(binding_index))
             .cloned()
+    }
+
+    pub(super) fn copy_binding_into(&self, symbol_index: u32, dst: &mut PpcImportBinding) -> bool {
+        let Some(src) = self
+            .binding_index(symbol_index)
+            .and_then(|binding_index| self.bindings.get(binding_index))
+        else {
+            return false;
+        };
+        dst.library_index = src.library_index;
+        dst.symbol_index = src.symbol_index;
+        dst.library_name.clear();
+        dst.library_name.push_str(&src.library_name);
+        dst.symbol_name.clear();
+        dst.symbol_name.push_str(&src.symbol_name);
+        dst.class = src.class;
+        dst.weak = src.weak;
+        dst.address = src.address;
+        dst.tvector_address = src.tvector_address;
+        dst.trap_pc = src.trap_pc;
+        dst.dispatcher_target = src.dispatcher_target.clone();
+        true
     }
 
     pub(super) fn dispatcher_target_cloned(
@@ -302,11 +356,16 @@ impl PpcImportRunState {
     }
 }
 
-fn binding_indices(bindings: &[PpcImportBinding], count: u32) -> Vec<Option<usize>> {
+fn binding_indices(
+    bindings: &[PpcImportBinding],
+    count: u32,
+    mut indices: Vec<Option<usize>>,
+) -> Vec<Option<usize>> {
     let Ok(count) = usize::try_from(count) else {
         return Vec::new();
     };
-    let mut indices = vec![None; count];
+    indices.clear();
+    indices.resize(count, None);
     for (binding_index, binding) in bindings.iter().enumerate() {
         let Ok(symbol_index) = usize::try_from(binding.symbol_index) else {
             continue;
@@ -649,7 +708,7 @@ mod tests {
 
         assert_eq!(
             plan.relocation_addresses(),
-            &[0, 0x0300_0000, 0x0100_0010, 0x0200_000c]
+            &[0, 0x0300_0000, 0x0100_0010, 0x0100_0018]
         );
         let bindings = plan.into_initial_bindings();
         assert_eq!(bindings.len(), 4);
@@ -662,7 +721,8 @@ mod tests {
         assert_eq!(bindings[1].address, 0x0300_0000);
         assert_eq!(bindings[1].tvector_address, None);
         assert_eq!(bindings[2].tvector_address, Some(0x0100_0010));
-        assert_eq!(bindings[3].address, 0x0200_000c);
+        assert_eq!(bindings[3].address, 0x0100_0018);
+        assert_eq!(bindings[3].tvector_address, Some(0x0100_0018));
         assert_eq!(bindings[3].trap_pc, 0x0200_000c);
         assert_eq!(bindings[3].library_index, 7);
     }
@@ -964,5 +1024,47 @@ mod tests {
         assert_eq!(count, 2);
         assert_eq!(bindings.len(), 2);
         assert_eq!(bindings[1].symbol_name, "NewThread");
+    }
+
+    #[test]
+    fn import_index_cache_reuses_buffer_and_rebuilds_on_change() {
+        let mut bindings = vec![
+            binding(0, "TickCount", PpcImportDispatcherTarget::TickCount),
+            binding(2, "GetKeys", PpcImportDispatcherTarget::GetKeys),
+        ];
+        let mut count = 3;
+        let mut cache = PpcImportIndexCache::default();
+
+        let state = PpcImportRunState::from_parts_with_cache(bindings, count, LAYOUT, &mut cache);
+        assert_eq!(state.binding_index(0), Some(0));
+        assert_eq!(state.binding_index(1), None);
+        assert_eq!(state.binding_index(2), Some(1));
+        let cached_indices_ptr = state.indices.as_ptr();
+        (bindings, count) = state.into_parts_with_cache(&mut cache);
+
+        // Unchanged bindings reuse the cached index buffer without reallocating.
+        let state = PpcImportRunState::from_parts_with_cache(bindings, count, LAYOUT, &mut cache);
+        assert_eq!(state.indices.as_ptr(), cached_indices_ptr);
+        assert_eq!(state.binding_index(2), Some(1));
+        (bindings, count) = state.into_parts_with_cache(&mut cache);
+
+        bindings.swap(0, 1);
+        let state = PpcImportRunState::from_parts_with_cache(bindings, count, LAYOUT, &mut cache);
+        assert_eq!(state.binding_index(0), Some(1));
+        assert_eq!(state.binding_index(2), Some(0));
+        (bindings, count) = state.into_parts_with_cache(&mut cache);
+
+        bindings[0].symbol_index = 1;
+        let state = PpcImportRunState::from_parts_with_cache(bindings, count, LAYOUT, &mut cache);
+        assert_eq!(state.binding_index(1), Some(0));
+        assert_eq!(state.binding_index(2), None);
+        (bindings, count) = state.into_parts_with_cache(&mut cache);
+
+        // Adding a binding invalidates the cache and rebuilds the index table.
+        bindings.push(binding(3, "Button", PpcImportDispatcherTarget::Button));
+        count = 4;
+        let state = PpcImportRunState::from_parts_with_cache(bindings, count, LAYOUT, &mut cache);
+        assert_eq!(state.binding_index(3), Some(2));
+        let _ = state.into_parts_with_cache(&mut cache);
     }
 }

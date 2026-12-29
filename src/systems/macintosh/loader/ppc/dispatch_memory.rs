@@ -13,7 +13,7 @@ pub(super) struct PpcMemoryDispatchContext<'a> {
     pub(super) last_mem_error: &'a mut i16,
     pub(super) handles: &'a mut Vec<PpcHandleRecord>,
     pub(super) aliases: &'a mut Vec<PpcAliasRecord>,
-    pub(super) vfs_resources: &'a mut Vec<PpcVfsResourceRecord>,
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) toolbox_startup: &'a mut PpcToolboxStartupState,
 }
 
@@ -562,6 +562,17 @@ pub(super) fn dispatch_memory_import(
             );
             Some(PpcImportAction::ReturnPreserve)
         }
+        PpcImportDispatcherTarget::NewEmptyHandle => {
+            let handle = process_memory_manager.new_empty_native_handle(memory);
+            ppc_apply_process_native_allocator(
+                process_memory_manager,
+                memory,
+                heap_cursor,
+                last_mem_error,
+            );
+            ppc_apply_process_native_handle(process_memory_manager, handles, handle);
+            Some(PpcImportAction::Return(handle))
+        }
         PpcImportDispatcherTarget::EmptyHandle => {
             let handle = cpu.gpr[3];
             *last_mem_error =
@@ -615,13 +626,14 @@ pub(super) fn dispatch_memory_import(
             let handle = cpu.gpr[3];
             let valid = ppc_is_valid_handle(memory, handles, handle);
             let value = if valid {
-                let mut value = process_memory_manager
-                    .state_for_handle(handle)
-                    .unwrap_or(0x40);
-                if vfs_resources.iter().any(|record| record.handle == handle) {
-                    value |= 0x20;
-                }
-                value
+                // HClrRBit can clear the flag while the resource remains attached.
+                process_memory_manager.state_for_handle(handle).unwrap_or_else(|| {
+                    if vfs_resources.iter().any(|record| record.handle == handle) {
+                        0x60
+                    } else {
+                        0x40
+                    }
+                })
             } else {
                 0
             };
@@ -639,6 +651,25 @@ pub(super) fn dispatch_memory_import(
             }
             u32::from(value)
         })),
+        PpcImportDispatcherTarget::HSetRBit | PpcImportDispatcherTarget::HClrRBit => {
+            // Inside Macintosh: Memory, pp. 2-49--2-51. Only the resource
+            // flag changes. Both procedures report errors through MemError.
+            let handle = cpu.gpr[3];
+            *last_mem_error = if handle == 0 || memory.read_u32_be(handle) == Some(0) {
+                PPC_NIL_HANDLE_ERR
+            } else if !ppc_is_valid_handle(memory, handles, handle) {
+                PPC_MEM_WZ_ERR
+            } else {
+                let resource = matches!(
+                    binding.dispatcher_target,
+                    PpcImportDispatcherTarget::HSetRBit
+                );
+                process_memory_manager.set_process_handle_resource(handle, resource);
+                PPC_NO_ERR
+            };
+            process_memory_manager.set_native_mem_error(*last_mem_error);
+            Some(PpcImportAction::ReturnPreserve)
+        }
         PpcImportDispatcherTarget::HSetState => {
             let handle = cpu.gpr[3];
             let ok = ppc_is_valid_handle(memory, handles, handle);
@@ -887,6 +918,10 @@ pub(super) fn dispatch_memory_import(
             };
             Some(PpcImportAction::ReturnPreserve)
         }
+        PpcImportDispatcherTarget::LMSetMemErr => {
+            *last_mem_error = cpu.gpr[3] as i16;
+            Some(PpcImportAction::ReturnPreserve)
+        }
         PpcImportDispatcherTarget::MemError => {
             if ppc_hle_trace_enabled() && *last_mem_error != PPC_NO_ERR {
                 eprintln!("[PPC-TRACE] MemError lr=${:08X} -> {}", cpu.lr, *last_mem_error);
@@ -907,7 +942,7 @@ fn ppc_dispose_handle(
     last_mem_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
     aliases: &mut Vec<PpcAliasRecord>,
-    vfs_resources: &mut [PpcVfsResourceRecord],
+    vfs_resources: &mut ProcessVfsResourceRecords,
     toolbox_startup: &mut PpcToolboxStartupState,
 ) {
     let disposed = process_memory_manager.dispose_process_handle_from_native_import(memory, handle);
@@ -915,12 +950,11 @@ fn ppc_dispose_handle(
     if !disposed {
         return;
     }
+    toolbox_startup.quickdraw_pen_pixpats.retain(|_, owned| *owned != handle);
     handles.retain(|record| record.handle != handle);
     toolbox_startup
         .indexed_screen_ctables
         .retain(|pixmap_handle, ctable_handle| *pixmap_handle != handle && *ctable_handle != handle);
     aliases.retain(|record| record.handle != handle);
-    for resource in vfs_resources.iter_mut().filter(|record| record.handle == handle) {
-        resource.handle = 0;
-    }
+    vfs_resources.clear_handle(handle);
 }

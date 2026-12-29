@@ -300,6 +300,221 @@ fn parked_native_call_executes_68k_code_and_nested_traps_in_shared_memory() {
     assert_eq!(runner.bus.read_long(RESULT), 41);
 }
 
+/// Trophy Bass's PowerPC code drives a 68K SoundMusicSys driver through
+/// Mixed Mode; the driver plays through SndPlayDoubleBuffer with a 68K
+/// doubleback procedure. Injecting that interrupt into the idle 68K processor
+/// between Mixed Mode calls lost it (the next call installs its own
+/// registers), so the channel never refilled and the game stalled on its
+/// title. The callback must run inside the 68K call and leave it intact,
+/// whether it pops its Pascal parameters or not.
+#[test]
+fn powerpc_app_delivers_68k_doubleback_inside_a_mixed_mode_call() {
+    use crate::sound::PendingDoubleBackCallback;
+
+    const M68K_ENTRY: u32 = 0x0301_0000;
+    const CALLBACK: u32 = 0x0301_0100;
+    const RESULT: u32 = 0x0302_0000;
+    const HEADER: u32 = 0x0302_0100;
+    const BUFFER: u32 = 0x0302_0200;
+    const CHANNEL: u32 = 0x0302_0300;
+    const STACK_BASE: u32 = 0x0303_0000;
+    const INITIAL_SP: u32 = STACK_BASE + 0x80;
+    const RETURN_PC: u32 = 0x0304_0000;
+
+    for pascal_cleanup in [true, false] {
+        let app = halted_ppc_app_with_sound(PpcSoundState::default());
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        runner.set_launch_state(41, 1, 0);
+        runner.init_app(&app);
+
+        let mut callback = vec![
+            0x26, 0x3c, 0x00, 0x00, 0x12, 0x34, // MOVE.L #$1234,D3
+            0x24, 0x6f, 0x00, 0x04, // MOVEA.L 4(SP),A2: exhausted buffer
+            0x23, 0xca, 0x03, 0x02, 0x00, 0x04, // MOVE.L A2,RESULT+4
+            0x23, 0xef, 0x00, 0x08, 0x03, 0x02, 0x00, 0x08, // MOVE.L 8(SP),RESULT+8
+        ];
+        if pascal_cleanup {
+            callback.extend([
+                0x20, 0x5f, // MOVEA.L (SP)+,A0
+                0x50, 0x8f, // ADDQ.L #8,SP
+                0x4e, 0xd0, // JMP (A0)
+            ]);
+        } else {
+            callback.extend([0x4e, 0x75]); // RTS
+        }
+        let ppc_app = runner.native.application_mut().expect("PPC app");
+        ppc_app.memory.add_region(
+            M68K_ENTRY,
+            vec![
+                0x52, 0x83, // ADDQ.L #1,D3
+                0x23, 0xc3, 0x03, 0x02, 0x00, 0x00, // MOVE.L D3,RESULT
+                0x4e, 0x75, // RTS
+            ],
+        );
+        ppc_app.memory.add_region(CALLBACK, callback);
+        ppc_app.memory.add_region(RESULT, vec![0; 12]);
+        ppc_app.memory.add_region(HEADER, vec![0; 0x400]);
+        ppc_app.memory.write_u32_be(HEADER + 12, BUFFER).unwrap();
+        ppc_app.memory.write_u32_be(BUFFER + 4, 1).unwrap();
+        ppc_app.memory.add_region(STACK_BASE, vec![0; 0x100]);
+        ppc_app.memory.write_u32_be(INITIAL_SP, RETURN_PC).unwrap();
+        assert!(ppc_app
+            .toolbox_startup
+            .execution
+            .calls()
+            .begin_powerpc_to_m68k(
+                crate::guest_call::GuestCallTarget {
+                    isa: crate::guest_procedure::GuestIsa::M68k,
+                    entry: M68K_ENTRY,
+                    rtoc: 0,
+                },
+                M68K_ENTRY,
+                INITIAL_SP,
+                RETURN_PC,
+                INITIAL_SP + 4,
+                crate::guest_call::M68kRegisterState::default(),
+                Some(crate::guest_call::M68kResultSource::Data(0)),
+                PPC_CODE_BASE,
+                0,
+                PpcNativeReturnGpr3::Preserve,
+            ));
+        runner
+            .dispatcher
+            .sound_manager
+            .queue_doubleback_callback(PendingDoubleBackCallback {
+                callback_addr: CALLBACK,
+                chan_ptr: CHANNEL,
+                header_ptr: HEADER,
+                exhausted_buffer_index: 0,
+            });
+
+        let (_, running) = runner.run_steps(64, None);
+
+        assert!(running, "pascal_cleanup={pascal_cleanup}");
+        assert!(!runner.is_halted(), "pascal_cleanup={pascal_cleanup}");
+        assert!(
+            runner.dispatcher.guest_calls.is_empty(),
+            "pascal_cleanup={pascal_cleanup}"
+        );
+        assert!(
+            runner.active_interrupt_callback.is_none(),
+            "pascal_cleanup={pascal_cleanup}"
+        );
+        assert_eq!(
+            runner.bus.read_long(RESULT + 4),
+            BUFFER,
+            "pascal_cleanup={pascal_cleanup}"
+        );
+        assert_eq!(
+            runner.bus.read_long(RESULT + 8),
+            CHANNEL,
+            "pascal_cleanup={pascal_cleanup}"
+        );
+        assert_eq!(runner.bus.read_long(BUFFER + 4), 0, "dbBufferReady cleared");
+        // The interrupted routine resumed with its own D3, not the callback's.
+        assert_eq!(
+            runner.bus.read_long(RESULT),
+            1,
+            "pascal_cleanup={pascal_cleanup}"
+        );
+        let ppc_app = runner.native.application_mut().expect("PPC app retained");
+        assert_eq!(
+            ppc_app.cpu.pc, PPC_CODE_BASE,
+            "pascal_cleanup={pascal_cleanup}"
+        );
+    }
+}
+
+#[test]
+fn doubleback_calling_the_interrupted_subroutine_still_returns_to_its_caller() {
+    // Trophy Bass Demo's music driver is interrupted on the RTS of a small
+    // helper that its doubleback callback calls too. The callback reaching
+    // that RTS through its own JSR is not its return; the next batch begins
+    // on the interrupted instruction and must still catch the callback's
+    // real return there. Otherwise the routine returns with the interrupt
+    // open, and a later call through the same helper restores stale
+    // registers mid-routine.
+    use crate::sound::PendingDoubleBackCallback;
+
+    const M68K_ENTRY: u32 = 0x0301_0000;
+    const CALLBACK: u32 = 0x0301_0100;
+    const RESULT: u32 = 0x0302_0000;
+    const HEADER: u32 = 0x0302_0100;
+    const BUFFER: u32 = 0x0302_0200;
+    const CHANNEL: u32 = 0x0302_0300;
+    const STACK_BASE: u32 = 0x0303_0000;
+    const INITIAL_SP: u32 = STACK_BASE + 0x80;
+    const RETURN_PC: u32 = 0x0304_0000;
+
+    let app = halted_ppc_app_with_sound(PpcSoundState::default());
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.set_launch_state(41, 1, 0);
+    runner.init_app(&app);
+
+    let ppc_app = runner.native.application_mut().expect("PPC app");
+    // The interrupted routine is the helper itself: a lone RTS.
+    ppc_app.memory.add_region(M68K_ENTRY, vec![0x4e, 0x75]);
+    ppc_app.memory.add_region(
+        CALLBACK,
+        vec![
+            0x4e, 0xb9, 0x03, 0x01, 0x00, 0x00, // JSR M68K_ENTRY: the helper
+            0x26, 0x3c, 0x00, 0x00, 0x12, 0x34, // MOVE.L #$1234,D3
+            0x23, 0xc3, 0x03, 0x02, 0x00, 0x00, // MOVE.L D3,RESULT
+            0x20, 0x5f, // MOVEA.L (SP)+,A0
+            0x50, 0x8f, // ADDQ.L #8,SP
+            0x4e, 0xd0, // JMP (A0): Pascal return to the interrupted RTS
+        ],
+    );
+    ppc_app.memory.add_region(RESULT, vec![0; 4]);
+    ppc_app.memory.add_region(HEADER, vec![0; 0x400]);
+    ppc_app.memory.write_u32_be(HEADER + 12, BUFFER).unwrap();
+    ppc_app.memory.write_u32_be(BUFFER + 4, 1).unwrap();
+    ppc_app.memory.add_region(STACK_BASE, vec![0; 0x100]);
+    ppc_app.memory.write_u32_be(INITIAL_SP, RETURN_PC).unwrap();
+    assert!(ppc_app
+        .toolbox_startup
+        .execution
+        .calls()
+        .begin_powerpc_to_m68k(
+            crate::guest_call::GuestCallTarget {
+                isa: crate::guest_procedure::GuestIsa::M68k,
+                entry: M68K_ENTRY,
+                rtoc: 0,
+            },
+            M68K_ENTRY,
+            INITIAL_SP,
+            RETURN_PC,
+            INITIAL_SP + 4,
+            crate::guest_call::M68kRegisterState::default(),
+            Some(crate::guest_call::M68kResultSource::Data(0)),
+            PPC_CODE_BASE,
+            0,
+            PpcNativeReturnGpr3::Preserve,
+        ));
+    runner
+        .dispatcher
+        .sound_manager
+        .queue_doubleback_callback(PendingDoubleBackCallback {
+            callback_addr: CALLBACK,
+            chan_ptr: CHANNEL,
+            header_ptr: HEADER,
+            exhausted_buffer_index: 0,
+        });
+
+    let (_, running) = runner.run_steps(64, None);
+
+    assert!(running);
+    assert!(!runner.is_halted());
+    assert_eq!(runner.bus.read_long(RESULT), 0x1234, "the callback ran");
+    assert!(
+        runner.active_interrupt_callback.is_none(),
+        "the callback's return to the interrupted RTS closed the interrupt"
+    );
+    assert!(runner.dispatcher.guest_calls.is_empty());
+    let ppc_app = runner.native.application_mut().expect("PPC app retained");
+    assert_eq!(ppc_app.cpu.pc, PPC_CODE_BASE);
+}
+
 #[test]
 fn parked_powerpc_to_68k_call_obeys_guest_vector_10() {
     const M68K_ENTRY: u32 = 0x0301_1000;
@@ -2280,11 +2495,12 @@ fn interrupt_callbacks_outside_the_parking_gate_keep_the_old_restore_path() {
 }
 
 #[test]
-fn file_completion_parks_after_a_continued_slice_and_pops_once() {
+fn file_completion_parks_from_its_first_slice_and_pops_once() {
     const PARAMETER_BLOCK: u32 = IRQ_DATA + 0x180;
 
-    // The delay outlasts one callback slice, so the completion first hits
-    // its cycle cap and parks only in its continued slice.
+    // The delay outlasts one callback slice. The completion parks at its
+    // cycle cap instead of letting the interrupted foreground run between
+    // its slices on the shared stack.
     let mut runner = irq_runner(irq_mixed_mode_callback_with(1, None, 300_000, None));
     let expected = irq_foreground_context(&runner);
     let ppc_app = runner.native.application_mut().expect("PPC app");
@@ -2301,17 +2517,13 @@ fn file_completion_parks_after_a_continued_slice_and_pops_once() {
             .len()
     };
 
-    let mut continued = false;
     let mut parked_steps = 0;
     for _ in 0..4000 {
         let (_, running) = runner.run_steps(50, None);
         assert!(running && !runner.is_halted());
         let ppc_app = runner.native.application().expect("PPC app");
-        if ppc_app.file_completion_context.is_some() {
-            assert!(!irq_parked(&runner));
-            assert_eq!(queued(&runner), 2);
-            continued = true;
-        } else if irq_parked(&runner) {
+        assert!(ppc_app.file_completion_context.is_none());
+        if irq_parked(&runner) {
             // Delivered once: popped, and the next completion stays queued.
             assert_eq!(queued(&runner), 1);
             assert_eq!(irq_read(&runner, irq_plain_marker(1)), 0);
@@ -2321,7 +2533,6 @@ fn file_completion_parks_after_a_continued_slice_and_pops_once() {
         }
     }
 
-    assert!(continued);
     assert!(parked_steps > 1);
     assert_eq!(queued(&runner), 0);
     assert_eq!(irq_read(&runner, IRQ_COUNTER), 1);
@@ -2393,6 +2604,223 @@ fn draw_sprocket_vbl_awaiting_68k_resumes_with_its_own_registers() {
             .interrupt_callback_parks,
         2
     );
+}
+
+#[test]
+fn m68k_code_called_from_powerpc_finds_resources_in_the_application_file() {
+    // A PowerPC application's own resource file (refnum 0 in the PowerPC
+    // process's Resource Manager) is part of the chain 68K code it calls
+    // searches.
+    // Inside Macintosh Volume I, I-125 to I-126.
+    const M68K_ENTRY: u32 = 0x0301_0000;
+    const RESULT: u32 = 0x0302_0000;
+    const STACK_BASE: u32 = 0x0303_0000;
+    const INITIAL_SP: u32 = STACK_BASE + 0x80;
+    const RETURN_PC: u32 = 0x0304_0000;
+    const APPLICATION: &str = "PowerPC Application";
+
+    let app = halted_ppc_app_with_sound(PpcSoundState::default());
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&app);
+    runner.dispatcher_mut().vfs_rsrc.insert(
+        APPLICATION.to_string(),
+        make_resource_fork_bytes(&[(*b"SONG", 10008, b"song")]),
+    );
+    runner
+        .process_context
+        .resource_manager()
+        .with_mut(|resources| {
+            resources
+                .resource_files
+                .push(crate::process_context::ProcessResourceFileRecord {
+                    ref_num: 0,
+                    path: APPLICATION.to_string(),
+                    writable: None,
+                })
+        });
+
+    runner
+        .bus
+        .write_byte(crate::memory::globals::addr::RES_LOAD, 1);
+    let ppc_app = runner.native.application_mut().expect("PPC app");
+    assert_eq!(ppc_app.current_resource_refnum(), 0);
+    let words: [u16; 18] = [
+        0x598f, // SUBQ.L #4,SP
+        0x2f3c, 0x534f, 0x4e47, // MOVE.L #'SONG',-(SP)
+        0x3f3c, 0x2718, // MOVE.W #10008,-(SP)
+        0xa9a0, // _GetResource
+        0x201f, // MOVE.L (SP)+,D0
+        0x23c0, 0x0302, 0x0000, // MOVE.L D0,RESULT
+        0x2040, // MOVEA.L D0,A0
+        0x2050, // MOVEA.L (A0),A0
+        0x23d0, 0x0302, 0x0004, // MOVE.L (A0),RESULT+4
+        0x4e75, // RTS
+        0x4e71, // NOP
+    ];
+    ppc_app.memory.add_region(
+        M68K_ENTRY,
+        words.into_iter().flat_map(u16::to_be_bytes).collect(),
+    );
+    ppc_app.memory.add_region(RESULT, vec![0; 8]);
+    ppc_app.memory.add_region(STACK_BASE, vec![0; 0x100]);
+    ppc_app.memory.write_u32_be(INITIAL_SP, RETURN_PC).unwrap();
+    assert!(ppc_app
+        .toolbox_startup
+        .execution
+        .calls()
+        .begin_powerpc_to_m68k(
+            crate::guest_call::GuestCallTarget {
+                isa: crate::guest_procedure::GuestIsa::M68k,
+                entry: M68K_ENTRY,
+                rtoc: 0,
+            },
+            M68K_ENTRY,
+            INITIAL_SP,
+            RETURN_PC,
+            INITIAL_SP + 4,
+            crate::guest_call::M68kRegisterState::default(),
+            None,
+            PPC_CODE_BASE,
+            0,
+            PpcNativeReturnGpr3::Preserve,
+        ));
+
+    let (_, running) = runner.run_steps(64, None);
+    assert!(running);
+    assert!(!runner.is_halted());
+    assert!(runner.dispatcher.guest_calls.is_empty());
+    assert_ne!(runner.bus.read_long(RESULT), 0, "GetResource found it");
+    assert_eq!(
+        runner.bus.read_long(RESULT + 4),
+        u32::from_be_bytes(*b"song")
+    );
+}
+
+/// A PowerPC application paused partway through a 68K routine that called
+/// `UseResFile(0)`. Returns the runner after the first two steps.
+fn paused_m68k_call_after_use_res_file_zero() -> FixtureRunner {
+    const M68K_ENTRY: u32 = 0x0301_0000;
+    const STACK_BASE: u32 = 0x0303_0000;
+    const INITIAL_SP: u32 = STACK_BASE + 0x80;
+    const RETURN_PC: u32 = 0x0304_0000;
+
+    let app = halted_ppc_app_with_sound(PpcSoundState::default());
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&app);
+    for (ref_num, path) in [(0, "PowerPC Application"), (3, "Other File")] {
+        runner.dispatcher_mut().vfs_rsrc.insert(
+            path.to_string(),
+            make_resource_fork_bytes(&[(*b"SONG", 10008, b"song")]),
+        );
+        runner
+            .process_context
+            .resource_manager()
+            .with_mut(|resources| {
+                resources
+                    .resource_files
+                    .push(crate::process_context::ProcessResourceFileRecord {
+                        ref_num,
+                        path: path.to_string(),
+                        writable: None,
+                    })
+            });
+    }
+    runner
+        .bus
+        .write_word(crate::memory::globals::addr::CUR_APREF_NUM, 2);
+    runner
+        .bus
+        .write_word(crate::memory::globals::addr::SYS_MAP, 0);
+    let ppc_app = runner.native.application_mut().expect("PPC app");
+    let words: [u16; 8] = [
+        0x3f3c, 0x0000, // MOVE.W #0,-(SP)
+        0xa998, // _UseResFile
+        0x4e71, // NOP
+        0x4e71, // NOP
+        0x4e71, // NOP
+        0x4e75, // RTS
+        0x4e71, // NOP
+    ];
+    ppc_app.memory.add_region(
+        M68K_ENTRY,
+        words.into_iter().flat_map(u16::to_be_bytes).collect(),
+    );
+    ppc_app.memory.add_region(STACK_BASE, vec![0; 0x100]);
+    ppc_app.memory.write_u32_be(INITIAL_SP, RETURN_PC).unwrap();
+    assert!(ppc_app
+        .toolbox_startup
+        .execution
+        .calls()
+        .begin_powerpc_to_m68k(
+            crate::guest_call::GuestCallTarget {
+                isa: crate::guest_procedure::GuestIsa::M68k,
+                entry: M68K_ENTRY,
+                rtoc: 0,
+            },
+            M68K_ENTRY,
+            INITIAL_SP,
+            RETURN_PC,
+            INITIAL_SP + 4,
+            crate::guest_call::M68kRegisterState::default(),
+            None,
+            PPC_CODE_BASE,
+            0,
+            PpcNativeReturnGpr3::Preserve,
+        ));
+    let (_, running) = runner.run_steps(2, None);
+    assert!(running && !runner.is_halted());
+    assert!(system_map_selected(&runner), "UseResFile(0) selected the System file");
+    runner
+}
+
+fn system_map_selected(runner: &FixtureRunner) -> bool {
+    runner
+        .process_context
+        .resource_manager()
+        .with_mut(|resources| resources.system_map_selected)
+}
+
+fn m68k_current_resource_file(runner: &FixtureRunner) -> Option<u16> {
+    runner
+        .process_context
+        .resource_manager()
+        .with_mut(|resources| resources.resources.as_ref().map(|map| map.current_file))
+}
+
+#[test]
+fn resuming_a_68k_call_keeps_the_resource_file_its_own_code_selected() {
+    // The PowerPC process's current resource file reaches the 68K Resource
+    // Manager when a call starts. Resuming the same call must not select it
+    // again over the System file the 68K code chose itself.
+    let mut runner = paused_m68k_call_after_use_res_file_zero();
+
+    let (_, running) = runner.run_steps(1, None);
+
+    assert!(running && !runner.is_halted());
+    assert!(system_map_selected(&runner), "the System file stays selected");
+}
+
+#[test]
+fn a_resumed_68k_call_sees_a_resource_file_powerpc_code_selected_meanwhile() {
+    // One current resource file serves both instruction sets, so a file
+    // PowerPC code selects while the 68K call is paused (for example in an
+    // interrupt-time callback) is current when the call resumes. That holds
+    // for the application file too (internal refnum 0, guest CurApRefNum),
+    // although its internal refnum is the one PowerPC had before.
+    for selected in [3, 0] {
+        let mut runner = paused_m68k_call_after_use_res_file_zero();
+        runner
+            .native
+            .application_mut()
+            .expect("PPC app")
+            .set_current_resource_refnum(selected);
+
+        let (_, running) = runner.run_steps(1, None);
+
+        assert!(running && !runner.is_halted());
+        assert!(!system_map_selected(&runner), "refnum {selected}");
+        assert_eq!(m68k_current_resource_file(&runner), Some(selected as u16));
+    }
 }
 
 #[test]
@@ -2663,4 +3091,1281 @@ fn native_control_executes_original_classic_definition_and_returns_to_caller() {
     assert_eq!(*native.current_gworld, original_port);
     assert_eq!(*native.current_gdevice, original_device);
     assert!(native.guest_calls().is_empty());
+}
+
+#[test]
+fn native_window_runs_its_classic_definition_in_the_window_manager_port() {
+    // NewCWindow on a visible window sends wNew, wCalcRgns and wDraw.
+    native_window_definition_case(WindowDefinitionCase::Visible);
+}
+
+#[test]
+fn native_show_window_draws_a_hidden_window_through_its_classic_definition() {
+    // A hidden window gets wNew; ShowWindow then sends wCalcRgns and wDraw.
+    native_window_definition_case(WindowDefinitionCase::ShownLater);
+}
+
+#[test]
+fn native_move_window_redraws_the_frame_through_its_classic_definition() {
+    // Moving a visible window sends wCalcRgns and wDraw again, so the
+    // definition's frame follows the window.
+    native_window_definition_case(WindowDefinitionCase::Moved);
+}
+
+#[test]
+fn m68k_code_reads_the_variation_code_of_a_powerpc_window() {
+    // A window has one procID, whichever processor's code asks for it: a
+    // 68K definition calling GetWVariant on the PowerPC window it serves
+    // gets the variation code that window was created with. Macintosh
+    // Toolbox Essentials (1992), pp. 4-112 and 4-120.
+    use crate::loader::ppc::tests::synthetic_pef_with_import;
+    use crate::process_context::ProcessVfsResourceRecord;
+
+    const SCRATCH: u32 = 0x0180_0000;
+    const VARIANT: u32 = SCRATCH + 0x60;
+    const RESULT: u32 = SCRATCH + 0x90;
+    let mut native = load_pef_application(&synthetic_pef_with_import(b"NewCWindow")).unwrap();
+    native.memory.add_region(SCRATCH, vec![0; 512]);
+    for (index, value) in [60u16, 60, 100, 160].into_iter().enumerate() {
+        native
+            .memory
+            .write_u16_be(SCRATCH + index as u32 * 2, value)
+            .unwrap();
+    }
+    native.memory.write_u16_be(VARIANT, 0xffff).unwrap();
+    // A Pascal WDEF (p. 4-120) that answers wNew by storing
+    // GetWVariant(theWindow).
+    let words = [
+        0x4e56u16, // LINK A6,#0
+        0x0000,
+        0x302e, // MOVE.W message(A6),D0
+        0x000c,
+        0x0c40, // CMPI.W #wNew,D0
+        0x0003,
+        0x660e, // BNE.S done
+        0x558f, // SUBQ.L #2,SP
+        0x2f2e, // MOVE.L theWindow(A6),-(SP)
+        0x000e,
+        0xa80a, // GetWVariant
+        0x33df, // MOVE.W (SP)+,VARIANT
+        (VARIANT >> 16) as u16,
+        VARIANT as u16,
+        0x42ae, // done: CLR.L result(A6)
+        0x0014,
+        0x4e5e, // UNLK A6
+        0x4e74, // RTD #12
+        0x000c,
+    ];
+    native
+        .process_file_system
+        .push_vfs_resource(ProcessVfsResourceRecord {
+            ref_num: *native.process_file_system.current_resource_file,
+            path: String::new(),
+            res_type: u32::from_be_bytes(*b"WDEF"),
+            res_id: 128,
+            name: Vec::new(),
+            data: words
+                .into_iter()
+                .flat_map(u16::to_be_bytes)
+                .collect::<Vec<_>>()
+                .into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+    let program = SCRATCH + 0x100;
+    let words = [
+        ppc_test_relative_branch(program, native.imports[0].trap_pc) | 1,
+        0x3d80_0000 | (RESULT >> 16),
+        0x618c_0000 | (RESULT & 0xffff),
+        0x906c_0000, // stw r3,0(r12): retain the WindowPtr.
+        ppc_test_relative_branch(program + 16, native.halt_pc),
+    ];
+    for (index, word) in words.into_iter().enumerate() {
+        native
+            .memory
+            .write_u32_be(program + index as u32 * 4, word)
+            .unwrap();
+    }
+    native.entry_pc = program;
+    native.cpu.pc = program;
+    native.cpu.gpr[3] = 0;
+    native.cpu.gpr[4] = SCRATCH;
+    native.cpu.gpr[5] = SCRATCH + 8;
+    native.cpu.gpr[6] = 0; // invisible: wNew only
+    native.cpu.gpr[7] = 128 * 16 + 5;
+    native.cpu.gpr[8] = u32::MAX;
+    native.cpu.gpr[9] = 1;
+    native.cpu.gpr[10] = 0;
+    let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&LoadedApp::from_ppc(native));
+    let (_, running) = runner.run_steps(8192, None);
+    assert!(!running);
+    let native = runner.native.application_mut().unwrap();
+    assert_eq!(native.cpu.pc, native.halt_pc);
+    assert_ne!(native.memory.read_u32_be(RESULT), Some(0));
+    assert_eq!(native.memory.read_u16_be(VARIANT), Some(5));
+    assert!(native.guest_calls().is_empty());
+}
+
+#[test]
+fn m68k_code_in_a_powerpc_process_gets_a_basic_window_manager_port() {
+    // GetWMgrPort returns a basic GrafPort, whose portBits.bounds is the
+    // screen; menu definitions size their menus to it. GetCWMgrPort still
+    // returns the process's main screen GWorld. Inside Macintosh Volume I
+    // (1985), p. I-282; Macintosh Toolbox Essentials (1992), pp. 4-113--4-114.
+    use crate::loader::ppc::tests::synthetic_pef_with_import;
+    use crate::process_context::ProcessVfsResourceRecord;
+
+    const SCRATCH: u32 = 0x0180_0000;
+    const PORT_SLOT: u32 = SCRATCH + 0x60;
+    const BOUNDS: u32 = SCRATCH + 0x68;
+    const COLOR_PORT_SLOT: u32 = SCRATCH + 0x70;
+    const RESULT: u32 = SCRATCH + 0x90;
+    let mut native = load_pef_application(&synthetic_pef_with_import(b"NewCWindow")).unwrap();
+    native.memory.add_region(SCRATCH, vec![0; 512]);
+    for (index, value) in [60u16, 60, 100, 160].into_iter().enumerate() {
+        native
+            .memory
+            .write_u16_be(SCRATCH + index as u32 * 2, value)
+            .unwrap();
+    }
+    // A Pascal WDEF (p. 4-120) that answers wNew by recording both Window
+    // Manager ports and the basic port's portBits.bounds.
+    let words = [
+        0x4e56u16, // LINK A6,#0
+        0x0000,
+        0x302e, // MOVE.W message(A6),D0
+        0x000c,
+        0x0c40, // CMPI.W #wNew,D0
+        0x0003,
+        0x6626, // BNE.S done
+        0x4879, // PEA PORT_SLOT
+        (PORT_SLOT >> 16) as u16,
+        PORT_SLOT as u16,
+        0xa910, // GetWMgrPort
+        0x2079, // MOVEA.L PORT_SLOT,A0
+        (PORT_SLOT >> 16) as u16,
+        PORT_SLOT as u16,
+        0x23e8, // MOVE.L 8(A0),BOUNDS: portBits.bounds top and left
+        0x0008,
+        (BOUNDS >> 16) as u16,
+        BOUNDS as u16,
+        0x23e8, // MOVE.L 12(A0),BOUNDS+4: bottom and right
+        0x000c,
+        ((BOUNDS + 4) >> 16) as u16,
+        (BOUNDS + 4) as u16,
+        0x4879, // PEA COLOR_PORT_SLOT
+        (COLOR_PORT_SLOT >> 16) as u16,
+        COLOR_PORT_SLOT as u16,
+        0xaa48, // GetCWMgrPort
+        0x42ae, // done: CLR.L result(A6)
+        0x0014,
+        0x4e5e, // UNLK A6
+        0x4e74, // RTD #12
+        0x000c,
+    ];
+    native
+        .process_file_system
+        .push_vfs_resource(ProcessVfsResourceRecord {
+            ref_num: *native.process_file_system.current_resource_file,
+            path: String::new(),
+            res_type: u32::from_be_bytes(*b"WDEF"),
+            res_id: 128,
+            name: Vec::new(),
+            data: words
+                .into_iter()
+                .flat_map(u16::to_be_bytes)
+                .collect::<Vec<_>>()
+                .into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+    let program = SCRATCH + 0x100;
+    let words = [
+        ppc_test_relative_branch(program, native.imports[0].trap_pc) | 1,
+        0x3d80_0000 | (RESULT >> 16),
+        0x618c_0000 | (RESULT & 0xffff),
+        0x906c_0000, // stw r3,0(r12): retain the WindowPtr.
+        ppc_test_relative_branch(program + 16, native.halt_pc),
+    ];
+    for (index, word) in words.into_iter().enumerate() {
+        native
+            .memory
+            .write_u32_be(program + index as u32 * 4, word)
+            .unwrap();
+    }
+    native.entry_pc = program;
+    native.cpu.pc = program;
+    native.cpu.gpr[3] = 0;
+    native.cpu.gpr[4] = SCRATCH;
+    native.cpu.gpr[5] = SCRATCH + 8;
+    native.cpu.gpr[6] = 0; // invisible: wNew only
+    native.cpu.gpr[7] = 128 * 16;
+    native.cpu.gpr[8] = u32::MAX;
+    native.cpu.gpr[9] = 1;
+    native.cpu.gpr[10] = 0;
+    let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&LoadedApp::from_ppc(native));
+    let (_, running) = runner.run_steps(8192, None);
+    assert!(!running);
+    let (_, _, width, height, _) = runner.dispatcher.screen_mode;
+    let native = runner.native.application_mut().unwrap();
+    assert_eq!(native.cpu.pc, native.halt_pc);
+    assert_ne!(native.memory.read_u32_be(RESULT), Some(0));
+    let port = native.memory.read_u32_be(PORT_SLOT).unwrap();
+    assert_ne!(port, 0);
+    assert_ne!(port, crate::loader::ppc::PPC_MAIN_GWORLD);
+    // It is the port GetWMgrPort gives the process's PowerPC code.
+    assert_eq!(port, crate::loader::ppc::PPC_WMGR_PORT);
+    let bounds: Vec<u16> = (0..4)
+        .map(|index| native.memory.read_u16_be(BOUNDS + index * 2).unwrap())
+        .collect();
+    assert_eq!(bounds, [0, 0, height, width]);
+    assert_eq!(
+        native.memory.read_u32_be(COLOR_PORT_SLOT),
+        Some(crate::loader::ppc::PPC_MAIN_GWORLD)
+    );
+    // Both ports clip through the main screen GWorld's clipRgn.
+    assert_eq!(
+        native.memory.read_u32_be(port + 28),
+        Some(crate::loader::ppc::PPC_MAIN_CLIP_RGN_HANDLE)
+    );
+    assert!(native.guest_calls().is_empty());
+}
+
+#[test]
+fn powerpc_window_holds_its_wdef_resource_handle_past_dispose_window() {
+    // The Window Manager stores the handle the Resource Manager returns for
+    // the window's WDEF in windowDefProc (Macintosh Toolbox Essentials
+    // (1992), p. 4-120). The definition stays loaded when the window goes:
+    // DisposeWindow frees the window, not its WDEF resource.
+    use crate::loader::ppc::tests::synthetic_pef_with_import;
+    use crate::process_context::ProcessVfsResourceRecord;
+
+    const SCRATCH: u32 = 0x0180_0000;
+    const RESULT: u32 = SCRATCH + 0x90;
+    let def_proc_offset = crate::window_manager::WINDOW_DEF_PROC_HANDLE_OFFSET;
+    let mut native = load_pef_application(&synthetic_pef_with_import(b"NewCWindow")).unwrap();
+    native.memory.add_region(SCRATCH, vec![0; 512]);
+    for (index, value) in [60u16, 60, 100, 160].into_iter().enumerate() {
+        native
+            .memory
+            .write_u16_be(SCRATCH + index as u32 * 2, value)
+            .unwrap();
+    }
+    // A Pascal WDEF that answers every message with 0.
+    let words = [0x4e56u16, 0x0000, 0x42ae, 0x0014, 0x4e5e, 0x4e74, 0x000c];
+    native
+        .process_file_system
+        .push_vfs_resource(ProcessVfsResourceRecord {
+            ref_num: *native.process_file_system.current_resource_file,
+            path: String::new(),
+            res_type: u32::from_be_bytes(*b"WDEF"),
+            res_id: 128,
+            name: Vec::new(),
+            data: words
+                .into_iter()
+                .flat_map(u16::to_be_bytes)
+                .collect::<Vec<_>>()
+                .into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+    let mut dispose = test_ppc_import_binding(1, "InterfaceLib", "DisposeWindow");
+    dispose.dispatcher_target = PpcImportDispatcherTarget::LegacyWindow(
+        crate::loader::ppc::PpcLegacyWindowOperation::DisposeWindow,
+    );
+    dispose.trap_pc = PPC_IMPORT_TRAP_BASE + 4;
+    native.memory.add_region(dispose.trap_pc, vec![0; 4]);
+    let program = SCRATCH + 0x100;
+    let words = [
+        ppc_test_relative_branch(program, native.imports[0].trap_pc) | 1,
+        0x3d80_0000 | (RESULT >> 16),
+        0x618c_0000 | (RESULT & 0xffff),
+        0x906c_0000,                   // stw r3,0(r12): the WindowPtr
+        0x8083_0000 | def_proc_offset, // lwz r4,windowDefProc(r3)
+        0x908c_0004,                   // stw r4,4(r12)
+        ppc_test_relative_branch(program + 24, dispose.trap_pc) | 1,
+        ppc_test_relative_branch(program + 28, native.halt_pc),
+    ];
+    for (index, word) in words.into_iter().enumerate() {
+        native
+            .memory
+            .write_u32_be(program + index as u32 * 4, word)
+            .unwrap();
+    }
+    native.imports.push(dispose);
+    native.import_count = 2;
+    native.entry_pc = program;
+    native.cpu.pc = program;
+    native.cpu.gpr[3] = 0;
+    native.cpu.gpr[4] = SCRATCH;
+    native.cpu.gpr[5] = SCRATCH + 8;
+    native.cpu.gpr[6] = 1;
+    native.cpu.gpr[7] = 128 * 16 + 4;
+    native.cpu.gpr[8] = u32::MAX;
+    native.cpu.gpr[9] = 1;
+    native.cpu.gpr[10] = 0;
+    let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&LoadedApp::from_ppc(native));
+    let (_, running) = runner.run_steps(8192, None);
+    assert!(!running);
+    let native = runner.native.application_mut().unwrap();
+    assert_eq!(native.cpu.pc, native.halt_pc);
+    assert_ne!(native.memory.read_u32_be(RESULT), Some(0));
+    let def_proc = native.memory.read_u32_be(RESULT + 4).unwrap();
+    let wdef = native
+        .process_file_system
+        .vfs_resources
+        .iter()
+        .find(|resource| {
+            resource.res_type == u32::from_be_bytes(*b"WDEF") && resource.res_id == 128
+        })
+        .map(|resource| resource.handle)
+        .unwrap();
+    assert_ne!(wdef, 0);
+    assert_eq!(def_proc, wdef);
+    assert_ne!(
+        native.memory.read_u32_be(wdef),
+        Some(0),
+        "the WDEF stays loaded"
+    );
+    assert!(native.guest_calls().is_empty());
+}
+
+#[test]
+fn powerpc_window_calls_the_definition_its_window_def_proc_holds() {
+    // The Window Manager calls the definition windowDefProc names
+    // (Macintosh Toolbox Essentials (1992), p. 4-120), so an application
+    // that installs its own definition handle there after creating the
+    // window gets its later messages.
+    use crate::loader::ppc::tests::synthetic_pef_with_import;
+    use crate::process_context::ProcessVfsResourceRecord;
+
+    const SCRATCH: u32 = 0x0180_0000;
+    const RESULT: u32 = SCRATCH + 0x90;
+    const MARK: u32 = SCRATCH + 0x98;
+    const MASTER: u32 = SCRATCH + 0x170;
+    const INSTALLED: u32 = SCRATCH + 0x180;
+    let def_proc_offset = crate::window_manager::WINDOW_DEF_PROC_HANDLE_OFFSET;
+    let mut native = load_pef_application(&synthetic_pef_with_import(b"NewCWindow")).unwrap();
+    native.memory.add_region(SCRATCH, vec![0; 512]);
+    for (index, value) in [60u16, 60, 100, 160].into_iter().enumerate() {
+        native
+            .memory
+            .write_u16_be(SCRATCH + index as u32 * 2, value)
+            .unwrap();
+    }
+    let put_words = |native: &mut crate::loader::ppc::PpcLoadedApp, at: u32, words: &[u16]| {
+        for (index, word) in words.iter().enumerate() {
+            native
+                .memory
+                .write_u16_be(at + index as u32 * 2, *word)
+                .unwrap();
+        }
+    };
+    // The installed definition marks that it ran and answers 0.
+    let installed = [
+        0x4e56u16, // LINK A6,#0
+        0x0000,
+        0x33fc, // MOVE.W #1,MARK
+        0x0001,
+        (MARK >> 16) as u16,
+        MARK as u16,
+        0x42ae, // CLR.L result(A6)
+        0x0014,
+        0x4e5e, // UNLK A6
+        0x4e74, // RTD #12
+        0x000c,
+    ];
+    put_words(&mut native, INSTALLED, &installed);
+    native.memory.write_u32_be(MASTER, INSTALLED).unwrap();
+    // WDEF 128, which the window is created with, only answers 0.
+    let words = [0x4e56u16, 0x0000, 0x42ae, 0x0014, 0x4e5e, 0x4e74, 0x000c];
+    native
+        .process_file_system
+        .push_vfs_resource(ProcessVfsResourceRecord {
+            ref_num: *native.process_file_system.current_resource_file,
+            path: String::new(),
+            res_type: u32::from_be_bytes(*b"WDEF"),
+            res_id: 128,
+            name: Vec::new(),
+            data: words
+                .into_iter()
+                .flat_map(u16::to_be_bytes)
+                .collect::<Vec<_>>()
+                .into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+    let mut show = test_ppc_import_binding(1, "InterfaceLib", "ShowWindow");
+    show.dispatcher_target = PpcImportDispatcherTarget::ShowWindow;
+    show.trap_pc = PPC_IMPORT_TRAP_BASE + 4;
+    native.memory.add_region(show.trap_pc, vec![0; 4]);
+    let program = SCRATCH + 0x100;
+    let words = [
+        ppc_test_relative_branch(program, native.imports[0].trap_pc) | 1,
+        0x3d80_0000 | (RESULT >> 16),
+        0x618c_0000 | (RESULT & 0xffff),
+        0x906c_0000, // stw r3,0(r12): the WindowPtr
+        0x3c80_0000 | (MASTER >> 16),
+        0x6084_0000 | (MASTER & 0xffff),
+        0x9083_0000 | def_proc_offset, // stw r4,windowDefProc(r3)
+        ppc_test_relative_branch(program + 28, show.trap_pc) | 1,
+        ppc_test_relative_branch(program + 32, native.halt_pc),
+    ];
+    for (index, word) in words.into_iter().enumerate() {
+        native
+            .memory
+            .write_u32_be(program + index as u32 * 4, word)
+            .unwrap();
+    }
+    native.imports.push(show);
+    native.import_count = 2;
+    native.entry_pc = program;
+    native.cpu.pc = program;
+    native.cpu.gpr[3] = 0;
+    native.cpu.gpr[4] = SCRATCH;
+    native.cpu.gpr[5] = SCRATCH + 8;
+    native.cpu.gpr[6] = 0; // hidden until ShowWindow
+    native.cpu.gpr[7] = 128 * 16 + 4;
+    native.cpu.gpr[8] = u32::MAX;
+    native.cpu.gpr[9] = 1;
+    native.cpu.gpr[10] = 0;
+    let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&LoadedApp::from_ppc(native));
+    let (_, running) = runner.run_steps(8192, None);
+    assert!(!running);
+    let native = runner.native.application_mut().unwrap();
+    assert_eq!(native.cpu.pc, native.halt_pc);
+    assert_ne!(native.memory.read_u32_be(RESULT), Some(0));
+    assert_eq!(native.memory.read_u16_be(MARK), Some(1));
+    assert!(native.guest_calls().is_empty());
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WindowDefinitionCase {
+    Visible,
+    ShownLater,
+    Moved,
+}
+
+fn native_window_definition_case(case: WindowDefinitionCase) {
+    let show_later = case == WindowDefinitionCase::ShownLater;
+    use crate::loader::ppc::tests::synthetic_pef_with_import;
+    use crate::process_context::ProcessVfsResourceRecord;
+
+    const SCRATCH: u32 = 0x0180_0000;
+    const LOG_PTR: u32 = SCRATCH + 0x40;
+    const LOG: u32 = SCRATCH + 0x48;
+    const VARIANT: u32 = SCRATCH + 0x60;
+    const PORT_SLOT: u32 = SCRATCH + 0x64;
+    const SHADOW: u32 = SCRATCH + 0x70;
+    const FRAME: u32 = SCRATCH + 0x78;
+    const STRIP: u32 = SCRATCH + 0x80;
+    const RESULT: u32 = SCRATCH + 0x90;
+    const LENT_BOUNDS: u32 = SCRATCH + 0x94;
+    let mut native = load_pef_application(&synthetic_pef_with_import(b"NewCWindow")).unwrap();
+    native.memory.add_region(SCRATCH, vec![0; 512]);
+    let mut put_rect = |at: u32, rect: [u16; 4]| {
+        for (index, value) in rect.into_iter().enumerate() {
+            native
+                .memory
+                .write_u16_be(at + index as u32 * 2, value)
+                .unwrap();
+        }
+    };
+    // Content (60,60)-(100,160); the definition's frame and a drop shadow
+    // below it make a two-rectangle structure region.
+    put_rect(SCRATCH, [60, 60, 100, 160]);
+    put_rect(FRAME, [50, 59, 101, 161]);
+    put_rect(SHADOW, [101, 62, 104, 163]);
+    put_rect(STRIP, [52, 61, 58, 159]);
+    native.memory.write_u32_be(LOG_PTR, LOG).unwrap();
+    // A Pascal WDEF (Macintosh Toolbox Essentials (1992), p. 4-120) that logs
+    // each message and its variation code. wCalcRgns builds its structure
+    // region with NewRgn, RectRgn and UnionRgn into the native strucRgn
+    // handle; wDraw paints a strip in the port GetCWMgrPort returns.
+    let words = [
+        0x4e56u16,
+        0x0000,
+        0x206e, // MOVEA.L theWindow(A6),A0
+        0x000e,
+        0x23e8, // MOVE.L 8(A0),LENT_BOUNDS: classic portBits.bounds.topLeft
+        0x0008,
+        (LENT_BOUNDS >> 16) as u16,
+        LENT_BOUNDS as u16,
+        0x207c, // MOVEA.L #LOG_PTR,A0
+        (LOG_PTR >> 16) as u16,
+        LOG_PTR as u16,
+        0x2250, // MOVEA.L (A0),A1
+        0x32ee, // MOVE.W message(A6),(A1)+
+        0x000c,
+        0x2089, // MOVE.L A1,(A0)
+        0x33ee, // MOVE.W varCode(A6),VARIANT
+        0x0012,
+        (VARIANT >> 16) as u16,
+        VARIANT as u16,
+        0x302e, // MOVE.W message(A6),D0
+        0x000c,
+        0x0c40, // CMPI.W #wCalcRgns,D0
+        0x0002,
+        0x6632, // BNE.S not_calc
+        0x598f, // SUBQ.L #4,SP
+        0xa8d8, // NewRgn
+        0x2f17,
+        0x4879,
+        (SHADOW >> 16) as u16,
+        SHADOW as u16,
+        0xa8df, // RectRgn(shadow, SHADOW)
+        0x206e, // MOVEA.L theWindow(A6),A0
+        0x000e,
+        0x2f28, // MOVE.L strucRgn(A0),-(SP)
+        0x0072,
+        0x4879,
+        (FRAME >> 16) as u16,
+        FRAME as u16,
+        0xa8df, // RectRgn(strucRgn, FRAME)
+        0x2f17,
+        0x206e,
+        0x000e,
+        0x2f28,
+        0x0072,
+        0x2f28,
+        0x0072,
+        0xa8e5, // UnionRgn(shadow, strucRgn, strucRgn)
+        0xa8d9, // DisposeRgn(shadow)
+        0x601e, // BRA.S done
+        0x4a40, // not_calc: TST.W D0 (wDraw)
+        0x661a, // BNE.S done
+        0x4879,
+        (PORT_SLOT >> 16) as u16,
+        PORT_SLOT as u16,
+        0xaa48, // GetCWMgrPort(PORT_SLOT)
+        0x2f39,
+        (PORT_SLOT >> 16) as u16,
+        PORT_SLOT as u16,
+        0xa873, // SetPort
+        0xa89e, // PenNormal
+        0x4879,
+        (STRIP >> 16) as u16,
+        STRIP as u16,
+        0xa8a2, // PaintRect(STRIP)
+        0x42ae, // done: CLR.L result(A6)
+        0x0014,
+        0x4e5e,
+        0x4e74, // RTD #12
+        0x000c,
+    ];
+    native
+        .process_file_system
+        .push_vfs_resource(ProcessVfsResourceRecord {
+            ref_num: *native.process_file_system.current_resource_file,
+            path: String::new(),
+            res_type: u32::from_be_bytes(*b"WDEF"),
+            res_id: 128,
+            name: Vec::new(),
+            data: words
+                .into_iter()
+                .flat_map(u16::to_be_bytes)
+                .collect::<Vec<_>>()
+                .into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+    let mut show = if case == WindowDefinitionCase::Moved {
+        let mut binding = test_ppc_import_binding(1, "InterfaceLib", "MoveWindow");
+        binding.dispatcher_target = PpcImportDispatcherTarget::MoveWindow;
+        binding
+    } else {
+        let mut binding = test_ppc_import_binding(1, "InterfaceLib", "ShowWindow");
+        binding.dispatcher_target = PpcImportDispatcherTarget::ShowWindow;
+        binding
+    };
+    show.trap_pc = PPC_IMPORT_TRAP_BASE + 4;
+    native.memory.add_region(show.trap_pc, vec![0; 4]);
+    let program = SCRATCH + 0x100;
+    let words = [
+        ppc_test_relative_branch(program, native.imports[0].trap_pc) | 1,
+        0x3d80_0000 | (RESULT >> 16),
+        0x618c_0000 | (RESULT & 0xffff),
+        0x906c_0000, // stw r3,0(r12): retain the WindowPtr.
+        0x3880_0046, // li r4,70: MoveWindow's hGlobal
+        0x38a0_0046, // li r5,70: MoveWindow's vGlobal
+        0x38c0_0000, // li r6,0: don't bring it to the front
+        if case == WindowDefinitionCase::Visible {
+            0x6000_0000 // nop
+        } else {
+            ppc_test_relative_branch(program + 28, show.trap_pc) | 1
+        },
+        ppc_test_relative_branch(program + 32, native.halt_pc),
+    ];
+    for (index, word) in words.into_iter().enumerate() {
+        native
+            .memory
+            .write_u32_be(program + index as u32 * 4, word)
+            .unwrap();
+    }
+    native.imports.push(show);
+    native.import_count = 2;
+    native.entry_pc = program;
+    native.cpu.pc = program;
+    native.cpu.gpr[3] = 0;
+    native.cpu.gpr[4] = SCRATCH;
+    native.cpu.gpr[5] = SCRATCH + 8;
+    native.cpu.gpr[6] = u32::from(!show_later);
+    native.cpu.gpr[7] = 128 * 16 + 5;
+    native.cpu.gpr[8] = u32::MAX;
+    native.cpu.gpr[9] = 1;
+    native.cpu.gpr[10] = 0;
+    let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&LoadedApp::from_ppc(native));
+    let native = runner.native.application_mut().unwrap();
+    let screen = native
+        .gworlds
+        .iter()
+        .find(|world| world.port == PPC_MAIN_GWORLD)
+        .unwrap();
+    assert_eq!(screen.depth, 8);
+    let strip_pixel = screen.base_addr + 55 * screen.row_bytes + 80;
+    // Standard 8-bit device palette: white is index 0, black is index 255.
+    native.memory.write_u8(strip_pixel, 0).unwrap();
+    let (_, running) = runner.run_steps(8192, None);
+    assert!(!running);
+    let native = runner.native.application_mut().unwrap();
+    assert_eq!(native.cpu.pc, native.halt_pc);
+    let window = native.memory.read_u32_be(RESULT).unwrap();
+    assert_ne!(window, 0);
+    // wNew, then wCalcRgns and wDraw once the window is visible, with the
+    // procID's variation code.
+    let log: Vec<_> = (0..6)
+        .map(|index| native.memory.read_u16_be(LOG + index * 2).unwrap())
+        .collect();
+    if case == WindowDefinitionCase::Moved {
+        assert_eq!(log, [3, 2, 0, 2, 0, 0]);
+        assert_eq!(native.memory.read_u32_be(LOG_PTR), Some(LOG + 10));
+    } else {
+        assert_eq!(log, [3, 2, 0, 0, 0, 0]);
+        assert_eq!(native.memory.read_u32_be(LOG_PTR), Some(LOG + 6));
+    }
+    assert_eq!(native.memory.read_u16_be(VARIANT), Some(5));
+    // The definition draws in the process's Window Manager port: the screen.
+    assert_eq!(native.memory.read_u32_be(PORT_SLOT), Some(PPC_MAIN_GWORLD));
+    assert_eq!(native.memory.read_u8(strip_pixel), Some(0xff));
+    // UnionRgn grew the native strucRgn block rather than writing past it
+    // into the content region allocated after it.
+    let region = |native: &mut crate::loader::ppc::PpcLoadedApp, offset: u32| {
+        let handle = native.memory.read_u32_be(window + offset).unwrap();
+        let ptr = native.memory.read_u32_be(handle).unwrap();
+        let words: Vec<u16> = (0..5)
+            .map(|index| native.memory.read_u16_be(ptr + index * 2).unwrap())
+            .collect();
+        words
+    };
+    let content = if case == WindowDefinitionCase::Moved {
+        [10, 70, 70, 110, 170]
+    } else {
+        [10, 60, 60, 100, 160]
+    };
+    assert_eq!(region(native, 118), content);
+    let structure = region(native, 114);
+    assert!(structure[0] > 10, "{structure:?}");
+    assert_eq!(structure[1..], [50, 59, 104, 163]);
+    // A color window lends the definition its pixel map's bounds where a
+    // classic port keeps portBits.bounds, then gets its own fields back.
+    let pixmap_handle = native.memory.read_u32_be(window + 2).unwrap();
+    let pixmap = native.memory.read_u32_be(pixmap_handle).unwrap();
+    assert_eq!(
+        native.memory.read_u32_be(LENT_BOUNDS),
+        native.memory.read_u32_be(pixmap + 6)
+    );
+    // The window's global origin, negated: (-60,-60), or (-70,-70) once moved.
+    let origin = if case == WindowDefinitionCase::Moved {
+        0xffba_ffba
+    } else {
+        0xffc4_ffc4
+    };
+    assert_eq!(native.memory.read_u32_be(LENT_BOUNDS), Some(origin));
+    assert_ne!(native.memory.read_u32_be(window + 8), Some(origin));
+    assert!(native.guest_calls().is_empty());
+}
+
+#[test]
+fn cursor_device_enumeration_and_warps_share_records_across_mixed_mode() {
+    use crate::loader::ppc::tests::synthetic_pef_with_import;
+    const NEXT: u32 = PPC_HEAP_BASE + 0x2000;
+    const MOVE: u32 = NEXT + 8;
+    const OUT: u32 = PPC_DATA_BASE + 0x1000;
+    const PROGRAM: u32 = PPC_CODE_BASE + 0x1000;
+    let mut native =
+        load_pef_application(&synthetic_pef_with_import(b"CallUniversalProc")).unwrap();
+    native.memory.add_region(OUT, vec![0; 64]);
+    native.memory.add_region(
+        NEXT,
+        [0x700bu16, 0xaedb, 0x4e71, 0x4e71, 0x7001, 0xaedb]
+            .into_iter()
+            .flat_map(u16::to_be_bytes)
+            .collect(),
+    );
+    native.set_heap_cursor(native.heap_cursor().max(MOVE + 4));
+    for (index, name, target) in [
+        (
+            1,
+            "CrsrDevNextDevice",
+            PpcImportDispatcherTarget::CrsrDevNextDevice,
+        ),
+        (2, "CrsrDevMoveTo", PpcImportDispatcherTarget::CrsrDevMoveTo),
+    ] {
+        let mut binding = test_ppc_import_binding(index, "InterfaceLib", name);
+        binding.trap_pc = native.import_trap_base + index * 4;
+        binding.dispatcher_target = target;
+        native.memory.add_region(binding.trap_pc, vec![0; 4]);
+        native.imports.push(binding);
+    }
+    native.import_count = 3;
+
+    fn immediate(words: &mut Vec<u32>, reg: u32, value: u32) {
+        words.push(0x3c00_0000 | (reg << 21) | (value >> 16)); // lis
+        words.push(0x6000_0000 | (reg << 21) | (reg << 16) | (value & 0xffff)); // ori
+    }
+    fn call(words: &mut Vec<u32>, target: u32) {
+        words.push(ppc_test_relative_branch(PROGRAM + words.len() as u32 * 4, target) | 1);
+    }
+    fn save_result(words: &mut Vec<u32>, offset: u32) {
+        immediate(words, 12, OUT);
+        words.push(0x906c_0000 | offset); // stw r3,offset(r12)
+    }
+    // One guest invocation crosses 68K -> PPC -> 68K, returning to halt_pc
+    // only at the end. A halted debugger session is never manually restarted.
+    let mut words = Vec::new();
+    immediate(&mut words, 3, NEXT);
+    immediate(&mut words, 4, 0xe0); // Pascal OSErr with one pointer argument.
+    immediate(&mut words, 5, OUT);
+    call(&mut words, native.imports[0].trap_pc);
+    save_result(&mut words, 8);
+
+    immediate(&mut words, 3, OUT + 4);
+    call(&mut words, native.imports[1].trap_pc);
+    save_result(&mut words, 12);
+
+    words.push(0x806c_0000); // lwz r3,0(r12): enumerated physical device.
+    immediate(&mut words, 4, 321);
+    immediate(&mut words, 5, 123);
+    call(&mut words, native.imports[2].trap_pc);
+    save_result(&mut words, 16);
+    words.push(0x80c0_0000 | crate::memory::globals::addr::MOUSE_LOC); // lwz r6,Mouse(0)
+    words.push(0x90cc_0014); // stw r6,20(r12): native movement's low-memory Point.
+    words.push(0x80cc_0000); // lwz r6,0(r12)
+    words.push(0x80c6_0004); // lwz r6,4(r6): whichCursor.
+    words.push(0x80c6_0010); // lwz r6,16(r6): CursorData.where.
+    words.push(0x90cc_0018); // stw r6,24(r12)
+
+    immediate(&mut words, 3, MOVE);
+    immediate(&mut words, 4, 0xfe0);
+    words.push(0x80ac_0000); // lwz r5,0(r12): Pascal device argument.
+    immediate(&mut words, 6, 17);
+    immediate(&mut words, 7, (-5i32) as u32);
+    call(&mut words, native.imports[0].trap_pc);
+    save_result(&mut words, 28);
+    words.push(ppc_test_relative_branch(
+        PROGRAM + words.len() as u32 * 4,
+        native.halt_pc,
+    ));
+    native.memory.add_region(
+        PROGRAM,
+        words.into_iter().flat_map(u32::to_be_bytes).collect(),
+    );
+    native.entry_pc = PROGRAM;
+    native.cpu.pc = PROGRAM;
+    let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&LoadedApp::from_ppc(native));
+    runner.set_mouse_position(40, 60);
+    let (steps, running) = runner.run_steps(4096, None);
+    assert!(
+        !running,
+        "cursor-device guest program still running after {steps} steps"
+    );
+    assert_eq!(runner.dispatcher.input_state.mouse_position(), (-5, 17));
+    let app = runner.native.application_mut().unwrap();
+    assert_eq!(app.cpu.pc, app.halt_pc);
+    let device = app.memory.read_u32_be(OUT).unwrap();
+    assert_ne!(device, 0);
+    let data = app.memory.read_u32_be(device + 4).unwrap();
+    assert_eq!(runner.bus.read_long(device + 4), data);
+    assert_eq!(app.memory.read_u32_be(OUT + 4), Some(device));
+    for offset in [8, 12, 16, 28] {
+        assert_eq!(app.memory.read_u32_be(OUT + offset), Some(0));
+    }
+    for offset in [20, 24] {
+        assert_eq!(
+            app.memory.read_u32_be(OUT + offset),
+            Some((123 << 16) | 321)
+        );
+    }
+    assert_eq!(app.current_input_snapshot().mouse_h, 17);
+    assert_eq!(app.current_input_snapshot().mouse_v, -5);
+    assert_eq!(app.memory.read_u32_be(data + 8), Some(17 << 16));
+    assert_eq!(
+        app.memory.read_u32_be(data + 12),
+        Some(((-5i32) << 16) as u32)
+    );
+    assert_eq!(runner.bus.read_long(data + 16), (0xfffb << 16) | 17);
+}
+
+#[test]
+fn nested_calls_from_powerpc_keep_the_outer_68k_frame_on_the_shared_stack() {
+    // Every PowerPC-to-68K call shares one 68K stack. Here PowerPC calls an
+    // outer 68K routine, which calls back into PowerPC, which calls an inner
+    // 68K routine. The inner call must build its frame below the outer
+    // routine's live stack: the outer routine reads its own argument after
+    // the callback returns, so an inner frame laid over the outer one would
+    // replace that argument with the inner call's.
+    use crate::guest_procedure::{
+        ROUTINE_DESCRIPTOR_HEADER_SIZE, ROUTINE_DESCRIPTOR_MIXED_MODE_TRAP,
+        ROUTINE_DESCRIPTOR_VERSION, ROUTINE_FLAG_USE_NATIVE_ISA, ROUTINE_RECORD_FLAGS_OFFSET,
+        ROUTINE_RECORD_ISA_OFFSET, ROUTINE_RECORD_M68K_ISA, ROUTINE_RECORD_POWERPC_ISA,
+        ROUTINE_RECORD_PROC_DESCRIPTOR_OFFSET,
+    };
+    use crate::mixed_mode::proc_info;
+
+    const OUTER_DESCRIPTOR: u32 = 0x0301_0000;
+    const CALLBACK_DESCRIPTOR: u32 = 0x0301_0100;
+    const TVECTOR: u32 = 0x0301_0200;
+    const CALLBACK_RTOC: u32 = 0x0301_0300;
+    const M68K_INNER: u32 = 0x0301_0400;
+    const INNER_DESCRIPTOR: u32 = 0x0301_0600;
+    const M68K_OUTER: u32 = 0x0301_0800;
+    const PPC_CALLBACK: u32 = PPC_CODE_BASE + 0x1000;
+    const OUTER_ARGUMENT: u32 = 0x100;
+    const INNER_ARGUMENT: u32 = 0x10;
+    const CANARY: u32 = 0x5a5a_0000;
+
+    let proc_info = proc_info::PASCAL_STACK_BASED
+        | (proc_info::SIZE_FOUR << proc_info::RESULT_SIZE_PHASE)
+        | (proc_info::SIZE_FOUR << proc_info::STACK_PARAMETER_PHASE);
+    let words16 =
+        |words: &[u16]| -> Vec<u8> { words.iter().flat_map(|w| w.to_be_bytes()).collect() };
+    let words32 =
+        |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_be_bytes()).collect() };
+
+    let mut app = halted_ppc_app_with_sound(PpcSoundState::default());
+    let ppc_app = app.ppc.as_mut().expect("PPC app");
+
+    // PowerPC: r3 = CallUniversalProc(outer, procInfo, OUTER_ARGUMENT), then
+    // return to the halt address.
+    let main_branch_pc = PPC_CODE_BASE + 6 * 4;
+    ppc_app.memory.add_region(
+        PPC_CODE_BASE,
+        words32(&[
+            0x7fc8_02a6, // MFLR R30
+            0x3c60_0000 | (OUTER_DESCRIPTOR >> 16),
+            0x6063_0000 | (OUTER_DESCRIPTOR & 0xffff),
+            0x3c80_0000 | (proc_info >> 16),
+            0x6084_0000 | (proc_info & 0xffff),
+            0x38a0_0000 | OUTER_ARGUMENT, // LI R5,OUTER_ARGUMENT
+            ppc_test_relative_branch(main_branch_pc, PPC_IMPORT_TRAP_BASE) | 1,
+            0x7fc8_03a6, // MTLR R30
+            0x4e80_0020, // BLR
+        ]),
+    );
+    // Outer 68K routine, FUNCTION Outer(argument: LONGINT): LONGINT.
+    ppc_app.memory.add_region(
+        M68K_OUTER,
+        words16(&[
+            0x2f3c,
+            (CANARY >> 16) as u16,
+            CANARY as u16, // MOVE.L #CANARY,-(SP)
+            0x42a7,        // CLR.L -(SP): callback result
+            0x2f3c,
+            0x0000,
+            0x0020, // MOVE.L #$20,-(SP): callback argument
+            0x4eb9,
+            (CALLBACK_DESCRIPTOR >> 16) as u16,
+            CALLBACK_DESCRIPTOR as u16, // JSR the PowerPC callback
+            0x201f,                     // MOVE.L (SP)+,D0
+            0x221f,                     // MOVE.L (SP)+,D1: the canary
+            0x242f,
+            0x0004, // MOVE.L 4(SP),D2: this routine's own argument
+            0xd481, // ADD.L D1,D2
+            0x2f42,
+            0x0008, // MOVE.L D2,8(SP)
+            0x4e74,
+            0x0004, // RTD #4
+        ]),
+    );
+    // PowerPC callback: CallUniversalProc(inner, procInfo, INNER_ARGUMENT).
+    let callback_branch_pc = PPC_CALLBACK + 6 * 4;
+    ppc_app.memory.add_region(
+        PPC_CALLBACK,
+        words32(&[
+            0x7fe8_02a6, // MFLR R31
+            0x3c60_0000 | (INNER_DESCRIPTOR >> 16),
+            0x6063_0000 | (INNER_DESCRIPTOR & 0xffff),
+            0x3c80_0000 | (proc_info >> 16),
+            0x6084_0000 | (proc_info & 0xffff),
+            0x38a0_0000 | INNER_ARGUMENT, // LI R5,INNER_ARGUMENT
+            ppc_test_relative_branch(callback_branch_pc, PPC_IMPORT_TRAP_BASE) | 1,
+            0x7fe8_03a6, // MTLR R31
+            0x4e80_0020, // BLR
+        ]),
+    );
+    // Inner 68K routine: returns its argument plus 7.
+    ppc_app.memory.add_region(
+        M68K_INNER,
+        words16(&[
+            0x202f, 0x0004, // MOVE.L 4(SP),D0
+            0x5e80, // ADDQ.L #7,D0
+            0x2f40, 0x0008, // MOVE.L D0,8(SP)
+            0x4e74, 0x0004, // RTD #4
+        ]),
+    );
+    let mut descriptor = |address: u32, isa: u8, flags: u16, target: u32| {
+        ppc_app.memory.add_region(address, vec![0; 0x100]);
+        let memory = &mut ppc_app.memory;
+        memory
+            .write_u16_be(address, ROUTINE_DESCRIPTOR_MIXED_MODE_TRAP)
+            .unwrap();
+        memory
+            .write_u8(address + 2, ROUTINE_DESCRIPTOR_VERSION)
+            .unwrap();
+        memory.write_u16_be(address + 10, 0).unwrap();
+        let record = address + ROUTINE_DESCRIPTOR_HEADER_SIZE;
+        memory.write_u32_be(record, proc_info).unwrap();
+        memory
+            .write_u8(record + ROUTINE_RECORD_ISA_OFFSET, isa)
+            .unwrap();
+        memory
+            .write_u16_be(record + ROUTINE_RECORD_FLAGS_OFFSET, flags)
+            .unwrap();
+        memory
+            .write_u32_be(record + ROUTINE_RECORD_PROC_DESCRIPTOR_OFFSET, target)
+            .unwrap();
+    };
+    descriptor(OUTER_DESCRIPTOR, ROUTINE_RECORD_M68K_ISA, 0, M68K_OUTER);
+    descriptor(
+        CALLBACK_DESCRIPTOR,
+        ROUTINE_RECORD_POWERPC_ISA,
+        ROUTINE_FLAG_USE_NATIVE_ISA,
+        TVECTOR,
+    );
+    descriptor(INNER_DESCRIPTOR, ROUTINE_RECORD_M68K_ISA, 0, M68K_INNER);
+    ppc_app.memory.add_region(TVECTOR, vec![0; 8]);
+    ppc_app.memory.write_u32_be(TVECTOR, PPC_CALLBACK).unwrap();
+    ppc_app
+        .memory
+        .write_u32_be(TVECTOR + 4, CALLBACK_RTOC)
+        .unwrap();
+
+    let mut call_universal_proc = test_ppc_import_binding(0, "InterfaceLib", "CallUniversalProc");
+    call_universal_proc.trap_pc = PPC_IMPORT_TRAP_BASE;
+    call_universal_proc.dispatcher_target = PpcImportDispatcherTarget::CallUniversalProc;
+    ppc_app.import_count = 1;
+    ppc_app.imports = vec![call_universal_proc];
+
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&app);
+    for iteration in 0..256 {
+        let (steps, running) = runner.run_steps(1, None);
+        assert!(
+            running && !runner.is_halted(),
+            "stopped at iteration {iteration} after {steps} steps: pc=${:08x} sp=${:08x}",
+            runner.m68k.cpu.read_reg(Register::PC),
+            runner.m68k.cpu.read_reg(Register::A7),
+        );
+        let ppc_pc = runner
+            .native
+            .application()
+            .map_or(0, |ppc_app| ppc_app.cpu.pc);
+        if ppc_pc == PPC_HALT_PC {
+            break;
+        }
+    }
+    let ppc_app = runner.native.application().expect("PPC app retained");
+    assert_eq!(
+        ppc_app.cpu.pc, PPC_HALT_PC,
+        "the PowerPC main code returned"
+    );
+    assert_eq!(ppc_app.cpu.gpr[3], CANARY + OUTER_ARGUMENT);
+    assert!(runner.dispatcher.guest_calls.is_empty());
+}
+
+#[test]
+fn interrupt_calls_from_powerpc_keep_a_paused_68k_frame_on_the_shared_stack() {
+    // PowerPC calls a long 68K routine. The scheduler runs it in slices and,
+    // between slices, fires the application's PowerPC VBL task, which calls a
+    // second 68K routine through CallUniversalProc. Both calls share one 68K
+    // stack, so the second must build its frame below the paused routine's
+    // A7. The outer routine reads its own argument after the pause; an inner
+    // frame laid over it would replace that argument with the inner call's.
+    use crate::guest_procedure::{
+        ROUTINE_DESCRIPTOR_HEADER_SIZE, ROUTINE_DESCRIPTOR_MIXED_MODE_TRAP,
+        ROUTINE_DESCRIPTOR_VERSION, ROUTINE_RECORD_ISA_OFFSET, ROUTINE_RECORD_M68K_ISA,
+        ROUTINE_RECORD_PROC_DESCRIPTOR_OFFSET,
+    };
+
+    const MAIN: u32 = PPC_CODE_BASE + 0x600;
+    const OUTER_ROUTINE: u32 = 0x0301_0800;
+    const OUTER_DESCRIPTOR: u32 = 0x0301_0a00;
+    const OUTER_ARGUMENT: u32 = 0x100;
+    const OUTER_RESULT: u32 = IRQ_DATA + 0x40;
+    const CANARY: u32 = 0x5a5a_0000;
+
+    let mut runner = irq_runner(irq_mixed_mode_callback(1, Some(IRQ_TASK)));
+    let proc_info = irq_proc_info();
+    let ppc_app = runner.native.application_mut().expect("PPC app");
+    // r3 = CallUniversalProc(outer, procInfo, OUTER_ARGUMENT); store it; spin.
+    let branch_pc = MAIN + 5 * 4;
+    let main = [
+        0x3c60_0000 | (OUTER_DESCRIPTOR >> 16),
+        0x6063_0000 | (OUTER_DESCRIPTOR & 0xffff),
+        0x3c80_0000 | (proc_info >> 16),
+        0x6084_0000 | (proc_info & 0xffff),
+        0x38a0_0000 | OUTER_ARGUMENT, // li r5,OUTER_ARGUMENT
+        ppc_test_relative_branch(branch_pc, PPC_IMPORT_TRAP_BASE) | 1,
+        0x3cc0_0000 | (OUTER_RESULT >> 16),
+        0x9066_0000 | (OUTER_RESULT & 0xffff), // stw r3,OUTER_RESULT(r6)
+        0x3a94_0001,                           // addi r20,r20,1
+        0x4bff_fffc,                           // b .-4
+    ];
+    ppc_app.memory.add_region(MAIN, irq_words(main.to_vec()));
+    // FUNCTION Outer(argument: LONGINT): LONGINT, spanning many ticks.
+    let outer = [
+        0x2f3c,
+        (CANARY >> 16) as u16,
+        CANARY as u16, // MOVE.L #CANARY,-(SP)
+        0x323c,
+        0x0bb8, // MOVE.W #3000,D1
+        0x51c9,
+        0xfffe, // DBRA D1,*
+        0x221f, // MOVE.L (SP)+,D1: the canary
+        0x242f,
+        0x0004, // MOVE.L 4(SP),D2: this routine's own argument
+        0xd481, // ADD.L D1,D2
+        0x2f42,
+        0x0008, // MOVE.L D2,8(SP)
+        0x4e74,
+        0x0004, // RTD #4
+    ];
+    ppc_app.memory.add_region(
+        OUTER_ROUTINE,
+        outer.into_iter().flat_map(u16::to_be_bytes).collect(),
+    );
+    ppc_app.memory.add_region(OUTER_DESCRIPTOR, vec![0; 0x100]);
+    let memory = &mut ppc_app.memory;
+    memory
+        .write_u16_be(OUTER_DESCRIPTOR, ROUTINE_DESCRIPTOR_MIXED_MODE_TRAP)
+        .unwrap();
+    memory
+        .write_u8(OUTER_DESCRIPTOR + 2, ROUTINE_DESCRIPTOR_VERSION)
+        .unwrap();
+    let record = OUTER_DESCRIPTOR + ROUTINE_DESCRIPTOR_HEADER_SIZE;
+    memory.write_u32_be(record, proc_info).unwrap();
+    memory
+        .write_u8(record + ROUTINE_RECORD_ISA_OFFSET, ROUTINE_RECORD_M68K_ISA)
+        .unwrap();
+    memory
+        .write_u32_be(
+            record + ROUTINE_RECORD_PROC_DESCRIPTOR_OFFSET,
+            OUTER_ROUTINE,
+        )
+        .unwrap();
+    ppc_app.cpu.pc = MAIN;
+    irq_install_vbl(&mut runner, IRQ_TASK, IRQ_TVECTOR);
+
+    irq_run_until(&mut runner, |runner| irq_read(runner, OUTER_RESULT) != 0);
+    assert!(
+        irq_read(&runner, IRQ_COUNTER) >= 2,
+        "the VBL task called 68K code while the outer routine was paused"
+    );
+    assert_eq!(irq_read(&runner, IRQ_RESULT), IRQ_ARGUMENT + 7);
+    assert_eq!(irq_read(&runner, OUTER_RESULT), CANARY + OUTER_ARGUMENT);
+}
+
+#[test]
+fn powerpc_app_calls_68k_doublebacks_at_interrupt_time() {
+    // A PowerPC application plays through SndPlayDoubleBuffer with a 68K
+    // doubleback procedure and stays in its own PowerPC code. Each exhausted
+    // buffer must reach the procedure at interrupt time, as a Mixed Mode
+    // call, not wait for the application's next 68K call; until then the
+    // channel has nothing to play. The second buffer's doubleback must wait
+    // for the first to return rather than interrupt it, and the application's
+    // own registers must come back whole.
+    run_two_68k_doublebacks_at_interrupt_time(false);
+}
+
+#[test]
+fn powerpc_app_without_a_call_universal_proc_import_still_gets_its_doublebacks() {
+    // The interrupt-time Mixed Mode call is the process's own, so it doesn't
+    // depend on whether the application imported CallUniversalProc.
+    run_two_68k_doublebacks_at_interrupt_time(true);
+}
+
+fn run_two_68k_doublebacks_at_interrupt_time(remove_call_universal_proc_import: bool) {
+    use crate::sound::PendingDoubleBackCallback;
+
+    const DOUBLEBACK: u32 = 0x0301_0800;
+    const HEADER: u32 = IRQ_DATA + 0x40;
+    const BUFFERS: [u32; 2] = [IRQ_DATA + 0x60, IRQ_DATA + 0x80];
+    const CHANNEL: u32 = 0x0306_0000;
+    const SEEN: u32 = IRQ_DATA + 0xa0;
+    const COUNT: u32 = IRQ_DATA + 0xc0;
+
+    let mut runner = irq_runner(irq_mixed_mode_callback(1, None));
+    let ppc_app = runner.native.application_mut().expect("PPC app");
+    if remove_call_universal_proc_import {
+        let before = ppc_app.imports.len();
+        ppc_app.imports.retain(|binding| {
+            binding.dispatcher_target != PpcImportDispatcherTarget::CallUniversalProc
+        });
+        assert!(ppc_app.imports.len() < before, "the fixture imports CallUniversalProc");
+    }
+    // PROCEDURE DoubleBack(chan: SndChannelPtr; exhausted: SndDoubleBufferPtr);
+    // Spins a while, records the buffer, its dbFlags and the channel, then
+    // marks the buffer ready again.
+    let doubleback: [u16; 31] = [
+        0x323c, 0x012c, // MOVE.W #300,D1
+        0x51c9, 0xfffe, // DBRA D1,*
+        0x2039, (COUNT >> 16) as u16, COUNT as u16, // MOVE.L COUNT,D0
+        0xe788, // LSL.L #3,D0
+        0x0680, (SEEN >> 16) as u16, SEEN as u16, // ADDI.L #SEEN,D0
+        0x2240, // MOVEA.L D0,A1
+        0x206f, 0x0004, // MOVEA.L 4(SP),A0: exhausted buffer
+        0x22c8, // MOVE.L A0,(A1)+
+        0x2368, 0x0004, 0x0000, // MOVE.L 4(A0),0(A1): its dbFlags
+        0x52b9, (COUNT >> 16) as u16, COUNT as u16, // ADDQ.L #1,COUNT
+        0x217c, 0x0000, 0x0001, 0x0004, // MOVE.L #dbBufferReady,4(A0)
+        0x23ef, 0x0008, 0x0306, 0x0010, // MOVE.L 8(SP),CHANNEL+$10
+        0x4e74, 0x0008, // RTD #8
+    ];
+    ppc_app.memory.add_region(
+        DOUBLEBACK,
+        doubleback.into_iter().flat_map(u16::to_be_bytes).collect(),
+    );
+    ppc_app.memory.add_region(CHANNEL, vec![0; 0x20]);
+    for (index, buffer) in BUFFERS.into_iter().enumerate() {
+        ppc_app
+            .memory
+            .write_u32_be(HEADER + 12 + index as u32 * 4, buffer)
+            .unwrap();
+        ppc_app.memory.write_u32_be(buffer + 4, 1).unwrap();
+    }
+    let expected = ppc_app.cpu.capture_execution_context();
+    for exhausted_buffer_index in [0, 1] {
+        runner
+            .dispatcher
+            .sound_manager
+            .queue_doubleback_callback(PendingDoubleBackCallback {
+                callback_addr: DOUBLEBACK,
+                chan_ptr: CHANNEL,
+                header_ptr: HEADER,
+                exhausted_buffer_index,
+            });
+    }
+
+    let mut parked_steps = 0;
+    for step in 0..4000 {
+        runner.mix_gui_audio_slice(16);
+        let (_, running) = runner.run_steps(50, None);
+        assert!(running && !runner.is_halted(), "halted at step {step}");
+        if irq_parked(&runner) {
+            parked_steps += 1;
+            assert!(
+                runner.active_interrupt_callback.is_none(),
+                "a doubleback interrupted another at step {step}"
+            );
+        } else if irq_read(&runner, COUNT) == 2 {
+            break;
+        }
+    }
+
+    assert_eq!(irq_read(&runner, COUNT), 2, "both doublebacks ran");
+    assert!(parked_steps > 0, "the doublebacks ran as interrupt-level calls");
+    for (index, buffer) in BUFFERS.into_iter().enumerate() {
+        let record = SEEN + index as u32 * 8;
+        assert_eq!(irq_read(&runner, record), buffer);
+        assert_eq!(irq_read(&runner, record + 4), 0, "dbBufferReady cleared");
+        assert_eq!(irq_read(&runner, buffer + 4), 1, "refilled buffer ready");
+    }
+    assert_eq!(irq_read(&runner, CHANNEL + 0x10), CHANNEL);
+    assert!(runner.dispatcher.guest_calls.is_empty());
+    irq_assert_foreground_intact(&runner, &expected);
+}
+
+#[test]
+fn powerpc_extended_pram_thunk_uses_the_installed_session_image() {
+    use crate::loader::ppc::tests::synthetic_pef_with_import;
+
+    const ROUTINE: u32 = PPC_HEAP_BASE + 0x2000;
+    const BUFFER: u32 = PPC_DATA_BASE + 0x1000;
+    let mut native = load_pef_application(&synthetic_pef_with_import(b"CallUniversalProc")).unwrap();
+    native.memory.add_region(BUFFER, vec![0xc3, 0]);
+    let words = [
+        0x207c, (BUFFER >> 16) as u16, BUFFER as u16, // movea.l #BUFFER,a0
+        0x203c, 1, 42, 0xa052, // write one byte at offset 42
+        0x5288, // addq.l #1,a0
+        0x203c, 1, 42, 0xa051, // read it back at BUFFER+1
+        0x4e75, // rts
+    ];
+    native.memory.add_region(ROUTINE, words.into_iter().flat_map(u16::to_be_bytes).collect());
+    native.set_heap_cursor(native.heap_cursor().max(ROUTINE + 32));
+    native.cpu.gpr[3] = ROUTINE;
+    native.cpu.gpr[4] = 0; // Pascal, no arguments or result.
+    let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.set_extended_pram(Some([0; 256]));
+    runner.init_app(&LoadedApp::from_ppc(native));
+    assert!(!runner.run_steps(4096, None).1);
+    assert_eq!(runner.native.application_mut().unwrap().memory.read_u8(BUFFER + 1), Some(0xc3));
+    let image = *runner.extended_pram().unwrap();
+    assert_eq!(image[42], 0xc3);
+    let settings = runner.system_settings();
+    assert_eq!(settings.pram, Some(image));
+    assert_eq!(settings.revision, 2);
+    assert_eq!(runner.system_settings_revision(), settings.revision);
+    let mut restored = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    restored.set_extended_pram(Some(image));
+    assert_eq!(restored.extended_pram().unwrap()[42], 0xc3);
+}
+
+#[test]
+fn powerpc_catalog_reads_directory_layout_written_by_classic_file_manager() {
+    use crate::loader::ppc::tests::synthetic_pef_with_import;
+
+    let pb = PPC_DATA_BASE + 0x1000;
+    let mut native = load_pef_application(&synthetic_pef_with_import(b"PBGetCatInfoSync")).unwrap();
+    native.memory.add_region(pb, vec![0; 128]);
+    native.cpu.gpr[3] = pb;
+    let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&LoadedApp::from_ppc(native));
+    let id = runner.dispatcher.ensure_vfs_directory("Layout");
+    runner.bus.write_long(pb + 48, id);
+    runner.bus.write_long(pb + 32, 0x0064_0078);
+    runner.bus.write_long(pb + 36, 0x012c_01a4);
+    runner.bus.write_long(pb + 42, 0x000b_0016);
+    runner.bus.write_word(pb + 46, 0x1234);
+    runner.bus.write_long(pb + 84, 0x0021_002c);
+    runner.m68k.cpu.write_reg(Register::A0, pb);
+    runner.m68k.cpu.write_reg(Register::D0, 10);
+    runner.dispatcher.dispatch_resource(false, 0x60, &mut runner.m68k.cpu, &mut runner.bus)
+        .unwrap().unwrap();
+    assert_eq!(runner.m68k.cpu.read_reg(Register::D0), 0);
+    runner.bus.fill_zeros(pb + 32, 16);
+    runner.bus.fill_zeros(pb + 84, 16);
+    runner.bus.write_word(pb + 28, 0xffff);
+    assert!(!runner.run_steps(4096, None).1);
+    assert_eq!(runner.native.application().unwrap().cpu.gpr[3], 0);
+    assert_eq!(runner.bus.read_long(pb + 32), 0x0064_0078);
+    assert_eq!(runner.bus.read_long(pb + 36), 0x012c_01a4);
+    assert_eq!(runner.bus.read_long(pb + 42), 0x000b_0016);
+    assert_eq!(runner.bus.read_word(pb + 46), 0x1234);
+    assert_eq!(runner.bus.read_long(pb + 84), 0x0021_002c);
 }

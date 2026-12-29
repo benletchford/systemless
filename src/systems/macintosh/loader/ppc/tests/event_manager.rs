@@ -799,7 +799,7 @@ fn os_event_accessors_skip_toolbox_and_high_level_events() {
     assert_eq!(queue[1].what, 23);
     assert_eq!(
         ppc_peek_event(&queue, u16::MAX, PpcInputSnapshot::default(), true, 7),
-        (0, 0, 7, 0, 0, 0, false)
+        (0, 0, 7, 0, 0, 0x0080, false)
     );
 }
 
@@ -1001,6 +1001,73 @@ fn hle_import_runner_posts_events_through_sys_evt_mask_low_memory() {
 }
 
 #[test]
+fn null_event_polls_track_current_button_and_modifier_state() {
+    // Apple's Carbon Porting Guide (2002), Appendix B, p. 102:
+    // OSEventAvail returns current modifiers even when it returns a null event.
+    for symbol in [
+        "GetOSEvent",
+        "OSEventAvail",
+        "GetNextEvent",
+        "EventAvail",
+        "WaitNextEvent",
+    ] {
+        let pef = synthetic_pef_with_import(symbol.as_bytes());
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let event_ptr = PPC_DATA_BASE + 0x1000;
+        loaded.memory.add_region(event_ptr, vec![0xaa; 16]);
+        let queued = PpcQueuedEvent {
+            what: 1,
+            message: 0,
+            when: 11,
+            where_v: 12,
+            where_h: 13,
+            modifiers: 0x0200,
+        };
+        loaded.set_event_queue([queued.clone()]);
+        let target = dispatcher_target_for_import("InterfaceLib", symbol);
+        // Include mouse-down/up and keyboard transitions without posting a
+        // matching event. The pending mouse event must survive keyboard polls.
+        for (pressed, keys, expected) in [
+            (false, &[][..], 0x0080),
+            (true, &[][..], 0),
+            (true, &[0x37_u8, 0x38, 0x39, 0x3a, 0x3b][..], 0x1f00),
+            (false, &[0x3c, 0x3d, 0x3e][..], 0x1a80),
+            (false, &[][..], 0x0080),
+        ] {
+            let mut input = PpcInputSnapshot {
+                mouse_button: pressed,
+                mouse_v: 123,
+                mouse_h: 456,
+                ..PpcInputSnapshot::default()
+            };
+            for &key in keys {
+                input.key_map[usize::from(key >> 3)] |= 1 << (key & 7);
+            }
+            loaded.set_input_snapshot(input);
+            for mask in [0, 0x0038] {
+                loaded.cpu.gpr[3] = mask;
+                loaded.cpu.gpr[4] = event_ptr;
+                loaded.cpu.gpr[5] = 0;
+                loaded.cpu.gpr[6] = 0;
+                run_test_import(&mut loaded, target.clone());
+                assert_eq!(loaded.cpu.gpr[3], 0, "{symbol}");
+                assert_eq!(loaded.memory.read_u16_be(event_ptr), Some(0));
+                assert_eq!(loaded.memory.read_u32_be(event_ptr + 2), Some(0));
+                assert_eq!(loaded.memory.read_u16_be(event_ptr + 10), Some(123));
+                assert_eq!(loaded.memory.read_u16_be(event_ptr + 12), Some(456));
+                assert_eq!(
+                    loaded.memory.read_u16_be(event_ptr + 14),
+                    Some(expected),
+                    "{symbol}"
+                );
+                assert_eq!(loaded.event_queue().front(), Some(queued.clone()));
+                assert_eq!(loaded.event_queue().len(), 1);
+            }
+        }
+    }
+}
+
+#[test]
 fn hle_import_runner_handles_event_button_and_exit_utilities() {
     let pef = synthetic_pef_with_import(b"GetNextEvent");
     let mut loaded = load_pef_application(&pef).unwrap();
@@ -1026,7 +1093,7 @@ fn hle_import_runner_handles_event_button_and_exit_utilities() {
     assert_eq!(loaded.memory.read_u32_be(event_ptr + 6), Some(0));
     assert_eq!(loaded.memory.read_u16_be(event_ptr + 10), Some(123));
     assert_eq!(loaded.memory.read_u16_be(event_ptr + 12), Some(456));
-    assert_eq!(loaded.memory.read_u16_be(event_ptr + 14), Some(0));
+    assert_eq!(loaded.memory.read_u16_be(event_ptr + 14), Some(0x0080));
 
     let pef = synthetic_pef_with_import(b"GetNextEvent");
     let mut loaded = load_pef_application(&pef).unwrap();
@@ -1205,6 +1272,56 @@ fn get_mouse_returns_current_port_local_coordinates() {
 }
 
 #[test]
+fn get_mouse_publishes_crsr_new_raw_mouse_warp_across_slices() {
+    use crate::memory::globals::addr;
+
+    // Virtual Pool recentres its mouse-look cursor with the classic idiom:
+    // RawMouse = MTemp = centre, then CrsrNew = CrsrCouple. Apple Technical
+    // Note DV520, "How the Macintosh mouse/cursor mechanism works".
+    let mut code = Vec::new();
+    for word in [
+        d_form_u(15, 7, 0, 300),
+        d_form_u(24, 7, 7, 400),
+        d_form_u(36, 7, 0, addr::MOUSE_LOC as u16),
+        d_form_u(36, 7, 0, addr::M_TEMP as u16),
+        d_form_u(34, 8, 0, addr::CRSR_COUPLE as u16),
+        d_form_u(38, 8, 0, addr::CRSR_NEW as u16),
+    ] {
+        code.extend_from_slice(&word.to_be_bytes());
+    }
+    code.extend_from_slice(&synthetic_code());
+    let pef = synthetic_pef_with_loader_code_and_data(
+        synthetic_loader(b"InterfaceLib", b"GetMouse"),
+        &code,
+        &[0; 8],
+    );
+    let mut loaded = load_pef_application(&pef).unwrap();
+    assert_ne!(loaded.memory.read_u8(addr::CRSR_COUPLE), Some(0));
+    let point = PPC_DATA_BASE + 0x1120;
+    loaded.memory.add_region(point, vec![0; 4]);
+    ppc_write_rect(&mut loaded.memory, PPC_MAIN_PIXMAP + 6, 0, 0, 600, 800).unwrap();
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_v: 290,
+        mouse_h: 397,
+        ..PpcInputSnapshot::default()
+    });
+    loaded.cpu.gpr[3] = point;
+
+    let first = loaded.run_with_hle_imports(64);
+
+    assert_eq!(first.handled_import_count, 1);
+    assert_eq!(loaded.memory.read_u16_be(point), Some(300));
+    assert_eq!(loaded.memory.read_u16_be(point + 2), Some(400));
+    assert_eq!(loaded.memory.read_u8(addr::CRSR_NEW), Some(0));
+    assert_eq!(loaded.process_input.mouse_state_snapshot().0, (300, 400));
+
+    // The next slice mirrors the warped position, not the stale host point,
+    // so a resting mouse reads no further motion from RawMouse.
+    let _ = loaded.run_with_hle_imports(0);
+    assert_eq!(loaded.memory.read_u32_be(addr::MOUSE_LOC), Some((300 << 16) | 400));
+}
+
+#[test]
 fn get_mouse_honors_guest_low_memory_warp_across_slices() {
     let mut code = Vec::new();
     for word in [
@@ -1231,6 +1348,24 @@ fn get_mouse_honors_guest_low_memory_warp_across_slices() {
     });
     loaded.input_sprocket.device_mouse_v = Some(400);
     loaded.input_sprocket.device_mouse_h = Some(520);
+    loaded.input_sprocket.initialized = true;
+    for (element, binding) in [
+        (0x0300_0000, PpcInputSprocketActionBinding::DeltaYaw),
+        (0x0300_0100, PpcInputSprocketActionBinding::DeltaPitch),
+    ] {
+        loaded.input_sprocket_virtual_elements.push(PpcInputSprocketVirtualElementRecord {
+            element,
+            need_index: 0,
+            need_source: 0,
+            kind: u32::from_be_bytes(*b"dlta"),
+            default_state: 0,
+            action_binding: binding,
+            keyboard_binding: None,
+            need_name: "Mouse".into(),
+            need_record: Vec::new(),
+            mouse_position: std::cell::Cell::new((520, 400)),
+        });
+    }
     loaded.cpu.gpr[3] = point;
     let first = loaded.run_with_hle_imports(64);
     assert_eq!(first.handled_import_count, 1);
@@ -1241,6 +1376,17 @@ fn get_mouse_honors_guest_low_memory_warp_across_slices() {
     assert_eq!(loaded.input_sprocket.device_mouse_h, Some(400));
     assert_eq!(loaded.input_sprocket.device_mouse_v_carry, -4);
     assert_eq!(loaded.input_sprocket.device_mouse_h_carry, 6);
+
+    // Real unread motion survives the warp, but the warp itself is not input.
+    let warped_input = PpcInputSnapshot {
+        mouse_v: 300,
+        mouse_h: 400,
+        ..PpcInputSnapshot::default()
+    };
+    for (record, expected) in loaded.input_sprocket_virtual_elements.iter().zip([6 << 16, (-4i32 << 16) as u32]) {
+        assert_eq!(ppc_isp_virtual_mouse_delta(record, warped_input, loaded.input_sprocket), expected);
+        assert_eq!(ppc_isp_virtual_mouse_delta(record, warped_input, loaded.input_sprocket), 0);
+    }
 
     // A new slice without another host input must retain the guest warp.
     loaded.cpu.pc = loaded.entry_pc + 12;
@@ -1663,4 +1809,162 @@ fn wait_next_event_charges_toolbox_time_without_losing_queued_input() {
     assert_eq!(loaded.memory.read_u16_be(event_ptr), Some(1));
     assert!(loaded.event_queue().is_empty());
     assert!(ppc_run_result_cycles(input.result) > 64);
+}
+
+#[test]
+fn input_polls_observe_changes_without_snapshotting_unrelated_handles() {
+    for import in [b"GetKeys".as_slice(), b"Button".as_slice(), b"TickCount".as_slice()] {
+        let pef = synthetic_pef_with_import(import);
+        let mut loaded = load_pef_application(&pef).unwrap();
+        for _ in 0..64 {
+            assert_ne!(loaded.process_memory_manager.0.borrow_mut()
+                .new_native_handle(&mut loaded.memory, 32, true), 0);
+        }
+        let key_map = PPC_HEAP_BASE + 0x18000;
+        loaded.memory.add_region(key_map, vec![0xaa; 16]);
+        loaded.set_clock_cycle_timing(1_000_000, 0);
+        for down in [true, false] {
+            let mut input = PpcInputSnapshot::default();
+            input.mouse_button = down;
+            input.key_map[7] = if down { 0x80 } else { 0 };
+            loaded.set_input_snapshot(input);
+            loaded.set_tick_count(42);
+            loaded.cpu.pc = loaded.entry_pc;
+            loaded.cpu.gpr[3] = key_map;
+            let snapshots = super::super::dispatch_imports::handle_snapshot_count;
+            let before = snapshots();
+            let probe = loaded.run_with_hle_imports(64);
+            assert_eq!(probe.handled_import_count, 1);
+            assert_eq!(probe.unsupported_import_index, None);
+            assert_eq!(snapshots(), before);
+            match import {
+                b"GetKeys" => assert_eq!(loaded.memory.read_u8(key_map + 7), Some(if down { 0x80 } else { 0 })),
+                b"Button" => assert_eq!(loaded.cpu.gpr[3], u32::from(down)),
+                b"TickCount" => assert_eq!(loaded.cpu.gpr[3], 42),
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+#[test]
+fn hot_toolbox_fast_paths_skip_handle_snapshot() {
+    let snapshots = super::super::dispatch_imports::handle_snapshot_count;
+    for import in [
+        &b"SystemTask"[..],
+        b"GetMainDevice",
+        b"SetEventMask",
+        b"InitCursor",
+        b"GetMouse",
+        b"SetPort",
+        b"SetGWorld",
+        b"SetEmptyRgn",
+        b"TEIdle",
+        b"IsDialogEvent",
+    ] {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(import)).expect("load");
+        let scratch = loaded.stack_pointer.saturating_sub(64);
+        loaded.cpu.gpr[3] = match import {
+            b"SetEventMask" => 0x00FF,
+            b"GetMouse" => scratch,
+            b"SetPort" | b"SetGWorld" => PPC_MAIN_GWORLD,
+            _ => 0,
+        };
+        loaded.cpu.gpr[4] = 0;
+        let before = snapshots();
+        let probe = loaded.run_with_hle_imports(64);
+        assert_eq!(probe.handled_import_count, 1, "import {:?}", std::str::from_utf8(import));
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(snapshots(), before, "import {:?} should skip handle snapshot", std::str::from_utf8(import));
+        match import {
+            b"GetMainDevice" => assert_eq!(loaded.cpu.gpr[3], PPC_MAIN_GDEVICE),
+            b"SetEventMask" => {
+                assert_eq!(
+                    loaded.memory.read_u16_be(crate::memory::globals::addr::SYS_EVT_MASK),
+                    Some(0x00FF)
+                );
+            }
+            b"IsDialogEvent" => assert_eq!(loaded.cpu.gpr[3], 0),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn mouse_and_region_outputs_reconcile_window_links_before_guest_execution_resumes() {
+    let front = PPC_DATA_BASE + 0x2000;
+    let back = PPC_DATA_BASE + 0x2400;
+    let link = front + PPC_CWINDOW_NEXT_WINDOW_OFFSET;
+    for name in [b"GetMouse".as_slice(), b"SetEmptyRgn".as_slice()] {
+        let mut app = load_pef_application(&synthetic_pef_with_import(name)).unwrap();
+        app.memory.add_region(0, vec![0; 0x2000]);
+        app.memory.add_region(front, vec![0; 0x200]);
+        app.memory.add_region(back, vec![0; 0x200]);
+        app.memory.write_u32_be(0x09d6, front).unwrap();
+        app.memory.write_u32_be(link, back).unwrap();
+        app.window_list.with_mut(|windows| windows.extend([front, back]));
+
+        let pc = PPC_CODE_BASE + 0x400;
+        let call = 0x4800_0001 | (app.imports[0].trap_pc.wrapping_sub(pc + 4) & 0x03ff_fffc);
+        let words = [
+            0x7e88_02a6, // mflr r20
+            call,
+            0x8155_0000, // lwz r10,0(r21), immediately after the import
+            0x7e88_03a6, // mtlr r20
+            0x4e80_0020, // blr
+        ];
+        app.memory.add_region(pc, words.into_iter().flat_map(u32::to_be_bytes).collect());
+        app.cpu.pc = pc;
+        app.cpu.lr = PPC_HALT_PC;
+        app.cpu.gpr[3] = 0;
+        app.cpu.gpr[4] = 0;
+        if name == b"SetEmptyRgn" {
+            let handle = PPC_DATA_BASE + 0x2800;
+            app.memory.add_region(handle, link.to_be_bytes().to_vec());
+            app.cpu.gpr[3] = handle;
+        } else {
+            app.cpu.gpr[3] = link;
+        }
+        app.cpu.gpr[21] = link;
+        assert_eq!(app.run_with_hle_imports(64).handled_import_count, 1);
+        assert_eq!(app.cpu.gpr[10], back, "{name:?} output");
+    }
+}
+
+#[test]
+fn os_queue_polls_and_flush_respect_application_events() {
+    use PpcImportDispatcherTarget::{
+        FlushEvents, GetOSEvent, OSEventAvail, PostEvent, SetEventMask,
+    };
+    let pef = synthetic_pef_with_import(b"PostEvent");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(ptr, vec![0; 16]);
+    loaded.cpu.gpr[3] = u16::MAX.into();
+    run_test_import(&mut loaded, SetEventMask);
+    for (kind, message) in [(13, 71), (12, 82), (13, 93)] {
+        loaded.cpu.gpr[3] = kind;
+        loaded.cpu.gpr[4] = message;
+        run_test_import(&mut loaded, PostEvent);
+        assert_eq!(loaded.cpu.gpr[3], 0);
+    }
+
+    // A peek leaves the first posted event available for the next read.
+    for target in [OSEventAvail, GetOSEvent] {
+        loaded.cpu.gpr[3] = 1 << 13;
+        loaded.cpu.gpr[4] = ptr;
+        run_test_import(&mut loaded, target);
+        assert_eq!(loaded.cpu.gpr[3], 1);
+        assert_eq!(loaded.memory.read_u16_be(ptr).unwrap(), 13);
+        assert_eq!(loaded.memory.read_u32_be(ptr + 2).unwrap(), 71);
+    }
+
+    loaded.cpu.gpr[3] = 1 << 12;
+    loaded.cpu.gpr[4] = 0;
+    run_test_import(&mut loaded, FlushEvents);
+    loaded.cpu.gpr[3] = (1 << 12) | (1 << 13);
+    loaded.cpu.gpr[4] = ptr;
+    run_test_import(&mut loaded, GetOSEvent);
+    assert_eq!(loaded.cpu.gpr[3], 1);
+    assert_eq!(loaded.memory.read_u32_be(ptr + 2).unwrap(), 93);
 }

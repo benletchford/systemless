@@ -229,6 +229,9 @@ pub fn evaluate_gestalt_selector(
         b"mmu " => Some(GestaltQueryResult::ok(context.mmu_type)),
         // gestaltSoundAttr ('snd ') -> 16-bit stereo multi-channel sound profile ($1CFB).
         b"snd " => Some(GestaltQueryResult::ok(0x1CFB)),
+        // gestaltScriptMgrVersion ('scri') -> Script Manager version in the
+        // low word ($0700); System 7 answers it on both CPUs.
+        b"scri" => Some(GestaltQueryResult::ok(0x0700)),
         // gestaltTimeMgrVersion ('tmgr') -> revised Timer Manager (2).
         b"tmgr" => Some(GestaltQueryResult::ok(2)),
         // gestaltThreadMgrAttr ('thds') -> Thread Manager capabilities.
@@ -273,6 +276,9 @@ pub fn evaluate_gestalt_selector(
         b"stdf" => Some(GestaltQueryResult::ok(1)),
         // gestaltHelpMgrAttr ('help') -> Help Manager present (1).
         b"help" => Some(GestaltQueryResult::ok(1)),
+        // gestaltNotificationMgrAttr ('nmgr') -> gestaltNotificationPresent (bit 0).
+        // Inside Macintosh: Operating System Utilities (1994), Chapter 1.
+        b"nmgr" => Some(GestaltQueryResult::ok(1)),
         // gestaltVMAttr ('vm  ') -> Virtual Memory absent (0).
         b"vm  " => Some(GestaltQueryResult::ok(0)),
         // gestaltAUXVersion ('a/ux') -> not running under A/UX (gestaltUndefSelectorErr, response 0).
@@ -304,8 +310,6 @@ pub fn evaluate_gestalt_selector(
                 _ => None,
             },
             GestaltArchitecture::PowerPc => match &sel {
-                // Script Manager version in low word ($0700).
-                b"scri" => Some(GestaltQueryResult::ok(0x0700)),
                 // Text Services Manager 1.5 ($0150).
                 b"tsmv" => Some(GestaltQueryResult::ok(0x0150)),
                 // Carbon version in BCD ($0130).
@@ -533,7 +537,7 @@ mod tests {
         for selector in [
             *b"vers", *b"sysv", *b"cput", *b"mach", *b"kbd ", *b"qd  ", *b"qdrw", *b"ram ",
             *b"lram", *b"snd ", *b"tmgr", *b"alis", *b"fs  ", *b"fold", *b"qtim", *b"os  ",
-            *b"appr", *b"apvr", *b"addr", *b"hdwr", *b"stdf", *b"help", *b"vm  ",
+            *b"appr", *b"apvr", *b"addr", *b"hdwr", *b"stdf", *b"help", *b"nmgr", *b"vm  ",
         ] {
             let sel_u32 = u32::from_be_bytes(selector);
             let m68k_res = evaluate_gestalt_selector(sel_u32, &m68k_ctx);
@@ -552,9 +556,15 @@ mod tests {
             assert_eq!(ppc_res.unwrap().error_code, NO_ERR);
         }
 
+        // The Notification Manager is present on both architectures:
+        for context in [&m68k_ctx, &ppc_ctx] {
+            let result = evaluate_gestalt_selector(u32::from_be_bytes(*b"nmgr"), context);
+            assert_eq!(result, Some(GestaltQueryResult::ok(1)));
+        }
+
         // 68k-specific selectors:
         for selector in [
-            *b"cltn", *b"ppc ", *b"pgsz", *b"ttsc", *b"te  ", *b"rsrc", *b"scr#",
+            *b"cltn", *b"ppc ", *b"pgsz", *b"ttsc", *b"te  ", *b"rsrc", *b"scr#", *b"scri",
         ] {
             let sel_u32 = u32::from_be_bytes(selector);
             let res = evaluate_gestalt_selector(sel_u32, &m68k_ctx);

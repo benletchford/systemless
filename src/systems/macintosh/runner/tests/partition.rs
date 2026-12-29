@@ -546,3 +546,40 @@ fn init_app_ignores_too_small_application_partition_override() {
         "invalid tiny overrides must fall back to the default launch limit"
     );
 }
+
+#[test]
+fn high_partition_startup_preserves_32_bit_code_addresses() {
+    use crate::memory::globals::addr;
+
+    let code0 = minimal_code0(0x48, 0x600, 0, 0);
+    let size = size_resource_bytes(0x0080, 19 << 20, 128 << 10);
+    let bytes = make_resource_fork_bytes(&[(*b"CODE", 0, &code0), (*b"SIZE", -1, &size)]);
+    let fork = ResourceFork::parse(&bytes).unwrap();
+    let mut runner = FixtureRunner::new(32 << 20, FixtureRunnerConfig::default());
+    let rom = runner.bus.read_word(addr::ROM85);
+    assert!((rom as i16) > 0);
+    let app = runner.load_app(&fork).unwrap();
+    assert_eq!(runner.bus.read_word(addr::ROM85), rom);
+    runner.init_app(&app);
+
+    // Model the startup choice between legacy masking and StripAddress.
+    let pc = app.a5_base + 0x1000;
+    assert!(pc > 0x00ff_ffff);
+    runner.bus.write_bytes(
+        pc,
+        &[
+            0x4a, 0x78, 0x02, 0x8e, // TST.W ROM85
+            0x6e, 0x06, // BGT.S modern
+            0x02, 0x80, 0x00, 0xff, 0xff, 0xff, // ANDI.L #$00FFFFFF,D0
+            0xa0, 0x55, // modern: StripAddress
+            0x20, 0x08, // MOVE.L A0,D0
+            0x4e, 0x71,
+        ],
+    );
+    runner.m68k.cpu.write_reg(Register::PC, pc);
+    runner.m68k.cpu.write_reg(Register::A0, pc);
+    runner.m68k.cpu.write_reg(Register::D0, pc);
+    assert_eq!(runner.run_steps(4, None), (4, true));
+    assert_eq!(runner.m68k.cpu.read_reg(Register::D0), pc);
+    assert_eq!(runner.m68k.cpu.read_reg(Register::PC), pc + 16);
+}

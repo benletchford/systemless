@@ -37,31 +37,15 @@ pub(crate) fn report_runtime_notice(message: String) {
 }
 
 #[component]
-fn PixelMacMark() -> impl IntoView {
+fn SystemlessMark() -> impl IntoView {
     view! {
-        <svg
-            class="pixel-mac"
-            viewBox="0 0 16 16"
-            shape-rendering="crispEdges"
-            role="img"
-            aria-label="A smiling classic Macintosh"
-        >
-            <rect x="4" y="2" width="8" height="1" fill="var(--ink)"/>
-            <rect x="3" y="3" width="1" height="8" fill="var(--ink)"/>
-            <rect x="12" y="3" width="1" height="8" fill="var(--ink)"/>
-            <rect x="4" y="3" width="8" height="8" fill="#c9b183"/>
-            <rect x="5" y="4" width="6" height="6" fill="#2794c4"/>
-            <rect x="6" y="5" width="1" height="1" fill="#dff6ff"/>
-            <rect x="6" y="6" width="1" height="1" fill="var(--pixel-detail)"/>
-            <rect x="9" y="6" width="1" height="1" fill="var(--pixel-detail)"/>
-            <rect x="6" y="8" width="1" height="1" fill="var(--pixel-detail)"/>
-            <rect x="9" y="8" width="1" height="1" fill="var(--pixel-detail)"/>
-            <rect x="7" y="9" width="2" height="1" fill="var(--pixel-detail)"/>
-            <rect x="4" y="11" width="8" height="1" fill="var(--ink)"/>
-            <rect x="6" y="12" width="4" height="1" fill="var(--ink)"/>
-            <rect x="7" y="12" width="2" height="1" fill="#c9b183"/>
-            <rect x="5" y="13" width="6" height="1" fill="var(--ink)"/>
-        </svg>
+        <img
+            class="systemless-mark"
+            src="/assets/icons/systemless-icon.png"
+            width="48"
+            height="48"
+            alt="Systemless"
+        />
     }
 }
 
@@ -170,6 +154,21 @@ fn LibraryPage(
     let query = RwSignal::new(String::new());
     let architecture = RwSignal::new(None::<GameArchitecture>);
     let category = RwSignal::new(None::<&'static str>);
+    let alphabetical = RwSignal::new(false);
+    let popularity = RwSignal::new(crate::popularity::Popularity::default());
+    // Hold the popularity-sorted list until rankings arrive so the A-Z
+    // fallback order never flashes first, but stop waiting after a bound.
+    let popularity_ready = RwSignal::new(false);
+    leptos::task::spawn_local_scoped_with_cancellation(async move {
+        popularity.set(crate::popularity::fetch().await);
+        popularity_ready.set(true);
+    });
+    set_timeout(
+        move || {
+            let _ = popularity_ready.try_set(true);
+        },
+        POPULARITY_WAIT,
+    );
     let install_on_macos = RwSignal::new(true);
     let total = library_games(show_unapproved).count();
 
@@ -177,7 +176,7 @@ fn LibraryPage(
         <div class="library">
             <section class="library-hero">
                 <div class="library-hero__content">
-                    <PixelMacMark/>
+                    <SystemlessMark/>
                     <div class="library-hero__copy">
                         {show_unapproved.then(|| view! {
                             <span class="eyebrow">"Preview library"</span>
@@ -262,6 +261,13 @@ fn LibraryPage(
                             }}
                         </span>
                     </label>
+                    <label class="library-sort">
+                        "Sort"
+                        <select aria-label="Sort games" on:change=move |ev| alphabetical.set(event_target_value(&ev) == "az")>
+                            <option value="popular" selected>"Popular this month"</option>
+                            <option value="az">"A–Z"</option>
+                        </select>
+                    </label>
                     <div class="library-filters" aria-label="Filter games by tags">
                         <div class="library-filter-group" role="group" aria-label="System">
                             <span class="library-filter-group__label">"System"</span>
@@ -316,12 +322,18 @@ fn LibraryPage(
                 </div>
                 <div class="library-list">
                     {move || {
-                        let games = filtered_library_games(
+                        if !alphabetical.get() && !popularity_ready.get() {
+                            return view! {
+                                <p class="library-empty">"Loading titles…"</p>
+                            }.into_any();
+                        }
+                        let mut games = filtered_library_games(
                             show_unapproved,
                             &query.get(),
                             architecture.get(),
                             category.get(),
                         );
+                        popularity.with(|counts| crate::popularity::sort(&mut games, counts, alphabetical.get()));
                         if games.is_empty() {
                             let message = if query.get().trim().is_empty() {
                                 "No titles match those tags."
@@ -334,10 +346,11 @@ fn LibraryPage(
                                 <p class="library-empty">{message}</p>
                             }.into_any()
                         } else {
-                            games.into_iter().map(|game| {
+                            games.into_iter().enumerate().map(|(index, game)| {
                                 view! {
                                     <LibraryGameCard
                                         game=game
+                                        eager_thumb=index < EAGER_LIBRARY_THUMBS
                                         show_unapproved=show_unapproved
                                         set_active_game=set_active_game
                                         set_view=set_view
@@ -352,9 +365,19 @@ fn LibraryPage(
     }
 }
 
+/// How long the library waits for popularity rankings before falling back
+/// to A-Z order.
+const POPULARITY_WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
+
+/// Library cards whose thumbnails load eagerly: the first two rows of the
+/// widest (four-column) layout, which are visible on first paint. The rest
+/// load lazily as they approach the viewport.
+const EAGER_LIBRARY_THUMBS: usize = 8;
+
 #[component]
 fn LibraryGameCard(
     game: &'static Game,
+    eager_thumb: bool,
     show_unapproved: bool,
     set_active_game: WriteSignal<&'static Game>,
     set_view: WriteSignal<&'static str>,
@@ -381,7 +404,7 @@ fn LibraryGameCard(
                 set_document_head_for_game(game);
             }
         >
-            <span class="library-card__thumb"><GameThumb game=game/></span>
+            <span class="library-card__thumb"><GameThumb game=game eager=eager_thumb/></span>
             <span class="library-card__title">{game.title}</span>
             <span class="library-card__tags" aria-label="Game tags">
                 {game.architectures.iter().copied().map(|architecture| view! {
@@ -730,7 +753,7 @@ fn apply_theme(dark: bool) {
         let _ = storage.set_item(THEME_STORAGE_KEY, if dark { "dark" } else { "light" });
     }
     if let Ok(Some(theme_color)) = document.query_selector("meta[name='theme-color']") {
-        let _ = theme_color.set_attribute("content", if dark { "#131211" } else { "#f2efe9" });
+        let _ = theme_color.set_attribute("content", if dark { "#202020" } else { "#dddddd" });
     }
 }
 
@@ -807,7 +830,7 @@ fn push_route(path: &str) {
 fn set_document_head_for_home() {
     let description = "Play classic 68K and PowerPC Macintosh games in the browser with Systemless, a ROM-free classic Mac runtime for playable preservation.";
     let canonical = absolute_url("/");
-    let image = absolute_url("/assets/icons/favicon.svg");
+    let image = absolute_url("/assets/icons/systemless-icon.png");
     set_document_head(HeadMeta {
         title: "Systemless | Play classic 68K and PowerPC Mac games in your browser".to_string(),
         description: description.to_string(),
@@ -824,7 +847,7 @@ fn set_document_head_for_home() {
 fn set_document_head_for_next() {
     let description = "Play classic 68K and PowerPC Macintosh games in the browser with Systemless, a ROM-free classic Mac runtime for playable preservation.";
     let canonical = absolute_url(crate::catalogue::NEXT_LIBRARY_ROUTE);
-    let image = absolute_url("/assets/icons/favicon.svg");
+    let image = absolute_url("/assets/icons/systemless-icon.png");
     set_document_head(HeadMeta {
         title: "Systemless | Play classic 68K and PowerPC Mac games in your browser".to_string(),
         description: description.to_string(),
@@ -839,7 +862,7 @@ fn set_document_head_for_game(game: &Game) {
     let canonical = absolute_url(&browser_path_for_route(&canonical_path_for_game(game), "/"));
     let image = crate::paths::optional_asset_path(game.assets.screenshot_path)
         .map(|path| absolute_url(&path))
-        .unwrap_or_else(|| absolute_url("/assets/icons/favicon.svg"));
+        .unwrap_or_else(|| absolute_url("/assets/icons/systemless-icon.png"));
     set_document_head(HeadMeta {
         title: format!("{}{} ({}) | Systemless", if game.approved { "Play " } else { "" }, game.title, game.year),
         description: game.description.to_string(),

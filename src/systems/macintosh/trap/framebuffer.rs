@@ -2,7 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::OnceLock,
+    sync::{LazyLock, OnceLock},
 };
 
 use crate::memory::{MacMemoryBus, MemoryBus};
@@ -13,13 +13,487 @@ use crate::menu_manager::{
 };
 use crate::quickdraw::fonts::{style::get_italic_slant, Glyph};
 use crate::quickdraw::text::{
-    get_font_metrics, get_glyph, get_glyph_italic, get_underline_thickness, QuickDrawTextStyle,
+    get_font_metrics, get_glyph_italic, get_underline_thickness, QuickDrawTextStyle,
 };
 use crate::ui_theme::{
     render_scrollbar_bitmap, CaretState, ControlKind, ControlState, DialogFrameKind,
     DialogFrameState, MenuBarState, MenuDropdownState, MenuItemState, MenuTitleState, Rgb8,
     TextFieldState, TextSelectionState, ThemeBitmap, ThemeDrawCtx, ThemeRect, UiThemeId,
 };
+
+// QuickDraw and TextEdit pass widened MacRoman bytes to get_glyph.
+const MAC_ROMAN_SUMMATION: char = 0xB7u8 as char;
+const MAC_ROMAN_PRODUCT: char = 0xB8u8 as char;
+const MAC_ROMAN_LESS_EQUAL: char = 0xB2u8 as char;
+const MAC_ROMAN_GREATER_EQUAL: char = 0xB3u8 as char;
+const MAC_ROMAN_INFINITY: char = 0xB0u8 as char;
+const MAC_ROMAN_CAPITAL_SLASHED_O: char = 0xAFu8 as char;
+const MAC_ROMAN_CAPITAL_AE: char = 0xAEu8 as char;
+const MAC_ROMAN_NOT_EQUAL: char = 0xADu8 as char;
+const MAC_ROMAN_ACUTE: char = 0xABu8 as char;
+const MAC_ROMAN_DIAERESIS: char = 0xACu8 as char;
+const MAC_ROMAN_TRADEMARK: char = 0xAAu8 as char;
+const MAC_ROMAN_PILCROW: char = 0xA6u8 as char;
+const MAC_ROMAN_SECTION: char = 0xA4u8 as char;
+
+// Keep TextEdit advances, caret placement and drawing on the same 68k
+// strike using Mac OS 8.1 Chicago 12 metrics.
+pub(super) fn get_glyph(
+    font: i16,
+    size: i16,
+    ch: char,
+) -> Option<(&'static Glyph, &'static [u8])> {
+    if matches!(ch, MAC_ROMAN_SECTION | MAC_ROMAN_PILCROW | MAC_ROMAN_TRADEMARK
+        | MAC_ROMAN_SUMMATION | MAC_ROMAN_PRODUCT
+        | MAC_ROMAN_LESS_EQUAL | MAC_ROMAN_GREATER_EQUAL
+        | MAC_ROMAN_INFINITY | MAC_ROMAN_CAPITAL_SLASHED_O | MAC_ROMAN_CAPITAL_AE
+        | MAC_ROMAN_NOT_EQUAL | MAC_ROMAN_ACUTE | MAC_ROMAN_DIAERESIS | '±' | '|' | '_' | '?' | '/' | '\\')
+        && font == crate::quickdraw::fonts::FONT_CHICAGO
+        && matches!(size, 0 | 12)
+        && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
+    {
+        // MacRoman 0xB1 and Unicode share the same value. Chicago's minus
+        // occupies rows -1 and 0 relative to the baseline.
+        if ch == '±' {
+            const PLUS_MINUS: Glyph = Glyph {
+                width: 6, height: 9, origin_x: 1, origin_y: -8, advance: 7, data_offset: 0,
+            };
+            const STEM: [u8; 6] = [0, 0, 255, 255, 0, 0];
+            const BAR: [u8; 6] = [255; 6];
+            const INK: [[u8; 6]; 9] = [STEM, STEM, BAR, BAR, STEM, STEM, [0; 6], BAR, BAR];
+            return Some((&PLUS_MINUS, INK.as_flattened()));
+        }
+        if ch == MAC_ROMAN_SUMMATION {
+            const SUM: Glyph = Glyph {
+                width: 6, height: 9, origin_x: 1, origin_y: -9, advance: 7, data_offset: 0,
+            };
+            const INK: [[u8; 6]; 9] = [
+                [255; 6],
+                [255, 255, 255, 0, 0, 0],
+                [0, 255, 255, 255, 0, 0],
+                [0, 0, 255, 255, 255, 0],
+                [0, 0, 0, 255, 255, 0],
+                [0, 0, 255, 255, 0, 0],
+                [0, 255, 255, 0, 0, 0],
+                [255; 6],
+                [255; 6],
+            ];
+            return Some((&SUM, INK.as_flattened()));
+        }
+        if ch == MAC_ROMAN_PRODUCT {
+            const PRODUCT: Glyph = Glyph {
+                width: 8, height: 9, origin_x: 0, origin_y: -9, advance: 8, data_offset: 0,
+            };
+            const STEMS: [u8; 8] = [0, 255, 255, 0, 0, 255, 255, 0];
+            const INK: [[u8; 8]; 9] = [
+                [255; 8], STEMS, STEMS, STEMS, STEMS, STEMS, STEMS, STEMS, STEMS,
+            ];
+            return Some((&PRODUCT, INK.as_flattened()));
+        }
+        if matches!(ch, MAC_ROMAN_LESS_EQUAL | MAC_ROMAN_GREATER_EQUAL) {
+            const SYMBOL: Glyph = Glyph {
+                width: 5, height: 9, origin_x: 1, origin_y: -8, advance: 6, data_offset: 0,
+            };
+            const A: [u8; 5] = [255, 255, 0, 0, 0];
+            const B: [u8; 5] = [0, 255, 255, 0, 0];
+            const C: [u8; 5] = [0, 0, 255, 255, 0];
+            const D: [u8; 5] = [0, 0, 0, 255, 255];
+            const BAR: [u8; 5] = [255; 5];
+            const LESS: [[u8; 5]; 9] = [C, B, A, A, B, C, [0; 5], BAR, BAR];
+            const GREATER: [[u8; 5]; 9] = [B, C, D, D, C, B, [0; 5], BAR, BAR];
+            let ink = if ch == MAC_ROMAN_LESS_EQUAL { &LESS } else { &GREATER };
+            return Some((&SYMBOL, ink.as_flattened()));
+        }
+        if ch == MAC_ROMAN_INFINITY {
+            const SYMBOL: Glyph = Glyph {
+                width: 7, height: 4, origin_x: 1, origin_y: -6, advance: 9, data_offset: 0,
+            };
+            const INK: [[u8; 7]; 4] = [
+                [0, 255, 255, 0, 255, 255, 0],
+                [255, 0, 255, 255, 0, 0, 255],
+                [255, 0, 0, 255, 255, 0, 255],
+                [0, 255, 255, 0, 255, 255, 0],
+            ];
+            return Some((&SYMBOL, INK.as_flattened()));
+        }
+
+        if ch == MAC_ROMAN_CAPITAL_SLASHED_O {
+            // The upper tip of the slash extends into the next cell.
+            const LETTER: Glyph = Glyph {
+                width: 8, height: 9, origin_x: 1, origin_y: -9, advance: 8, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 72]> = LazyLock::new(|| {
+                let rows = [
+                    0b00111001, 0b01101110, 0b11000110,
+                    0b11001110, 0b11010110, 0b11010110,
+                    0b11100110, 0b01101100, 0b10111000,
+                ];
+                std::array::from_fn(|i| if rows[i / 8] & (128 >> (i % 8)) != 0 { 255 } else { 0 })
+            });
+            return Some((&LETTER, &*INK));
+        }
+
+        if ch == MAC_ROMAN_CAPITAL_AE {
+            const LETTER: Glyph = Glyph {
+                width: 10, height: 9, origin_x: 0, origin_y: -9, advance: 10, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 90]> = LazyLock::new(|| {
+                let rows = [
+                    0b0000111111, 0b0001111000, 0b0001111000,
+                    0b0011011000, 0b0011011110, 0b0110011000,
+                    0b0111111000, 0b1100011000, 0b1100011111,
+                ];
+                std::array::from_fn(|i| if rows[i / 10] & (512 >> (i % 10)) != 0 { 255 } else { 0 })
+            });
+            return Some((&LETTER, &*INK));
+        }
+
+        if ch == MAC_ROMAN_NOT_EQUAL {
+            const SIGN: Glyph = Glyph {
+                width: 5, height: 7, origin_x: 1, origin_y: -7, advance: 7, data_offset: 0,
+            };
+            const BAR: [u8; 5] = [255; 5];
+            const INK: [[u8; 5]; 7] = [
+                [0, 0, 0, 255, 0],
+                BAR, BAR,
+                [0, 0, 255, 0, 0],
+                BAR, BAR,
+                [0, 255, 0, 0, 0],
+            ];
+            return Some((&SIGN, INK.as_flattened()));
+        }
+        if ch == MAC_ROMAN_ACUTE {
+            const ACUTE: Glyph = Glyph {
+                width: 3, height: 2, origin_x: 2, origin_y: -10, advance: 6, data_offset: 0,
+            };
+            return Some((&ACUTE, &[0, 255, 255, 255, 255, 0]));
+        }
+        if ch == MAC_ROMAN_DIAERESIS {
+            const DIAERESIS: Glyph = Glyph {
+                width: 4, height: 2, origin_x: 1, origin_y: -11, advance: 6, data_offset: 0,
+            };
+            return Some((&DIAERESIS, &[255, 0, 0, 255, 255, 0, 0, 255]));
+        }
+        if ch == MAC_ROMAN_TRADEMARK {
+            const MARK: Glyph = Glyph {
+                width: 8, height: 4, origin_x: 0, origin_y: -9, advance: 8, data_offset: 0,
+            };
+            const INK: [[u8; 8]; 4] = [
+                [255, 255, 255, 255, 0, 0, 0, 255],
+                [0, 255, 0, 255, 255, 0, 255, 255],
+                [0, 255, 0, 255, 0, 255, 0, 255],
+                [0, 255, 0, 255, 0, 255, 0, 255],
+            ];
+            return Some((&MARK, INK.as_flattened()));
+        }
+        if ch == MAC_ROMAN_PILCROW {
+            const PARAGRAPH: Glyph = Glyph {
+                width: 6, height: 9, origin_x: 0, origin_y: -9, advance: 7, data_offset: 0,
+            };
+            const BOWL: [u8; 6] = [255, 255, 0, 255, 0, 255];
+            const STEMS: [u8; 6] = [0, 0, 0, 255, 0, 255];
+            const INK: [[u8; 6]; 9] = [
+                [0, 255, 255, 255, 255, 255],
+                BOWL, BOWL, BOWL,
+                [0, 255, 255, 255, 0, 255],
+                STEMS, STEMS, STEMS, STEMS,
+            ];
+            return Some((&PARAGRAPH, INK.as_flattened()));
+        }
+        if ch == MAC_ROMAN_SECTION {
+            const SECTION: Glyph = Glyph {
+                width: 4, height: 9, origin_x: 1, origin_y: -9, advance: 5, data_offset: 0,
+            };
+            const INK: [[u8; 4]; 9] = [
+                [0, 255, 255, 255],
+                [255, 0, 0, 0],
+                [255, 255, 0, 0],
+                [255, 255, 255, 0],
+                [255, 0, 0, 255],
+                [0, 255, 255, 255],
+                [0, 0, 255, 255],
+                [0, 0, 0, 255],
+                [255, 255, 255, 0],
+            ];
+            return Some((&SECTION, INK.as_flattened()));
+        }
+        if ch == '|' {
+            const VERTICAL_BAR: Glyph = Glyph {
+                width: 2, height: 11, origin_x: 2, origin_y: -9, advance: 5, data_offset: 0,
+            };
+            return Some((&VERTICAL_BAR, &[255; 22]));
+        }
+        if ch == '_' {
+            // Chicago leaves the first column blank and draws below the baseline.
+            const UNDERSCORE: Glyph = Glyph {
+                width: 5, height: 1, origin_x: 1, origin_y: 1, advance: 6, data_offset: 0,
+            };
+            return Some((&UNDERSCORE, &[255; 5]));
+        }
+        if ch != '?' {
+            // Mirror the stroke and its one blank outside column together.
+            const SLASH: Glyph = Glyph {
+                width: 5, height: 9, origin_x: 1, origin_y: -9, advance: 6, data_offset: 0,
+            };
+            const BACKSLASH: Glyph = Glyph { origin_x: 0, ..SLASH };
+            const fn diagonal(reverse: bool) -> [u8; 45] {
+                let mut ink = [0; 45];
+                let mut y = 0usize;
+                while y < 9 {
+                    let row = if reverse { 8 - y } else { y };
+                    ink[y * 5 + row / 2] = 255;
+                    ink[y * 5 + row.div_ceil(2)] = 255;
+                    y += 1;
+                }
+                ink
+            }
+            const FORWARD: [u8; 45] = diagonal(true);
+            const BACKWARD: [u8; 45] = diagonal(false);
+            return Some(if ch == '/' { (&SLASH, &FORWARD) } else { (&BACKSLASH, &BACKWARD) });
+        }
+
+        const QUESTION: Glyph = Glyph {
+            width: 5, height: 9, origin_x: 1, origin_y: -9, advance: 6, data_offset: 0,
+        };
+        const INK: [[u8; 5]; 9] = [
+            [255, 255, 255, 255, 0],
+            [0, 0, 0, 255, 255],
+            [0, 0, 0, 255, 255],
+            [0, 0, 255, 255, 0],
+            [0, 255, 255, 0, 0],
+            [0, 255, 255, 0, 0],
+            [0; 5],
+            [0, 255, 255, 0, 0],
+            [0, 255, 255, 0, 0],
+        ];
+        return Some((&QUESTION, INK.as_flattened()));
+    }
+    crate::quickdraw::text::get_glyph(font, size, ch)
+}
+
+// Translate only decoded dialog strings. Raw MacRoman 0xA7 and 0xB6
+// represent sharp s and partial differential, respectively.
+pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char> {
+    let code = match ch {
+        '§' => MAC_ROMAN_SECTION,
+        '¶' => MAC_ROMAN_PILCROW,
+        '∑' => MAC_ROMAN_SUMMATION,
+        '∏' => MAC_ROMAN_PRODUCT,
+        '≤' => MAC_ROMAN_LESS_EQUAL,
+        '≥' => MAC_ROMAN_GREATER_EQUAL,
+        '∞' => MAC_ROMAN_INFINITY,
+        'Ø' => MAC_ROMAN_CAPITAL_SLASHED_O,
+        'Æ' => MAC_ROMAN_CAPITAL_AE,
+        '≠' => MAC_ROMAN_NOT_EQUAL,
+        '´' => MAC_ROMAN_ACUTE,
+        '¨' => MAC_ROMAN_DIAERESIS,
+        '™' => MAC_ROMAN_TRADEMARK,
+        _ => return None,
+    };
+    (font == crate::quickdraw::fonts::FONT_CHICAGO
+        && matches!(size, 0 | 12)
+        && crate::quickdraw::fonts::bundled_face_in_use(font, 12))
+        .then_some(code)
+}
+
+fn clipped_text_glyph(
+    font: i16,
+    size: i16,
+    ch: char,
+) -> Option<(&'static Glyph, &'static [u8])> {
+    if let Some(code) = chicago_dialog_code(font, size, ch) {
+        return get_glyph(font, size, code);
+    }
+    if matches!(ch, '±' | '@' | '#' | '$' | '%' | '&' | '+' | '<' | '=' | '>' | '[' | ']' | '^' | '{' | '}')
+        && font == crate::quickdraw::fonts::FONT_CHICAGO
+        && matches!(size, 0 | 12)
+        && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
+    {
+        if ch == '±' {
+            return get_glyph(font, size, ch);
+        }
+        // Chicago 12 uses a raised, six-pixel-wide circumflex in an eight-pixel cell.
+        if ch == '^' {
+            const CIRCUMFLEX: Glyph = Glyph {
+                width: 6, height: 5, origin_x: 1, origin_y: -9, advance: 8, data_offset: 0,
+            };
+            const INK: [[u8; 6]; 5] = [
+                [0, 0, 255, 255, 0, 0],
+                [0, 255, 255, 255, 255, 0],
+                [0, 255, 255, 255, 255, 0],
+                [255, 255, 0, 0, 255, 255],
+                [255, 255, 0, 0, 255, 255],
+            ];
+            return Some((&CIRCUMFLEX, INK.as_flattened()));
+        }
+
+        // Mac OS 8.1 Chicago 12 comparison signs share a six-pixel cell.
+        if matches!(ch, '<' | '>') {
+            const SIGN: Glyph = Glyph {
+                width: 4, height: 6, origin_x: 1, origin_y: -6, advance: 6, data_offset: 0,
+            };
+            const LEFT: [u8; 4] = [255, 255, 0, 0];
+            const MID: [u8; 4] = [0, 255, 255, 0];
+            const RIGHT: [u8; 4] = [0, 0, 255, 255];
+            const LESS: [[u8; 4]; 6] = [RIGHT, MID, LEFT, LEFT, MID, RIGHT];
+            const GREATER: [[u8; 4]; 6] = [LEFT, MID, RIGHT, RIGHT, MID, LEFT];
+            let rows = if ch == '<' { &LESS } else { &GREATER };
+            return Some((&SIGN, rows.as_flattened()));
+        }
+
+        // Mac OS 8.1 Chicago 12 brackets have mirrored two-pixel stems
+        // between full-width caps, with a blank pixel on each side.
+        if matches!(ch, '[' | ']') {
+            const BRACKET: Glyph = Glyph {
+                width: 3, height: 11, origin_x: 1, origin_y: -9, advance: 5, data_offset: 0,
+            };
+            const fn bracket_ink(gap: usize) -> [u8; 33] {
+                let mut ink = [255; 33];
+                let mut row = 1;
+                while row < 10 {
+                    ink[3 * row + gap] = 0;
+                    row += 1;
+                }
+                ink
+            }
+            const OPEN: [u8; 33] = bracket_ink(2);
+            const CLOSE: [u8; 33] = bracket_ink(0);
+            return Some((&BRACKET, if ch == '[' { &OPEN } else { &CLOSE }));
+        }
+
+        // Chicago 12 in Mac OS 8.1 edit fields. The ampersand has a one-pixel left bearing.
+        if ch == '%' {
+            const PERCENT: Glyph = Glyph {
+                width: 11, height: 9, origin_x: 0, origin_y: -9, advance: 11, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 99]> = LazyLock::new(|| {
+                let rows = [
+                    0b01110001000, 0b11011001000, 0b11011010000,
+                    0b01110100000, 0b00000100000, 0b00001001110,
+                    0b00001011011, 0b00010011011, 0b00010001110,
+                ];
+                std::array::from_fn(|i| if rows[i / 11] & (1024 >> (i % 11)) != 0 { 255 } else { 0 })
+            });
+            return Some((&PERCENT, &INK[..]));
+        }
+
+        if ch == '&' {
+            const AMPERSAND: Glyph = Glyph {
+                width: 8, height: 9, origin_x: 1, origin_y: -9, advance: 9, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 72]> = LazyLock::new(|| {
+                let rows = [
+                    0b00111000, 0b01101100, 0b01101100,
+                    0b00111000, 0b01110011, 0b11011011,
+                    0b11001110, 0b11001110, 0b01111011,
+                ];
+                std::array::from_fn(|i| if rows[i / 8] & (128 >> (i % 8)) != 0 { 255 } else { 0 })
+            });
+            return Some((&AMPERSAND, &INK[..]));
+        }
+
+        // Mac OS 8.1 Chicago 12 extends the bar one row above the bowl.
+        if ch == '$' {
+            const DOLLAR: Glyph = Glyph {
+                width: 6, height: 11, origin_x: 1, origin_y: -10, advance: 7, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 66]> = LazyLock::new(|| {
+                let rows = [
+                    0b000100, 0b011111, 0b110100, 0b110100, 0b111100, 0b011110,
+                    0b001111, 0b001011, 0b001011, 0b111110, 0b001000,
+                ];
+                std::array::from_fn(|i| if rows[i / 6] & (32 >> (i % 6)) != 0 { 255 } else { 0 })
+            });
+            return Some((&DOLLAR, &INK[..]));
+        }
+
+        if ch == '@' {
+            const AT_SIGN: Glyph = Glyph {
+                width: 10, height: 11, origin_x: 1, origin_y: -9, advance: 11, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 110]> = LazyLock::new(|| {
+                let rows = [
+                    0b0001111000, 0b0110000110, 0b0100000010, 0b1001101001,
+                    0b1011011001, 0b1011011001, 0b1011011001, 0b1001101110,
+                    0b0100000000, 0b0110000000, 0b0001111000,
+                ];
+                std::array::from_fn(|i| if rows[i / 10] & (512 >> (i % 10)) != 0 { 255 } else { 0 })
+            });
+            return Some((&AT_SIGN, &INK[..]));
+        }
+
+        // Chicago 12 has staggered double bars across the number sign.
+        if ch == '#' {
+            const NUMBER_SIGN: Glyph = Glyph {
+                width: 9, height: 9, origin_x: 0, origin_y: -9, advance: 10, data_offset: 0,
+            };
+            const INK: [u8; 81] = [
+                0, 0, 0, 0, 255, 0, 255, 0, 0,
+                0, 0, 0, 0, 255, 0, 255, 0, 0,
+                0, 255, 255, 255, 255, 255, 255, 255, 255,
+                0, 255, 255, 255, 255, 255, 255, 255, 255,
+                0, 0, 0, 255, 0, 255, 0, 0, 0,
+                255, 255, 255, 255, 255, 255, 255, 255, 0,
+                255, 255, 255, 255, 255, 255, 255, 255, 0,
+                0, 0, 255, 0, 255, 0, 0, 0, 0,
+                0, 0, 255, 0, 255, 0, 0, 0, 0,
+            ];
+            return Some((&NUMBER_SIGN, &INK));
+        }
+
+        // Mac OS 8.1 edit fields use two-pixel strokes for both operators.
+        // The bundled outline rasterizes them too thin and below centre.
+        if ch == '+' {
+            const PLUS: Glyph = Glyph {
+                width: 6, height: 6, origin_x: 0, origin_y: -7, advance: 7, data_offset: 0,
+            };
+            const INK: [u8; 36] = [
+                0, 0, 255, 255, 0, 0,
+                0, 0, 255, 255, 0, 0,
+                255, 255, 255, 255, 255, 255,
+                255, 255, 255, 255, 255, 255,
+                0, 0, 255, 255, 0, 0,
+                0, 0, 255, 255, 0, 0,
+            ];
+            return Some((&PLUS, &INK));
+        }
+        if ch == '=' {
+            const EQUALS: Glyph = Glyph {
+                width: 5, height: 5, origin_x: 0, origin_y: -6, advance: 8, data_offset: 0,
+            };
+            const INK: [u8; 25] = [
+                255, 255, 255, 255, 255,
+                255, 255, 255, 255, 255,
+                0, 0, 0, 0, 0,
+                255, 255, 255, 255, 255,
+                255, 255, 255, 255, 255,
+            ];
+            return Some((&EQUALS, &INK));
+        }
+
+        // Mac OS 8.1 Chicago 12 braces mirror across their five-pixel cells.
+        // The bundled outline loses the opening brace's middle stroke.
+        const LEFT: Glyph = Glyph {
+            width: 4, height: 11, origin_x: 1, origin_y: -9, advance: 5, data_offset: 0,
+        };
+        const RIGHT: Glyph = Glyph { origin_x: 0, ..LEFT };
+        static LEFT_INK: LazyLock<[u8; 44]> = LazyLock::new(|| {
+            let rows = [3, 6, 6, 6, 12, 6, 6, 6, 6, 6, 3];
+            std::array::from_fn(|i| if rows[i / 4] & (8 >> (i % 4)) != 0 { 255 } else { 0 })
+        });
+        static RIGHT_INK: LazyLock<[u8; 44]> =
+            LazyLock::new(|| std::array::from_fn(|i| LEFT_INK[i ^ 3]));
+        return if ch == '{' {
+            Some((&LEFT, &LEFT_INK[..]))
+        } else {
+            Some((&RIGHT, &RIGHT_INK[..]))
+        };
+    }
+    if ch.is_ascii() {
+        return get_glyph(font, size, ch);
+    }
+    crate::quickdraw::text::get_unicode_glyph(font, size, ch)
+}
 
 /// Opt-in gate for visRgn auto-expansion. Setting
 /// `SYSTEMLESS_NO_VISRGN_AUTO_EXPAND=1` skips expanding the front window's
@@ -411,6 +885,11 @@ impl super::TrapDispatcher {
         if width <= 0 || height <= 0 {
             return true;
         }
+        // Classic selection ink is black, just like the arrow. Reverse the
+        // normal button interior so the glyph stays visible while pressed.
+        let pressed_arrow = self.ui_theme_id() == UiThemeId::ClassicSystem7
+            && min < max
+            && matches!(hilite, 20 | 21);
         let bitmap = render_scrollbar_bitmap(
             self.ui_theme_id(),
             width,
@@ -418,9 +897,53 @@ impl super::TrapDispatcher {
             value,
             min,
             max,
-            hilite,
+            if pressed_arrow { 0 } else { hilite },
         );
-        self.blit_theme_bitmap_mono(bus, top, left, &bitmap);
+        if pressed_arrow {
+            let palette = self.ui_theme().palette();
+            let black = self.theme_pixel_index(bus, palette.frame_dark);
+            let white = self.theme_pixel_index(bus, palette.frame_light);
+            self.blit_theme_bitmap_with_ink(bus, top, left, &bitmap, |x, y, color, pixel| {
+                let (axis, length, cross, breadth) = if height > width {
+                    (y, bitmap.height(), x, bitmap.width())
+                } else {
+                    (x, bitmap.width(), y, bitmap.height())
+                };
+                let offset = if hilite == 20 { axis } else { length - 1 - axis };
+                if offset == 0 || offset + 1 >= length.min(16) || cross == 0 || cross + 1 >= breadth {
+                    pixel
+                } else if color == palette.frame_dark {
+                    white
+                } else {
+                    black
+                }
+            });
+            return true;
+        }
+        // Classic 68K keeps the outer frame black but dims the arrows and
+        // dividers when scrolling is unavailable. State 254 has a blank track.
+        if self.ui_theme_id() == UiThemeId::ClassicSystem7
+            && self.screen_mode.4 == 8
+            && hilite != 254
+            && (hilite == 255 || min >= max)
+        {
+            let gray = self.inactive_control_title_index();
+            let dark = self.ui_theme().palette().frame_dark;
+            self.blit_theme_bitmap_with_ink(bus, top, left, &bitmap, |x, y, color, pixel| {
+                if color == dark
+                    && x > 0
+                    && y > 0
+                    && x + 1 < bitmap.width()
+                    && y + 1 < bitmap.height()
+                {
+                    gray
+                } else {
+                    pixel
+                }
+            });
+        } else {
+            self.blit_theme_bitmap_mono(bus, top, left, &bitmap);
+        }
         true
     }
 
@@ -930,6 +1453,17 @@ impl super::TrapDispatcher {
         left: i16,
         bitmap: &ThemeBitmap,
     ) {
+        self.blit_theme_bitmap_with_ink(bus, top, left, bitmap, |_, _, _, pixel| pixel);
+    }
+
+    fn blit_theme_bitmap_with_ink(
+        &self,
+        bus: &mut MacMemoryBus,
+        top: i16,
+        left: i16,
+        bitmap: &ThemeBitmap,
+        ink: impl Fn(u32, u32, Rgb8, u8) -> u8,
+    ) {
         let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
             self.get_screen_params();
         let rgba = bitmap.rgba();
@@ -954,7 +1488,7 @@ impl super::TrapDispatcher {
                     screen_height,
                     left.saturating_add(x as i16),
                     top.saturating_add(y as i16),
-                    pixel,
+                    ink(x, y, color, pixel),
                 );
             }
         }
@@ -1076,6 +1610,273 @@ impl super::TrapDispatcher {
         }
     }
 
+    /// Pixel values the theme desktop fill writes for the clear and set bits
+    /// of the desktop pattern. A 1-bit screen draws the pattern itself, with
+    /// set bits black; Imaging With QuickDraw (1994), p. 4-10.
+    fn theme_desktop_pixel_indices(&self, bus: &MacMemoryBus) -> (u8, u8) {
+        if self.get_screen_params().4 == 1 {
+            return (0, 1);
+        }
+        let palette = self.ui_theme().palette();
+        (
+            self.theme_pixel_index(bus, palette.desktop_light),
+            self.theme_pixel_index(bus, palette.desktop_dark),
+        )
+    }
+
+    /// True when the application has painted over most of `desktop`.
+    ///
+    /// The Window Manager paints the desktop only when part of it is exposed
+    /// (Inside Macintosh Volume I, pp. I-282 and I-297; Macintosh Toolbox
+    /// Essentials (1992), pp. 4-113 to 4-119), so pixels an application draws
+    /// there persist until a window uncovers them. Games use this for a
+    /// full-screen backdrop: Color Dark Castle fills the whole screen with
+    /// black directly and paints its title art over it, behind a 512x342
+    /// window and a WDEF whose regions are empty.
+    ///
+    /// A pixel is the Window Manager's while it holds the desktop pattern in
+    /// either the current theme indices or those of the previous fill, which
+    /// remain on screen after a palette change until the next restore.
+    /// Anything else was drawn by the application. Stray fragments (the case
+    /// the chrome-pass restore repairs) cover a small part of the desktop; a
+    /// backdrop covers most of it.
+    #[inline]
+    fn desktop_pattern_row_8(pattern: u8, left_phase: usize, light: u8, dark: u8) -> [u8; 8] {
+        std::array::from_fn(|offset| {
+            let bit = (pattern >> (7 - ((left_phase + offset) & 7))) & 1;
+            if bit == 0 { light } else { dark }
+        })
+    }
+
+    #[inline]
+    fn nonzero_byte_mask_u64(diff: u64) -> u64 {
+        const LOW7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+        const HIGH1: u64 = 0x8080_8080_8080_8080;
+        (((diff & LOW7).wrapping_add(LOW7)) | diff) & HIGH1
+    }
+
+    #[inline]
+    fn fill_pattern_row_8bpp(dst: &mut [u8], pat8: [u8; 8]) {
+        let mut chunks = dst.chunks_exact_mut(8);
+        for chunk in &mut chunks {
+            chunk.copy_from_slice(&pat8);
+        }
+        let rem = chunks.into_remainder();
+        rem.copy_from_slice(&pat8[..rem.len()]);
+    }
+
+    fn desktop_painted_by_application(
+        &self,
+        bus: &MacMemoryBus,
+        desktop: &[(i16, i16, i16, i16)],
+    ) -> bool {
+        let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
+            self.get_screen_params();
+        if !matches!(pixel_size, 1 | 2 | 4 | 8) {
+            return false;
+        }
+        let current = self.theme_desktop_pixel_indices(bus);
+        let previous = self.desktop_fill_indices.get().unwrap_or(current);
+        let clamp = |(top, left, bottom, right): (i16, i16, i16, i16)| {
+            (
+                top.clamp(0, screen_height),
+                left.clamp(0, screen_width),
+                bottom.clamp(0, screen_height),
+                right.clamp(0, screen_width),
+            )
+        };
+        let total: u64 = desktop
+            .iter()
+            .map(|&rect| {
+                let (top, left, bottom, right) = clamp(rect);
+                (bottom - top).max(0) as u64 * (right - left).max(0) as u64
+            })
+            .sum();
+        if total == 0 {
+            return false;
+        }
+        let majority = total / 2 + 1;
+        let mut painted = 0u64;
+        for &rect in desktop {
+            let (top, left, bottom, right) = clamp(rect);
+            if top >= bottom || left >= right {
+                continue;
+            }
+            if pixel_size == 8 {
+                let left_phase = left.rem_euclid(8) as usize;
+                let width = (right - left) as usize;
+                let cur_rows = crate::window_manager::STANDARD_DESKTOP_PATTERN
+                    .map(|pat| Self::desktop_pattern_row_8(pat, left_phase, current.0, current.1));
+                let cur_words = cur_rows.map(u64::from_ne_bytes);
+                let prev_rows = (previous != current).then(|| {
+                    crate::window_manager::STANDARD_DESKTOP_PATTERN.map(|pat| {
+                        Self::desktop_pattern_row_8(pat, left_phase, previous.0, previous.1)
+                    })
+                });
+                let prev_words = prev_rows.map(|rows| rows.map(u64::from_ne_bytes));
+                for y in top..bottom {
+                    let phase = y.rem_euclid(8) as usize;
+                    if let Some(row) = bus.untraced_ram_slice(
+                        screen_base + y as u32 * row_bytes + left as u32,
+                        width,
+                    ) {
+                        let cur_bytes = &cur_rows[phase];
+                        let cur_word = cur_words[phase];
+                        let mut chunks = row.chunks_exact(8);
+                        if let (Some(prev_rows), Some(prev_words)) = (&prev_rows, &prev_words) {
+                            let prev_bytes = &prev_rows[phase];
+                            let prev_word = prev_words[phase];
+                            for chunk in &mut chunks {
+                                let word = u64::from_ne_bytes(chunk.try_into().unwrap());
+                                if word != cur_word && word != prev_word {
+                                    let mask = Self::nonzero_byte_mask_u64(word ^ cur_word)
+                                        & Self::nonzero_byte_mask_u64(word ^ prev_word);
+                                    painted += u64::from(mask.count_ones());
+                                }
+                            }
+                            for (i, &pixel) in chunks.remainder().iter().enumerate() {
+                                if pixel != cur_bytes[i] && pixel != prev_bytes[i] {
+                                    painted += 1;
+                                }
+                            }
+                        } else {
+                            for chunk in &mut chunks {
+                                let word = u64::from_ne_bytes(chunk.try_into().unwrap());
+                                if word != cur_word {
+                                    painted += u64::from(
+                                        Self::nonzero_byte_mask_u64(word ^ cur_word).count_ones(),
+                                    );
+                                }
+                            }
+                            for (&pixel, &want) in chunks.remainder().iter().zip(cur_bytes.iter()) {
+                                if pixel != want {
+                                    painted += 1;
+                                }
+                            }
+                        }
+                        if painted >= majority {
+                            return true;
+                        }
+                        continue;
+                    }
+                    let pattern = crate::window_manager::STANDARD_DESKTOP_PATTERN[phase];
+                    for x in left..right {
+                        let Some(pixel) = Self::fb_get_pixel_index(
+                            bus,
+                            screen_base,
+                            row_bytes,
+                            pixel_size,
+                            screen_width,
+                            screen_height,
+                            x,
+                            y,
+                        ) else {
+                            continue;
+                        };
+                        let set = (pattern >> (7 - x.rem_euclid(8))) & 1 != 0;
+                        let pick = |(light, dark): (u8, u8)| if set { dark } else { light };
+                        if pixel != pick(current) && pixel != pick(previous) {
+                            painted += 1;
+                            if painted >= majority {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            for y in top..bottom {
+                let pattern =
+                    crate::window_manager::STANDARD_DESKTOP_PATTERN[y.rem_euclid(8) as usize];
+                for x in left..right {
+                    let Some(pixel) = Self::fb_get_pixel_index(
+                        bus,
+                        screen_base,
+                        row_bytes,
+                        pixel_size,
+                        screen_width,
+                        screen_height,
+                        x,
+                        y,
+                    ) else {
+                        continue;
+                    };
+                    let set = (pattern >> (7 - x.rem_euclid(8))) & 1 != 0;
+                    let pick = |(light, dark): (u8, u8)| if set { dark } else { light };
+                    if pixel != pick(current) && pixel != pick(previous) {
+                        painted += 1;
+                        if painted >= majority {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn paint_selected_desktop(
+        &self,
+        bus: &mut MacMemoryBus,
+        top: i16,
+        left: i16,
+        bottom: i16,
+        right: i16,
+    ) {
+        use crate::memory::globals::addr;
+        let (base, stride, width, height, depth) = self.get_screen_params();
+        let handle = bus.read_long(addr::DESK_C_PAT);
+        let mut pattern = [0; 8];
+        bus.read_bytes_into(addr::DESK_PATTERN, &mut pattern);
+        let mut colors = [[0xFFFF; 3], [0; 3]];
+        let tile = if handle != 0 && handle <= bus.ram_size().saturating_sub(4)
+            && bus.read_long(handle) <= bus.ram_size().saturating_sub(28)
+        {
+            if let Some((bits, solid)) = self.pixpat_fill_pattern(bus, handle) {
+                pattern = bits;
+                if let Some((r, g, b)) = solid {
+                    colors = [[r, g, b]; 2];
+                }
+            }
+            self.decode_raw_pixpat(bus, handle)
+        } else {
+            None
+        };
+        // Resolve each used color once per fill, against the current screen
+        // palette. Pattern phase is anchored to the desktop, not the damage.
+        let mut pixels = [None; 256];
+        for y in top.max(0)..bottom.min(height) {
+            for x in left.max(0)..right.min(width) {
+                let (index, rgb) = if let Some(ref tile) = tile {
+                    let index = Self::raw_pixpat_index_at(bus, tile, y, x).unwrap_or(0) as usize;
+                    (index, tile.clut[index])
+                } else {
+                    let index = ((pattern[y as usize % 8] >> (7 - x % 8)) & 1) as usize;
+                    (index, colors[index])
+                };
+                let pixel = *pixels[index].get_or_insert_with(|| {
+                    if matches!(depth, 2 | 4 | 8) {
+                        if let Some(value) = Self::fb_main_screen_pixel_index_for_rgb_with_entry_count(
+                            bus, rgb, 1usize << depth,
+                        )
+                        {
+                            return u32::from(value);
+                        }
+                    }
+                    Self::rgb_to_depth(u32::from(depth), rgb, Some(&self.device_clut)).unwrap_or(0)
+                });
+                let row = base + y as u32 * stride;
+                match depth {
+                    16 => bus.write_word(row + x as u32 * 2, pixel as u16),
+                    32 => bus.write_long(row + x as u32 * 4, pixel),
+                    _ => Self::fb_set_pixel_index(
+                        bus, base, stride, depth, width, height, x, y, pixel as u8,
+                    ),
+                }
+            }
+        }
+    }
+
     pub(crate) fn fill_theme_desktop_rect(
         &self,
         bus: &mut MacMemoryBus,
@@ -1086,9 +1887,15 @@ impl super::TrapDispatcher {
     ) {
         let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
             self.get_screen_params();
+        if self.desktop_pattern_selected {
+            self.paint_selected_desktop(bus, top, left, bottom, right);
+            return;
+        }
         // Preserve the Window Manager DeskPattern geometry, using the theme's
         // desktop colors when the framebuffer supports color.
         // Macintosh Toolbox Essentials (1992), pp. 4-112 to 4-113.
+        let (light, dark) = self.theme_desktop_pixel_indices(bus);
+        self.desktop_fill_indices.set(Some((light, dark)));
         if pixel_size == 1 {
             Self::fb_fill_pattern_rect(
                 bus,
@@ -1106,34 +1913,83 @@ impl super::TrapDispatcher {
             return;
         }
 
-        let palette = self.ui_theme().palette();
-        let light = self.theme_pixel_index(bus, palette.desktop_light);
-        let dark = self.theme_pixel_index(bus, palette.desktop_dark);
         let top = top.max(0).min(screen_height);
         let left = left.max(0).min(screen_width);
         let bottom = bottom.max(0).min(screen_height);
         let right = right.max(0).min(screen_width);
+        if left >= right || top >= bottom {
+            return;
+        }
         if pixel_size == 8 {
             // Chrome restores the desktop around retained overlays every
-            // frame, so most rows already hold the pattern. Build each row
-            // once, leave rows that already hold it as plain pixels, and
-            // store the rest as one span.
-            let mut row = vec![0u8; (right - left).max(0) as usize];
-            if row.is_empty() {
-                return;
-            }
-            for y in top..bottom {
-                let pattern =
-                    crate::window_manager::STANDARD_DESKTOP_PATTERN[y.rem_euclid(8) as usize];
-                for (x, pixel) in (left..right).zip(row.iter_mut()) {
-                    let bit = (pattern >> (7 - x.rem_euclid(8))) & 1;
-                    *pixel = if bit == 0 { light } else { dark };
+            // frame, so most rows already hold the pattern. Build each unique
+            // pattern phase once per call (stack-backed for typical widths),
+            // retain already-plain rows, and store the rest as one span.
+            const STACK_ROW_CAP: usize = 2048;
+            let width = (right - left) as usize;
+            let left_phase = left.rem_euclid(8) as usize;
+            let mut unique_pats = [0u8; 8];
+            let mut unique_count = 0usize;
+            let mut phase_slot = [0usize; 8];
+            for (phase, &pattern) in crate::window_manager::STANDARD_DESKTOP_PATTERN
+                .iter()
+                .enumerate()
+            {
+                if let Some(slot) = unique_pats[..unique_count]
+                    .iter()
+                    .position(|&p| p == pattern)
+                {
+                    phase_slot[phase] = slot;
+                } else {
+                    phase_slot[phase] = unique_count;
+                    unique_pats[unique_count] = pattern;
+                    unique_count += 1;
                 }
-                let address = screen_base + y as u32 * row_bytes + left as u32;
-                if !bus.span_holds_plain_bytes(address, &row) {
-                    bus.write_bytes(address, &row);
+            }
+            if width <= STACK_ROW_CAP && unique_count <= 2 {
+                let mut rows = [[0u8; STACK_ROW_CAP]; 2];
+                for slot in 0..unique_count {
+                    let pat8 = Self::desktop_pattern_row_8(
+                        unique_pats[slot],
+                        left_phase,
+                        light,
+                        dark,
+                    );
+                    Self::fill_pattern_row_8bpp(&mut rows[slot][..width], pat8);
+                }
+                for y in top..bottom {
+                    let row = &rows[phase_slot[y.rem_euclid(8) as usize]][..width];
+                    let address = screen_base + y as u32 * row_bytes + left as u32;
+                    if !bus.span_holds_plain_bytes(address, row) {
+                        bus.write_bytes(address, row);
+                    }
+                }
+            } else {
+                let mut storage = vec![0u8; unique_count * width];
+                for slot in 0..unique_count {
+                    let pat8 = Self::desktop_pattern_row_8(
+                        unique_pats[slot],
+                        left_phase,
+                        light,
+                        dark,
+                    );
+                    let start = slot * width;
+                    Self::fill_pattern_row_8bpp(&mut storage[start..start + width], pat8);
+                }
+                for y in top..bottom {
+                    let start = phase_slot[y.rem_euclid(8) as usize] * width;
+                    let row = &storage[start..start + width];
+                    let address = screen_base + y as u32 * row_bytes + left as u32;
+                    if !bus.span_holds_plain_bytes(address, row) {
+                        bus.write_bytes(address, row);
+                    }
                 }
             }
+            return;
+        }
+        // `fb_set_pixel_index` only writes indexed depths (1/2/4/8bpp); 16bpp
+        // and 32bpp are no-ops, so skip the per-pixel loop on direct-color screens.
+        if !matches!(pixel_size, 2 | 4) {
             return;
         }
         for y in top..bottom {
@@ -1501,7 +2357,7 @@ impl super::TrapDispatcher {
         Self::best_luma_pixel_index(bus, ctab, true).unwrap_or(0)
     }
 
-    fn logical_black_pixel_index(bus: &MacMemoryBus) -> u8 {
+    pub(super) fn logical_black_pixel_index(bus: &MacMemoryBus) -> u8 {
         let Some(ctab) = Self::active_gdevice_ctab(bus) else {
             return 255;
         };
@@ -2123,9 +2979,8 @@ impl super::TrapDispatcher {
         self.front_window != 0
             && (self.dialog_items.contains_key(&self.front_window)
                 || matches!(
-                    self.window_proc_ids
-                        .get(&self.front_window)
-                        .copied()
+                    self.window_list
+                        .window_proc_id(self.front_window)
                         .unwrap_or(self.window_proc_id),
                     1 | 2 | 3 | 5
                 ))
@@ -2276,7 +3131,7 @@ impl super::TrapDispatcher {
         }
     }
 
-    fn restore_window_manager_desktop(&self, bus: &mut MacMemoryBus) {
+    pub(super) fn restore_window_manager_desktop(&self, bus: &mut MacMemoryBus, explicit: bool) {
         let (_, _, screen_width, screen_height, _) = self.get_screen_params();
         let menu_bar_height = bus.read_word(crate::memory::globals::addr::MBAR_HEIGHT) as i16;
         if self.menu_bar_hidden
@@ -2313,10 +3168,31 @@ impl super::TrapDispatcher {
                 continue;
             };
             saw_owned_surface = true;
+            // The standard document shadow starts at the content left edge,
+            // one pixel to the right of the frame. Keep that exposed corner
+            // only if it was desktop before subtracting this window. Later
+            // windows and overlays can still cover it.
+            let (_, left, bottom, _) = structure;
+            let row = bottom.saturating_sub(1);
+            let exposed_corner = self
+                .window_list
+                .window_proc_id(window)
+                .is_some_and(Self::window_is_document_proc)
+                && !self.window_uses_custom_def_proc(bus, window)
+                && structure
+                    == crate::window_manager::standard_window_structure_bounds(
+                        self.window_global_port_rect(bus, window),
+                    )
+                && desktop
+                    .iter()
+                    .any(|&rect| Self::point_in_rect(row, left, rect));
             desktop = desktop
                 .into_iter()
                 .flat_map(|rect| Self::rect_difference_parts(rect, structure))
                 .collect();
+            if exposed_corner {
+                desktop.push((row, left, bottom, left.saturating_add(1)));
+            }
         }
         for bounds in self.active_host_overlay_rects() {
             saw_owned_surface = true;
@@ -2325,7 +3201,7 @@ impl super::TrapDispatcher {
                 .flat_map(|rect| Self::rect_difference_parts(rect, bounds))
                 .collect();
         }
-        if !saw_owned_surface {
+        if !explicit && (!saw_owned_surface || self.desktop_painted_by_application(bus, &desktop)) {
             return;
         }
 
@@ -2871,7 +3747,11 @@ impl super::TrapDispatcher {
         style: QuickDrawTextStyle,
         pixel_index_override: Option<u8>,
         black: bool,
+        clip: (i16, i16, i16, i16),
     ) -> i16 {
+        let (font_id, style_bits) =
+            crate::quickdraw::fonts::styled_face(font_id, font_size, style.bits());
+        let style = QuickDrawTextStyle::from_bits(style_bits);
         let (glyph_hit, synthetic_italic) = if style.italic() {
             if let Some(hit) = get_glyph_italic(font_id, font_size, ch) {
                 (Some(hit), None)
@@ -2893,6 +3773,25 @@ impl super::TrapDispatcher {
         // exactly the glyph bitmap; on an 8-bit screen let the row painter
         // write it instead of building the set.
         if pixel_size == 8 && !style.has_per_glyph_effect() {
+            if clip != (0, 0, screen_height, screen_width) {
+                let index = pixel_index_override.unwrap_or_else(|| {
+                    if black {
+                        Self::logical_black_pixel_index(bus)
+                    } else {
+                        Self::logical_white_pixel_index(bus)
+                    }
+                });
+                Self::fb_blit_glyph_rows_8bpp(
+                    bus,
+                    (screen_base, row_bytes, screen_width, screen_height),
+                    (x + glyph.origin_x as i16, y + glyph.origin_y as i16),
+                    glyph,
+                    data,
+                    clip,
+                    index,
+                );
+                return glyph.advance as i16;
+            }
             Self::fb_draw_glyph_bitmap_with_slant(
                 bus,
                 screen_base,
@@ -2928,8 +3827,8 @@ impl super::TrapDispatcher {
                         Self::logical_white_pixel_index(bus)
                     }
                 });
-                for py in top.max(0)..bottom.min(i32::from(screen_height)) {
-                    for px in left.max(0)..right.min(i32::from(screen_width)) {
+                for py in top.max(i32::from(clip.0))..bottom.min(i32::from(clip.2)) {
+                    for px in left.max(i32::from(clip.1))..right.min(i32::from(clip.3)) {
                         let lanes = u32::from(pixel_size / 8);
                         for lane in 0..lanes {
                             bus.outline_glyph_pixel(
@@ -2956,6 +3855,9 @@ impl super::TrapDispatcher {
 
         let Some(smear_max) = style.smear_max() else {
             for (px, py) in base_pixels.iter().copied() {
+                if !Self::point_in_rect(py, px, clip) {
+                    continue;
+                }
                 Self::fb_set_styled_text_pixel(
                     bus,
                     screen_base,
@@ -2984,8 +3886,8 @@ impl super::TrapDispatcher {
         let min_y = base_pixels.iter().map(|(_, py)| *py).min().unwrap_or(y) - 1;
         let max_y = base_pixels.iter().map(|(_, py)| *py).max().unwrap_or(y) + smear_max;
 
-        for py in min_y..=max_y {
-            for px in min_x..=max_x {
+        for py in min_y.max(clip.0)..=max_y.min(clip.2.saturating_sub(1)) {
+            for px in min_x.max(clip.1)..=max_x.min(clip.3.saturating_sub(1)) {
                 if base_pixels.contains(&(px, py)) {
                     continue;
                 }
@@ -3067,7 +3969,10 @@ impl super::TrapDispatcher {
         clip: (i16, i16, i16, i16),
         text_index: Option<u8>,
     ) -> i16 {
-        let Some((glyph, data)) = crate::quickdraw::text::get_unicode_glyph(font_id, font_size, ch)
+        // Mac OS 8.1 shows a hollow box for DEL in Chicago 12 edit fields.
+        // Prefer the guest strike when it supplies its own glyph.
+        let Some((glyph, data)) = clipped_text_glyph(font_id, font_size, ch)
+            .or_else(|| crate::quickdraw::fonts::system_control_glyph(font_id, font_size, ch))
         else {
             return 6;
         };
@@ -3223,6 +4128,7 @@ impl super::TrapDispatcher {
             style,
             None,
             true,
+            (0, 0, screen_height, screen_width),
         )
     }
 
@@ -3256,6 +4162,7 @@ impl super::TrapDispatcher {
             style,
             None,
             black,
+            (0, 0, screen_height, screen_width),
         )
     }
 
@@ -3289,10 +4196,11 @@ impl super::TrapDispatcher {
             style,
             Some(pixel_index),
             true,
+            (0, 0, screen_height, screen_width),
         )
     }
 
-    fn fb_draw_string_styled_with_index(
+    pub(super) fn fb_draw_string_styled_with_index(
         bus: &mut MacMemoryBus,
         screen_base: u32,
         row_bytes: u32,
@@ -3307,8 +4215,15 @@ impl super::TrapDispatcher {
         style: u8,
         pixel_index_override: Option<u8>,
         black: bool,
+        clip: (i16, i16, i16, i16),
     ) -> i16 {
         let style = QuickDrawTextStyle::from_bits(style);
+        let clip = (
+            clip.0.max(0),
+            clip.1.max(0),
+            clip.2.min(screen_height),
+            clip.3.min(screen_width),
+        );
         let mut cx = x;
         for ch in s.chars() {
             cx += Self::fb_draw_char_styled(
@@ -3326,49 +4241,26 @@ impl super::TrapDispatcher {
                 style,
                 pixel_index_override,
                 black,
+                clip,
             );
         }
 
-        if style.underline() && cx > x {
+        let underline_left = x.max(clip.1);
+        let underline_right = cx.min(clip.3);
+        if style.underline() && underline_right > underline_left {
             let thickness = get_underline_thickness(font_id, font_size).max(1);
-            for dy in 1..=thickness {
+            for underline_y in (y + 1).max(clip.0)..=(y + thickness).min(clip.2.saturating_sub(1)) {
                 if let Some(pixel_index) = pixel_index_override {
-                    Self::fb_set_pixel_index(
-                        bus,
-                        screen_base,
-                        row_bytes,
-                        pixel_size,
-                        screen_width,
-                        screen_height,
-                        x,
-                        y + dy,
-                        pixel_index,
-                    );
-                    for underline_x in (x + 1)..cx {
+                    for underline_x in underline_left..underline_right {
                         Self::fb_set_pixel_index(
-                            bus,
-                            screen_base,
-                            row_bytes,
-                            pixel_size,
-                            screen_width,
-                            screen_height,
-                            underline_x,
-                            y + dy,
-                            pixel_index,
+                            bus, screen_base, row_bytes, pixel_size, screen_width, screen_height,
+                            underline_x, underline_y, pixel_index,
                         );
                     }
                 } else {
                     Self::fb_hline(
-                        bus,
-                        screen_base,
-                        row_bytes,
-                        pixel_size,
-                        screen_width,
-                        screen_height,
-                        y + dy,
-                        x,
-                        cx,
-                        black,
+                        bus, screen_base, row_bytes, pixel_size, screen_width, screen_height,
+                        underline_y, underline_left, underline_right, black,
                     );
                 }
             }
@@ -3735,40 +4627,56 @@ impl super::TrapDispatcher {
     /// the depth, so a colour-to-grayscale change at the same depth keeps it.
     /// One bulk read of the table per digest is far cheaper than the scans
     /// the caches avoid.
-    /// The digest together with the table's header and entry bytes, so a
-    /// mirror refresh does not read the table twice.
-    fn color_environment(&self, bus: &MacMemoryBus) -> (u64, Option<(u32, [u8; 8], Vec<u8>)>) {
+    /// The digest together with the table's header and entry bytes (stored in
+    /// the caller's stack buffer), so a mirror refresh neither allocates nor
+    /// reads the table twice on unchanged frames.
+    fn color_environment<'a>(
+        &self,
+        bus: &MacMemoryBus,
+        buf: &'a mut [u8; 256 * 8],
+    ) -> (u64, Option<(u32, [u8; 8], &'a [u8])>) {
         const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
         const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+        #[inline]
+        fn mix_u64(digest: &mut u64, word: u64) {
+            *digest ^= word;
+            *digest = digest.wrapping_mul(FNV_PRIME);
+        }
         let mut digest = FNV_OFFSET;
-        let mut mix = |bytes: &[u8]| {
-            for &byte in bytes {
-                digest ^= u64::from(byte);
-                digest = digest.wrapping_mul(FNV_PRIME);
-            }
-        };
         let (_, _, _, _, depth) = self.screen_mode;
-        mix(&depth.to_le_bytes());
+        mix_u64(&mut digest, u64::from(depth));
         let table = if let Some(ctab) = Self::main_gdevice_ctab(bus) {
             let mut header = [0u8; 8];
             bus.read_bytes_into(ctab, &mut header);
             let entries = usize::from(u16::from_be_bytes([header[6], header[7]]))
                 .saturating_add(1)
                 .min(256);
-            let mut bytes = vec![0u8; entries * 8];
-            bus.read_bytes_into(ctab + 8, &mut bytes);
-            mix(&ctab.to_le_bytes());
-            mix(&header[4..8]);
-            mix(&bytes);
-            Some((ctab, header, bytes))
+            let bytes = &mut buf[..entries * 8];
+            bus.read_bytes_into(ctab + 8, bytes);
+            mix_u64(&mut digest, 1);
+            mix_u64(
+                &mut digest,
+                u64::from(ctab)
+                    | (u64::from(u32::from_le_bytes([
+                        header[4], header[5], header[6], header[7],
+                    ])) << 32),
+            );
+            // Mix each ColorSpec in halves. With full-width words, paired
+            // changes to bit 63 cancel across the odd multiplication.
+            for chunk in bytes.chunks_exact(4) {
+                let half = u32::from_le_bytes(chunk.try_into().unwrap());
+                mix_u64(&mut digest, u64::from(half));
+            }
+            Some((ctab, header, &*bytes))
         } else {
-            mix(&[0xFF]);
+            mix_u64(&mut digest, 0);
             None
         };
         for rgb in self.device_clut.iter() {
-            for channel in rgb {
-                mix(&channel.to_le_bytes());
-            }
+            let packed = u64::from(rgb[0])
+                | (u64::from(rgb[1]) << 16)
+                | (u64::from(rgb[2]) << 32);
+            mix_u64(&mut digest, packed);
         }
         (digest, table)
     }
@@ -3819,7 +4727,8 @@ impl super::TrapDispatcher {
 
     /// Bring the mirror up to date with the colour environment now.
     pub(super) fn refresh_color_mirror(&self, bus: &MacMemoryBus) {
-        let (digest, table) = self.color_environment(bus);
+        let mut buf = [0u8; 256 * 8];
+        let (digest, table) = self.color_environment(bus, &mut buf);
         let mut mirror = self.color_mirror.borrow_mut();
         if mirror.digest != digest || mirror.entries.is_empty() && table.is_some() {
             mirror.digest = digest;
@@ -5202,9 +6111,18 @@ impl super::TrapDispatcher {
         // Clamp to menu bar height — the Window Manager never draws
         // chrome into the menu bar area.
         let menu_bar_height = bus.read_word(crate::memory::globals::addr::MBAR_HEIGHT) as i16;
-        let chrome = crate::window_manager::standard_window_chrome(
+        // A dragged window can leave only part of the title visible. Clip
+        // each stroke so neither theme paints the menu bar or guest content.
+        let (box_top, close_left, start, end) =
+            Self::title_box_geometry(wind_top, wind_left, menu_bar_height);
+        let title_top = wind_top.saturating_sub(19);
+        let chrome = crate::window_manager::standard_window_chrome_with_controls(
             self.window_bounds,
-            menu_bar_height,
+            // When the entire title is behind the menu, keep its top stroke
+            // at or above the last title row. The menu guard restores it.
+            // Clamping to the desktop instead would paint over game content.
+            title_top.max(menu_bar_height.min(wind_top.saturating_sub(1))),
+            title_top,
             title_width,
             metrics.ascent,
             metrics.descent,
@@ -5213,6 +6131,7 @@ impl super::TrapDispatcher {
             Self::window_is_document_proc(self.window_proc_id),
             self.go_away_flag,
             matches!(self.window_proc_id, 8 | 12),
+            (box_top, start, end),
         );
         let (tb_top, tb_left, tb_bottom_exclusive, tb_right) = chrome.background;
         let tb_bottom = tb_bottom_exclusive.saturating_sub(1);
@@ -5335,18 +6254,20 @@ impl super::TrapDispatcher {
             // The title bar is part of the standard Window Manager frame and is
             // enclosed by the window outline. Macintosh Toolbox Essentials
             // (1992), Figure 4-2, pp. 4-5--4-6.
-            Self::fb_hline(
-                bus,
-                screen_base,
-                row_bytes,
-                pixel_size,
-                screen_width,
-                screen_height,
-                tb_top,
-                tb_left,
-                tb_right,
-                true,
-            );
+            if title_top == tb_top {
+                Self::fb_hline(
+                    bus,
+                    screen_base,
+                    row_bytes,
+                    pixel_size,
+                    screen_width,
+                    screen_height,
+                    tb_top,
+                    tb_left,
+                    tb_right,
+                    true,
+                );
+            }
             Self::fb_hline(
                 bus,
                 screen_base,
@@ -5389,7 +6310,7 @@ impl super::TrapDispatcher {
                         &self.window_title,
                         font_id,
                         font_size,
-                        (tb_top, tb_left, tb_bottom - 2, tb_right),
+                        chrome.title_clip,
                     );
                 }
             } else {
@@ -5410,55 +6331,15 @@ impl super::TrapDispatcher {
                 // The 1-pixel gap between the two shapes gives the close box its
                 // characteristic 3D-button appearance.
                 // Inside Macintosh Volume V, V-188 figure 5-3.
-                if has_go_away {
-                    let cb_size: i16 = 11;
-                    let interior_top = tb_top + 1;
-                    let interior_height = tb_bottom - interior_top;
-                    let cb_top = interior_top + (interior_height - cb_size) / 2;
-                    let cb_left = tb_left + 9; // 1px border + 8px padding
-
-                    // Top-left L: full 11-wide top edge + full 11-tall left edge
-                    Self::fb_hline(
-                        bus,
-                        screen_base,
-                        row_bytes,
-                        pixel_size,
-                        screen_width,
-                        screen_height,
-                        cb_top,
-                        cb_left,
-                        cb_left + cb_size,
-                        true,
-                    );
-                    Self::fb_vline(bus, screen, cb_left, cb_top, cb_top + cb_size, true);
-
-                    // Bottom-right Γ: 8-tall right edge + 8-wide bottom edge,
-                    // inset 2 from the top-left and 1 from the bottom-right.
-                    let inner_right = cb_left + cb_size - 2; // x=cb_left+9
-                    let inner_bottom = cb_top + cb_size - 2; // y=cb_top+9
-                    Self::fb_vline(
-                        bus,
-                        screen,
-                        inner_right,
-                        cb_top + 2,
-                        cb_top + cb_size - 1,
-                        true,
-                    );
-                    Self::fb_hline(
-                        bus,
-                        screen_base,
-                        row_bytes,
-                        pixel_size,
-                        screen_width,
-                        screen_height,
-                        inner_bottom,
-                        cb_left + 2,
-                        cb_left + cb_size - 1,
-                        true,
-                    );
-                }
-
-                for (top, left, bottom, right) in chrome.zoom_ink.iter().copied() {
+                let close_strokes = has_go_away
+                    .then(|| crate::window_manager::standard_close_ink(box_top, close_left))
+                    .into_iter()
+                    .flatten()
+                    .map(|(t, l, b, r)| (t.max(start), l, b.min(end), r))
+                    .filter(|(top, _, bottom, _)| top < bottom);
+                for (top, left, bottom, right) in
+                    close_strokes.chain(chrome.zoom_ink.iter().copied())
+                {
                     Self::fb_fill_rect(
                         bus,
                         screen_base,
@@ -5509,7 +6390,7 @@ impl super::TrapDispatcher {
                         &self.window_title,
                         font_id,
                         font_size,
-                        (tb_top, tb_left, tb_bottom - 2, tb_right),
+                        chrome.title_clip,
                     );
                 }
             }
@@ -5616,13 +6497,14 @@ impl super::TrapDispatcher {
         let content_bottom = scr_top + port_bottom;
         let content_right = scr_left + port_right;
 
-        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
         if !matches!(proc_id, 0 | 8) {
             return;
         }
         let active = bus.read_byte(window_ptr + Self::WINDOW_HILITED_OFFSET) != 0;
         // DrawGrowIcon uses the Window Manager port and is clipped by the
-        // structure regions of windows above the target. The HLE renderer
+        // structure regions of windows above the target and the target port's
+        // clipRgn. The HLE renderer
         // writes screen pixels directly, so preserve those occluded pixels.
         // Macintosh Toolbox Essentials (1992), pp. 4-106 and 4-111--4-112.
         let content = (content_top, content_left, content_bottom, content_right);
@@ -5634,33 +6516,36 @@ impl super::TrapDispatcher {
             .into_iter()
             .filter_map(|rect| self.save_screen_rect_pixels(bus, rect))
             .collect();
-        Self::fb_fill_rect(
-            bus,
-            screen_base,
-            row_bytes,
-            pixel_size,
-            screen_width,
-            screen_height,
-            icon.background.0,
-            icon.background.1,
-            icon.background.2,
-            icon.background.3,
-            false,
-        );
-        for (top, left, bottom, right) in icon.ink {
-            Self::fb_fill_rect(
-                bus,
-                screen_base,
-                row_bytes,
-                pixel_size,
-                screen_width,
-                screen_height,
-                top,
-                left,
-                bottom,
-                right,
-                true,
-            );
+        let clip = bus.read_long(window_ptr + 28);
+        let clip_cache = Self::build_region_membership_cache(bus, clip, port_top, port_bottom);
+        let white = Self::logical_white_pixel_index(bus);
+        let black = Self::logical_black_pixel_index(bus);
+        for ((top, left, bottom, right), color) in std::iter::once((icon.background, white))
+            .chain(icon.ink.into_iter().map(|rect| (rect, black)))
+        {
+            for y in top.max(0)..bottom.min(screen_height) {
+                for x in left.max(0)..right.min(screen_width) {
+                    if Self::region_contains_point_cached(
+                        bus,
+                        clip,
+                        clip_cache.as_ref(),
+                        y.saturating_sub(scr_top),
+                        x.saturating_sub(scr_left),
+                    ) {
+                        Self::fb_set_pixel_index(
+                            bus,
+                            screen_base,
+                            row_bytes,
+                            pixel_size,
+                            screen_width,
+                            screen_height,
+                            x,
+                            y,
+                            color,
+                        );
+                    }
+                }
+            }
         }
         for (top, left, width, height, pixels) in preserved_front_pixels {
             self.restore_screen_rect_pixels(bus, top, left, width, height, &pixels);
@@ -5792,35 +6677,20 @@ impl super::TrapDispatcher {
         erase(ct.max(st), cr.max(sl), cb.min(sb), sr);
     }
 
-    fn window_occluded_paint_rects(
+    pub(super) fn window_occluded_paint_rects(
         &self,
         bus: &MacMemoryBus,
         window_ptr: u32,
         paint_parts: &[(i16, i16, i16, i16)],
     ) -> Vec<(i16, i16, i16, i16)> {
-        let mut occluded_parts = Vec::new();
-        for front_window in self.window_list.windows().into_iter().take_while(|&w| w != window_ptr) {
-            if !self.window_visible(bus, front_window) {
-                continue;
-            }
-            let Some(front_structure) = self.window_structure_rect(bus, front_window) else {
-                continue;
-            };
-            for &frame in paint_parts {
-                let Some(overlap) = Self::rect_intersection(frame, front_structure) else {
-                    continue;
-                };
-                let mut uncovered = vec![overlap];
-                for &covered in &occluded_parts {
-                    uncovered = uncovered
-                        .into_iter()
-                        .flat_map(|rect| Self::rect_difference_parts(rect, covered))
-                        .collect();
-                }
-                occluded_parts.extend(uncovered);
-            }
-        }
-        occluded_parts
+        let fronts = self
+            .window_list
+            .windows()
+            .into_iter()
+            .take_while(|&w| w != window_ptr)
+            .filter(|&w| self.window_visible(bus, w))
+            .filter_map(|w| self.window_structure_rect(bus, w));
+        crate::window_manager::occluded_paint_rects(paint_parts, fronts)
     }
 
     /// Draw the window frame/border for a given procID.
@@ -5857,10 +6727,15 @@ impl super::TrapDispatcher {
         // plainDBox (2), dBoxProc (1), and altDBoxProc (3) windows have
         // no title bar; dispatch to draw_window_frame rather than
         // draw_window_chrome (which paints title-bar chrome).
-        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
-        let (wind_top, wind_left, wind_bottom, wind_right) = self
-            .window_content_global_rect(bus, window_ptr)
-            .unwrap_or_else(|| self.window_global_port_rect(bus, window_ptr));
+        let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
+        // The standard WDEF frames dialog boxes from the strucRgn, which
+        // only CalcRgns (Show/Move/SizeWindow) recomputes; an application
+        // may grow its contRgn afterwards without moving the frame.
+        // StandardWDEF.a WDefDrawWindow (StructInTemp).
+        let (wind_top, wind_left, wind_bottom, wind_right) =
+            Self::frame_window_content_from_structure(bus, window_ptr, proc_id)
+                .or_else(|| self.window_content_global_rect(bus, window_ptr))
+                .unwrap_or_else(|| self.window_global_port_rect(bus, window_ptr));
         if wind_bottom <= wind_top || wind_right <= wind_left {
             return;
         }
@@ -6079,6 +6954,22 @@ impl super::TrapDispatcher {
                 if self.dialogs_drawn_by_app.contains(&dialog_ptr) {
                     return None;
                 }
+                // Outside ModalDialog, a dialog whose visible items are all
+                // userItems is just an application window: the Dialog Manager
+                // draws none of its pixels and the Window Manager keeps no
+                // backing store for it, so the application owns the content
+                // and may also write the screen directly. Replaying a snapshot
+                // seeded from its earlier QuickDraw output would paint stale
+                // pixels over that direct drawing every frame.
+                // Inside Macintosh Volume I, I-405 and I-278.
+                if !self.dialog_modal_entered.contains(&dialog_ptr)
+                    && self
+                        .dialog_items
+                        .get(&dialog_ptr)
+                        .is_some_and(|items| Self::dialog_is_game_managed(snapshot.bounds, items))
+                {
+                    return None;
+                }
                 if front_is_dialog && dialog_ptr != front_window {
                     None
                 } else {
@@ -6198,7 +7089,7 @@ impl super::TrapDispatcher {
         }
 
         self.restore_kiosk_dialog_desktop_background(bus);
-        self.restore_window_manager_desktop(bus);
+        self.restore_window_manager_desktop(bus, false);
 
         if !self.menus.is_empty() && !self.fullscreen_locked && !self.menu_bar_hidden {
             self.refresh_menus_from_memory(bus);
@@ -6241,7 +7132,13 @@ impl super::TrapDispatcher {
                 let vis_rgn = bus.read_long(vis_rgn_handle);
                 if vis_rgn != 0 {
                     let current_vis_top = bus.read_word(vis_rgn + 2) as i16;
-                    if current_vis_top != vis_top_expected {
+                    // Only ever grow the region upwards. A window that has
+                    // called SetOrigin keeps a visRgn whose top is negative
+                    // in its own local coordinates (Ingemar's Skiing Game
+                    // uses origin (-144,-125) on a full-screen window, so
+                    // its visRgn starts at -125). Pulling that top down to
+                    // 0 would cut off the band above the local origin.
+                    if current_vis_top > vis_top_expected {
                         bus.write_word(vis_rgn + 2, vis_top_expected as u16);
                         // Also update clipRgn and portRect to match.
                         let clip_rgn_handle = bus.read_long(self.front_window + 28);
@@ -6290,7 +7187,7 @@ impl super::TrapDispatcher {
                 // WindowList, but their adapter already rendered their WDEF
                 // chrome into the native front buffer. Only repaint windows
                 // whose classic adapter owns the per-window WDEF metadata.
-                if self.process_window_list_attached && !self.window_proc_ids.contains_key(&w) {
+                if self.process_window_list_attached && !self.m68k_framed_windows.contains(&w) {
                     continue;
                 }
                 if bus.read_byte(w + 110u32) == 0 {
@@ -6326,14 +7223,31 @@ impl super::TrapDispatcher {
                         let abs_left = tracking.bounds.1 + item.rect.1;
                         let abs_bottom = tracking.bounds.0 + item.rect.2;
                         let abs_right = tracking.bounds.1 + item.rect.3;
-                        self.draw_edit_text(
+                        let selection = if !tracking.edit_text_modified {
+                            Some((0, usize::MAX))
+                        } else if item.sel_start < item.sel_end {
+                            Some((item.sel_start.max(0) as usize, item.sel_end as usize))
+                        } else {
+                            let interval = crate::text_edit::caret_interval(Some(
+                                bus.read_long(crate::memory::globals::addr::CARET_TIME),
+                            ));
+                            let elapsed = self.current_tick().wrapping_sub(self.modal_caret_start);
+                            // An empty selection keeps themed focus visible while
+                            // suppressing only the insertion bar on odd phases.
+                            let caret = item.sel_end.max(0) as usize;
+                            (elapsed / interval % 2 == 1).then_some((caret, caret))
+                        };
+                        self.draw_edit_text_with_cursor(
                             bus,
                             abs_top,
                             abs_left,
                             abs_bottom,
                             abs_right,
                             &tracking.edit_text,
-                            !tracking.edit_text_modified,
+                            self.dialog_edit_scroll.get(&(tracking.dialog_ptr, tracking.edit_item)).copied(),
+                            selection,
+                            selection.is_none().then_some(item.sel_end.max(0) as usize),
+                            true,
                         );
                     }
                 }
@@ -6343,12 +7257,16 @@ impl super::TrapDispatcher {
                     let fi = tracking.flash_item;
                     if (fi as usize) <= tracking.items.len() {
                         let item = &tracking.items[(fi - 1) as usize];
+                        let item_visible = crate::dialog_manager::dialog_item_intersects_bounds(
+                            tracking.bounds,
+                            item.rect,
+                        );
                         let (it, il, ib, ir) = item.rect;
                         let abs_top = tracking.bounds.0 + it;
                         let abs_left = tracking.bounds.1 + il;
                         let abs_bottom = tracking.bounds.0 + ib;
                         let abs_right = tracking.bounds.1 + ir;
-                        if tracking.flash_remaining % 2 == 0 {
+                        if item_visible && tracking.flash_remaining % 2 == 0 {
                             self.invert_button_rect(bus, abs_top, abs_left, abs_bottom, abs_right);
                         }
                     }
@@ -6357,10 +7275,17 @@ impl super::TrapDispatcher {
                 if let Some(button) = tracking.active_button.as_ref().filter(|button| button.highlighted) {
                     let (top, left, _, _) = tracking.bounds;
                     let (it, il, ib, ir) = button.rect;
-                    self.draw_dialog_button_highlight_state(
-                        bus, (top + it, left + il, top + ib, left + ir),
-                        &button.title, button.is_default, button.highlighted,
-                    );
+                    let rect = (top + it, left + il, top + ib, left + ir);
+                    let item = tracking.items.get(button.item_no.saturating_sub(1) as usize);
+                    if let Some(choice) = item.filter(|item| item.is_checkbox() || item.is_radio()) {
+                        self.draw_dialog_choice_tracking(
+                            bus, rect, choice.is_radio(), (tracking.dialog_ptr, button.item_no), true,
+                        );
+                    } else {
+                        self.draw_dialog_button_highlight_state(
+                            bus, rect, &button.title, button.is_default, button.highlighted,
+                        );
+                    }
                 }
 
                 if let Some(ref popup) = tracking.active_popup {
@@ -6370,6 +7295,16 @@ impl super::TrapDispatcher {
         } else {
             self.restore_visible_dialog_snapshots(bus);
             self.redraw_retained_modal_dialog_click(bus);
+        }
+
+        // Dialog snapshots contain the stationary scrollbar. TrackControl
+        // only draws when the thumb moves, so replay its live outline here.
+        if let Some(rect) = self
+            .scrollbar_thumb_tracking
+            .as_ref()
+            .and_then(|tracking| tracking.outline_rect)
+        {
+            self.draw_drag_outline_pattern(bus, rect, Self::GRAY_DRAG_PATTERN);
         }
 
         for (bounds, pixels) in file_overlays {
@@ -6452,7 +7387,14 @@ impl super::TrapDispatcher {
                 });
             }
         }
-        if let Some(tracking) = self.window_tracking.as_ref() {
+        if let Some(tracking) = self
+            .window_tracking
+            .as_ref()
+            .filter(|tracking| !tracking.outline_saved_pixels.is_empty())
+        {
+            // Reapply notPatXor to the original pixels on every chrome pass.
+            // Inverting an already visible frame would erase it on alternate passes.
+            self.restore_window_drag_outline_pixels(bus, &tracking.outline_saved_pixels);
             self.draw_window_drag_outline(bus, tracking.outline_rect);
         }
         if let Some(tracking) = self
@@ -6460,14 +7402,14 @@ impl super::TrapDispatcher {
             .as_ref()
             .filter(|tracking| tracking.highlighted)
         {
-            self.toggle_standard_go_away_highlight(bus, tracking.highlight_rect);
+            self.toggle_title_box_highlight(bus, tracking.highlight_rect);
         }
-        if let Some((rect, pattern)) = self.region_tracking.as_ref().and_then(|tracking| {
-            tracking
-                .outline_rect
-                .map(|rect| (rect, tracking.outline_pattern))
-        }) {
-            self.draw_drag_outline_pattern(bus, rect, pattern);
+        if let Some(tracking) = self.zoom_box_tracking.as_ref().filter(|t| t.highlighted) {
+            self.toggle_title_box_highlight(bus, tracking.highlight_rect);
+        }
+        if let Some(tracking) = self.region_tracking.as_ref() {
+            self.restore_window_drag_outline_pixels(bus, &tracking.outline_saved_pixels);
+            self.draw_region_drag_outline(bus, tracking);
         }
         self.capture_gui_frame(bus, "redraw_chrome");
     }
@@ -6647,6 +7589,7 @@ mod redraw_chrome_tests {
             scrollbar_action_proc: 0,
             scrollbar_part: 0,
             scrollbar_last_action_tick: 0,
+            scrollbar_repeat_stage: 0,
             scrollbar_idle_refires: 0,
             scrollbar_callback_pending: false,
         });
@@ -6689,7 +7632,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (60, 80, 540, 720);
         disp.window_proc_id = 2;
-        disp.window_proc_ids.insert(PORT_PTR, 2);
+        disp.window_list.set_window_proc_id(PORT_PTR, 2);
         disp.menu_bar_hidden = true;
         disp.device_clut.replace([[0xFFFF, 0xFFFF, 0xFFFF]; 256]);
         disp.device_clut.set_entry(37, [0, 0, 0]);
@@ -6714,6 +7657,7 @@ mod redraw_chrome_tests {
             scrollbar_action_proc: 0,
             scrollbar_part: 0,
             scrollbar_last_action_tick: 0,
+            scrollbar_repeat_stage: 0,
             scrollbar_idle_refires: 0,
             scrollbar_callback_pending: false,
         });
@@ -6950,7 +7894,7 @@ mod redraw_chrome_tests {
                 let title_handle = bus.alloc(4);
                 bus.write_long(title_handle, title);
                 bus.write_long(PORT_PTR + 134, title_handle);
-                disp.window_proc_ids.insert(PORT_PTR, proc_id);
+                disp.window_list.set_window_proc_id(PORT_PTR, proc_id);
                 disp.window_proc_id = proc_id;
                 disp.window_bounds = disp.window_content_global_rect(&bus, PORT_PTR)
                     .unwrap_or_else(|| disp.window_global_port_rect(&bus, PORT_PTR));
@@ -7029,6 +7973,39 @@ mod redraw_chrome_tests {
                         .any(|&b| b != 0),
                     "the visible part of the frame must still draw"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn shortened_title_keeps_descenders_inside_the_frame() {
+        use crate::ui_theme::UiThemeId;
+        for theme in [UiThemeId::ClassicSystem7, UiThemeId::SystemlessDefault] {
+            let (mut disp, _cpu, mut bus) = setup_with_port();
+            let base = bus.alloc(128 * 96);
+            disp.screen_mode = (base, 128, 128, 96, 8);
+            bus.write_long(crate::memory::globals::addr::SCRN_BASE, base);
+            bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+            disp.set_ui_theme_id(theme);
+            disp.front_window = PORT_PTR;
+            disp.window_proc_id = 4;
+            disp.window_title = "Flipper".into();
+            disp.window_bounds = (39, 8, 80, 120);
+            disp.draw_window_chrome(&mut bus, true);
+            // Moving up four pixels shifts the anchored title up four rows
+            // while the menu bar clips the top four. Compare all 14 visible
+            // interior rows, including the descenders above the bottom border.
+            let full = bus.read_bytes(base + 24 * 128, 14 * 128);
+            disp.window_bounds.0 = 35;
+            disp.draw_window_chrome(&mut bus, true);
+            for row in 0..14 {
+                for x in 42..86 {
+                    assert_eq!(
+                        bus.read_byte(base + (20 + row) * 128 + x),
+                        full[(row * 128 + x) as usize],
+                        "{theme:?} row {row}, x {x}"
+                    );
+                }
             }
         }
     }
@@ -7487,6 +8464,26 @@ mod redraw_chrome_tests {
     }
 
     #[test]
+    fn color_mirror_refreshes_after_paired_blue_changes() {
+        let (_, _, mut bus) = setup_with_port();
+        let mut disp = TrapDispatcher::new();
+        let base = bus.alloc(16 * 16);
+        disp.set_screen_mode_for_test(base, 16, 16, 16, 8);
+        let main = disp.ensure_main_gdevice(&mut bus);
+        bus.write_long(0x08A4, main);
+        let ctab = TrapDispatcher::main_gdevice_ctab(&bus).unwrap();
+        bus.write_word(ctab + 6, 1);
+        for blue in [0, 0x0080] {
+            bus.write_word(ctab + 14, blue);
+            bus.write_word(ctab + 22, blue);
+            disp.refresh_color_mirror(&bus);
+            let mirror = disp.color_mirror.borrow();
+            assert_eq!(mirror.entries[0].1[2], blue);
+            assert_eq!(mirror.entries[1].1[2], blue);
+        }
+    }
+
+    #[test]
     fn color_mirror_answers_exactly_like_the_bus_scan() {
         let (_disp, _cpu, mut bus) = setup_with_port();
         let mut disp = TrapDispatcher::new();
@@ -7697,7 +8694,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (0, 0, screen_h as i16, screen_w as i16);
         disp.window_proc_id = 2;
-        disp.window_proc_ids.insert(PORT_PTR, 2);
+        disp.window_list.set_window_proc_id(PORT_PTR, 2);
         disp.menu_bar_hidden = false;
         disp.fullscreen_locked = true;
         disp.device_clut.replace([[0xFFFF, 0xFFFF, 0xFFFF]; 256]);
@@ -7770,7 +8767,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (60, 80, 540, 720);
         disp.window_proc_id = 2;
-        disp.window_proc_ids.insert(PORT_PTR, 2);
+        disp.window_list.set_window_proc_id(PORT_PTR, 2);
         disp.menu_bar_hidden = true;
         disp.device_clut.replace([[0xFFFF, 0xFFFF, 0xFFFF]; 256]);
         disp.device_clut.set_entry(37, [0, 0, 0]);
@@ -7800,7 +8797,7 @@ mod redraw_chrome_tests {
         bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 0xFF);
         disp.front_window = PORT_PTR;
         disp.window_list.replace(vec![PORT_PTR]);
-        disp.window_proc_ids.insert(PORT_PTR, 2);
+        disp.window_list.set_window_proc_id(PORT_PTR, 2);
         disp.menu_bar_hidden = true;
         disp.device_clut.replace([[0, 0, 0]; 256]);
 
@@ -7861,7 +8858,7 @@ mod redraw_chrome_tests {
         set_window_structure_rect(&mut bus, PORT_PTR, (185, 232, 414, 568));
         disp.front_window = PORT_PTR;
         disp.window_list.replace(vec![PORT_PTR]);
-        disp.window_proc_ids.insert(PORT_PTR, 1);
+        disp.window_list.set_window_proc_id(PORT_PTR, 1);
         disp.last_screen_copybits_rect = Some(ScreenCopyBitsRect {
             src_top: 0,
             src_left: 0,
@@ -7941,7 +8938,7 @@ mod redraw_chrome_tests {
             set_window_structure_rect(&mut bus, PORT_PTR, structure);
             disp.front_window = PORT_PTR;
             disp.window_list.replace(vec![PORT_PTR]);
-            disp.window_proc_ids.insert(PORT_PTR, proc_id);
+            disp.window_list.set_window_proc_id(PORT_PTR, proc_id);
             disp.last_screen_copybits_rect = Some(ScreenCopyBitsRect {
                 src_top: 0,
                 src_left: 0,
@@ -7993,7 +8990,7 @@ mod redraw_chrome_tests {
         bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 0xFF);
         disp.front_window = PORT_PTR;
         disp.window_list.replace(vec![PORT_PTR]);
-        disp.window_proc_ids.insert(PORT_PTR, 1);
+        disp.window_list.set_window_proc_id(PORT_PTR, 1);
         disp.last_screen_copybits_rect = Some(ScreenCopyBitsRect {
             src_top: 0,
             src_left: 0,
@@ -8029,7 +9026,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (60, 80, 540, 720);
         disp.window_proc_id = 0;
-        disp.window_proc_ids.insert(PORT_PTR, 0);
+        disp.window_list.set_window_proc_id(PORT_PTR, 0);
         disp.menu_bar_hidden = true;
         disp.device_clut.replace([[0xFFFF, 0xFFFF, 0xFFFF]; 256]);
         disp.device_clut.set_entry(37, [0, 0, 0]);
@@ -8082,7 +9079,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (0, 0, screen_h as i16, screen_w as i16);
         disp.window_proc_id = 2;
-        disp.window_proc_ids.remove(&PORT_PTR);
+        disp.window_list.forget_window_proc_id(PORT_PTR);
         disp.menu_bar_hidden = true;
         disp.device_clut.replace([[0xFFFF, 0xFFFF, 0xFFFF]; 256]);
         disp.device_clut.set_entry(37, [0, 0, 0]);
@@ -8399,6 +9396,38 @@ mod redraw_chrome_tests {
         );
     }
 
+    /// The hidden-menu-bar expansion only grows visRgn. A full-screen window
+    /// that has called SetOrigin has a visRgn whose top is already above 0 in
+    /// its local coordinates; it must be left alone, not cut back to 0.
+    /// Ingemar's Skiing Game sets its origin to (-144,-125) and lost the 125
+    /// rows above its course when it brought the menu bar back.
+    #[test]
+    fn redraw_chrome_does_not_shrink_visrgn_of_window_with_offset_origin() {
+        let (mut disp, _cpu, mut bus) = setup_with_port();
+
+        bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 0);
+        bus.write_word(VIS_RGN + 2, (-125i16) as u16);
+        bus.write_word(CLIP_RGN + 2, (-125i16) as u16);
+        bus.write_word(PORT_PTR + 16, (-125i16) as u16);
+        disp.front_window = PORT_PTR;
+        disp.window_bounds = (0, 0, 600, 800);
+        disp.window_proc_id = 2; // plainDBox
+        disp.fullscreen_locked = false;
+
+        disp.redraw_chrome(&mut bus);
+
+        assert_eq!(
+            bus.read_word(VIS_RGN + 2) as i16,
+            -125,
+            "visRgn.top above the local origin must not be pulled down to 0"
+        );
+        assert_eq!(
+            bus.read_word(PORT_PTR + 16) as i16,
+            -125,
+            "port_top must keep the offset origin"
+        );
+    }
+
     /// Host-side `menu_bar_hidden = true` with MBarHeight > 0 must still
     /// expand the front window's visRgn down to y=0. Otherwise the band
     /// the menu bar would have occupied is owned by nobody — the host
@@ -8559,6 +9588,64 @@ mod redraw_chrome_tests {
         );
     }
 
+    #[test]
+    fn redraw_chrome_leaves_powerpc_window_frames_to_their_adapter() {
+        // In a process shared with PowerPC code, the WindowList and each
+        // window's procID are process state, but a PowerPC window's frame
+        // is drawn by the PowerPC adapter. Only frames this adapter's
+        // windows own are repainted here.
+        let (mut disp, mut cpu, mut bus) = super::super::test_helpers::setup();
+        disp.process_window_list_attached = true;
+        let screen_base = bus.alloc(800 * 600);
+        disp.screen_mode = (screen_base, 800, 800, 600, 8);
+        bus.write_long(crate::memory::globals::addr::SCREEN_BITS, screen_base);
+        bus.write_long(crate::memory::globals::addr::SCRN_BASE, screen_base);
+        bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+        let mut window = |top: i16, title: &str| {
+            let window_addr = bus.alloc(256);
+            disp.init_cgraf_window(
+                &mut bus,
+                &mut cpu,
+                window_addr,
+                screen_base,
+                top,
+                30,
+                top + 100,
+                370,
+                title,
+                8,
+                true,
+                true,
+                true,
+                0,
+            );
+            window_addr
+        };
+        let classic = window(60, "Classic");
+        let powerpc = window(300, "PowerPC");
+        // As if the PowerPC adapter had created it: listed, with a procID,
+        // but not framed by this adapter.
+        disp.m68k_framed_windows.remove(&powerpc);
+        assert!(disp.window_list.window_proc_id(powerpc).is_some());
+        for offset in 0..800 * 600 {
+            bus.write_byte(screen_base + offset, 0xAA);
+        }
+
+        disp.redraw_chrome(&mut bus);
+
+        assert_ne!(
+            bus.read_byte(screen_base + 45 * 800 + 50),
+            0xAA,
+            "the classic window's title bar is repainted"
+        );
+        assert_eq!(
+            bus.read_byte(screen_base + 285 * 800 + 50),
+            0xAA,
+            "the PowerPC window's title bar is left to the PowerPC adapter"
+        );
+        let _ = classic;
+    }
+
     /// Counterpart to the kiosk-mode test above: when `menu_bar_hidden
     /// = false` (guest-controlled hosting), `redraw_chrome` MUST paint
     /// the menu bar so menus are reachable.
@@ -8627,6 +9714,656 @@ mod redraw_chrome_tests {
 
     fn screen_bytes(bus: &crate::memory::MacMemoryBus, screen_base: u32) -> Vec<u8> {
         bus.read_bytes(screen_base, 800 * 600)
+    }
+
+    #[test]
+    fn chicago_at_sign_matches_modal_dialog_ink() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, including the side bearings.
+        let rows = [
+            "....####...", "..##....##.", "..#......#.", ".#..##.#..#",
+            ".#.##.##..#", ".#.##.##..#", ".#.##.##..#", ".#..##.###.",
+            "..#........", "..##.......", "....####...",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "@", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 11);
+            for (row, expected) in rows.iter().enumerate() {
+                let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 11);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_number_sign_matches_modal_dialog_ink() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, including the side bearings.
+        let rows = [
+            "....#.#...", "....#.#...", ".########.", ".########.",
+            "...#.#....", "########..", "########..", "..#.#.....",
+            "..#.#.....", "..........", "..........",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "#", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 10);
+            for (row, expected) in rows.iter().enumerate() {
+                let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 10);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_operators_match_modal_dialog_ink() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, including the side bearings.
+        let rows = [
+            "...............",
+            "...............",
+            "..##...........",
+            "..##...#####...",
+            "######.#####...",
+            "######.........",
+            "..##...#####...",
+            "..##...#####...",
+            "...............",
+            "...............",
+            "...............",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "+=", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 15);
+            for (row, expected) in rows.iter().enumerate() {
+                let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 15);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_sum_and_product_match_mac_os_edit_text() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText cells, including the leading blank on ∑.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "∑∏", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 15);
+            assert_eq!(TrapDispatcher::fb_measure_string("∑∏", 0, size), advance);
+            for (byte, width) in [(0xB7, 7), (0xB8, 8)] {
+                assert_eq!(super::get_glyph(0, size, char::from(byte)).unwrap().0.advance, width);
+            }
+            for row in 0..15 {
+                let expected = match row {
+                    2 => ".##############",
+                    3 => ".###....##..##.",
+                    4 => "..###...##..##.",
+                    5 => "...###..##..##.",
+                    6 => "....##..##..##.",
+                    7 => "...##...##..##.",
+                    8 => "..##....##..##.",
+                    9 | 10 => ".######.##..##.",
+                    _ => "...............",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 15);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_inequalities_match_mac_os_dialog_rows() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, including the left bearing and baseline.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "≤≥", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 12);
+            assert_eq!(TrapDispatcher::fb_measure_string("≤≥", 0, size), advance);
+            for byte in [0xB2, 0xB3] {
+                assert_eq!(super::get_glyph(0, size, char::from(byte)).unwrap().0.advance, 6);
+            }
+            for row in 0..15 {
+                let expected = match row {
+                    3 | 8 => "...##...##..",
+                    4 | 7 => "..##.....##.",
+                    5 | 6 => ".##.......##",
+                    10 | 11 => ".#####.#####",
+                    _ => "............",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 12);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_infinity_matches_mac_os_dialog_rows() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, relative to the baseline.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "∞∞", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 18);
+            assert_eq!(TrapDispatcher::fb_measure_string("∞∞", 0, size), advance);
+            let byte = 0xB0;
+            assert_eq!(super::get_glyph(0, size, char::from(byte)).unwrap().0.advance, 9);
+            for row in 0..15 {
+                let expected = match row {
+                    5 | 8 => "..##.##....##.##..",
+                    6 => ".#.##..#..#.##..#.",
+                    7 => ".#..##.#..#..##.#.",
+                    _ => "..................",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 18);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_capital_slashed_o_matches_mac_os_dialog_rows() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, relative to the baseline.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "ØØ", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 16);
+            assert_eq!(TrapDispatcher::fb_measure_string("ØØ", 0, size), advance);
+            let byte = 0xAF;
+            assert_eq!(super::get_glyph(0, size, char::from(byte)).unwrap().0.advance, 8);
+            for row in 0..15 {
+                // The slash overhangs the eight-pixel advance by one pixel.
+                let expected = match row {
+                    2 => "...###..#..###..#",
+                    3 => "..##.###..##.###.",
+                    4 => ".##...##.##...##.",
+                    5 => ".##..###.##..###.",
+                    6 | 7 => ".##.#.##.##.#.##.",
+                    8 => ".###..##.###..##.",
+                    9 => "..##.##...##.##..",
+                    10 => ".#.###...#.###...",
+                    _ => ".................",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 17);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_capital_ae_matches_mac_os_dialog_rows() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, relative to the baseline.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "ÆÆ", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 20);
+            assert_eq!(TrapDispatcher::fb_measure_string("ÆÆ", 0, size), advance);
+            let byte = 0xAE;
+            assert_eq!(super::get_glyph(0, size, char::from(byte)).unwrap().0.advance, 10);
+            for row in 0..15 {
+                let cell = match row {
+                    2 => "....######",
+                    3 | 4 => "...####...",
+                    5 => "..##.##...",
+                    6 => "..##.####.",
+                    7 => ".##..##...",
+                    8 => ".######...",
+                    9 => "##...##...",
+                    10 => "##...#####",
+                    _ => "..........",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 20);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, cell.repeat(2), "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_not_equal_signs_match_mac_os_dialog_rows() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, relative to the baseline.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "≠≠", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 14);
+            assert_eq!(TrapDispatcher::fb_measure_string("≠≠", 0, size), advance);
+            let byte = 0xAD;
+            assert_eq!(super::get_glyph(0, size, char::from(byte)).unwrap().0.advance, 7);
+            for row in 0..15 {
+                let expected = match row {
+                    4 => "....#......#..",
+                    5 | 6 | 8 | 9 => ".#####..#####.",
+                    7 => "...#......#...",
+                    10 => "..#......#....",
+                    _ => "..............",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 14);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_spacing_accents_match_mac_os_dialog_rows() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, relative to the baseline.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "´¨", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 12);
+            assert_eq!(TrapDispatcher::fb_measure_string("´¨", 0, size), advance);
+            for byte in [0xAB, 0xAC] {
+                assert_eq!(super::get_glyph(0, size, char::from(byte)).unwrap().0.advance, 6);
+            }
+            for row in 0..15 {
+                let expected = match row {
+                    0 => ".......#..#.",
+                    1 => "...##..#..#.",
+                    2 => "..##........",
+                    _ => "............",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 12);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_trademarks_match_modal_dialog_ink_and_advance() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, with adjacent marks to check spacing.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "™™", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 16);
+            assert_eq!(TrapDispatcher::fb_measure_string("™™", 0, size), advance);
+            assert_eq!(super::get_glyph(0, size, char::from(0xAA)).unwrap().0.advance, 8);
+            for row in 0..15 {
+                let expected = match row {
+                    2 => "####...#",
+                    3 => ".#.##.##",
+                    4 | 5 => ".#.#.#.#",
+                    _ => "........",
+                }.repeat(2);
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 16);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_paragraph_signs_match_modal_dialog_ink_and_advance() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText. Check decoded dialog text and raw TextEdit bytes.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "¶¶", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 14);
+            assert_eq!(TrapDispatcher::fb_measure_string("¶¶", 0, size), advance);
+            assert_eq!(super::get_glyph(0, size, char::from(0xA6)).unwrap().0.advance, 7);
+            for row in 0..15 {
+                let expected = [
+                    ".......", ".......", ".#####.", "##.#.#.", "##.#.#.",
+                    "##.#.#.", ".###.#.", "...#.#.", "...#.#.", "...#.#.",
+                    "...#.#.", ".......", ".......", ".......", ".......",
+                ][row as usize].repeat(2);
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 14);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_plus_minus_signs_match_modal_dialog_ink_and_advance() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText. Check the leading gap and baseline.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "±±", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 14);
+            assert_eq!(TrapDispatcher::fb_measure_string("±±", 0, size), advance);
+            for row in 0..15 {
+                let expected = [
+                    ".......", ".......", ".......", "...##..", "...##..",
+                    ".######", ".######", "...##..", "...##..", ".......",
+                    ".######", ".######", ".......", ".......", ".......",
+                ][row as usize].repeat(2);
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 14);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_section_signs_match_modal_dialog_ink_and_advance() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText. Check the leading gap and baseline.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "§§", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 10);
+            assert_eq!(TrapDispatcher::fb_measure_string("§§", 0, size), advance);
+            assert_eq!(super::get_glyph(0, size, char::from(0xA4)).unwrap().0.advance, 5);
+            let sharp_s = char::from(0xA7);
+            assert_eq!(
+                super::get_glyph(0, size, sharp_s).unwrap().0.advance,
+                crate::quickdraw::text::get_glyph(0, size, sharp_s).unwrap().0.advance,
+            );
+            for row in 0..15 {
+                let expected = [
+                    ".....", ".....", "..###", ".#...", ".##..", ".###.", ".#..#", "..###",
+                    "...##", "....#", ".###.", ".....", ".....", ".....", ".....",
+                ][row as usize].repeat(2);
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 10);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_vertical_bars_match_modal_dialog_ink_and_advance() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText. Check the leading gap and baseline.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "||", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 10);
+            assert_eq!(TrapDispatcher::fb_measure_string("||", 0, size), advance);
+            for row in 0..15 {
+                let expected = if (2..=12).contains(&row) { "..##...##." } else { ".........." };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 10);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_underscores_match_modal_dialog_ink_and_advance() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText. Check the leading gap and baseline.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "__", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 12);
+            assert_eq!(TrapDispatcher::fb_measure_string("__", 0, size), advance);
+            for row in 0..15 {
+                let expected = if row == 12 { ".#####.#####" } else { "............" };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 12);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_slashes_match_modal_dialog_ink_and_advance() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText. Check both outside bearings.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "/\\", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 12);
+            assert_eq!(TrapDispatcher::fb_measure_string("/\\", 0, size), advance);
+            for row in 0..15 {
+                let expected = match row {
+                    2 => ".....##.....",
+                    3 => "....####....",
+                    4 => "....#..#....",
+                    5 => "...##..##...",
+                    6 => "...#....#...",
+                    7 => "..##....##..",
+                    8 => "..#......#..",
+                    9 => ".##......##.",
+                    10 => ".#........#.",
+                    _ => "............",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 12);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_question_mark_matches_modal_dialog_ink_and_advance() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText. Include the blank row above the dot.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "??", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 12);
+            assert_eq!(TrapDispatcher::fb_measure_string("??", 0, size), advance);
+            for row in 0..15 {
+                let expected = match row {
+                    2 => ".####.",
+                    3 | 4 => "....##",
+                    5 => "...##.",
+                    6 | 7 | 9 | 10 => "..##..",
+                    _ => "......",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 12);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected.repeat(2), "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_circumflex_matches_modal_dialog_ink_and_advance() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText. Check both bearings and the gap below the mark.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "^^", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 16);
+            for row in 0..15 {
+                let expected = match row {
+                    2 => "...##...",
+                    3 | 4 => "..####..",
+                    5 | 6 => ".##..##.",
+                    _ => "........",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 16);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected.repeat(2), "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_comparison_signs_match_modal_dialog_ink() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, including blank rows above and below.
+        let rows = [
+            "............",
+            "............",
+            "............",
+            "............",
+            "............",
+            "...##..##...",
+            "..##....##..",
+            ".##......##.",
+            ".##......##.",
+            "..##....##..",
+            "...##..##...",
+            "............",
+            "............",
+            "............",
+            "............",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "<>", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 12);
+            for (row, expected) in rows.iter().enumerate() {
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row as u32) * 800 + 100, 12);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, *expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_percent_and_ampersand_matches_modal_dialog_ink() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, including blank rows above and below.
+        let rows = [
+            "....................",
+            "....................",
+            ".###...#......###...",
+            "##.##..#.....##.##..",
+            "##.##.#......##.##..",
+            ".###.#........###...",
+            ".....#.......###..##",
+            "....#..###..##.##.##",
+            "....#.##.##.##..###.",
+            "...#..##.##.##..###.",
+            "...#...###...####.##",
+            "....................",
+            "....................",
+            "....................",
+            "....................",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "%&", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 20);
+            for (row, expected) in rows.iter().enumerate() {
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row as u32) * 800 + 100, 20);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, *expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_dollar_matches_modal_dialog_ink() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, including blank rows above and below.
+        let rows = [
+            ".......", "....#..", "..#####", ".##.#..", ".##.#..",
+            ".####..", "..####.", "...####", "...#.##", "...#.##",
+            ".#####.", "...#...", ".......",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "$$", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 14);
+            for (row, expected) in rows.iter().enumerate() {
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row as u32) * 800 + 100, 14);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected.repeat(2), "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_square_brackets_match_modal_dialog_ink() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 ModalDialog, Chicago 12. Include both side bearings.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "[]", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 10);
+            for row in 0..11 {
+                let pixels = bus.read_bytes(base + (y as u32 - 9 + row) * 800 + 100, 10);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                let expected = match row {
+                    0 | 10 => ".###..###.",
+                    _ => ".##....##.",
+                };
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_braces_match_modal_dialog_ink() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 ModalDialog, Chicago 12. Include both side bearings.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "{}", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 10);
+            for row in 0..11 {
+                let pixels = bus.read_bytes(base + (y as u32 - 9 + row) * 800 + 100, 10);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                let expected = match row {
+                    0 | 10 => "...####...",
+                    4 => ".##....##.",
+                    _ => "..##..##..",
+                };
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
     }
 
     /// The per-pixel string painter this change replaced on 8-bit screens:
@@ -8854,7 +10591,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (100, 180, 208, 620);
         disp.window_proc_id = 5;
-        disp.window_proc_ids.insert(PORT_PTR, 5);
+        disp.window_list.set_window_proc_id(PORT_PTR, 5);
         disp.dialog_items
             .insert(PORT_PTR, vec![DialogItem::default()]);
         bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 1);
@@ -8890,6 +10627,12 @@ mod redraw_chrome_tests {
         let (screen_base, row_bytes, screen_w, screen_h, _) = disp.screen_mode;
         bus.fill_bytes(screen_base, row_bytes * u32::from(screen_h), 0x7E);
         bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+        disp.fill_theme_desktop_rect(&mut bus, 20, 0, screen_h as i16, screen_w as i16);
+        // Shufflepuck Cafe's stray fragments: narrow columns far outside its
+        // window, a small part of the desktop.
+        for y in 129u32..471 {
+            bus.fill_bytes(screen_base + y * row_bytes + 21, 52, 0x7E);
+        }
 
         disp.menu_bar_hidden = false;
         disp.fullscreen_locked = false;
@@ -8897,7 +10640,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (129, 144, 471, 656);
         disp.window_proc_id = 1;
-        disp.window_proc_ids.insert(PORT_PTR, 1);
+        disp.window_list.set_window_proc_id(PORT_PTR, 1);
         bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 1);
         set_window_structure_rect(&mut bus, PORT_PTR, (128, 143, 473, 658));
 
@@ -8929,6 +10672,84 @@ mod redraw_chrome_tests {
     }
 
     #[test]
+    fn redraw_chrome_keeps_a_backdrop_the_application_painted_over_the_desktop() {
+        // Color Dark Castle paints the whole screen black directly and draws
+        // its title art over it, outside its 512x342 window, then waits for a
+        // click. The Window Manager repaints the desktop only where a window
+        // exposes it, so the backdrop must survive chrome composition.
+        let (mut disp, _cpu, mut bus) = setup_with_port();
+        let (screen_base, row_bytes, screen_w, screen_h, _) = disp.screen_mode;
+        bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+        disp.fill_theme_desktop_rect(&mut bus, 20, 0, screen_h as i16, screen_w as i16);
+
+        disp.menu_bar_hidden = false;
+        disp.fullscreen_locked = false;
+        disp.front_window = PORT_PTR;
+        disp.window_list.replace(vec![PORT_PTR]);
+        disp.window_bounds = (99, 144, 441, 656);
+        disp.window_proc_id = 1;
+        disp.window_list.set_window_proc_id(PORT_PTR, 1);
+        bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 1);
+        set_window_structure_rect(&mut bus, PORT_PTR, (91, 136, 449, 664));
+
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        let desktop = disp.theme_pixel_index(&bus, disp.ui_theme().palette().desktop_light);
+        assert_ne!(black, desktop, "test needs a backdrop distinct from the desktop");
+        for y in 20u32..u32::from(screen_h) {
+            bus.fill_bytes(screen_base + y * row_bytes, u32::from(screen_w), black);
+        }
+        let art_probe = screen_base + 300 * row_bytes + 60;
+        bus.write_byte(art_probe, 0x24);
+
+        disp.redraw_chrome(&mut bus);
+
+        for &(x, y) in &[(10u32, 30u32), (60, 200), (700, 300), (790, 590)] {
+            assert_eq!(
+                bus.read_byte(screen_base + y * row_bytes + x),
+                black,
+                "application backdrop pixel ({x},{y}) must not be replaced by the desktop"
+            );
+        }
+        assert_eq!(bus.read_byte(art_probe), 0x24, "title art outside the window must persist");
+    }
+
+    #[test]
+    fn redraw_chrome_repaints_a_desktop_left_in_the_previous_palette() {
+        // After a palette change the desktop still holds the indices of the
+        // previous fill. Those pixels are the Window Manager's, not an
+        // application backdrop, so they are repainted in the new indices.
+        let (mut disp, _cpu, mut bus) = setup_with_port();
+        let (screen_base, row_bytes, screen_w, screen_h, _) = disp.screen_mode;
+        bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+
+        disp.menu_bar_hidden = false;
+        disp.fullscreen_locked = false;
+        disp.front_window = PORT_PTR;
+        disp.window_list.replace(vec![PORT_PTR]);
+        disp.window_bounds = (99, 144, 441, 656);
+        disp.window_proc_id = 1;
+        disp.window_list.set_window_proc_id(PORT_PTR, 1);
+        bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 1);
+        set_window_structure_rect(&mut bus, PORT_PTR, (91, 136, 449, 664));
+
+        let desktop = disp.theme_pixel_index(&bus, disp.ui_theme().palette().desktop_light);
+        let stale = desktop.wrapping_add(1);
+        for y in 20u32..u32::from(screen_h) {
+            bus.fill_bytes(screen_base + y * row_bytes, u32::from(screen_w), stale);
+        }
+        disp.desktop_fill_indices.set(Some((stale, stale)));
+
+        disp.redraw_chrome(&mut bus);
+
+        assert_eq!(
+            bus.read_byte(screen_base + 300 * row_bytes + 700),
+            desktop,
+            "a desktop drawn in the previous palette's indices must be repainted"
+        );
+        assert_eq!(disp.desktop_fill_indices.get().map(|(light, _)| light), Some(desktop));
+    }
+
+    #[test]
     fn redraw_chrome_preserves_active_standard_file_overlay_bounds() {
         let (mut disp, _cpu, mut bus) = setup_with_port();
         let (screen_base, row_bytes, _, screen_h, _) = disp.screen_mode;
@@ -8939,7 +10760,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (40, 700, 500, 790);
         disp.window_proc_id = 1;
-        disp.window_proc_ids.insert(PORT_PTR, 1);
+        disp.window_list.set_window_proc_id(PORT_PTR, 1);
         bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 1);
         set_window_structure_rect(&mut bus, PORT_PTR, (39, 699, 502, 792));
 
@@ -8956,6 +10777,7 @@ mod redraw_chrome_tests {
             bounds: get_bounds,
             saved_pixels: SavedPixels::default(),
             active_button: None,
+            type_select: (Vec::new(), 0),
         });
         bus.fill_bytes(screen_base, row_bytes * u32::from(screen_h), 0x7E);
         let get_probe = screen_base + 50 * row_bytes;
@@ -8998,8 +10820,13 @@ mod redraw_chrome_tests {
             name_anchor: None,
         });
         bus.fill_bytes(screen_base, row_bytes * u32::from(screen_h), 0x7E);
+        disp.fill_theme_desktop_rect(&mut bus, 20, 0, screen_h as i16, 800);
+        for y in 199u32..461 {
+            bus.fill_bytes(screen_base + y * row_bytes + 7, 362, 0x7E);
+        }
         let put_probe = screen_base + 200 * row_bytes + 8;
         let desktop_probe = screen_base + 500 * row_bytes + 600;
+        bus.write_byte(desktop_probe, 0x7E);
         disp.redraw_chrome(&mut bus);
         assert_eq!(
             bus.read_byte(put_probe),
@@ -9027,7 +10854,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (100, 180, 208, 620);
         disp.window_proc_id = 5;
-        disp.window_proc_ids.insert(PORT_PTR, 5);
+        disp.window_list.set_window_proc_id(PORT_PTR, 5);
         disp.dialog_items
             .insert(PORT_PTR, vec![DialogItem::default()]);
         bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 1);
@@ -9386,6 +11213,47 @@ mod redraw_chrome_tests {
             0x77,
             "a retained snapshot must not overwrite pixels painted after DrawDialog"
         );
+    }
+
+    #[test]
+    fn drawing_a_background_dialog_preserves_the_overlapping_foreground() {
+        let (mut disp, _cpu, mut bus) = setup_with_port();
+        let screen_base = bus.alloc(64 * 64);
+        disp.screen_mode = (screen_base, 64, 64, 64, 8);
+        bus.write_long(0x0824, screen_base);
+        let dialog = bus.alloc(256);
+        let front = bus.alloc(256);
+        set_window_structure_rect(&mut bus, dialog, (9, 9, 43, 53));
+        set_window_structure_rect(&mut bus, front, (20, 24, 35, 44));
+        bus.write_byte(dialog + 110, 0xFF);
+        bus.write_byte(front + 110, 0xFF);
+        disp.window_list.replace(vec![front, dialog]);
+        disp.front_window = front;
+        for y in 20..35 {
+            for x in 24..44 {
+                bus.write_byte(screen_base + y * 64 + x, 0x77);
+            }
+        }
+
+        let item = super::super::dispatch::DialogItem {
+            item_type: 4,
+            rect: (10, 4, 25, 36),
+            text: "Play".to_owned(),
+            resource_id: 0,
+            proc_ptr: 0,
+            sel_start: 0,
+            sel_end: 0,
+        };
+        disp.draw_dialog(
+            &mut bus, (10, 10, 40, 50), 3, "", &[item], 0, "", 0, false, dialog,
+        );
+
+        for y in 20..35 {
+            for x in 24..44 {
+                assert_eq!(bus.read_byte(screen_base + y * 64 + x), 0x77);
+            }
+        }
+        assert_eq!(bus.read_byte(screen_base + 20 * 64 + 20), 0xFF);
     }
 
     #[test]
@@ -10903,5 +12771,207 @@ mod redraw_chrome_tests {
             disp.manual_cport_presented_port, 0,
             "substantial direct framebuffer rendering should release the compatibility latch"
         );
+    }
+
+    #[test]
+    fn desktop_painted_by_application_swar_matches_exact_majority_and_phases() {
+        // Exhaustively verify zero cross-lane carry in `nonzero_byte_mask_u64`
+        // for every byte value across every lane position.
+        for lane in 0..8usize {
+            for b in 0u8..=255 {
+                let mut bytes = [0u8; 8];
+                bytes[lane] = b;
+                let word = u64::from_ne_bytes(bytes);
+                let count = TrapDispatcher::nonzero_byte_mask_u64(word).count_ones();
+                assert_eq!(
+                    count,
+                    u32::from(b != 0),
+                    "lane={lane} byte=0x{b:02X} count mismatch"
+                );
+                // Also verify with neighboring high-bit bytes (0x80 / 0xFF) set.
+                let mut neigh = [0x80u8; 8];
+                neigh[lane] = b;
+                let neigh_word = u64::from_ne_bytes(neigh);
+                let neigh_count = TrapDispatcher::nonzero_byte_mask_u64(neigh_word).count_ones();
+                assert_eq!(
+                    neigh_count,
+                    7 + u32::from(b != 0),
+                    "neighbor lane={lane} byte=0x{b:02X} count mismatch"
+                );
+            }
+        }
+
+        // End-to-end test via `redraw_chrome` with unaligned left, odd width,
+        // exact majority boundary, distinct current vs previous palettes, and
+        // non-flat fallback parity.
+        let (mut disp, _cpu, mut bus) = setup_with_port();
+        let (screen_base, row_bytes, screen_w, screen_h, _) = disp.screen_mode;
+        bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+        disp.menu_bar_hidden = false;
+        disp.fullscreen_locked = false;
+        disp.front_window = PORT_PTR;
+        disp.window_list.replace(vec![PORT_PTR]);
+        disp.window_bounds = (20, 0, screen_h as i16, screen_w as i16);
+        disp.window_proc_id = 1;
+        disp.window_list.set_window_proc_id(PORT_PTR, 1);
+        bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 1);
+        // Leave an unaligned 13x6 desktop strip on the right: (20..26, 787..800),
+        // total = 78 pixels, majority = 40 pixels. Cover the rest of the screen
+        // with two window/overlay rects so `restore_window_manager_desktop` sees
+        // exactly that 13x6 strip as the desktop.
+        set_window_structure_rect(&mut bus, PORT_PTR, (26, 0, screen_h as i16, screen_w as i16));
+        let top_left_win = PORT_PTR + 0x200;
+        disp.window_list.replace(vec![PORT_PTR, top_left_win]);
+        disp.window_list.set_window_proc_id(top_left_win, 1);
+        bus.write_byte(top_left_win + WINDOW_VISIBLE_OFFSET, 1);
+        set_window_structure_rect(&mut bus, top_left_win, (20, 0, 26, 787));
+        let desktop_rects = [(20i16, 787i16, 26i16, 800i16)];
+
+        let current = disp.theme_desktop_pixel_indices(&bus);
+        let previous = (current.0.wrapping_add(3), current.1.wrapping_add(5));
+        let app_color = current.0 ^ current.1 ^ previous.0 ^ previous.1 ^ 0x5A;
+
+        let fill_mixed_desktop = |disp: &mut TrapDispatcher, bus: &mut MacMemoryBus| {
+            disp.desktop_fill_indices.set(Some(previous));
+            for y in 20..26i16 {
+                let pat =
+                    crate::window_manager::STANDARD_DESKTOP_PATTERN[y.rem_euclid(8) as usize];
+                for x in 787..800i16 {
+                    let set = (pat >> (7 - x.rem_euclid(8))) & 1 != 0;
+                    let (l, d) = if (x + y) % 2 == 0 { current } else { previous };
+                    let val = if set { d } else { l };
+                    bus.write_byte(screen_base + y as u32 * row_bytes + x as u32, val);
+                }
+            }
+        };
+
+        fill_mixed_desktop(&mut disp, &mut bus);
+        assert!(
+            !disp.desktop_painted_by_application(&bus, &desktop_rects),
+            "pixels matching either current or previous desktop indices are not app-painted"
+        );
+
+        // Paint exactly 39 pixels (total / 2 = 39 < majority 40): still not majority.
+        let mut count = 0usize;
+        for y in 20..26i16 {
+            for x in 787..800i16 {
+                if count < 39 {
+                    bus.write_byte(screen_base + y as u32 * row_bytes + x as u32, app_color);
+                    count += 1;
+                }
+            }
+        }
+        assert!(
+            !disp.desktop_painted_by_application(&bus, &desktop_rects),
+            "exactly half (39/78) must not cross majority threshold (40)"
+        );
+        // End-to-end through `redraw_chrome`: below majority repairs the desktop strip.
+        disp.redraw_chrome(&mut bus);
+        let probe_pat = crate::window_manager::STANDARD_DESKTOP_PATTERN[20usize % 8];
+        let probe_want = if (probe_pat >> (7 - (787 % 8))) & 1 != 0 {
+            current.1
+        } else {
+            current.0
+        };
+        assert_eq!(
+            bus.read_byte(screen_base + 20 * row_bytes + 787),
+            probe_want,
+            "redraw_chrome must repair desktop when painted pixels (39/78) are below majority"
+        );
+
+        // Refill mixed desktop and paint 40 pixels (40/78 == majority): now crosses
+        // majority and `redraw_chrome` must preserve the application-painted strip.
+        fill_mixed_desktop(&mut disp, &mut bus);
+        let mut count = 0usize;
+        for y in 20..26i16 {
+            for x in 787..800i16 {
+                if count < 40 {
+                    bus.write_byte(screen_base + y as u32 * row_bytes + x as u32, app_color);
+                    count += 1;
+                }
+            }
+        }
+        assert!(
+            disp.desktop_painted_by_application(&bus, &desktop_rects),
+            "40/78 must cross majority threshold (40)"
+        );
+        disp.redraw_chrome(&mut bus);
+        assert_eq!(
+            bus.read_byte(screen_base + 20 * row_bytes + 787),
+            app_color,
+            "redraw_chrome must preserve desktop when painted pixels (40/78) meet majority"
+        );
+
+        // Verify identical result on the non-flat fallback path (where
+        // `untraced_ram_slice` returns `None`).
+        let mut foreign = crate::memory::GuestAddressSpace::new();
+        foreign.add_region(screen_base + 20 * row_bytes + 787, vec![app_color; 13]);
+        bus.attach_guest_address_space(foreign.shared_view());
+        assert!(
+            bus.untraced_ram_slice(screen_base + 20 * row_bytes + 787, 13).is_none(),
+            "foreign overlay should force the scalar fallback path"
+        );
+        assert!(
+            disp.desktop_painted_by_application(&bus, &desktop_rects),
+            "scalar fallback must agree with SWAR fast path at majority threshold"
+        );
+        bus.detach_guest_address_space();
+    }
+
+    #[test]
+    fn fill_theme_desktop_rect_16bpp_and_32bpp_skip_dead_pixel_loop() {
+        for depth in [16u16, 32u16] {
+            let (mut disp, _cpu, mut bus) = setup_with_port();
+            let bytes_per_pixel = u32::from(depth / 8);
+            let row_bytes = 64 * bytes_per_pixel;
+            let screen_base = bus.alloc(row_bytes * 48);
+            bus.fill_bytes(screen_base, row_bytes * 48, 0x3C);
+            disp.screen_mode = (screen_base, row_bytes, 64, 48, depth);
+            disp.desktop_fill_indices.set(None);
+
+            bus.arm_access_watch(screen_base, screen_base + row_bytes * 48);
+            disp.fill_theme_desktop_rect(&mut bus, 0, 0, 48, 64);
+            let hits = bus.take_access_watch().expect("armed watch");
+
+            assert!(
+                hits.is_empty(),
+                "{depth}bpp fill_theme_desktop_rect must not touch framebuffer: {hits:?}"
+            );
+            assert!(
+                disp.desktop_fill_indices.get().is_some(),
+                "{depth}bpp fill_theme_desktop_rect must still record desktop_fill_indices"
+            );
+            assert_eq!(bus.read_byte(screen_base), 0x3C);
+        }
+    }
+
+    #[test]
+    fn fill_theme_desktop_rect_8bpp_unaligned_and_wide_heap_fallback() {
+        let (mut disp, _cpu, mut bus) = setup_with_port();
+        let width: u16 = 2060;
+        let height: u16 = 10;
+        let row_bytes = u32::from(width);
+        let screen_base = bus.alloc(row_bytes * u32::from(height));
+        bus.fill_bytes(screen_base, row_bytes * u32::from(height), 0xEE);
+        disp.screen_mode = (screen_base, row_bytes, width, height, 8);
+
+        let (light, dark) = disp.theme_desktop_pixel_indices(&bus);
+        // Exercise both the stack fast path (unaligned narrow rect) and heap
+        // fallback path (width > 2048).
+        for &(top, left, bottom, right) in &[(1i16, 5i16, 9i16, 24i16), (0, 3, 10, 2058)] {
+            disp.fill_theme_desktop_rect(&mut bus, top, left, bottom, right);
+            for y in top..bottom {
+                let pat = crate::window_manager::STANDARD_DESKTOP_PATTERN[y.rem_euclid(8) as usize];
+                for x in left..right {
+                    let bit = (pat >> (7 - x.rem_euclid(8))) & 1;
+                    let want = if bit == 0 { light } else { dark };
+                    assert_eq!(
+                        bus.read_byte(screen_base + y as u32 * row_bytes + x as u32),
+                        want,
+                        "mismatch at ({x}, {y}) for rect ({top},{left},{bottom},{right})"
+                    );
+                }
+            }
+        }
     }
 }

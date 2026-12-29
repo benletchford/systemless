@@ -741,6 +741,26 @@ fn assert_graphics_page_rendered(runner: &mut FixtureRunner) {
     );
 }
 
+fn assert_68k_document_title(runner: &mut FixtureRunner, top: i16, left: i16, active: bool) {
+    if runner.is_powerpc_app() {
+        return;
+    }
+    // Sample between the close box and title, excluding the frame edges.
+    let (width, _, rgb) = rendered_rgb(runner);
+    let x = (left + 60) as usize;
+    let stripes = (top - 17..top - 1)
+        .filter(|&y| {
+            let i = (y as usize * width as usize + x) * 3;
+            rgb[i..i + 3] == [0, 0, 0]
+        })
+        .count();
+    assert_eq!(
+        stripes,
+        if active { 7 } else { 0 },
+        "document title stripes"
+    );
+}
+
 fn assert_drawing_page_rendered(runner: &mut FixtureRunner, win_top: i16, win_left: i16) {
     // Star polygon center at local (110, 345) -> global (win_top + 110, win_left + 345)
     // Gold fill: red/green prominent
@@ -1811,11 +1831,13 @@ fn test_toolbox_showcase() {
         menu_item_checked(&snapshot, MENU_PAGES, ITEM_PAGE_DIALOGS)
     });
 
+    assert_68k_document_title(&mut runner, win_top, win_left, true);
     // 6a. Open Modal Preferences Dialog via button: local (317, 130)
     click_point(&mut runner, win_top + 317, win_left + 130);
     run_ticks(&mut runner, "Modal preferences dialog to open", 2);
     // Dialog bounds: {100, 130, 315, 470}. The two stacked edit fields
     // reproduce the layout that previously exposed cross-field glyphs.
+    assert_68k_document_title(&mut runner, win_top, win_left, false);
     assert_reference_frame(&mut runner, "07-modal-dialog.png");
     // Click Checkbox item 4 (Enable 3D): global (155, 300)
     click_point(&mut runner, 155, 300);
@@ -1823,6 +1845,7 @@ fn test_toolbox_showcase() {
     click_point(&mut runner, 285, 405);
     run_ticks(&mut runner, "Modal dialog to close", 2);
 
+    assert_68k_document_title(&mut runner, win_top, win_left, true);
     // 6b. Display About Alert via button: local (317, 325)
     click_point(&mut runner, win_top + 317, win_left + 325);
     run_ticks(&mut runner, "About alert to open", 2);
@@ -2543,20 +2566,14 @@ fn test_toolbox_showcase() {
     runner.set_mouse_position(550, 760);
     let page_dialog_sample = screen_rgb(&mut runner, 212, 223);
     let page_save_dialog_sample = screen_rgb(&mut runner, 227, 221);
-    // Sample persistent page/dialog contrast outside font-dependent ink.
-    let legacy_get_sample_point = if powerpc { (160, 10) } else { (50, 10) };
-    let legacy_save_sample_point = if powerpc { (71, 200) } else { (227, 221) };
-    let page_legacy_get_sample = screen_rgb(
-        &mut runner,
-        legacy_get_sample_point.0,
-        legacy_get_sample_point.1,
-    );
+    // The legacy PPC Save dialog starts at (0, 0). Its right border stays black
+    // throughout tracking, including when the filename selection blinks.
+    let legacy_save_sample_point = if powerpc { (100, 360) } else { (227, 221) };
     let page_legacy_save_sample = screen_rgb(
         &mut runner,
         legacy_save_sample_point.0,
         legacy_save_sample_point.1,
     );
-    let legacy_get_sample = legacy_get_sample_point;
     assert_reference_frame(&mut runner, "20-standard-file-page.png");
 
     // Modern StandardGetFile: the fixture folder is the selected first row.
@@ -2578,17 +2595,17 @@ fn test_toolbox_showcase() {
         screen_rgb(r, 212, 223) == page_dialog_sample
     });
 
-    // Legacy SFGetFile: cancel from a filtered dialog and verify the page
-    // returns to its normal framebuffer before the next operation.
+    // At (0, 0), SFGetFile centers the Open dialog on both CPUs. Check the
+    // same border pixel as StandardGetFile on entry and after cancellation.
     click_point(&mut runner, win_top + 216, win_left + 226);
     runner.set_mouse_position(550, 760);
     step_until_gui(&mut runner, "legacy SFGetFile dialog", |r| {
-        screen_rgb(r, legacy_get_sample.0, legacy_get_sample.1) != page_legacy_get_sample
+        screen_rgb(r, 212, 223) != page_dialog_sample
     });
     runner.push_key_down(0x35, 0);
     runner.push_key_up(0x35, 0);
     step_until_gui(&mut runner, "legacy SFGetFile cancellation", |r| {
-        screen_rgb(r, legacy_get_sample.0, legacy_get_sample.1) == page_legacy_get_sample
+        screen_rgb(r, 212, 223) == page_dialog_sample
     });
 
     // Modern StandardPutFile: the default name is selected, so typing one
@@ -3192,14 +3209,17 @@ fn test_toolbox_showcase() {
         run_popup_tracking_tick(&mut runner, "programmatic popup scroll down");
     }
     // Item 36 is the Deep Field Archive row. At the bottom content origin
-    // (-284), its row is y=266..282, safely above the down indicator.
-    runner.set_mouse_position(274, popup_scroll_h);
+    // (-284), its 16-pixel 68k row is y=266..282, safely above the down
+    // indicator. The PPC menu opens in the window's Geneva 9 (popupUseWFont),
+    // whose 12-pixel rows put the same item at y=346..358, as on Mac OS 8.1.
+    let deep_field_v = if runner.is_powerpc_app() { 352 } else { 274 };
+    runner.set_mouse_position(deep_field_v, popup_scroll_h);
     run_popup_tracking_tick(&mut runner, "programmatic popup reveal long-row selection");
     runner.set_mouse_position(550, 760);
     assert_reference_frame(&mut runner, "36-popup-lists-scrolled.png");
-    runner.set_mouse_position(274, popup_scroll_h);
+    runner.set_mouse_position(deep_field_v, popup_scroll_h);
     run_popup_tracking_tick(&mut runner, "programmatic popup restore long-row hover");
-    runner.push_mouse_up(274, popup_scroll_h);
+    runner.push_mouse_up(deep_field_v, popup_scroll_h);
     step_until(
         &mut runner,
         "programmatic popup long-row selection",

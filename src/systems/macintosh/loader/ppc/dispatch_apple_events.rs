@@ -843,6 +843,27 @@ pub(super) fn dispatch_apple_event_import(
                 PPC_ERR_AE_HANDLER_NOT_FOUND
             })))
         }
+        PpcImportDispatcherTarget::AEGetEventHandler => {
+            // Inside Macintosh: Interapplication Communication (1993), p. 4-63:
+            // AEGetEventHandler(class, ID, &handler, &refcon, isSysHandler).
+            let found = apple_events
+                .handlers
+                .get(cpu.gpr[7] & 0xff != 0, cpu.gpr[3], cpu.gpr[4]);
+            let (handler, refcon) = found.map_or((0, 0), |handler| {
+                (handler.procedure.original_pointer, handler.refcon)
+            });
+            if cpu.gpr[5] != 0 {
+                let _ = memory.write_u32_be(cpu.gpr[5], handler);
+            }
+            if cpu.gpr[6] != 0 {
+                let _ = memory.write_u32_be(cpu.gpr[6], refcon);
+            }
+            Some(PpcImportAction::Return(ppc_i16_result(if found.is_some() {
+                PPC_NO_ERR
+            } else {
+                PPC_ERR_AE_HANDLER_NOT_FOUND
+            })))
+        }
         PpcImportDispatcherTarget::AEProcessAppleEvent => {
             let guest_call_depth = toolbox_startup.execution.calls().depth();
             Some(ppc_process_apple_event(
@@ -949,6 +970,36 @@ fn ppc_coerce_ae_integer(source_type: u32, bytes: &[u8], destination_type: u32) 
         [b'c', b'o', b'm', b'p'] => Some(value.to_be_bytes().to_vec()),
         _ => None,
     }
+}
+
+/// Coerces an Apple event to `typeAppParameters`, the launch parameters an
+/// application passes to `LaunchApplication` so the launched process receives
+/// the event first. The record is `AppParameters` (Universal Interfaces,
+/// Processes.h): a high-level `EventRecord` (`what` = kHighLevelEvent, the
+/// event class in `message`, the event ID in `where`), `eventRefCon`, and
+/// `messageLength` followed by the event's message bytes. Systemless does not
+/// yet deliver launch events, so the message buffer is empty.
+fn ppc_coerce_ae_app_parameters(
+    source_type: u32,
+    bytes: &[u8],
+    destination_type: u32,
+) -> Option<Vec<u8>> {
+    const HIGH_LEVEL_EVENT: u16 = 23;
+    if source_type != u32::from_be_bytes(*b"aevt")
+        || destination_type != u32::from_be_bytes(*b"appa")
+    {
+        return None;
+    }
+    let (event_class, event_id) = (bytes.get(..4)?, bytes.get(4..8)?);
+    let mut parameters = Vec::with_capacity(24);
+    parameters.extend_from_slice(&HIGH_LEVEL_EVENT.to_be_bytes());
+    parameters.extend_from_slice(event_class);
+    parameters.extend_from_slice(&0u32.to_be_bytes()); // when
+    parameters.extend_from_slice(event_id); // where
+    parameters.extend_from_slice(&0u16.to_be_bytes()); // modifiers
+    parameters.extend_from_slice(&0u32.to_be_bytes()); // eventRefCon
+    parameters.extend_from_slice(&0u32.to_be_bytes()); // messageLength
+    Some(parameters)
 }
 
 fn ppc_write_ae_desc(
@@ -1511,8 +1562,12 @@ pub(super) fn ppc_dispatch_apple_event_compatibility(
                     // copied by value. The guest handle is single-owner and
                     // has already been disposed above.
                 });
-                let _ = memory.write_u32_be(desc, 0);
-                let _ = memory.write_u32_be(desc + 4, 0);
+                let kind = if operation == PpcAppleEventCompatibilityOperation::DisposeDesc {
+                    PPC_TYPE_NULL
+                } else {
+                    0
+                };
+                let _ = ppc_write_ae_desc(memory, desc, kind, 0);
                 PPC_NO_ERR
             }
         }
@@ -1734,6 +1789,13 @@ pub(super) fn ppc_dispatch_apple_event_compatibility(
                         let destination_type = to_type.unwrap();
                         if let Some(bytes) =
                             ppc_coerce_ae_integer(value.desc_type, &value.data, destination_type)
+                                .or_else(|| {
+                                    ppc_coerce_ae_app_parameters(
+                                        value.desc_type,
+                                        &value.data,
+                                        destination_type,
+                                    )
+                                })
                         {
                             ppc_create_process_owned_ae_desc(
                                 process_memory_manager,

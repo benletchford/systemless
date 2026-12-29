@@ -10,8 +10,6 @@ use super::{
 };
 use std::path::PathBuf;
 use systemless::systems::macintosh::game;
-#[cfg(target_os = "macos")]
-use systemless::systems::macintosh::runner::MenuBarPolicy;
 use systemless::systems::macintosh::{runner::FixtureRunner, ui_theme::UiThemeId};
 
 pub(super) struct GuiDriver {
@@ -37,6 +35,8 @@ pub(super) struct GuiDriver {
     pub(super) guest_exit_reported: bool,
     pub(super) initialized: bool,
     pub(super) total_instructions: u64,
+    #[cfg(test)]
+    pub(super) last_frame_work: FrameWork,
     /// Wall-clock origin for deriving tick targets.
     pub(super) start_time: Option<std::time::Instant>,
     /// Next frame target for pacing.
@@ -57,6 +57,15 @@ pub(super) struct GuiDriver {
     /// Force the next host present even if the guest tick has not advanced.
     pub(super) force_next_render: bool,
     game_path: PathBuf,
+    /// Additional media mounted as locked volumes beside the game.
+    pub(super) mounts: Vec<PathBuf>,
+    /// `--present-settled-frames`: hold frames until the guest settles.
+    pub(super) settled_frame_presentation: bool,
+    /// `--fit-game-window`: centre windows that stick out of the main window.
+    pub(super) fit_game_window: bool,
+    /// `--guest-date`: guest clock at launch, in seconds since 1904; the host
+    /// clock when unset.
+    pub(super) guest_start_time: Option<u32>,
     arrows_as_numpad: bool,
     #[cfg(target_os = "macos")]
     native_integrations: bool,
@@ -68,6 +77,43 @@ pub(super) struct GuiDriver {
 /// Retired compact snapshots kept for reuse: the presenter holds the previous
 /// frame's and the renderer may still hold an older one.
 const COMPACT_SPARES: usize = 3;
+
+/// Instruction budget of a frame that may advance `ticks` guest ticks. Zero-
+/// and one-tick frames, input wakeups included, keep the fixed per-frame cap.
+/// A two-tick catch-up frame may run two whole ticks: a guest whose ticks are
+/// longer than half the cap could otherwise never recover lost time. The
+/// wall-clock deadline still ends the frame early when the host is short of
+/// time.
+fn frame_instruction_budget(ticks: u32, instructions_per_tick: u32) -> usize {
+    if ticks < 2 {
+        return game::MAX_INSTRUCTIONS_PER_FRAME;
+    }
+    game::MAX_INSTRUCTIONS_PER_FRAME
+        .max((instructions_per_tick as usize).saturating_mul(ticks as usize))
+}
+
+/// Budget against which pending sound callbacks are serviced. Before the
+/// frame's CPU deadline they share the frame's instruction budget. Once the
+/// deadline has passed, the extra allowance of a catch-up frame is withheld:
+/// callbacks then get what the fixed per-frame cap leaves, and after that
+/// only their reserved slice, exactly as in a frame that is not catching up.
+fn sound_callback_budget(slice_budget: usize, deadline_expired: bool) -> usize {
+    if deadline_expired {
+        slice_budget.min(game::MAX_INSTRUCTIONS_PER_FRAME)
+    } else {
+        slice_budget
+    }
+}
+
+/// What the last frame ran, for tests of the pacing loop.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct FrameWork {
+    pub(super) foreground_instructions: usize,
+    pub(super) sound_callback_instructions: usize,
+    pub(super) audio_samples_due: usize,
+    pub(super) audio_samples_mixed: usize,
+}
 
 impl GuiDriver {
     pub(super) fn new(
@@ -107,6 +153,8 @@ impl GuiDriver {
             guest_exit_reported: false,
             initialized: false,
             total_instructions: 0,
+            #[cfg(test)]
+            last_frame_work: FrameWork::default(),
             start_time: None,
             next_frame_time: None,
             render_headroom: MIN_RENDER_HEADROOM,
@@ -117,6 +165,10 @@ impl GuiDriver {
             last_presented_guest_tick: None,
             force_next_render: true,
             game_path,
+            mounts: Vec::new(),
+            settled_frame_presentation: false,
+            fit_game_window: false,
+            guest_start_time: None,
             arrows_as_numpad,
             addressing_24_bit,
             screen_depth,
@@ -139,16 +191,21 @@ impl GuiDriver {
             None => game::new_runner_with_addressing(!self.addressing_24_bit),
         };
         runner.set_ui_theme(self.ui_theme);
+        if let Some(start_time) = self.guest_start_time {
+            runner.set_app_start_time(start_time);
+        }
         if self.gpu {
+            runner.set_classic_gl_gpu_renderer(Box::new(
+                super::wgpu_classic_gl::ClassicGlRenderer::new(),
+            ));
             runner.set_q3_gpu_renderer(Box::new(super::wgpu_qd3d::Qd3dRenderer::new()));
             runner.set_quickdraw_gpu_renderer(Box::new(super::wgpu_quickdraw::QuickDrawRenderer::new()));
         }
-        #[cfg(target_os = "macos")]
-        if self.native_integrations {
-            runner.set_menu_bar_policy(MenuBarPolicy::ForceHidden);
-        }
-        let app =
-            game::load_game_from_path(&mut runner, &self.game_path).expect("Failed to load game");
+        // Native menus replace only the presented menu-bar rows (cropped via
+        // hidden_menu_height). Keep guest-controlled presentation here: forcing
+        // kiosk mode also removes the desktop and native PowerPC window frames.
+        let app = super::load_launch_media(&mut runner, &self.game_path, &self.mounts)
+            .expect("Failed to load game");
         let mut save_store = DesktopSaveStore::for_loaded_archive(&self.game_path, &mut runner)
             .expect("Failed to open desktop save store");
         eprintln!(
@@ -168,8 +225,11 @@ impl GuiDriver {
         let a5_base = app.a5_base;
         let entry_point = app.entry_point(a5_base);
         game::init_game_owned(&mut runner, app);
+        runner.launch_restored_application();
         runner.prepare_text_presentation();
         runner.set_arrows_as_numpad(self.arrows_as_numpad);
+        runner.set_settled_frame_presentation(self.settled_frame_presentation);
+        runner.dispatcher_mut().fit_game_window = self.fit_game_window;
 
         let ipt = configure_realtime_execution_rate(&mut runner);
         eprintln!("[SYSTEMLESS] Instructions per tick: {}", ipt);
@@ -261,6 +321,14 @@ impl GuiDriver {
             output.dialog_bounds = runner
                 .dispatcher()
                 .visible_dialog_structure_bounds(runner.bus());
+            output.front_window_bounds = if self.fit_game_window {
+                runner
+                    .dispatcher()
+                    .game_document_window_structure_bounds(runner.bus())
+                    .and_then(|(_, in_front)| in_front)
+            } else {
+                None
+            };
             output.hidden_menu_height = if self.native_integrations {
                 runner
                     .bus()
@@ -383,8 +451,13 @@ impl GuiDriver {
         {
             use systemless::systems::macintosh::memory::MemoryBus;
             let dispatcher = runner.dispatcher();
+            let game_windows = (capture_crop && self.fit_game_window)
+                .then(|| dispatcher.game_document_window_structure_bounds(runner.bus()))
+                .flatten();
             output.crop = super::frame_snapshot::CropObservations {
                 dialog_bounds: dispatcher.visible_dialog_structure_bounds(runner.bus()),
+                main_window_bounds: game_windows.map(|(main, _)| main),
+                front_window_bounds: game_windows.and_then(|(_, in_front)| in_front),
                 framed_rect: capture_crop
                     .then(|| dispatcher.framed_manual_cport_presentation_rect(runner.bus()))
                     .flatten(),
@@ -447,10 +520,22 @@ impl GuiDriver {
         }
     }
 
+    pub(super) fn finish_guest_exit(&mut self) {
+        if self.guest_exit_reported {
+            return;
+        }
+        self.sync_save_files(true);
+        if let Some(reason) = self.runner.as_ref().and_then(super::guest_exit) {
+            eprintln!(
+                "[SYSTEMLESS] Guest exit {reason:?}. Total instructions: {}",
+                self.total_instructions
+            );
+        }
+        self.guest_exit_reported = true;
+    }
+
     pub(super) fn guest_requested_exit(&self) -> bool {
-        self.runner
-            .as_ref()
-            .is_some_and(FixtureRunner::halted_by_exit_to_shell)
+        self.runner.as_ref().and_then(super::guest_exit).is_some()
     }
 
     /// Wall-clock origin such that `tick_due_at(origin, now)` equals `guest_tick`.
@@ -589,7 +674,10 @@ impl GuiDriver {
             .map(|d| d.max(now))
             .unwrap_or(now);
 
-        let slice_budget = game::MAX_INSTRUCTIONS_PER_FRAME;
+        let slice_budget = frame_instruction_budget(
+            effective_target.saturating_sub(current_tick),
+            runner.instructions_per_tick(),
+        );
         let presentation_interval = self
             .last_audio_mix_time
             .replace(now)
@@ -632,6 +720,14 @@ impl GuiDriver {
         let mut foreground_steps = 0usize;
         let mut reserved_sound_steps = 0usize;
 
+        // Only a catch-up frame has an allowance to withhold, so only it
+        // reads the clock for its callbacks.
+        let callback_budget = |host_now: &mut dyn FnMut() -> std::time::Instant| {
+            let deadline_expired =
+                slice_budget > game::MAX_INSTRUCTIONS_PER_FRAME && host_now() >= cpu_deadline;
+            sound_callback_budget(slice_budget, deadline_expired)
+        };
+
         let mut cancelled = false;
         loop {
             if !safe_point(runner, &mut self.mouse_release_latch) {
@@ -664,19 +760,39 @@ impl GuiDriver {
             };
             total_steps += steps;
             foreground_steps += steps;
+            // Sized after the batch, which may itself have started a sound.
+            let batch_audio = runner.gui_audio_slice_samples(batch_audio);
             audio_mixed += batch_audio;
             if batch_audio > 0 {
                 // CPU batches share one presentation pass in render_frame.
                 // Keep audio callbacks serviced without repainting every window.
                 runner.mix_gui_audio_slice(batch_audio);
-                if let Some(steps) = service_pending_sound_work(
-                    runner,
-                    cpu_deadline,
-                    slice_budget,
-                    total_steps,
-                    &mut reserved_sound_steps,
-                ) {
+                loop {
+                    let budget = callback_budget(&mut host_now);
+                    let Some(steps) = service_pending_sound_work(
+                        runner,
+                        cpu_deadline,
+                        budget,
+                        total_steps,
+                        &mut reserved_sound_steps,
+                    ) else {
+                        break;
+                    };
                     total_steps += steps;
+                    if !runner.has_active_sound_callback()
+                        || runner.is_halted()
+                        || total_steps >= budget
+                        || host_now() >= cpu_deadline
+                    {
+                        break;
+                    }
+                    if !safe_point(runner, &mut self.mouse_release_latch) {
+                        cancelled = true;
+                        break;
+                    }
+                }
+                if cancelled {
+                    break;
                 }
             }
             if !running || runner.is_ui_tracking_active() {
@@ -685,14 +801,29 @@ impl GuiDriver {
         }
 
         if !cancelled && audio_mixed < audio_samples {
-            if let Some(steps) = service_pending_sound_work(
-                runner,
-                cpu_deadline,
-                slice_budget,
-                total_steps,
-                &mut reserved_sound_steps,
-            ) {
+            loop {
+                let budget = callback_budget(&mut host_now);
+                let Some(steps) = service_pending_sound_work(
+                    runner,
+                    cpu_deadline,
+                    budget,
+                    total_steps,
+                    &mut reserved_sound_steps,
+                ) else {
+                    break;
+                };
                 total_steps += steps;
+                if !runner.has_active_sound_callback()
+                    || runner.is_halted()
+                    || total_steps >= budget
+                    || host_now() >= cpu_deadline
+                {
+                    break;
+                }
+                if !safe_point(runner, &mut self.mouse_release_latch) {
+                    cancelled = true;
+                    break;
+                }
             }
         }
 
@@ -703,17 +834,40 @@ impl GuiDriver {
                     cancelled = true;
                     break;
                 }
-                let chunk_audio = remaining_audio.min(AUDIO_CALLBACK_CHUNK_SAMPLES);
+                let chunk_audio = runner
+                    .gui_audio_slice_samples(remaining_audio.min(AUDIO_CALLBACK_CHUNK_SAMPLES));
                 runner.mix_gui_audio_slice(chunk_audio);
                 remaining_audio -= chunk_audio;
-                if let Some(steps) = service_pending_sound_work(
-                    runner,
-                    cpu_deadline,
-                    slice_budget,
-                    total_steps,
-                    &mut reserved_sound_steps,
-                ) {
+                #[cfg(test)]
+                {
+                    audio_mixed += chunk_audio;
+                }
+                loop {
+                    let budget = callback_budget(&mut host_now);
+                    let Some(steps) = service_pending_sound_work(
+                        runner,
+                        cpu_deadline,
+                        budget,
+                        total_steps,
+                        &mut reserved_sound_steps,
+                    ) else {
+                        break;
+                    };
                     total_steps += steps;
+                    if !runner.has_active_sound_callback()
+                        || runner.is_halted()
+                        || total_steps >= budget
+                        || host_now() >= cpu_deadline
+                    {
+                        break;
+                    }
+                    if !safe_point(runner, &mut self.mouse_release_latch) {
+                        cancelled = true;
+                        break;
+                    }
+                }
+                if cancelled {
+                    break;
                 }
             }
         }
@@ -722,7 +876,7 @@ impl GuiDriver {
             if let Some(steps) = service_pending_sound_work(
                 runner,
                 cpu_deadline,
-                slice_budget,
+                callback_budget(&mut host_now),
                 total_steps,
                 &mut reserved_sound_steps,
             ) {
@@ -731,6 +885,15 @@ impl GuiDriver {
         }
 
         self.total_instructions += total_steps as u64;
+        #[cfg(test)]
+        {
+            self.last_frame_work = FrameWork {
+                foreground_instructions: foreground_steps,
+                sound_callback_instructions: total_steps - foreground_steps,
+                audio_samples_due: audio_samples,
+                audio_samples_mixed: audio_mixed,
+            };
+        }
         if foreground_steps > 0 {
             self.mouse_release_latch.observe_guest_progress();
         }
@@ -773,18 +936,22 @@ impl GuiDriver {
     }
 
     pub(super) fn should_render_frame(&self, debug_overlay_visible: bool) -> bool {
-        if self.force_next_render {
-            return true;
-        }
         if debug_overlay_visible {
             return true;
         }
         let Some(runner) = self.runner.as_ref() else {
-            return false;
+            return self.force_next_render;
         };
-        runner.is_halted()
-            || runner.is_ui_tracking_active()
-            || self.last_presented_guest_tick != Some(runner.guest_tick())
+        if runner.is_halted() || runner.is_ui_tracking_active() {
+            return true;
+        }
+        if !self.force_next_render && self.last_presented_guest_tick == Some(runner.guest_tick()) {
+            return false;
+        }
+        // With settled-frame presentation enabled, the runner holds a frame
+        // caught part-way through a redraw. Input-forced presents are held
+        // too, or a player moving or typing would see every mid-redraw frame.
+        runner.should_present_frame(self.last_presented_guest_tick)
     }
 }
 
@@ -980,5 +1147,179 @@ mod snapshot_tests {
                 .mouse_position(),
             (7, 11)
         );
+    }
+}
+
+#[cfg(test)]
+mod catch_up_tests {
+    use super::*;
+    use crate::FRAME_DURATION;
+    use std::cell::Cell;
+    use std::time::Instant;
+    use systemless::systems::macintosh::cpu::Register;
+    use systemless::systems::macintosh::memory::MemoryBus;
+
+    /// Instructions per tick of a PowerPC title measured in #6955: just under
+    /// the fixed per-frame cap, so a second tick cannot fit beside the first.
+    const LONG_TICK: u32 = 1_995_012;
+
+    /// A driver whose guest counts in D0 forever, `ticks_behind` ticks behind
+    /// the wall clock at a frame ending one frame after `now`.
+    fn driver(instructions_per_tick: u32, ticks_behind: u32, now: Instant) -> GuiDriver {
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, Default::default());
+        let pc = runner.bus_mut().alloc(4);
+        runner.bus_mut().write_word(pc, 0x5280); // ADDQ.L #1,D0
+        runner.bus_mut().write_word(pc + 2, 0x60FC); // BRA.S to the ADDQ
+        runner.cpu_mut().write_reg(Register::PC, pc);
+        runner.cpu_mut().write_reg(Register::A7, 0x0008_0000);
+        runner.bus_mut().write_long(0x016A, 0);
+        runner.set_instructions_per_tick(instructions_per_tick);
+        let mut driver = GuiDriver::new(
+            "catch-up-test".into(),
+            false,
+            false,
+            false,
+            Some(8),
+            UiThemeId::ClassicSystem7,
+        );
+        let frame_end = now + FRAME_DURATION;
+        driver.start_time = Some(GuiDriver::wall_clock_origin_for_guest_tick(
+            frame_end,
+            runner.guest_tick() + ticks_behind,
+        ));
+        driver.next_frame_time = Some(frame_end);
+        driver.runner = Some(runner);
+        driver
+    }
+
+    fn tick(driver: &GuiDriver) -> u32 {
+        driver.runner.as_ref().unwrap().guest_tick()
+    }
+
+    #[test]
+    fn a_frame_two_ticks_behind_runs_both_ticks_of_a_long_tick_guest() {
+        let now = Instant::now();
+        let mut driver = driver(LONG_TICK, 2, now);
+        let start = tick(&driver);
+        driver.step_frame_with_clock(|| now);
+        assert_eq!(tick(&driver), start + 2);
+        assert!(
+            driver.total_instructions > game::MAX_INSTRUCTIONS_PER_FRAME as u64,
+            "the second tick runs past the fixed cap"
+        );
+    }
+
+    #[test]
+    fn a_one_tick_frame_keeps_the_fixed_budget() {
+        let now = Instant::now();
+        let long_tick = (game::MAX_INSTRUCTIONS_PER_FRAME * 2) as u32;
+        let mut driver = driver(long_tick, 1, now);
+        let start = tick(&driver);
+        driver.step_frame_with_clock(|| now);
+        assert_eq!(tick(&driver), start, "the fixed cap ends the frame mid-tick");
+        assert!(driver.total_instructions <= game::MAX_INSTRUCTIONS_PER_FRAME as u64);
+    }
+
+    #[test]
+    fn an_input_wakeup_keeps_the_fixed_budget() {
+        let now = Instant::now();
+        let long_tick = (game::MAX_INSTRUCTIONS_PER_FRAME * 2) as u32;
+        let mut driver = driver(long_tick, 0, now);
+        driver.mouse_release_latch.press();
+        assert!(driver.mouse_release_latch.requires_guest_progress());
+        driver.step_frame_with_clock(|| now);
+        assert!(driver.total_instructions > 0, "the wakeup runs the guest");
+        assert!(driver.total_instructions <= game::MAX_INSTRUCTIONS_PER_FRAME as u64);
+    }
+
+    #[test]
+    fn a_deadline_that_expires_after_the_first_tick_ends_a_catch_up_frame() {
+        let now = Instant::now();
+        let mut driver = driver(LONG_TICK, 2, now);
+        let start = tick(&driver);
+        let first_tick_done = Cell::new(false);
+        driver.step_frame_with_safe_points(
+            || {
+                if first_tick_done.get() {
+                    now + FRAME_DURATION
+                } else {
+                    now
+                }
+            },
+            |runner, _| {
+                first_tick_done.set(runner.guest_tick() > start);
+                true
+            },
+        );
+        assert_eq!(tick(&driver), start + 1, "the second tick waits for the next frame");
+        assert!(driver.total_instructions < 2 * u64::from(LONG_TICK));
+    }
+
+    /// The catch-up allowance is foreground time. A sound callback still
+    /// pending when the deadline expires gets what the fixed cap leaves plus
+    /// its reserved slice, as it would in a frame that is not catching up,
+    /// while the frame's audio is still mixed in full.
+    #[test]
+    fn an_expired_deadline_keeps_the_catch_up_allowance_from_a_pending_sound_callback() {
+        use systemless::systems::macintosh::callback_manager::CallbackTaskArchitecture;
+        use systemless::systems::macintosh::sound::{PendingSoundCallback, SndCommand};
+
+        // A long tick that ends on a foreground batch boundary, so the
+        // foreground stops exactly there and leaves part of the fixed cap.
+        const TICK: u32 = 1_990_000;
+        let now = Instant::now();
+        let mut driver = driver(TICK, 2, now);
+        let start = tick(&driver);
+        let callback_addr = {
+            let runner = driver.runner.as_mut().unwrap();
+            let addr = runner.bus_mut().alloc(2);
+            runner.bus_mut().write_word(addr, 0x60FE); // BRA.S *: never returns
+            addr
+        };
+        let first_tick_done = Cell::new(false);
+        driver.step_frame_with_safe_points(
+            || {
+                if first_tick_done.get() {
+                    now + FRAME_DURATION
+                } else {
+                    now
+                }
+            },
+            |runner, _| {
+                if !first_tick_done.get() && runner.guest_tick() > start {
+                    first_tick_done.set(true);
+                    runner
+                        .dispatcher_mut()
+                        .queue_sound_callback(PendingSoundCallback::Command {
+                            architecture: CallbackTaskArchitecture::M68k,
+                            callback_addr,
+                            chan_ptr: 0x0001_2340,
+                            cmd: SndCommand {
+                                cmd: systemless::systems::macintosh::sound::cmd::CALLBACK,
+                                param1: 0,
+                                param2: 0,
+                            },
+                        });
+                }
+                true
+            },
+        );
+
+        let work = driver.last_frame_work;
+        assert_eq!(tick(&driver), start + 1, "the second tick waits for the next frame");
+        assert_eq!(work.foreground_instructions, TICK as usize);
+        let fixed_cap_remainder = game::MAX_INSTRUCTIONS_PER_FRAME - TICK as usize;
+        assert!(fixed_cap_remainder > 0);
+        assert_eq!(
+            work.sound_callback_instructions,
+            fixed_cap_remainder + crate::SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME,
+            "the callback runs out the fixed cap and its reserve, and no more"
+        );
+        assert!(work.audio_samples_due > 0);
+        assert_eq!(
+            work.audio_samples_mixed, work.audio_samples_due,
+            "the frame's audio is still mixed in full"
+        );
+        assert!(driver.runner.as_ref().unwrap().has_pending_sound_work());
     }
 }

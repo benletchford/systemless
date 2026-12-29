@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 /// Authoring version; publication and storage/journal versions are independent.
 pub const SCHEMA_VERSION: u32 = 1;
 /// Resolved entries, asset records, launch policy and generic plugin declarations.
-pub const COMPILED_SCHEMA_VERSION: u32 = 3;
+pub const COMPILED_SCHEMA_VERSION: u32 = 4;
 /// Stable category labels exposed by the public library filters.
 pub const CATEGORIES: &[&str] = &[
     "Arcade",
@@ -53,6 +53,9 @@ pub struct Entry {
     /// Original archive artifact selected for each architecture; empty uses the single archive.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub architecture_archives: BTreeMap<Architecture, String>,
+    /// Complete launch settings for a non-default port with its own archive.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub architecture_runtime: BTreeMap<Architecture, Runtime>,
     pub category: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
@@ -61,6 +64,9 @@ pub struct Entry {
     /// Enables the launcher, independently of listing and compatibility verification.
     #[serde(default, skip_serializing_if = "is_default")]
     pub launch_enabled: bool,
+    /// Curated native-app availability; omitted entries are excluded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeAvailability>,
     pub compatibility: Compatibility,
     #[serde(
         default,
@@ -80,6 +86,15 @@ pub struct Entry {
     pub plugins: Vec<Plugin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeAvailability {
+    #[serde(default)]
+    pub enabled: bool,
+    pub edition: String,
+    pub limits: String,
 }
 
 /// Optional downloads and installation files are declared assets, so provenance,
@@ -202,9 +217,16 @@ pub struct Verification {
 #[serde(default, deny_unknown_fields)]
 pub struct Runtime {
     pub worker: bool,
+    /// Prefer adaptive guest-visible compute after per-title qualification.
+    pub gpu_compute: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub launch_modifiers: Vec<LaunchModifier>,
     pub show_menu_bar: bool,
+    /// Hold each frame until the guest finishes redrawing (at most four
+    /// ticks), for titles that redraw straight into their window and flicker
+    /// when a frame is shown part-way through.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub present_settled_frames: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screen_depth: Option<u16>,
     pub addressing_24_bit: bool,
@@ -225,8 +247,10 @@ impl Default for Runtime {
     fn default() -> Self {
         Self {
             worker: true,
+            gpu_compute: false,
             launch_modifiers: Vec::new(),
             show_menu_bar: false,
+            present_settled_frames: false,
             screen_depth: None,
             addressing_24_bit: false,
             screen_size: None,

@@ -121,6 +121,73 @@
     }
 
     #[test]
+    fn window_collapse_queries_answer_false_and_pop_the_window() {
+        // IsWindowCollapsable ($000F) and IsWindowCollapsed ($0010) are
+        // Boolean functions of one WindowRef (MacWindows.h). Freddi Fish 4
+        // halted on them before its first screen.
+        let (mut d, mut cpu, mut bus) = setup();
+        for selector in [0x000Fu32, 0x0010] {
+            cpu.write_reg(Register::A7, TEST_SP);
+            cpu.write_reg(Register::D0, selector);
+            bus.write_long(TEST_SP, 0x0024_AD54);
+            bus.write_word(TEST_SP + 4, 0xFFFF);
+            bus.write_long(TEST_SP + 6, 0xDEAD_BEEF);
+            d.dispatch_quickdraw(true, 0x274, &mut cpu, &mut bus)
+                .expect("window collapse selector")
+                .unwrap();
+            assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 4);
+            assert_eq!(bus.read_word(TEST_SP + 4), 0, "FALSE");
+            assert_eq!(bus.read_long(TEST_SP + 6), 0xDEAD_BEEF);
+        }
+    }
+
+    #[test]
+    fn is_theme_in_color_uses_theme_and_pascal_device_arguments() {
+        use crate::ui_theme::UiThemeId;
+
+        let (mut d, mut cpu, mut bus) = setup();
+        for (theme, depth, color, expected) in [
+            (UiThemeId::ClassicSystem7, 8i16, 1u8, false),
+            (UiThemeId::ClassicSystem7, 32, 1, false),
+            (UiThemeId::SystemlessDefault, 8, 1, true),
+            (UiThemeId::SystemlessDefault, 2, 2, true),
+            (UiThemeId::SystemlessDefault, 16, 1, true),
+            (UiThemeId::SystemlessDefault, 32, 1, true),
+            (UiThemeId::SystemlessDefault, 1, 1, false),
+            (UiThemeId::SystemlessDefault, 0, 1, false),
+            (UiThemeId::SystemlessDefault, -1, 1, false),
+            (UiThemeId::SystemlessDefault, 8, 0, false),
+        ] {
+            d.set_ui_theme_id(theme);
+            cpu.write_reg(Register::A7, TEST_SP);
+            cpu.write_reg(Register::D0, 0xABCD_0024);
+            cpu.write_reg(Register::D1, 0x1234_5678);
+            cpu.write_reg(Register::A0, 0x0019_0000);
+            bus.write_word(TEST_SP - 2, 0xCAFE);
+            bus.write_byte(TEST_SP, color);
+            bus.write_byte(TEST_SP + 1, 0x6E);
+            bus.write_word(TEST_SP + 2, depth as u16);
+            bus.write_word(TEST_SP + 4, 0xA5A5);
+            bus.write_long(TEST_SP + 6, 0xDEAD_BEEF);
+
+            d.dispatch_quickdraw(true, 0x274, &mut cpu, &mut bus)
+                .expect("IsThemeInColor selector")
+                .unwrap();
+
+            assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 4);
+            assert_eq!(bus.read_word(TEST_SP + 4), if expected { 0x0100 } else { 0 });
+            assert_eq!(bus.read_word(TEST_SP - 2), 0xCAFE);
+            assert_eq!(bus.read_byte(TEST_SP), color);
+            assert_eq!(bus.read_byte(TEST_SP + 1), 0x6E);
+            assert_eq!(bus.read_word(TEST_SP + 2), depth as u16);
+            assert_eq!(bus.read_long(TEST_SP + 6), 0xDEAD_BEEF);
+            assert_eq!(cpu.read_reg(Register::D0), 0xABCD_0024);
+            assert_eq!(cpu.read_reg(Register::D1), 0x1234_5678);
+            assert_eq!(cpu.read_reg(Register::A0), 0x0019_0000);
+        }
+    }
+
+    #[test]
     fn appearance_registration_tracks_state_and_pascal_result_slot() {
         let (mut d, mut cpu, mut bus) = setup();
         cpu.write_reg(Register::D0, 0x15);
@@ -318,7 +385,7 @@
 
     #[test]
     fn growing_region_releases_each_superseded_backing_allocation() {
-        let (_d, _cpu, mut bus) = setup();
+        let (d, _cpu, mut bus) = setup();
         let handle = bus.alloc(4);
         let initial_ptr = bus.alloc(super::REGION_HEADER_SIZE);
         bus.write_long(handle, initial_ptr);
@@ -327,7 +394,7 @@
         let mut previous_ptr = initial_ptr;
         for edge_count in 2..64 {
             let data_words = (0..edge_count).map(|edge| edge as i16).collect::<Vec<_>>();
-            assert!(TrapDispatcher::write_region(
+            assert!(d.write_region(
                 &mut bus,
                 handle,
                 Some((0, 0, 1, edge_count as i16)),
@@ -521,13 +588,13 @@
         bus.write_word(port + 6, 0xC000);
         let vis_rgn = bus.read_long(port + 24);
         let clip_rgn = bus.read_long(port + 28);
-        assert!(TrapDispatcher::write_region(
+        assert!(d.write_region(
             &mut bus,
             vis_rgn,
             Some((0, 0, 342, 512)),
             &[],
         ));
-        assert!(TrapDispatcher::write_region(
+        assert!(d.write_region(
             &mut bus,
             clip_rgn,
             Some((-32767, -32767, 32767, 32767)),
@@ -684,12 +751,13 @@
     }
 
     fn make_complex_rgn(
+        d: &TrapDispatcher,
         bus: &mut MacMemoryBus,
         bbox: (i16, i16, i16, i16),
         data_words: &[i16],
     ) -> u32 {
         let handle = bus.alloc(4);
-        assert!(TrapDispatcher::write_region(
+        assert!(d.write_region(
             bus,
             handle,
             Some(bbox),
@@ -716,7 +784,7 @@
             // A two-pixel hole makes this a genuinely complex region and gives
             // FrameRgn an interior boundary to outline as well.
             rows[5] = vec![10, 14, 16, 20];
-            assert!(TrapDispatcher::write_region_from_rows(
+            assert!(d.write_region_from_rows(
                 &mut bus, rgn, 10, &rows
             ));
             assert!(bus.read_word(bus.read_long(rgn)) > super::REGION_HEADER_SIZE as u16);
@@ -1165,6 +1233,208 @@
             cpu.read_reg(Register::A7),
             sp_before + 80,
             "5 CalcMask calls aggregate exactly 80 bytes of stack pop"
+        );
+    }
+
+    #[test]
+    fn calcmask_marks_pixels_enclosed_from_the_edges() {
+        // Inside Macintosh Volume IV (1986), p. IV-22: CalcMask sets the
+        // pixels paint cannot reach from the outer edges through 0 bits, so
+        // an outlined box and its enclosed hole are masked.
+        let (mut d, mut cpu, mut bus) = setup();
+        let src = bus.alloc(10);
+        let dst = bus.alloc(10);
+        let source_rows = [0x00, 0x3C, 0x24, 0x3C, 0x00];
+        for (row, byte) in source_rows.iter().enumerate() {
+            bus.write_byte(src + row as u32 * 2, *byte);
+            bus.write_byte(src + row as u32 * 2 + 1, 0);
+            bus.write_byte(dst + row as u32 * 2, 0xAA);
+            bus.write_byte(dst + row as u32 * 2 + 1, 0x55);
+        }
+        bus.write_word(TEST_SP, 1); // words
+        bus.write_word(TEST_SP + 2, 5); // height
+        bus.write_word(TEST_SP + 4, 2); // dstRow
+        bus.write_word(TEST_SP + 6, 2); // srcRow
+        bus.write_long(TEST_SP + 8, dst);
+        bus.write_long(TEST_SP + 12, src);
+
+        let result = d.dispatch_quickdraw(true, 0x038, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 16);
+        for (row, expected) in [0x00, 0x3C, 0x3C, 0x3C, 0x00].iter().enumerate() {
+            assert_eq!(
+                [bus.read_byte(dst + row as u32 * 2), bus.read_byte(dst + row as u32 * 2 + 1)],
+                [*expected, 0],
+                "CalcMask row {row}"
+            );
+        }
+    }
+
+    /// An 8x6 8-bit source with a red (index 1) ring around a white hole on a
+    /// white background, and a garbage-filled one-bit destination.
+    fn write_color_mask_frame(
+        bus: &mut crate::memory::MacMemoryBus,
+        seed: [u16; 3],
+        match_proc: u32,
+    ) -> u32 {
+        let src_pixmap = 0x320100u32;
+        let dst_bitmap = 0x320200u32;
+        let src_base = 0x321000u32;
+        let dst_base = 0x322000u32;
+        let ctab = 0x323000u32;
+        let rect = 0x324000u32;
+        let seed_rgb = 0x324010u32;
+        write_color_table(
+            bus,
+            ctab,
+            0x40,
+            &[(0, 0xFFFF, 0xFFFF, 0xFFFF), (1, 0xFFFF, 0, 0), (2, 0, 0, 0)],
+        );
+        write_pixmap_indexed(bus, src_pixmap, src_base, 8, 8, 6, 8, ctab);
+        let rows: [[u8; 8]; 6] = [
+            [0, 0, 0, 0, 0, 0, 0, 0],
+            [0, 0, 1, 1, 1, 1, 0, 0],
+            [0, 0, 1, 0, 0, 1, 0, 0],
+            [0, 0, 1, 0, 0, 1, 0, 0],
+            [0, 0, 1, 1, 1, 1, 0, 0],
+            [0, 0, 0, 0, 0, 0, 0, 0],
+        ];
+        for (y, row) in rows.iter().enumerate() {
+            bus.write_bytes(src_base + y as u32 * 8, row);
+            bus.write_bytes(dst_base + y as u32 * 2, &[0xAA, 0x55]);
+        }
+        bus.write_long(dst_bitmap, dst_base);
+        bus.write_word(dst_bitmap + 4, 2);
+        for (offset, value) in [(6, 0), (8, 0), (10, 6), (12, 8)] {
+            bus.write_word(dst_bitmap + offset, value);
+            bus.write_word(rect + offset - 6, value);
+        }
+        for (channel, value) in seed.iter().enumerate() {
+            bus.write_word(seed_rgb + channel as u32 * 2, *value);
+        }
+        // CalcCMask(srcBits, dstBits, srcRect, maskRect, seedRGB, matchProc,
+        // matchData); SeedCFill shares the frame with seedH/seedV at +10/+8.
+        bus.write_long(TEST_SP + 24, src_pixmap);
+        bus.write_long(TEST_SP + 20, dst_bitmap);
+        bus.write_long(TEST_SP + 16, rect);
+        bus.write_long(TEST_SP + 12, rect);
+        bus.write_long(TEST_SP + 8, seed_rgb);
+        bus.write_long(TEST_SP + 4, match_proc);
+        bus.write_long(TEST_SP, 0x1234_5678);
+        dst_base
+    }
+
+    fn read_color_mask_rows(bus: &crate::memory::MacMemoryBus, dst_base: u32) -> Vec<[u8; 2]> {
+        (0..6)
+            .map(|y| {
+                [
+                    bus.read_byte(dst_base + y * 2),
+                    bus.read_byte(dst_base + y * 2 + 1),
+                ]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn calc_c_mask_default_proc_masks_the_region_enclosed_by_the_seed_colour() {
+        // ROM MaskAsm.a: CalcCMask's default search procedure sets the pixels
+        // whose RGB equals seedRGB, then CalcMask keeps what paint from the
+        // edges cannot reach (Inside Macintosh Volume V, V-88). The red ring
+        // and the white hole it encloses are masked; garbage is overwritten.
+        let (mut d, mut cpu, mut bus) = setup();
+        let dst_base = write_color_mask_frame(&mut bus, [0xFFFF, 0, 0], 0);
+        cpu.write_reg(Register::PC, 0x2000);
+
+        let result = d.dispatch_quickdraw(true, 0x24F, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 28);
+        assert_eq!(cpu.read_reg(Register::PC), 0x2000);
+        assert_eq!(
+            read_color_mask_rows(&bus, dst_base),
+            vec![[0x00, 0], [0x3C, 0], [0x3C, 0], [0x3C, 0], [0x3C, 0], [0x00, 0]]
+        );
+    }
+
+    #[test]
+    fn seed_c_fill_default_proc_fills_pixels_matching_the_seed_pixel() {
+        // ROM MaskAsm.a: SeedCFill clears the pixels matching the colour at
+        // the seed point, then SeedFill floods from the seed (Inside
+        // Macintosh Volume V, V-87). Seeding inside the hole fills only it.
+        let (mut d, mut cpu, mut bus) = setup();
+        let dst_base = write_color_mask_frame(&mut bus, [0, 0, 0], 0);
+        bus.write_word(TEST_SP + 10, 3); // seedH
+        bus.write_word(TEST_SP + 8, 2); // seedV
+
+        let result = d.dispatch_quickdraw(true, 0x250, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 28);
+        assert_eq!(
+            read_color_mask_rows(&bus, dst_base),
+            vec![[0x00, 0], [0x00, 0], [0x18, 0], [0x18, 0], [0x00, 0], [0x00, 0]]
+        );
+    }
+
+    #[test]
+    fn calc_c_mask_runs_the_application_match_proc_before_masking() {
+        // ROM MaskAsm.a: a non-NIL matchProc replaces the default search
+        // procedure and reads the seed colour and matchData from the matchRec
+        // at theGDevice^^.gdRefCon. Macromedia Director passes seedRGB white
+        // and a proc answering 0 for white and 1 for every other colour; its
+        // matte sprites (ColorMind pegs) need the resulting lasso mask.
+        let (mut d, mut cpu, mut bus) = setup();
+        let match_proc = 0x330000u32;
+        let dst_base = write_color_mask_frame(&mut bus, [0xFFFF; 3], match_proc);
+        for (register, value) in [
+            (Register::D3, 0xD3D3_D3D3),
+            (Register::A2, 0xA2A2_A2A2),
+            (Register::A3, 0xA3A3_A3A3),
+            (Register::A4, 0xA4A4_A4A4),
+            (Register::PC, 0x2000),
+        ] {
+            cpu.write_reg(register, value);
+        }
+
+        let result = d.dispatch_quickdraw(true, 0x24F, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        let stub = cpu.read_reg(Register::PC);
+        assert_ne!(stub, 0x2000, "the trap enters the guest matchProc loop");
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP, "the frame stays for the re-entry");
+        assert_eq!(cpu.read_reg(Register::A4), match_proc);
+        assert_eq!(cpu.read_reg(Register::D3), 1, "two source colours: white and red");
+        let rgbs = cpu.read_reg(Register::A2);
+        let results = cpu.read_reg(Register::A3);
+        let rgb = |index: u32| {
+            [0, 2, 4].map(|offset| bus.read_word(rgbs + index * 6 + offset))
+        };
+        assert_eq!(rgb(0), [0xFFFF, 0xFFFF, 0xFFFF]);
+        assert_eq!(rgb(1), [0xFFFF, 0, 0]);
+        let gdevice = d.active_gdevice_or_main(&mut bus);
+        let gd = bus.read_long(gdevice);
+        let match_rec = bus.read_long(gd + 26);
+        assert_eq!(
+            [0, 2, 4].map(|offset| bus.read_word(match_rec + offset)),
+            [0xFFFF, 0xFFFF, 0xFFFF]
+        );
+        assert_eq!(bus.read_long(match_rec + 6), 0x1234_5678);
+        // Run the loop's effect: Director's proc answers 0 for white, 1 else.
+        bus.write_long(results, 0);
+        bus.write_long(results + 4, 1);
+        let resume = stub + 26;
+        assert_eq!(bus.read_word(resume - 2), 0xAA4F, "the loop re-issues CalcCMask");
+        cpu.write_reg(Register::PC, resume);
+
+        let result = d.dispatch_quickdraw(true, 0x24F, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 28);
+        assert_eq!(cpu.read_reg(Register::PC), 0x2000);
+        assert_eq!(cpu.read_reg(Register::D3), 0xD3D3_D3D3);
+        assert_eq!(cpu.read_reg(Register::A2), 0xA2A2_A2A2);
+        assert_eq!(cpu.read_reg(Register::A3), 0xA3A3_A3A3);
+        assert_eq!(cpu.read_reg(Register::A4), 0xA4A4_A4A4);
+        assert_ne!(bus.read_long(gd + 26), match_rec, "gdRefCon is restored");
+        assert_eq!(
+            read_color_mask_rows(&bus, dst_base),
+            vec![[0x00, 0], [0x3C, 0], [0x3C, 0], [0x3C, 0], [0x3C, 0], [0x00, 0]]
         );
     }
 
@@ -1734,12 +2004,47 @@
         assert_eq!(d.pn_size, (1, 1));
         assert_eq!(d.pn_mode, 8);
         assert_eq!(d.pn_pat, [0xFF; 8]);
-        assert_eq!(
-            bus.read_long(crate::memory::globals::addr::THE_PORT),
-            port_ptr
-        );
         assert_eq!(*d.current_port, port_ptr);
         assert_ne!(*d.current_gdevice, 0);
+    }
+
+    /// Spectre opens a GrafPort in uninitialized stack memory, then draws a
+    /// picture into it. Stale grafProcs must not become picture callbacks.
+    #[test]
+    fn open_port_clears_stale_bottlenecks_before_draw_picture() {
+        let (mut d, mut cpu, mut bus) = setup();
+        let port_ptr = 0x300000u32;
+        bus.write_bytes(port_ptr, &[0xAA; 108]);
+        bus.write_long(port_ptr + 104, 0x350400);
+        bus.write_bytes(0x350400, &[0; 52]);
+        bus.write_long(0x350400 + 36, 0x360000); // getPicProc
+        bus.write_long(TEST_SP, port_ptr);
+        d.dispatch_quickdraw(true, 0x06F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        // IM:I I-163: colrBit, patStretch, picSave, rgnSave, polySave and
+        // grafProcs all start cleared.
+        let mut tail = [0xEE; 20];
+        for (i, byte) in tail.iter_mut().enumerate() {
+            *byte = bus.read_byte(port_ptr + 88 + i as u32);
+        }
+        assert_eq!(tail, [0; 20]);
+
+        let picture = [
+            0, 0, 0, 0, 0, 0, 0, 4, 0, 4, 0x11, 1, 0x1e, 0xa0, 0, 150, 0xff,
+        ];
+        bus.write_bytes(0x350100, &picture);
+        bus.write_long(0x350200, 0x350100);
+        bus.write_bytes(0x350300, &[0, 0, 0, 0, 0, 4, 0, 4]);
+        cpu.write_reg(Register::PC, 0x340002);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0x350300);
+        bus.write_long(TEST_SP + 4, 0x350200);
+        d.dispatch_quickdraw(true, 0x0F6, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::PC), 0x340002);
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
     }
 
     #[test]
@@ -1788,10 +2093,6 @@
         assert_eq!(bus.read_long(port_ptr + 76), 0);
         // Port should be set as current port
         assert_eq!(bus.read_long(global_ptr), port_ptr);
-        assert_eq!(
-            bus.read_long(crate::memory::globals::addr::THE_PORT),
-            port_ptr
-        );
         assert_eq!(*d.current_port, port_ptr);
         assert_ne!(*d.current_gdevice, 0);
     }
@@ -1906,14 +2207,35 @@
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 4);
         assert_eq!(*d.current_port, original_port);
         assert_eq!(
-            bus.read_long(crate::memory::globals::addr::THE_PORT),
-            original_port
-        );
-        assert_eq!(
             bus.read_long(watched),
             0xDEAD_BEEF,
             "SetPort must not synthesize pen state into non-port memory"
         );
+    }
+
+    #[test]
+    fn setport_preserves_window_manager_flags() {
+        use crate::memory::globals::addr::{PAINT_WHITE, SAVE_UPDATE};
+
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let a5 = cpu.read_reg(Register::A5);
+        let qd_globals = bus.read_long(a5);
+        let port = 0x181000;
+        for (save_update, paint_white) in [(1, 0), (0, 1)] {
+            bus.write_word(SAVE_UPDATE, save_update);
+            bus.write_word(PAINT_WHITE, paint_white);
+            bus.write_long(qd_globals, 0);
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, port);
+            d.dispatch_quickdraw(true, 0x073, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            assert_eq!(bus.read_long(qd_globals), port);
+            assert_eq!(bus.read_word(SAVE_UPDATE), save_update);
+            assert_eq!(bus.read_word(PAINT_WHITE), paint_white);
+        }
+        d.current_port.with_mut(|p| *p = 0);
+        assert_eq!(d.effective_the_port(&bus, 0), 0);
     }
 
     #[test]
@@ -1939,10 +2261,6 @@
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 4);
         assert_eq!(*d.current_port, port_ptr);
         assert_eq!(*d.current_gdevice, custom_gdh);
-        assert_eq!(
-            bus.read_long(crate::memory::globals::addr::THE_PORT),
-            port_ptr
-        );
         assert_eq!(bus.read_long(0x0CC8), custom_gdh);
 
         cpu.write_reg(Register::A7, TEST_SP);
@@ -2512,8 +2830,112 @@
             right: 1,
         };
         d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
-
         assert_eq!(bus.read_byte(screen_base), 7);
+
+        // Screen glyphs use the live palette without fetching the stale
+        // ColorSpec entries for each character drawn.
+        bus.write_byte(screen_base, 0);
+        bus.arm_access_watch(stale_ctab_ptr + 8, stale_ctab_ptr + 8 + 256 * 8);
+        d.draw_generic_shape(
+            &mut cpu,
+            &mut bus,
+            &rect,
+            ShapeOp::Glyph(0),
+            false,
+            |_, _| 255,
+        );
+        let hits = bus.take_access_watch().expect("armed ColorTable watch");
+        assert_eq!(bus.read_byte(screen_base), 7);
+        assert!(
+            hits.is_empty(),
+            "screen glyph accessed stale ColorTable: {hits:?}",
+        );
+    }
+
+    #[test]
+    fn make_itable_after_restoring_faded_screen_ctab_matches_logical_colors() {
+        // HeartQuest fades the screen to one pink with SetEntries, copies its
+        // real colours back into the device ColorTable, stamps a new ctSeed
+        // and calls MakeITable(NIL, NIL, 0) before drawing. The ROM's
+        // MakeITable/ITabMatch match against that device ColorTable, so black
+        // and white stay distinct while the hardware CLUT is still pink.
+        let (mut d, mut cpu, mut bus) = setup();
+        let gdh = d.ensure_main_gdevice(&mut bus);
+        let gd_ptr = bus.read_long(gdh);
+        let pixmap_handle = bus.read_long(gd_ptr + 22);
+        let pixmap_ptr = bus.read_long(pixmap_handle);
+        let screen_base = bus.read_long(pixmap_ptr);
+        let screen_row_bytes = (bus.read_word(pixmap_ptr + 4) & 0x3FFF) as u32;
+        d.screen_mode = (screen_base, screen_row_bytes, 800, 600, 8);
+
+        let pink = [0xFFFF, 0x6666, 0xFFFF];
+        let fade = bus.alloc(256 * 8);
+        for index in 0..256u32 {
+            let entry = fade + index * 8;
+            bus.write_word(entry, 0);
+            bus.write_word(entry + 2, pink[0]);
+            bus.write_word(entry + 4, pink[1]);
+            bus.write_word(entry + 6, pink[2]);
+        }
+        d.apply_set_entries_with_gdevice(&mut bus, fade, 0, 255);
+        assert_eq!(d.device_clut[255], pink);
+
+        let ctab_ptr = bus.read_long(bus.read_long(pixmap_ptr + 42));
+        let logical = TrapDispatcher::standard_mac_8bpp_clut();
+        for (index, rgb) in logical.iter().enumerate() {
+            let entry = ctab_ptr + 8 + index as u32 * 8;
+            bus.write_word(entry + 2, rgb[0]);
+            bus.write_word(entry + 4, rgb[1]);
+            bus.write_word(entry + 6, rgb[2]);
+        }
+        bus.write_long(ctab_ptr, 0x0001_2345);
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_word(TEST_SP, 0); // res
+        bus.write_long(TEST_SP + 2, 0); // iTabH: theGDevice's
+        bus.write_long(TEST_SP + 6, 0); // cTabH: theGDevice's
+        let result = d.dispatch_quickdraw(true, 0x239, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(d.device_clut[255], pink, "the hardware stays faded");
+
+        let port = bus.alloc(108);
+        bus.write_long(port + 2, pixmap_handle);
+        bus.write_word(port + 6, 0xC000);
+        bus.write_word(port + 16, 0);
+        bus.write_word(port + 18, 0);
+        bus.write_word(port + 20, 600);
+        bus.write_word(port + 22, 800);
+        make_rgn(&mut bus, 0x340000, 0x340100, 0, 0, 600, 800);
+        make_rgn(&mut bus, 0x340200, 0x340300, 0, 0, 600, 800);
+        bus.write_long(port + 24, 0x340100);
+        bus.write_long(port + 28, 0x340300);
+        d.set_current_port_state(&mut bus, &mut cpu, port, Some(gdh));
+
+        let black = bus.alloc(6);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, black);
+        let result = d.dispatch_quickdraw(true, 0x214, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(bus.read_long(port + 80), 255, "RGBForeColor black");
+
+        d.fg_color = (0, 0, 0);
+        d.bg_color = (0xFFFF, 0xFFFF, 0xFFFF);
+        d.pn_mode = 0;
+        d.pn_pat = [0xFF; 8];
+        let rect = Rect {
+            top: 0,
+            left: 0,
+            bottom: 1,
+            right: 2,
+        };
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        assert_eq!(bus.read_byte(screen_base), 255, "PaintRect black");
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Erase);
+        assert_eq!(bus.read_byte(screen_base + 1), 0, "EraseRect white");
+
+        // The next screen SetEntries makes the hardware authoritative again.
+        d.apply_set_entries_with_gdevice(&mut bus, fade, 0, 255);
+        assert!(!d.screen_logical_ctab_restored);
     }
 
     #[test]
@@ -2742,9 +3164,10 @@
         bus.write_long(port + 2, pixmap_handle);
         bus.write_word(port + 6, 0xC000);
         write_rect(&mut bus, port + 16, 0, 0, 6, 16);
-        let vis = make_complex_rgn(&mut bus, (0, 0, 6, 16), &[]);
+        let vis = make_complex_rgn(&d, &mut bus, (0, 0, 6, 16), &[]);
         let clip = if notched_clip {
             make_complex_rgn(
+                &d,
                 &mut bus,
                 (3, 4, 5, 10),
                 &[
@@ -2760,7 +3183,7 @@
                 ],
             )
         } else {
-            make_complex_rgn(&mut bus, (3, 4, 5, 10), &[])
+            make_complex_rgn(&d, &mut bus, (3, 4, 5, 10), &[])
         };
         bus.write_long(port + 24, vis);
         bus.write_long(port + 28, clip);
@@ -2830,15 +3253,16 @@
             bus.write_long(port + 2, pixmap_handle);
             bus.write_word(port + 6, 0xC000);
             write_rect(&mut bus, port + 16, 0, 0, 8, 16);
-            let vis = make_complex_rgn(&mut bus, (0, 0, 8, 16), &[]);
+            let vis = make_complex_rgn(&d, &mut bus, (0, 0, 8, 16), &[]);
             let clip = if complex_clip {
                 make_complex_rgn(
+                    &d,
                     &mut bus,
                     (2, 3, 6, 15),
                     &[2, 3, 15, super::REGION_STOP, 6, 3, 15, super::REGION_STOP, super::REGION_STOP],
                 )
             } else {
-                make_complex_rgn(&mut bus, (2, 3, 6, 15), &[])
+                make_complex_rgn(&d, &mut bus, (2, 3, 6, 15), &[])
             };
             bus.write_long(port + 24, vis);
             bus.write_long(port + 28, clip);
@@ -2910,9 +3334,10 @@
         let port = bus.alloc(96);
         write_bitmap_1bpp(&mut bus, port + 2, base, 5, (0, 0, 6, 40));
         write_rect(&mut bus, port + 16, 0, 0, 6, 40);
-        let vis = make_complex_rgn(&mut bus, (0, 0, 6, 40), &[]);
+        let vis = make_complex_rgn(&d, &mut bus, (0, 0, 6, 40), &[]);
         let clip = if notched_clip {
             make_complex_rgn(
+                &d,
                 &mut bus,
                 (2, 5, 5, 27),
                 &[
@@ -2932,7 +3357,7 @@
                 ],
             )
         } else {
-            make_complex_rgn(&mut bus, (2, 5, 5, 27), &[])
+            make_complex_rgn(&d, &mut bus, (2, 5, 5, 27), &[])
         };
         bus.write_long(port + 24, vis);
         bus.write_long(port + 28, clip);
@@ -2965,7 +3390,7 @@
             4 => {
                 let handle = bus.alloc(4);
                 let rows = vec![vec![3, 29], vec![3, 12, 14, 29], vec![3, 29], vec![3, 29]];
-                assert!(TrapDispatcher::write_region_from_rows(
+                assert!(d.write_region_from_rows(
                     &mut bus, handle, 1, &rows
                 ));
                 d.draw_rgn(&mut cpu, &mut bus, handle, op);
@@ -3031,6 +3456,158 @@
         }
     }
 
+    /// Push one argument and dispatch a QuickDraw trap that takes it.
+    fn qd_call_long(
+        d: &mut TrapDispatcher,
+        cpu: &mut impl CpuOps,
+        bus: &mut MacMemoryBus,
+        trap: u16,
+        arg: u32,
+    ) {
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, arg);
+        assert!(d.dispatch_quickdraw(true, trap, cpu, bus).unwrap().is_ok());
+    }
+
+    fn one_bit_rows(bus: &MacMemoryBus, base: u32, row_bytes: u32, rows: u32) -> Vec<String> {
+        (0..rows)
+            .map(|row| {
+                bus.read_bytes(base + row * row_bytes, 2)
+                    .iter()
+                    .map(|byte| format!("{byte:08b}"))
+                    .collect::<String>()
+                    .replace('0', ".")
+                    .replace('1', "#")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_bit_gworld_paints_with_the_white_foreground_like_color_quickdraw() {
+        // Diamonds 3D builds its ball masks in a 1-bit GWorld with
+        // ForeColor(whiteColor); PaintRect(r); ForeColor(blackColor);
+        // InsetRect(r, 1, 1); PaintOval(r). Color QuickDraw inks a one-bit
+        // destination with the low bits of the port's resolved fgColor and
+        // bkColor pixels (QDUtil.a ColorMap, DoOneBit), so the white PaintRect
+        // clears the mask and only the oval stays set. Painting black
+        // regardless of the foreground left an opaque square behind the ball.
+        let (mut d, mut cpu, mut bus) = setup();
+        let bounds_ptr = 0x300000u32;
+        let gworld_ptr_ptr = 0x300100u32;
+        write_rect(&mut bus, bounds_ptr, 0, 0, 8, 16);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0u32);
+        bus.write_long(TEST_SP + 4, 0u32);
+        bus.write_long(TEST_SP + 8, 0u32);
+        bus.write_long(TEST_SP + 12, bounds_ptr);
+        bus.write_word(TEST_SP + 16, 1u16);
+        bus.write_long(TEST_SP + 18, gworld_ptr_ptr);
+        assert!(d
+            .dispatch_quickdraw(true, 0x31D, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+        let gworld = bus.read_long(gworld_ptr_ptr);
+        let gdh = d.gworld_devices.get(&gworld).copied().unwrap_or(0);
+        cpu.write_reg(Register::A7, TEST_SP);
+        cpu.write_reg(Register::D0, 0x0008_0006);
+        bus.write_long(TEST_SP, gdh);
+        bus.write_long(TEST_SP + 4, gworld);
+        assert!(d
+            .dispatch_quickdraw(true, 0x31D, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+        assert_eq!(*d.current_port, gworld);
+        let pm_ptr = bus.read_long(bus.read_long(gworld + 2));
+        assert_eq!(
+            bus.read_word(pm_ptr + 32),
+            1,
+            "the GWorld must be one bit deep"
+        );
+        let base = TrapDispatcher::offscreen_pixmap_base_ptr(&bus, pm_ptr);
+        let row_bytes = u32::from(bus.read_word(pm_ptr + 4) & 0x3FFF);
+        for row in 0..8 {
+            bus.write_bytes(base + row * row_bytes, &[0xFF, 0xFF]);
+        }
+
+        let rect = bus.alloc(8);
+        write_rect(&mut bus, rect, 0, 0, 8, 16);
+        qd_call_long(&mut d, &mut cpu, &mut bus, 0x062, 30); // ForeColor(whiteColor)
+        qd_call_long(&mut d, &mut cpu, &mut bus, 0x0A2, rect); // PaintRect
+        assert_eq!(
+            one_bit_rows(&bus, base, row_bytes, 8),
+            vec!["................"; 8],
+            "a white foreground must clear the one-bit mask"
+        );
+
+        qd_call_long(&mut d, &mut cpu, &mut bus, 0x062, 33); // ForeColor(blackColor)
+        write_rect(&mut bus, rect, 0, 4, 8, 12);
+        qd_call_long(&mut d, &mut cpu, &mut bus, 0x0B8, rect); // PaintOval
+        let rows = one_bit_rows(&bus, base, row_bytes, 8);
+        assert!(
+            rows.iter()
+                .all(|row| row[..4].chars().all(|c| c == '.') && row[12..].chars().all(|c| c == '.')),
+            "a black oval must leave the cleared corners transparent: {rows:#?}"
+        );
+        assert!(rows[4].contains('#'), "the oval must be painted: {rows:#?}");
+    }
+
+    #[test]
+    fn basic_grafport_one_bit_inks_follow_the_classic_normal_bit() {
+        // QDUtil.a ColorMap (remapOld1bit): on a basic GrafPort drawing into a
+        // one-bit bitmap with colrBit 0, a foreground whose normal bit is
+        // clear (whiteColor) paints white and a background whose normal bit is
+        // set (any colour but whiteColor) erases black. Inside Macintosh
+        // Volume I (1985), pp. I-158 and I-173.
+        let (mut d, mut cpu, mut bus) = setup();
+        let base = bus.alloc(2 * 4);
+        let port = bus.alloc(108);
+        write_bitmap_1bpp(&mut bus, port + 2, base, 2, (0, 0, 4, 16));
+        write_rect(&mut bus, port + 16, 0, 0, 4, 16);
+        let vis = make_complex_rgn(&d, &mut bus, (0, 0, 4, 16), &[]);
+        let clip = make_complex_rgn(&d, &mut bus, (0, 0, 4, 16), &[]);
+        bus.write_long(port + 24, vis);
+        bus.write_long(port + 28, clip);
+        d.set_current_port_state(&mut bus, &mut cpu, port, None);
+        d.pn_pat = [0xFF; 8];
+        d.bk_pat = [0x00; 8];
+        d.pn_mode = 8;
+        let rect = bus.alloc(8);
+
+        bus.write_bytes(base, &[0xFF; 8]);
+        write_rect(&mut bus, rect, 0, 0, 1, 16);
+        qd_call_long(&mut d, &mut cpu, &mut bus, 0x062, 30); // ForeColor(whiteColor)
+        qd_call_long(&mut d, &mut cpu, &mut bus, 0x0A2, rect); // PaintRect
+
+        write_rect(&mut bus, rect, 1, 0, 2, 16);
+        qd_call_long(&mut d, &mut cpu, &mut bus, 0x062, 205); // ForeColor(redColor)
+        bus.write_bytes(base + 2, &[0x00, 0x00]);
+        qd_call_long(&mut d, &mut cpu, &mut bus, 0x0A2, rect); // PaintRect
+
+        write_rect(&mut bus, rect, 2, 0, 3, 16);
+        qd_call_long(&mut d, &mut cpu, &mut bus, 0x063, 33); // BackColor(blackColor)
+        bus.write_bytes(base + 4, &[0x00, 0x00]);
+        qd_call_long(&mut d, &mut cpu, &mut bus, 0x0A3, rect); // EraseRect
+
+        assert_eq!(
+            one_bit_rows(&bus, base, 2, 4),
+            vec![
+                "................",
+                "################",
+                "################",
+                "################"
+            ],
+            "whiteColor paints white, other foregrounds black, a black background erases black"
+        );
+
+        // A negative colrBit keeps the black-on-white defaults.
+        bus.write_word(port + 88, 0xFFFF);
+        write_rect(&mut bus, rect, 3, 0, 4, 16);
+        qd_call_long(&mut d, &mut cpu, &mut bus, 0x062, 30); // ForeColor(whiteColor)
+        bus.write_bytes(base + 6, &[0x00, 0x00]);
+        qd_call_long(&mut d, &mut cpu, &mut bus, 0x0A2, rect); // PaintRect
+        assert_eq!(one_bit_rows(&bus, base, 2, 4)[3], "################");
+    }
+
     #[test]
     fn gpu_classic_glyph_rows_match_software_at_every_depth_and_transfer() {
         for depth in [1, 2, 4, 8, 16, 32] {
@@ -3064,6 +3641,7 @@
                             );
                         }
                         let clip = make_complex_rgn(
+                            &d,
                             &mut bus,
                             (2, 4, 12, 30),
                             &[
@@ -3209,7 +3787,7 @@
                     let handle = bus.alloc(4);
                     let mut rows = vec![vec![5, 31]; 7];
                     rows[3] = vec![5, 12, 20, 31];
-                    assert!(TrapDispatcher::write_region_from_rows(
+                    assert!(d.write_region_from_rows(
                         &mut bus, handle, 3, &rows
                     ));
                     d.draw_rgn(&mut cpu, &mut bus, handle, op);
@@ -3336,7 +3914,7 @@
         bus.write_long(port + 2, pixmap_handle);
         bus.write_word(port + 6, 0xC000);
         write_rect(&mut bus, port + 16, 0, 0, 40, 64);
-        let vis = make_complex_rgn(&mut bus, (0, 0, 40, 64), &[]);
+        let vis = make_complex_rgn(&d, &mut bus, (0, 0, 40, 64), &[]);
         bus.write_long(port + 24, vis);
         bus.write_long(port + 28, vis);
         d.set_current_port_state(&mut bus, &mut cpu, port, None);
@@ -3424,6 +4002,46 @@
         );
     }
 
+    fn inverted_text_repaint(chars: &[char]) -> Vec<u8> {
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let globals = bus.read_long(cpu.read_reg(Register::A5));
+        let port = bus.read_long(globals);
+        d.set_current_port_state(&mut bus, &mut cpu, port, None);
+        d.tx_font = 4;
+        d.tx_size = 9;
+        d.tx_mode = 4;
+        for &ch in chars {
+            d.pn_loc = (20, 24);
+            d.draw_char(&mut cpu, &mut bus, ch);
+        }
+        let base = bus.read_long(0x0824);
+        bus.read_bytes(base, 64 * 32)
+    }
+
+    #[test]
+    fn not_src_copy_repaint_replaces_old_digit_ink() {
+        assert_eq!(
+            inverted_text_repaint(&['8', '1']),
+            inverted_text_repaint(&['1']),
+            "Replacing a digit must not retain the old glyph's fringe pixels"
+        );
+    }
+
+    #[test]
+    fn not_src_copy_space_replaces_the_full_character_cell() {
+        let pixels = inverted_text_repaint(&[' ']);
+        for y in 0..32 {
+            for byte in 0..64 {
+                let expected = if (12..22).contains(&y) && byte == 3 {
+                    0xF8
+                } else {
+                    0
+                };
+                assert_eq!(pixels[y * 64 + byte], expected, "row={y} byte={byte}");
+            }
+        }
+    }
+
     #[test]
     fn plain_glyphs_paint_exactly_their_bitmap_pixels() {
         // Covers the tightened plain-glyph rect: every bitmap pixel (first
@@ -3465,8 +4083,9 @@
         bus.write_word(port + 6, 0xC000);
         write_rect(&mut bus, port + 16, 0, 0, 2, 4);
 
-        let vis = make_complex_rgn(&mut bus, (0, 0, 2, 4), &[]);
+        let vis = make_complex_rgn(&d, &mut bus, (0, 0, 2, 4), &[]);
         let clip = make_complex_rgn(
+            &d,
             &mut bus,
             (0, 0, 2, 4),
             &[
@@ -3553,10 +4172,6 @@
         let a5 = cpu.read_reg(Register::A5);
         let global_ptr = bus.read_long(a5);
         assert_eq!(bus.read_long(global_ptr), new_port);
-        assert_eq!(
-            bus.read_long(crate::memory::globals::addr::THE_PORT),
-            new_port
-        );
         assert_eq!(*d.current_port, new_port);
         assert_ne!(*d.current_gdevice, 0);
     }
@@ -3732,6 +4347,65 @@
         assert_eq!(bus.read_word(port_ptr + 18) as i16, 20); // left
     }
 
+    #[test]
+    fn set_origin_offsets_complex_vis_region_rows_with_its_bounds() {
+        // IM:I I-166: SetOrigin offsets visRgn into the new coordinate
+        // system. A visRgn with a hole (a window partly covered by another)
+        // must move its scanline data, not only its bounding box, or clipping
+        // drifts away from the covered area. THINK Class Library calls
+        // SetOrigin for every pane it draws.
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let port_ptr = 0x181000u32;
+        let vis = make_complex_rgn(
+            &d,
+            &mut bus,
+            (0, 0, 40, 60),
+            &[
+                0,
+                0,
+                60,
+                super::REGION_STOP,
+                10,
+                20,
+                30,
+                super::REGION_STOP,
+                20,
+                20,
+                30,
+                super::REGION_STOP,
+                40,
+                0,
+                60,
+                super::REGION_STOP,
+                super::REGION_STOP,
+            ],
+        );
+        bus.write_long(port_ptr + 24, vis);
+        assert!(
+            !TrapDispatcher::region_contains_point(&bus, vis, 15, 25),
+            "precondition: the hole is at (10,20)-(20,30)"
+        );
+
+        bus.write_word(TEST_SP, 10u16); // v
+        bus.write_word(TEST_SP + 2, 20u16); // h
+        let result = d.dispatch_quickdraw(true, 0x078, &mut cpu, &mut bus);
+
+        assert!(result.unwrap().is_ok());
+        assert_eq!(
+            TrapDispatcher::region_bbox(&bus, vis),
+            Some((10, 20, 50, 80)),
+            "SetOrigin should offset the visRgn bounding box"
+        );
+        assert!(
+            !TrapDispatcher::region_contains_point(&bus, vis, 25, 45),
+            "the hole must move with the bounding box"
+        );
+        assert!(
+            TrapDispatcher::region_contains_point(&bus, vis, 15, 25),
+            "the hole's old position is visible after the offset"
+        );
+    }
+
     // ==================== Clipping ====================
 
     #[test]
@@ -3800,6 +4474,7 @@
         bus.write_long(port_ptr + 28, clip_handle);
 
         let src = make_complex_rgn(
+            &d,
             &mut bus,
             (0, 0, 4, 6),
             &[
@@ -3881,6 +4556,7 @@
         let (mut d, mut cpu, mut bus) = setup_with_port();
         let port_ptr = 0x181000u32;
         let clip = make_complex_rgn(
+            &d,
             &mut bus,
             (0, 0, 4, 6),
             &[
@@ -4365,6 +5041,36 @@
     }
 
     #[test]
+    fn mappt_rounds_halves_away_from_zero_like_the_rom() {
+        // (pt, srcRect, dstRect, expected) recorded on Mac OS 8.1.
+        let cases: [((i16, i16), [i16; 4], [i16; 4], (i16, i16)); 3] = [
+            ((-144, -178), [-59, 134, 7, 205], [-49, 188, 44, 261], (-169, -133)),
+            ((145, -160), [149, -106, 165, -25], [-108, -150, -14, -76], (-132, -199)),
+            ((-3, -264), [0, 0, 30, 26], [0, 0, 91, 90], (-9, -914)),
+        ];
+        for ((v, h), src, dst, expected) in cases {
+            let (mut d, mut cpu, mut bus) = setup();
+            let pt_ptr = 0x300020u32;
+            let src_rect_ptr = 0x300120u32;
+            let dst_rect_ptr = 0x300220u32;
+            bus.write_word(pt_ptr, v as u16);
+            bus.write_word(pt_ptr + 2, h as u16);
+            write_rect(&mut bus, src_rect_ptr, src[0], src[1], src[2], src[3]);
+            write_rect(&mut bus, dst_rect_ptr, dst[0], dst[1], dst[2], dst[3]);
+            bus.write_long(TEST_SP, dst_rect_ptr);
+            bus.write_long(TEST_SP + 4, src_rect_ptr);
+            bus.write_long(TEST_SP + 8, pt_ptr);
+            d.dispatch_quickdraw(true, 0x0F9, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (bus.read_word(pt_ptr) as i16, bus.read_word(pt_ptr + 2) as i16),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn mappt_consumes_point_and_rect_arguments() {
         // Inside Macintosh Volume I (1985), p. I-196:
         // MapPt(pt, srcRect, dstRect) consumes 12 bytes of pointers.
@@ -4398,6 +5104,153 @@
         let result = d.dispatch_quickdraw(true, 0x0FB, &mut cpu, &mut bus);
         assert!(result.unwrap().is_ok());
         assert_eq!(read_rgn_bbox(&bus, rgn_handle), (20, 40, 100, 240));
+    }
+
+    #[test]
+    fn maprgn_transforms_complex_membership_and_normalizes_collapsed_edges() {
+        // A 6x4 shape with a 2x2 hole. Expectations describe actual covered
+        // intervals, independently of the differential region encoding.
+        let source = vec![
+            vec![20, 26],
+            vec![20, 22, 24, 26],
+            vec![20, 22, 24, 26],
+            vec![20, 26],
+        ];
+        let cases = [
+            (
+                (110, 220, 114, 226),
+                110,
+                vec![
+                    vec![220, 226],
+                    vec![220, 222, 224, 226],
+                    vec![220, 222, 224, 226],
+                    vec![220, 226],
+                ],
+            ),
+            (
+                (100, 200, 108, 212),
+                100,
+                vec![
+                    vec![200, 212],
+                    vec![200, 212],
+                    vec![200, 204, 208, 212],
+                    vec![200, 204, 208, 212],
+                    vec![200, 204, 208, 212],
+                    vec![200, 204, 208, 212],
+                    vec![200, 212],
+                    vec![200, 212],
+                ],
+            ),
+            ((0, 0, 2, 3), 0, vec![vec![0, 1, 2, 3], vec![0, 3]]),
+            (
+                (4, 6, 0, 0),
+                0,
+                vec![vec![0, 6], vec![0, 2, 4, 6], vec![0, 2, 4, 6], vec![0, 6]],
+            ),
+        ];
+        for (dst, top, expected) in cases {
+            let (mut d, mut cpu, mut bus) = setup();
+            let handle = bus.alloc(4);
+            assert!(d.write_region_from_rows(
+                &mut bus, handle, 10, &source
+            ));
+            let src_ptr = bus.alloc(8);
+            let dst_ptr = bus.alloc(8);
+            write_rect(&mut bus, src_ptr, 10, 20, 14, 26);
+            write_rect(&mut bus, dst_ptr, dst.0, dst.1, dst.2, dst.3);
+            bus.write_long(TEST_SP, dst_ptr);
+            bus.write_long(TEST_SP + 4, src_ptr);
+            bus.write_long(TEST_SP + 8, handle);
+            cpu.write_reg(Register::D1, 0x12345678);
+            assert!(d
+                .dispatch_quickdraw(true, 0x0FB, &mut cpu, &mut bus)
+                .unwrap()
+                .is_ok());
+            assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 12);
+            assert_eq!(cpu.read_reg(Register::D1), 0x12345678);
+            assert_eq!(
+                TrapDispatcher::region_rows_for_band(&bus, handle, top, top + expected.len() as i16),
+                expected
+            );
+            assert_eq!(bus.read_long(TEST_SP + 8), handle);
+        }
+    }
+
+    #[test]
+    fn maprgn_canonicalizes_empty_results_and_handles_extreme_products() {
+        for dst in [(5, 7, 5, 12), (5, 7, 9, 7)] {
+            let (mut d, mut cpu, mut bus) = setup();
+            let handle = make_complex_rgn(&d, &mut bus, (10, 20, 14, 26), &[]);
+            let src_ptr = bus.alloc(8);
+            let dst_ptr = bus.alloc(8);
+            write_rect(&mut bus, src_ptr, 10, 20, 14, 26);
+            write_rect(&mut bus, dst_ptr, dst.0, dst.1, dst.2, dst.3);
+            bus.write_long(TEST_SP, dst_ptr);
+            bus.write_long(TEST_SP + 4, src_ptr);
+            bus.write_long(TEST_SP + 8, handle);
+            assert!(d
+                .dispatch_quickdraw(true, 0x0FB, &mut cpu, &mut bus)
+                .unwrap()
+                .is_ok());
+            assert_eq!(read_rgn_bbox(&bus, handle), (0, 0, 0, 0));
+            assert_eq!(bus.read_word(bus.read_long(handle)), 10);
+        }
+        let (mut d, mut cpu, mut bus) = setup();
+        let handle = make_complex_rgn(&d, &mut bus, (-32768, -32768, 32767, 32767), &[]);
+        let src_ptr = bus.alloc(8);
+        let dst_ptr = bus.alloc(8);
+        write_rect(&mut bus, src_ptr, -32768, -32768, 32767, 32767);
+        write_rect(&mut bus, dst_ptr, -32768, -32768, 32766, 32766);
+        bus.write_long(TEST_SP, dst_ptr);
+        bus.write_long(TEST_SP + 4, src_ptr);
+        bus.write_long(TEST_SP + 8, handle);
+        assert!(d
+            .dispatch_quickdraw(true, 0x0FB, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+        assert_eq!(read_rgn_bbox(&bus, handle), (-32768, -32768, 32766, 32766));
+    }
+
+    #[test]
+    fn maprgn_snapshots_aliased_rectangles_and_preserves_zero_source_axis() {
+        let (mut d, mut cpu, mut bus) = setup();
+        let rows = vec![vec![20, 26], vec![20, 22, 24, 26], vec![20, 26]];
+        let handle = bus.alloc(4);
+        assert!(d.write_region_from_rows(
+            &mut bus, handle, 10, &rows
+        ));
+        let ptr = bus.read_long(handle);
+        let dst = bus.alloc(8);
+        write_rect(&mut bus, dst, 100, 200, 106, 212);
+        bus.write_long(TEST_SP, dst);
+        bus.write_long(TEST_SP + 4, ptr + 2); // src aliases original bbox
+        bus.write_long(TEST_SP + 8, handle);
+        assert!(d
+            .dispatch_quickdraw(true, 0x0FB, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+        assert_eq!(read_rgn_bbox(&bus, handle), (100, 200, 106, 212));
+        assert_eq!(
+            TrapDispatcher::region_rows_for_band(&bus, handle, 102, 104),
+            vec![vec![200, 204, 208, 212]; 2]
+        );
+        assert_eq!(bus.read_long(TEST_SP + 8), handle);
+        // Retain the established MapPt zero-source-span policy for that
+        // axis; the other axis still maps normally.
+        let src = bus.alloc(8);
+        write_rect(&mut bus, src, 100, 200, 100, 212);
+        write_rect(&mut bus, dst, 0, 0, 20, 12);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP + 4, src);
+        assert!(d
+            .dispatch_quickdraw(true, 0x0FB, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+        assert_eq!(read_rgn_bbox(&bus, handle), (100, 0, 106, 12));
+        assert_eq!(
+            TrapDispatcher::region_rows_for_band(&bus, handle, 102, 104),
+            vec![vec![0, 4, 8, 12]; 2]
+        );
     }
 
     #[test]
@@ -4904,6 +5757,7 @@
         // source region; complex scanline data is part of that structure.
         let (mut d, mut cpu, mut bus) = setup();
         let src = make_complex_rgn(
+            &d,
             &mut bus,
             (0, 0, 4, 6),
             &[
@@ -5079,6 +5933,7 @@
         let (mut d, mut cpu, mut bus) = setup();
 
         let complex = make_complex_rgn(
+            &d,
             &mut bus,
             (0, 0, 4, 6),
             &[
@@ -5138,6 +5993,7 @@
         let (mut d, mut cpu, mut bus) = setup();
 
         let unordered = make_complex_rgn(
+            &d,
             &mut bus,
             (0, 0, 1, 6),
             &[
@@ -5157,6 +6013,7 @@
             ],
         );
         let ordered = make_complex_rgn(
+            &d,
             &mut bus,
             (0, 0, 1, 6),
             &[
@@ -5197,6 +6054,7 @@
         // region shape. Complex scanline coordinates must move with the bbox.
         let (mut d, mut cpu, mut bus) = setup();
         let rgn = make_complex_rgn(
+            &d,
             &mut bus,
             (0, 0, 3, 6),
             &[
@@ -5253,7 +6111,7 @@
             vec![0, 10],
             vec![0, 10],
         ];
-        assert!(TrapDispatcher::write_region_from_rows(
+        assert!(d.write_region_from_rows(
             &mut bus, rgn, 0, &rows
         ));
         assert!(
@@ -5595,6 +6453,89 @@
     }
 
     #[test]
+    fn original_font_resource_names_its_family_without_a_fond() {
+        // Inside Macintosh Volume I (1985), p. I-234: a FONT resource ID is
+        // 128 times the font number plus the size, and size 0 is named.
+        let (mut d, _, _) = setup();
+        let mut file = ResourceFileMap::default();
+        file.named
+            .insert((*b"FONT", ".Original".to_string()), (-16384, 0x1234));
+        file.named
+            .insert((*b"FONT", "Sixteen".to_string()), (-16368, 0x5678));
+        d.set_loaded_resources_for_test(LoadedResources {
+            files: HashMap::from([(0, file)]),
+            names: HashMap::from([(0, "Application".to_string())]),
+            search_order: vec![0],
+            current_file: 0,
+        });
+
+        assert_eq!(d.loaded_font_id_for_name(".original"), Some(384));
+        assert_eq!(d.loaded_font_name_for_id(384), Some(".Original"));
+        assert_eq!(d.loaded_font_id_for_name("Sixteen"), None);
+    }
+
+    #[test]
+    fn application_fond_is_hidden_while_the_system_file_is_current() {
+        // IM:I (1985), pp. I-116 and I-223: UseResFile(0) makes the System
+        // file current, so the search chain is the System file alone and an
+        // application-only family has neither name nor number. Ultima III
+        // 1.3 reports a conflicting "UltimaThree" font when GetFontName
+        // still finds its own FOND 1530 there.
+        type Cpu = super::super::test_helpers::MockCpu;
+        let (mut d, mut cpu, mut bus) = setup();
+        let mut file = ResourceFileMap::default();
+        file.named
+            .insert((*b"FOND", "UltimaThree".to_string()), (1530, 0x1234));
+        d.set_loaded_resources_for_test(LoadedResources {
+            files: HashMap::from([(0, file)]),
+            names: HashMap::from([(0, "Application".to_string())]),
+            search_order: vec![0],
+            current_file: 0,
+        });
+        let app_ref = 0x0C40u16;
+        bus.write_word(crate::memory::globals::addr::CUR_APREF_NUM, app_ref);
+        let name_ptr = 0x300000u32;
+        let num_ptr = 0x300100u32;
+        let query_ptr = 0x300200u32;
+        bus.write_pstring(query_ptr, b"UltimaThree");
+
+        let use_res_file =
+            |d: &mut TrapDispatcher, cpu: &mut Cpu, bus: &mut MacMemoryBus, refnum: u16| {
+                cpu.write_reg(Register::A7, TEST_SP);
+                bus.write_word(TEST_SP, refnum);
+                assert!(d.dispatch_toolbox(true, 0x198, cpu, bus).unwrap().is_ok());
+                assert_eq!(bus.read_word(0x0A60), 0);
+            };
+        let get_font_name = |d: &mut TrapDispatcher, cpu: &mut Cpu, bus: &mut MacMemoryBus| {
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_byte(name_ptr, 0xFF);
+            bus.write_long(TEST_SP, name_ptr);
+            bus.write_word(TEST_SP + 4, 1530);
+            assert!(d.dispatch_quickdraw(true, 0x0FF, cpu, bus).unwrap().is_ok());
+            bus.read_byte(name_ptr)
+        };
+        let get_fnum = |d: &mut TrapDispatcher, cpu: &mut Cpu, bus: &mut MacMemoryBus| {
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_word(num_ptr, 0xFFFF);
+            bus.write_long(TEST_SP, num_ptr);
+            bus.write_long(TEST_SP + 4, query_ptr);
+            assert!(d.dispatch_quickdraw(true, 0x100, cpu, bus).unwrap().is_ok());
+            bus.read_word(num_ptr) as i16
+        };
+
+        use_res_file(&mut d, &mut cpu, &mut bus, 0);
+        assert_eq!(get_font_name(&mut d, &mut cpu, &mut bus), 0);
+        assert_eq!(get_fnum(&mut d, &mut cpu, &mut bus), 0);
+
+        use_res_file(&mut d, &mut cpu, &mut bus, app_ref);
+        assert_eq!(
+            get_font_name(&mut d, &mut cpu, &mut bus),
+            b"UltimaThree".len() as u8
+        );
+        assert_eq!(get_fnum(&mut d, &mut cpu, &mut bus), 1530);
+    }
+
+    #[test]
     fn getfnum_name_match_is_case_insensitive() {
         let (mut d, mut cpu, mut bus) = setup();
         let num_ptr = 0x300000u32;
@@ -5908,6 +6849,93 @@
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 2);
         assert_eq!(d.pn_loc.0, start.0);
         assert_eq!(d.pn_loc.1 - start.1, expected_advance);
+    }
+
+    #[test]
+    fn bold_times_measures_and_draws_with_mac_os_9_widths() {
+        // Measured on Mac OS 9.0: Times bold takes the bold face's widths from
+        // 12 points up and is plain + 1 at 10 points.
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        d.tx_font = crate::quickdraw::fonts::FONT_TIMES;
+        let pascal = 0x300000u32;
+        let raw = 0x300100u32;
+        let mut char_width = |d: &mut TrapDispatcher, bus: &mut MacMemoryBus, byte: u8| {
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_word(TEST_SP, u16::from(byte));
+            d.dispatch_quickdraw(true, 0x08D, &mut cpu, bus).unwrap().unwrap();
+            bus.read_word(TEST_SP + 2) as i16
+        };
+        for (size, byte, expected) in [(12, b'O', 9), (12, b'K', 9), (20, b'O', 16), (20, b'K', 16)] {
+            d.tx_size = size;
+            d.tx_face = 1;
+            assert_eq!(char_width(&mut d, &mut bus, byte), expected, "{size} {}", byte as char);
+        }
+        d.tx_size = 10;
+        d.tx_face = 0;
+        let plain = char_width(&mut d, &mut bus, b'O');
+        d.tx_face = 1;
+        assert_eq!(char_width(&mut d, &mut bus, b'O'), plain + 1, "synthesized at 10 points");
+
+        d.tx_size = 20;
+        d.tx_face = 1;
+        for (text, expected) in [(b"New Player".as_slice(), 98i16), (b"OK", 32)] {
+            bus.write_byte(pascal, text.len() as u8);
+            bus.write_bytes(pascal + 1, text);
+            bus.write_bytes(raw, text);
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, pascal);
+            d.dispatch_quickdraw(true, 0x08C, &mut cpu, &mut bus).unwrap().unwrap();
+            assert_eq!(bus.read_word(TEST_SP + 4) as i16, expected, "StringWidth");
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_word(TEST_SP, text.len() as u16);
+            bus.write_word(TEST_SP + 2, 0);
+            bus.write_long(TEST_SP + 4, raw);
+            d.dispatch_quickdraw(true, 0x086, &mut cpu, &mut bus).unwrap().unwrap();
+            assert_eq!(bus.read_word(TEST_SP + 8) as i16, expected, "TextWidth");
+            d.pn_loc = (40, 20);
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, pascal);
+            d.dispatch_quickdraw(true, 0x084, &mut cpu, &mut bus).unwrap().unwrap();
+            assert_eq!(d.pn_loc.1 - 20, expected, "DrawString pen advance");
+        }
+
+        // DrawString draws the bold face's glyphs once: exactly what the bold
+        // face draws as plain text, with no second strike.
+        let port = 0x181000u32;
+        let base = bus.alloc(20 * 40);
+        bus.write_long(port + 2, base);
+        bus.write_word(port + 6, 20);
+        write_rect(&mut bus, port + 8, 0, 0, 40, 160);
+        write_rect(&mut bus, port + 16, 0, 0, 40, 160);
+        d.set_current_port_state(&mut bus, &mut cpu, port, None);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 33); // blackColor
+        d.dispatch_quickdraw(true, 0x062, &mut cpu, &mut bus).unwrap().unwrap();
+        d.tx_size = 20;
+        d.tx_mode = 1;
+        d.pn_vis = 0;
+        let text = b"Delete Player";
+        bus.write_byte(pascal, text.len() as u8);
+        bus.write_bytes(pascal + 1, text);
+        let mut drawn = |d: &mut TrapDispatcher, bus: &mut MacMemoryBus, font, face| {
+            d.tx_font = font;
+            d.tx_face = face;
+            d.pn_loc = (28, 4);
+            bus.write_bytes(base, &[0; 20 * 40]);
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, pascal);
+            d.dispatch_quickdraw(true, 0x084, &mut cpu, bus).unwrap().unwrap();
+            bus.read_bytes(base, 20 * 40)
+        };
+        let bold = drawn(&mut d, &mut bus, crate::quickdraw::fonts::FONT_TIMES, 1);
+        let face = drawn(
+            &mut d,
+            &mut bus,
+            crate::quickdraw::fonts::families::FONT_BUNDLED_ROMAN_BOLD,
+            0,
+        );
+        assert!(bold.iter().any(|&b| b != 0), "nothing drawn");
+        assert!(bold == face, "bold Times draws other pixels than its bold face");
     }
 
     #[test]
@@ -6489,6 +7517,37 @@
     }
 
     #[test]
+    fn times_reports_mac_os_9_line_metrics_at_twelve_plain_and_twenty_bold() {
+        // GetFontInfo on Mac OS 9.0: Times 12 plain 9 / 3 / 12 / 0 and Times 20
+        // bold 15 / 5 / 20 / 0 (ascent / descent / widMax / leading). StdTxMeas
+        // fills its FontInfo the same way.
+        let (mut d, mut cpu, mut bus) = setup();
+        let info = 0x300000u32;
+        let read = |bus: &mut MacMemoryBus| -> [u16; 4] {
+            [0, 2, 4, 6].map(|at| bus.read_word(info + at))
+        };
+        for (size, face, expected) in [(12, 0, [9, 3, 12, 0]), (20, 1, [15, 5, 20, 0])] {
+            d.tx_font = crate::quickdraw::fonts::FONT_TIMES;
+            d.tx_size = size;
+            d.tx_face = face;
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, info);
+            d.dispatch_quickdraw(true, 0x08B, &mut cpu, &mut bus).unwrap().unwrap();
+            assert_eq!(read(&mut bus), expected, "GetFontInfo Times {size}");
+
+            bus.write_bytes(info, &[0xA5; 8]);
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, info);
+            bus.write_long(TEST_SP + 4, 0);
+            bus.write_long(TEST_SP + 8, 0);
+            bus.write_long(TEST_SP + 12, 0);
+            bus.write_word(TEST_SP + 16, 0);
+            d.dispatch_quickdraw(true, 0x0ED, &mut cpu, &mut bus).unwrap().unwrap();
+            assert_eq!(read(&mut bus), expected, "StdTxMeas Times {size}");
+        }
+    }
+
+    #[test]
     fn fontmetrics_writes_fixed_ascent_descent_leading_widmax() {
         // Inside Macintosh Volume IV (1986), p. IV-32:
         // FontMetrics writes Fixed metrics into FMetricRec.
@@ -6505,22 +7564,13 @@
         assert!(result.unwrap().is_ok());
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 4);
 
-        let (face, scale) = crate::quickdraw::fonts::get_font_face_scaled(d.tx_font, d.tx_size);
-        let metrics = face.metrics;
+        // Geneva 14 as Mac OS 9.0's GetFontInfo reports it: ascent 14, descent 3,
+        // widMax 19, leading 1.
         let to_fixed = |v: i16| -> u32 { (v as i32 as u32) << 16 };
-        assert_eq!(bus.read_long(rec_ptr), to_fixed(metrics.ascent * scale));
-        assert_eq!(
-            bus.read_long(rec_ptr + 4),
-            to_fixed(metrics.descent * scale)
-        );
-        assert_eq!(
-            bus.read_long(rec_ptr + 8),
-            to_fixed(metrics.leading * scale)
-        );
-        assert_eq!(
-            bus.read_long(rec_ptr + 12),
-            to_fixed(metrics.wid_max * scale)
-        );
+        assert_eq!(bus.read_long(rec_ptr), to_fixed(14));
+        assert_eq!(bus.read_long(rec_ptr + 4), to_fixed(3));
+        assert_eq!(bus.read_long(rec_ptr + 8), to_fixed(1));
+        assert_eq!(bus.read_long(rec_ptr + 12), to_fixed(19));
         assert_ne!(
             bus.read_long(rec_ptr + 16),
             0xA5A5A5A5,
@@ -7605,8 +8655,9 @@
 
     /// The complex region the row-path tests share: rows 0-3 full, rows 4-7
     /// only the outer quarters, rows 8-11 full, rows 12-15 empty.
-    fn make_row_path_test_rgn(bus: &mut MacMemoryBus) -> u32 {
+    fn make_row_path_test_rgn(d: &TrapDispatcher, bus: &mut MacMemoryBus) -> u32 {
         make_complex_rgn(
+            d,
             bus,
             (0, 0, 16, 16),
             &[
@@ -7680,7 +8731,55 @@
     }
 
     #[test]
-    fn scroll_rect_rows_match_the_per_pixel_scroll() {
+    fn scroll_rect_on_an_eight_bit_screen_moves_classic_port_pixels() {
+        // A classic window on the 8-bit screen carries the screen's stride
+        // in portBits (the Powerball Manual's window has rowBytes $330).
+        // ScrollRect's EraseRgn of the vacated strip draws through those
+        // portBits like every other shape, so the port keeps that stride.
+        for (port_stride, dh, dv) in [(16, 3i16, 0i16), (16, 0, -1)] {
+            let (mut d, mut cpu, mut bus) = setup_with_port();
+            let base = bus.alloc(256);
+            let before: Vec<u8> = (1..=256).map(|index| (index % 254 + 1) as u8).collect();
+            bus.write_bytes(base, &before);
+            d.screen_mode = (base, 16, 16, 16, 8);
+            bus.write_long(0x0824, base);
+            let port = bus.read_long(bus.read_long(cpu.read_reg(Register::A5)));
+            d.current_port.with_mut(|current_port| *current_port = port);
+            bus.write_long(port + 2, base);
+            bus.write_word(port + 6, port_stride);
+            write_rect(&mut bus, port + 8, 0, 0, 16, 16);
+            let region = rect_rgn_handle(&mut bus);
+            bus.write_long(port + 24, region);
+            bus.write_long(port + 28, region);
+
+            let rect = bus.alloc(8);
+            write_rect(&mut bus, rect, 0, 0, 16, 16);
+            let update = rect_rgn_handle(&mut bus);
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, update);
+            bus.write_word(TEST_SP + 4, dv as u16);
+            bus.write_word(TEST_SP + 6, dh as u16);
+            bus.write_long(TEST_SP + 8, rect);
+            assert!(d
+                .dispatch_quickdraw(true, 0x0EF, &mut cpu, &mut bus)
+                .unwrap()
+                .is_ok());
+
+            let after = bus.read_bytes(base, 256);
+            if dv == -1 {
+                assert_eq!(&after[..240], &before[16..]);
+                assert_eq!(read_rgn_bbox(&bus, update), (15, 0, 16, 16));
+            } else {
+                for (old, new) in before.chunks_exact(16).zip(after.chunks_exact(16)) {
+                    assert_eq!(&new[3..], &old[..13]);
+                }
+                assert_eq!(read_rgn_bbox(&bus, update), (0, 0, 16, 3));
+            }
+        }
+    }
+
+    #[test]
+    fn scroll_rect_rows_match_a_per_pixel_copy() {
         // (top, left, bottom, right) within a 16x16 8-bit screen.
         let (top, left, bottom, right) = (1i16, 2i16, 15i16, 14i16);
         let (w, h) = ((right - left) as i32, (bottom - top) as i32);
@@ -7695,8 +8794,9 @@
                 }
                 let palette = std::array::from_fn(|i| [255 - i as u8; 3]);
                 bus.enable_outline_presentation(d.screen_mode, palette, 4);
-                let port = *d.current_port;
-                install_row_path_test_port(&mut d, &mut cpu, &mut bus, port, base, 0, 0);
+                let port = bus.read_long(bus.read_long(cpu.read_reg(Register::A5)));
+                let (vis, clip) = (rect_rgn_handle(&mut bus), rect_rgn_handle(&mut bus));
+                install_row_path_test_port(&mut d, &mut cpu, &mut bus, port, base, vis, clip);
                 TrapDispatcher::fb_draw_string(&mut bus, base, 16, 8, 16, 16, 3, 10, "ab", 3, 9);
                 TrapDispatcher::fb_draw_string(&mut bus, base, 16, 8, 16, 16, 6, 5, "c", 3, 9);
                 let rect = bus.alloc(8);
@@ -7704,14 +8804,14 @@
                 (d, cpu, bus, base, rect)
             };
             let (mut d, mut cpu, mut direct, base, rect) = setup();
-            let pattern = d.bk_pat;
             cpu.write_reg(Register::A7, TEST_SP);
             direct.write_long(TEST_SP, 0);
             direct.write_word(TEST_SP + 4, dv as u16);
             direct.write_word(TEST_SP + 6, dh as u16);
             direct.write_long(TEST_SP + 8, rect);
             assert!(d.dispatch_quickdraw(true, 0x0EF, &mut cpu, &mut direct).unwrap().is_ok());
-            // The per-pixel scroll ScrollRect used before the row path.
+            // A per-pixel copy carrying each pixel's detail. With a NIL
+            // updateRgn ScrollRect leaves the vacated area alone (BitMaps.a).
             let (_, _, mut oracle, _, _) = setup();
             let address = |row: i32, col: i32| base + (top as i32 + row) as u32 * 16 + (left as i32 + col) as u32;
             let mut raw = Vec::new();
@@ -7727,11 +8827,6 @@
                     let (src_row, src_col) = (row - dv as i32, col - dh as i32);
                     if (0..h).contains(&src_row) && (0..w).contains(&src_col) {
                         oracle.copy_saved_pixel(address(row, col), &saved, (src_row * w + src_col) as usize, |index| index);
-                    } else {
-                        let canvas_y = (top as i32 + row) as usize;
-                        let canvas_x = (left + col as i16) as usize;
-                        let black = pattern[canvas_y & 7] & (1 << (7 - (canvas_x & 7))) != 0;
-                        oracle.write_byte(address(row, col), if black { 0xFF } else { 0x00 });
                     }
                 }
             }
@@ -7748,6 +8843,1110 @@
         }
     }
 
+    /// Draw `text` in Geneva 12 with `face` and `mode` on a white 8-bit port
+    /// presented at 4x; return the guest pixels and the presented RGB.
+    fn draw_text_on_presented_port(face: u8, mode: i16, text: &str) -> (Vec<u8>, Vec<u8>) {
+        draw_text_with_repaint(face, mode, text, None)
+    }
+
+    fn draw_text_with_repaint(
+        face: u8, mode: i16, text: &str, draw_prior_char: Option<bool>,
+    ) -> (Vec<u8>, Vec<u8>) {
+        const W: u16 = 96;
+        const H: u16 = 24;
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let base = bus.alloc(u32::from(W) * u32::from(H));
+        d.screen_mode = (base, u32::from(W), W, H, 8);
+        bus.write_long(0x0824, base);
+        bus.fill_bytes(base, u32::from(W) * u32::from(H), 0);
+        let palette = std::array::from_fn(|i| [255 - i as u8; 3]);
+        bus.enable_outline_presentation(d.screen_mode, palette, 4);
+        let port = *d.current_port;
+        let pixmap = bus.alloc(50);
+        let pixmap_handle = bus.alloc(4);
+        write_pixmap_8(&mut bus, pixmap, base, W, H, 0);
+        bus.write_long(pixmap_handle, pixmap);
+        bus.write_long(port + 2, pixmap_handle);
+        bus.write_word(port + 6, 0xC000);
+        write_rect(&mut bus, port + 16, 0, 0, H as i16, W as i16);
+        let rgn = bus.alloc(10);
+        let rgn_handle = bus.alloc(4);
+        make_rgn(&mut bus, rgn, rgn_handle, 0, 0, H as i16, W as i16);
+        bus.write_long(port + 24, rgn_handle);
+        bus.write_long(port + 28, rgn_handle);
+        d.set_current_port_state(&mut bus, &mut cpu, port, None);
+        d.fg_color = (0, 0, 0);
+        d.tx_font = 3;
+        d.tx_size = 12;
+        d.tx_face = face as _;
+        d.tx_mode = mode;
+        d.pn_loc = (16, 4);
+        if let Some(prior) = draw_prior_char {
+            if prior {
+                d.draw_char(&mut cpu, &mut bus, 'W');
+            }
+            bus.fill_bytes(base, u32::from(W) * u32::from(H), 127);
+            d.pn_loc = (16, 6);
+        }
+        let string = bus.alloc(1 + text.len() as u32);
+        bus.write_byte(string, text.len() as u8);
+        for (i, byte) in text.bytes().enumerate() {
+            bus.write_byte(string + 1 + i as u32, byte);
+        }
+        d.draw_string(&mut cpu, &mut bus, string);
+        let guest = bus.read_bytes(base, usize::from(W) * usize::from(H));
+        (guest, bus.outline_presentation_rgb().unwrap().2)
+    }
+
+    #[test]
+    fn copy_mode_space_after_repaint_erases_the_same_guest_pixels_as_a_fresh_run() {
+        for mode in [0, 4] {
+            let with_prior = draw_text_with_repaint(2, mode, " ", Some(true));
+            let fresh = draw_text_with_repaint(2, mode, " ", Some(false));
+            assert_eq!(with_prior.0, fresh.0);
+        }
+    }
+
+    #[test]
+    fn src_copy_italic_keeps_each_characters_overhang() {
+        // QuickDraw transfers a string's whole image, so in srcCopy a slanted
+        // character keeps the part that leans into the next character's cell.
+        // On a blank background srcCopy and srcOr must therefore match.
+        let text = "Welcome to Ye Olde Fix-it";
+        let (or_guest, or_presented) = draw_text_on_presented_port(2, 1, text);
+        let (copy_guest, copy_presented) = draw_text_on_presented_port(2, 0, text);
+        assert!(or_guest.iter().any(|&pixel| pixel != 0), "the text draws");
+        assert_eq!(copy_guest, or_guest, "guest pixels");
+        assert!(copy_presented == or_presented, "presented pixels");
+        // Plain text, which has no overhang, matches as well.
+        let (plain_or, _) = draw_text_on_presented_port(0, 1, text);
+        let (plain_copy, _) = draw_text_on_presented_port(0, 0, text);
+        assert_eq!(plain_copy, plain_or);
+    }
+
+    /// QuickDraw's gray pattern, which TCL uses to dim a disabled pane.
+    const GRAY: [u8; 8] = [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55];
+
+    /// The guest pixels and presented RGB of `dim_text_on_presented_port`.
+    struct DimmedText {
+        before: Vec<u8>,
+        after: Vec<u8>,
+        after_second: Vec<u8>,
+        presented_before: Vec<u8>,
+        once: Vec<u8>,
+        twice: Vec<u8>,
+    }
+
+    /// Draw `text` in the system font at baseline `v` on a white 8-bit port
+    /// presented at 4x, set the background color to `background` with
+    /// RGBBackColor if given, then paint the port in patBic with the gray
+    /// pattern and again with `second`, the way TCL dims a disabled pane.
+    fn dim_text_on_presented_port(
+        v: i16,
+        text: &str,
+        second: [u8; 8],
+        background: Option<(u16, u16, u16)>,
+    ) -> DimmedText {
+        const W: u16 = DIM_PORT_W;
+        const H: u16 = DIM_PORT_H;
+        let (mut d, mut cpu, mut bus, base, _) = text_on_presented_port(v, text);
+        let len = usize::from(W) * usize::from(H);
+        let before = bus.read_bytes(base, len);
+        let presented_before = bus.outline_presentation_rgb().unwrap().2;
+        if let Some((red, green, blue)) = background {
+            let rgb = bus.alloc(6);
+            bus.write_word(rgb, red);
+            bus.write_word(rgb + 2, green);
+            bus.write_word(rgb + 4, blue);
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, rgb);
+            d.dispatch_quickdraw(true, 0x215, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+        }
+        d.pn_pat = GRAY;
+        d.pn_mode = 11;
+        let rect = Rect {
+            top: 0,
+            left: 0,
+            bottom: H as i16,
+            right: W as i16,
+        };
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        let after = bus.read_bytes(base, len);
+        let once = bus.outline_presentation_rgb().unwrap().2;
+        d.pn_pat = second;
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        let after_second = bus.read_bytes(base, len);
+        let twice = bus.outline_presentation_rgb().unwrap().2;
+        DimmedText {
+            before,
+            after,
+            after_second,
+            presented_before,
+            once,
+            twice,
+        }
+    }
+
+    const DIM_PORT_W: u16 = 120;
+    const DIM_PORT_H: u16 = 24;
+
+    /// A white 120 by 24 8-bit screen port presented at 4x, with `text`
+    /// drawn in the system font at 12 points at baseline `v`, in srcOr.
+    /// Returns it with the screen base and the port's PixMap.
+    fn text_on_presented_port(
+        v: i16,
+        text: &str,
+    ) -> (
+        TrapDispatcher,
+        super::super::test_helpers::MockCpu,
+        MacMemoryBus,
+        u32,
+        u32,
+    ) {
+        text_on_presented_port_in(v, text, false)
+    }
+
+    /// `text_on_presented_port` drawn through the test's real GrafPort
+    /// rather than port 0, for traps such as ScrollRect that copy through
+    /// the current port's bits.
+    fn text_on_presented_test_port(
+        v: i16,
+        text: &str,
+    ) -> (
+        TrapDispatcher,
+        super::super::test_helpers::MockCpu,
+        MacMemoryBus,
+        u32,
+        u32,
+    ) {
+        text_on_presented_port_in(v, text, true)
+    }
+
+    fn text_on_presented_port_in(
+        v: i16,
+        text: &str,
+        real_port: bool,
+    ) -> (
+        TrapDispatcher,
+        super::super::test_helpers::MockCpu,
+        MacMemoryBus,
+        u32,
+        u32,
+    ) {
+        const W: u16 = DIM_PORT_W;
+        const H: u16 = DIM_PORT_H;
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let base = bus.alloc(u32::from(W) * u32::from(H));
+        d.screen_mode = (base, u32::from(W), W, H, 8);
+        bus.write_long(0x0824, base);
+        bus.fill_bytes(base, u32::from(W) * u32::from(H), 0);
+        let palette = std::array::from_fn(|i| [255 - i as u8; 3]);
+        bus.enable_outline_presentation(d.screen_mode, palette, 4);
+        let port = if real_port {
+            bus.read_long(bus.read_long(cpu.read_reg(Register::A5)))
+        } else {
+            *d.current_port
+        };
+        let pixmap = bus.alloc(50);
+        let pixmap_handle = bus.alloc(4);
+        write_pixmap_8(&mut bus, pixmap, base, W, H, 0);
+        bus.write_long(pixmap_handle, pixmap);
+        bus.write_long(port + 2, pixmap_handle);
+        bus.write_word(port + 6, 0xC000);
+        write_rect(&mut bus, port + 16, 0, 0, H as i16, W as i16);
+        let rgn = bus.alloc(10);
+        let rgn_handle = bus.alloc(4);
+        make_rgn(&mut bus, rgn, rgn_handle, 0, 0, H as i16, W as i16);
+        bus.write_long(port + 24, rgn_handle);
+        bus.write_long(port + 28, rgn_handle);
+        d.set_current_port_state(&mut bus, &mut cpu, port, None);
+        draw_dim_test_text(&mut d, &mut cpu, &mut bus, v, text);
+        (d, cpu, bus, base, pixmap)
+    }
+
+    fn draw_dim_test_text(
+        d: &mut TrapDispatcher,
+        cpu: &mut super::super::test_helpers::MockCpu,
+        bus: &mut MacMemoryBus,
+        v: i16,
+        text: &str,
+    ) {
+        d.fg_color = (0, 0, 0);
+        d.tx_font = 0;
+        d.tx_size = 12;
+        d.tx_face = 0;
+        d.tx_mode = 1;
+        d.pn_loc = (v, 14);
+        for ch in text.chars() {
+            d.draw_char(cpu, bus, ch);
+        }
+    }
+
+    #[test]
+    fn gray_pat_bic_dims_outline_text_without_dropping_strokes() {
+        // TCL dims a disabled pane by painting it with the gray pattern in
+        // patBic. The guest pixels follow QuickDraw exactly, so a one-pixel
+        // dot such as a colon or period is cleared on rows where the pattern
+        // has a bit over it. The presented text keeps every stroke instead,
+        // at half strength, which is what the checkerboard reads as.
+        const W: usize = 120;
+        const SCALE: usize = 4;
+        for v in [16, 17] {
+            let DimmedText {
+                before,
+                after,
+                after_second,
+                once,
+                twice,
+                ..
+            } = dim_text_on_presented_port(v, "oar: $30.00", GRAY, None);
+            assert_eq!(
+                after_second, after,
+                "a second gray paint changes no guest pixel"
+            );
+            assert!(before.iter().any(|&pixel| pixel != 0), "the text draws");
+            for (offset, (&old, &new)) in before.iter().zip(&after).enumerate() {
+                let (x, y) = (offset % W, offset / W);
+                let pattern_bit = (x + y) % 2 == 0;
+                let expected = if pattern_bit { 0 } else { old };
+                assert_eq!(new, expected, "guest pixel ({x}, {y}) at baseline {v}");
+            }
+            let mut inked = 0;
+            for (offset, &old) in before.iter().enumerate() {
+                if old == 0 {
+                    continue;
+                }
+                inked += 1;
+                let (x, y) = (offset % W, offset / W);
+                let samples: Vec<[u8; 3]> = (0..SCALE * SCALE)
+                    .map(|i| {
+                        let px = x * SCALE + i % SCALE;
+                        let py = y * SCALE + i / SCALE;
+                        let at = (py * W * SCALE + px) * 3;
+                        [once[at], once[at + 1], once[at + 2]]
+                    })
+                    .collect();
+                assert!(
+                    samples.iter().any(|rgb| rgb[0] < 250),
+                    "the stroke at guest pixel ({x}, {y}) survives dimming at baseline {v}"
+                );
+                assert!(
+                    samples.iter().all(|rgb| rgb[0] >= 100),
+                    "the stroke at guest pixel ({x}, {y}) is dimmed at baseline {v}"
+                );
+            }
+            assert!(inked > 0);
+            assert!(once == twice, "dimming twice looks like dimming once");
+        }
+    }
+
+    #[test]
+    fn complementary_pat_bic_paints_clear_outline_text() {
+        // Two patBic paints whose patterns together cover every pixel clear
+        // the text from the guest, and the presentation must follow, while
+        // patterns with the same number of bits that overlap (stripes, here)
+        // leave the text dimmed as before.
+        let inverted = GRAY.map(|row| !row);
+        let DimmedText {
+            before,
+            after_second,
+            twice,
+            ..
+        } = dim_text_on_presented_port(16, "oar: $30.00", inverted, None);
+        assert!(before.iter().any(|&pixel| pixel != 0), "the text draws");
+        assert!(
+            after_second.iter().all(|&pixel| pixel == 0),
+            "the guest is cleared"
+        );
+        let nonwhite = twice.chunks(3).filter(|rgb| rgb[0] != 255).count();
+        assert_eq!(
+            nonwhite, 0,
+            "presented pixels left after complementary paints"
+        );
+
+        // Vertical stripes share half their bits with the gray checkerboard.
+        let stripes = [0xAA; 8];
+        let DimmedText {
+            before,
+            after_second,
+            twice,
+            ..
+        } = dim_text_on_presented_port(16, "oar: $30.00", stripes, None);
+        assert!(
+            before
+                .iter()
+                .zip(&after_second)
+                .any(|(&old, &new)| old != 0 && new == old),
+            "some text pixels survive both paints"
+        );
+        let nonwhite = twice.chunks(3).filter(|rgb| rgb[0] != 255).count();
+        assert!(
+            nonwhite > 0,
+            "the text stays dimmed when the paints overlap"
+        );
+    }
+
+    #[test]
+    fn pat_bic_dims_every_sample_in_proportion_toward_the_cleared_color() {
+        // Gray patBic leaves half of every 8x8 tile, so each presented
+        // sample of the text, antialiased edges included, must show half its
+        // undimmed color and half the color the guest clears to: white as
+        // TCL dims, or blue after RGBBackColor changed the background
+        // between drawing the text and dimming it.
+        const W: usize = DIM_PORT_W as usize;
+        let palette: [[u8; 3]; 256] = std::array::from_fn(|i| [255 - i as u8; 3]);
+        for background in [None, Some((0, 0, 0xFFFF))] {
+            let DimmedText {
+                before,
+                after,
+                after_second,
+                presented_before,
+                once,
+                twice,
+            } = dim_text_on_presented_port(16, "oar: $30.00", GRAY, background);
+            let cleared_to = after[0];
+            assert_eq!(
+                cleared_to != 0,
+                background.is_some(),
+                "the cleared-to index"
+            );
+            let expected_guest: Vec<u8> = before
+                .iter()
+                .enumerate()
+                .map(|(offset, &old)| {
+                    if (offset % W + offset / W) % 2 == 0 {
+                        cleared_to
+                    } else {
+                        old
+                    }
+                })
+                .collect();
+            assert_eq!(after, expected_guest, "guest pixels follow patBic");
+            assert_eq!(after_second, after, "a second paint changes no guest pixel");
+            let antialiased = (0..presented_before.len() / 3)
+                .filter(|&i| (1..255).contains(&presented_before[i * 3]))
+                .count();
+            assert!(antialiased > 0, "the text has antialiased edge samples");
+            let target = u32::from(palette[usize::from(cleared_to)][0]);
+            let checked = assert_text_samples(&presented_before, &once, |original| {
+                (original * 128 + target * 127 + 127) / 255
+            });
+            assert!(checked > 0);
+            assert!(once == twice, "dimming twice looks like dimming once");
+        }
+    }
+
+    /// Check every sample of every text cell (a guest pixel with a
+    /// non-white sample in `before`) of `after` against `expected` of the
+    /// sample's value in `before`, within 2; returns how many were checked.
+    fn assert_text_samples(before: &[u8], after: &[u8], expected: impl Fn(u32) -> u32) -> usize {
+        const W: usize = DIM_PORT_W as usize;
+        const H: usize = DIM_PORT_H as usize;
+        const SCALE: usize = 4;
+        let mut checked = 0;
+        for y in 0..H {
+            for x in 0..W {
+                let at = |i: usize| ((y * SCALE + i / SCALE) * W * SCALE + x * SCALE + i % SCALE) * 3;
+                if (0..SCALE * SCALE).all(|i| before[at(i)] == 255) {
+                    continue;
+                }
+                for i in 0..SCALE * SCALE {
+                    let original = u32::from(before[at(i)]);
+                    let want = expected(original) as i32;
+                    let actual = i32::from(after[at(i)]);
+                    assert!(
+                        (actual - want).abs() <= 2,
+                        "sample {i} of guest pixel ({x}, {y}): {actual}, expected {want} \
+                             (was {original})"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        checked
+    }
+
+    #[test]
+    fn pat_bic_paints_to_two_colors_keep_both() {
+        // Gray clears to blue, then a one-dot pattern clears to white. The
+        // dot is one of gray's bits, so 32 of the 64 tile bits keep the
+        // text, 31 hold blue and 1 holds white, and each sample shows that
+        // mix.
+        const W: usize = DIM_PORT_W as usize;
+        const H: usize = DIM_PORT_H as usize;
+        let palette: [[u8; 3]; 256] = std::array::from_fn(|i| [255 - i as u8; 3]);
+        let (mut d, mut cpu, mut bus, base, _) = text_on_presented_port(16, "oar: $30.00");
+        let presented_before = bus.outline_presentation_rgb().unwrap().2;
+        let rect = Rect {
+            top: 0,
+            left: 0,
+            bottom: H as i16,
+            right: W as i16,
+        };
+        let set_background = |d: &mut TrapDispatcher,
+                              cpu: &mut super::super::test_helpers::MockCpu,
+                              bus: &mut MacMemoryBus,
+                              (red, green, blue): (u16, u16, u16)| {
+            let rgb = bus.alloc(6);
+            bus.write_word(rgb, red);
+            bus.write_word(rgb + 2, green);
+            bus.write_word(rgb + 4, blue);
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, rgb);
+            d.dispatch_quickdraw(true, 0x215, cpu, bus)
+                .unwrap()
+                .unwrap();
+        };
+        set_background(&mut d, &mut cpu, &mut bus, (0, 0, 0xFFFF));
+        d.pn_mode = 11;
+        d.pn_pat = GRAY;
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        let blue = bus.read_bytes(base, 1)[0];
+        assert_ne!(blue, 0);
+        set_background(&mut d, &mut cpu, &mut bus, (0xFFFF, 0xFFFF, 0xFFFF));
+        d.pn_mode = 11;
+        d.pn_pat = [0x80, 0, 0, 0, 0, 0, 0, 0];
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        let guest = bus.read_bytes(base, W * H);
+        assert_eq!(guest[0], 0, "the dot clears to white");
+        assert_eq!(guest[2], blue, "the other gray bits keep blue");
+        let presented = bus.outline_presentation_rgb().unwrap().2;
+        let blue_value = u32::from(palette[usize::from(blue)][0]);
+        let checked = assert_text_samples(&presented_before, &presented, |original| {
+            (original * 32 + blue_value * 31 + 255 + 32) / 64
+        });
+        assert!(checked > 0);
+    }
+
+
+    #[test]
+    fn pat_bic_coverage_follows_screen_pixels_across_port_origins() {
+        // The pattern is aligned to each port's local coordinates. Gray
+        // through a port whose origin is one pixel to the left clears the
+        // screen pixels the first gray paint left, so together they clear
+        // the text from the guest and the presentation must follow.
+        const W: usize = DIM_PORT_W as usize;
+        const H: usize = DIM_PORT_H as usize;
+        const SCALE: usize = 4;
+        let (mut d, mut cpu, mut bus, base, pixmap) = text_on_presented_port(16, "oar: $30.00");
+        assert!(bus.read_bytes(base, W * H).iter().any(|&pixel| pixel != 0));
+        d.pn_pat = GRAY;
+        d.pn_mode = 11;
+        let rect = Rect {
+            top: 0,
+            left: 0,
+            bottom: H as i16,
+            right: W as i16,
+        };
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        // portBits.bounds left -1: local x is screen x - 1.
+        bus.write_word(pixmap + 8, (-1i16) as u16);
+        bus.write_word(pixmap + 12, (W - 1) as u16);
+        let port = *d.current_port;
+        d.set_current_port_state(&mut bus, &mut cpu, port, None);
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        let guest = bus.read_bytes(base, W * H);
+        let presented = bus.outline_presentation_rgb().unwrap().2;
+        // Screen column 0 lies outside the second paint.
+        for y in 0..H {
+            for x in 1..W {
+                assert_eq!(guest[y * W + x], 0, "guest pixel ({x}, {y})");
+                for i in 0..SCALE * SCALE {
+                    let at = ((y * SCALE + i / SCALE) * W * SCALE + x * SCALE + i % SCALE) * 3;
+                    assert_eq!(presented[at], 255, "sample {i} of guest pixel ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn redrawn_text_starts_dimming_afresh() {
+        // Erasing and redrawing the text drops what earlier paints covered:
+        // the inverse of gray over redrawn text dims it as on a fresh port
+        // instead of completing the earlier gray paint's coverage.
+        const W: usize = DIM_PORT_W as usize;
+        const H: usize = DIM_PORT_H as usize;
+        let inverted = GRAY.map(|row| !row);
+        let rect = Rect {
+            top: 0,
+            left: 0,
+            bottom: H as i16,
+            right: W as i16,
+        };
+
+        let (mut d, mut cpu, mut bus, base, _) = text_on_presented_port(16, "oar: $30.00");
+        d.pn_mode = 11;
+        d.pn_pat = GRAY;
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Erase);
+        draw_dim_test_text(&mut d, &mut cpu, &mut bus, 16, "oar: $30.00");
+        d.pn_mode = 11;
+        d.pn_pat = inverted;
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        let redrawn = (
+            bus.read_bytes(base, W * H),
+            bus.outline_presentation_rgb().unwrap().2,
+        );
+
+        let (mut d, mut cpu, mut bus, base, _) = text_on_presented_port(16, "oar: $30.00");
+        d.pn_mode = 11;
+        d.pn_pat = inverted;
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        let fresh = (
+            bus.read_bytes(base, W * H),
+            bus.outline_presentation_rgb().unwrap().2,
+        );
+
+        assert_eq!(redrawn.0, fresh.0, "guest pixels");
+        assert!(
+            fresh.1.iter().any(|&value| value != 255),
+            "the text stays dimmed"
+        );
+        assert!(redrawn.1 == fresh.1, "presented pixels");
+    }
+
+    #[test]
+    fn inverting_dimmed_text_inverts_what_later_paints_dim() {
+        // InvertRect inverts the guest's pixels, the dimmed text and the
+        // color the paint cleared to alike. A later gray paint then shows
+        // half the inverted text and half white, as the guest's pixels
+        // average, and repeating invert and dim keeps returning to the same
+        // two looks without growing the stored ink.
+        const W: usize = DIM_PORT_W as usize;
+        const H: usize = DIM_PORT_H as usize;
+        let (mut d, mut cpu, mut bus, base, _) = text_on_presented_port(16, "oar: $30.00");
+        let original = bus.outline_presentation_rgb().unwrap().2;
+        let rect = Rect {
+            top: 0,
+            left: 0,
+            bottom: H as i16,
+            right: W as i16,
+        };
+        let nodes = |bus: &MacMemoryBus| -> usize {
+            (0..(W * H) as u32)
+                .map(|offset| bus.test_indexed_detail_nodes(base + offset))
+                .sum()
+        };
+        let mut history = Vec::new();
+        for cycle in 0..12 {
+            d.pn_mode = 11;
+            d.pn_pat = GRAY;
+            d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+            let presented = bus.outline_presentation_rgb().unwrap().2;
+            // The grayscale test palette maps index i to 255 - i, so
+            // inverting an index turns value v into 255 - v.
+            let inverted = cycle % 2 == 1;
+            assert_text_samples(&original, &presented, |value| {
+                let shown = if inverted { 255 - value } else { value };
+                (shown * 128 + 255 * 127 + 127) / 255
+            });
+            d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Invert);
+            history.push((
+                bus.read_bytes(base, W * H),
+                bus.outline_presentation_rgb().unwrap().2,
+                nodes(&bus),
+            ));
+        }
+        for cycle in 2..12 {
+            assert_eq!(
+                history[cycle].0,
+                history[cycle - 2].0,
+                "guest at cycle {cycle}"
+            );
+            assert!(
+                history[cycle].1 == history[cycle - 2].1,
+                "presented at cycle {cycle}"
+            );
+            assert_eq!(
+                history[cycle].2,
+                history[cycle - 2].2,
+                "stored ink at cycle {cycle}"
+            );
+        }
+    }
+
+
+
+    #[test]
+    fn scrolled_dimmed_text_is_not_dimmed_again() {
+        // ScrollRect by two pixels keeps the dimmed text on the same
+        // checkerboard phase, so painting gray again changes no guest pixel.
+        // A copied cell has no undimmed copy, so it must not be dimmed a
+        // second time: it either keeps what it showed or shows the guest's
+        // pixels.
+        const W: usize = DIM_PORT_W as usize;
+        const H: usize = DIM_PORT_H as usize;
+        const SCALE: usize = 4;
+        let palette: [[u8; 3]; 256] = std::array::from_fn(|i| [255 - i as u8; 3]);
+        let (mut d, mut cpu, mut bus, base, _) = text_on_presented_test_port(16, "oar: $30.00");
+        let rect = Rect {
+            top: 0,
+            left: 0,
+            bottom: H as i16,
+            right: W as i16,
+        };
+        d.pn_mode = 11;
+        d.pn_pat = GRAY;
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        let rect_ptr = bus.alloc(8);
+        write_rect(&mut bus, rect_ptr, 0, 0, H as i16, W as i16);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0);
+        bus.write_word(TEST_SP + 4, 0);
+        bus.write_word(TEST_SP + 6, 2);
+        bus.write_long(TEST_SP + 8, rect_ptr);
+        assert!(d
+            .dispatch_quickdraw(true, 0x0EF, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+        let scrolled = (
+            bus.read_bytes(base, W * H),
+            bus.outline_presentation_rgb().unwrap().2,
+        );
+        d.pn_mode = 11;
+        d.pn_pat = GRAY;
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        let painted = (
+            bus.read_bytes(base, W * H),
+            bus.outline_presentation_rgb().unwrap().2,
+        );
+        assert_eq!(painted.0, scrolled.0, "guest pixels");
+        assert!(
+            scrolled.1.iter().any(|&value| value != 255),
+            "the text is shown"
+        );
+        for y in 0..H {
+            for x in 0..W {
+                let at = |i: usize| ((y * SCALE + i / SCALE) * W * SCALE + x * SCALE + i % SCALE) * 3;
+                let unchanged = (0..SCALE * SCALE).all(|i| painted.1[at(i)] == scrolled.1[at(i)]);
+                let pixel = palette[usize::from(painted.0[y * W + x])][0];
+                let plain = (0..SCALE * SCALE).all(|i| painted.1[at(i)] == pixel);
+                assert!(unchanged || plain, "guest pixel ({x}, {y}) dimmed again");
+            }
+        }
+    }
+
+
+    #[test]
+    fn dimming_text_over_blended_ink_shows_the_guest_pixels() {
+        // Red text drawn a pixel to the right of black text leaves edge
+        // samples whose ink lies over the black glyph's blend. Those cells
+        // are not dimmed from a copy (blends could nest a level deeper each
+        // time); they show the guest's pixels, and the rest of the text
+        // still dims.
+        const W: usize = DIM_PORT_W as usize;
+        const H: usize = DIM_PORT_H as usize;
+        const SCALE: usize = 4;
+        let palette: [[u8; 3]; 256] = std::array::from_fn(|i| [255 - i as u8; 3]);
+        let (mut d, mut cpu, mut bus, base, _) = text_on_presented_port(16, "oar: $30.00");
+        d.fg_color = (0xFFFF, 0, 0);
+        d.pn_loc = (16, 15);
+        for ch in "oar: $30.00".chars() {
+            d.draw_char(&mut cpu, &mut bus, ch);
+        }
+        let over_blend: Vec<bool> = (0..(W * H) as u32)
+            .map(|offset| bus.test_ink_over_blend(base + offset))
+            .collect();
+        let rect = Rect {
+            top: 0,
+            left: 0,
+            bottom: H as i16,
+            right: W as i16,
+        };
+        d.pn_mode = 11;
+        d.pn_pat = GRAY;
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        let guest = bus.read_bytes(base, W * H);
+        let presented = bus.outline_presentation_rgb().unwrap().2;
+        let mut blended = 0;
+        let mut dimmed = 0;
+        for y in 0..H {
+            for x in 0..W {
+                let at = |i: usize| ((y * SCALE + i / SCALE) * W * SCALE + x * SCALE + i % SCALE) * 3;
+                let pixel = palette[usize::from(guest[y * W + x])][0];
+                let plain = (0..SCALE * SCALE).all(|i| presented[at(i)] == pixel);
+                if over_blend[y * W + x] {
+                    assert!(plain, "guest pixel ({x}, {y}) over blended ink");
+                    blended += 1;
+                } else if !plain {
+                    dimmed += 1;
+                }
+            }
+        }
+        assert!(blended > 0, "the second draw blends over the first");
+        assert!(dimmed > 0, "the rest of the text dims");
+    }
+
+    /// ScrollRect the whole dimming test port by (dh, dv).
+    fn scroll_dim_port(
+        d: &mut TrapDispatcher,
+        cpu: &mut super::super::test_helpers::MockCpu,
+        bus: &mut MacMemoryBus,
+        dh: i16,
+        dv: i16,
+        right: i16,
+    ) {
+        let rect_ptr = bus.alloc(8);
+        write_rect(bus, rect_ptr, 0, 0, DIM_PORT_H as i16, right);
+        // ScrollRect erases the vacated strip only through updateRgn.
+        let update = bus.alloc(10);
+        let update_handle = bus.alloc(4);
+        make_rgn(bus, update, update_handle, 0, 0, 0, 0);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, update_handle);
+        bus.write_word(TEST_SP + 4, dv as u16);
+        bus.write_word(TEST_SP + 6, dh as u16);
+        bus.write_long(TEST_SP + 8, rect_ptr);
+        assert!(d.dispatch_quickdraw(true, 0x0EF, cpu, bus).unwrap().is_ok());
+    }
+
+    #[test]
+    fn odd_scroll_of_dimmed_text_then_gray_clears_it() {
+        // ScrollRect by an odd number of pixels flips the dimmed text onto
+        // the other checkerboard phase, so gray patBic then clears every
+        // text pixel. The presentation must clear too, including cells a
+        // scroll copies onto identical cells.
+        const W: usize = DIM_PORT_W as usize;
+        const H: usize = DIM_PORT_H as usize;
+        let rect = Rect {
+            top: 0,
+            left: 0,
+            bottom: H as i16,
+            right: W as i16,
+        };
+        for text in ["oar: $30.00", "lll III |||"] {
+            for (dh, dv) in [(1, 0), (0, 1), (-1, 0), (3, 0)] {
+                let (mut d, mut cpu, mut bus, base, _) = text_on_presented_test_port(16, text);
+                d.pn_mode = 11;
+                d.pn_pat = GRAY;
+                d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+                scroll_dim_port(&mut d, &mut cpu, &mut bus, dh, dv, W as i16);
+                d.pn_mode = 11;
+                d.pn_pat = GRAY;
+                d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+                let guest = bus.read_bytes(base, W * H);
+                assert!(
+                    guest.iter().all(|&pixel| pixel == 0),
+                    "{text:?} ({dh}, {dv}) guest"
+                );
+                let presented = bus.outline_presentation_rgb().unwrap().2;
+                let left = presented.iter().filter(|&&value| value != 255).count();
+                assert_eq!(left, 0, "{text:?} ({dh}, {dv}) presented values left");
+            }
+        }
+    }
+
+    #[test]
+    fn dissolving_dimmed_text_keeps_one_cleared_color() {
+        // 63 patBic paints, each clearing one more bit of the pattern tile
+        // to white: every sample ends at 1/64 of its color, and the stored
+        // ink stays as small as after the first paint.
+        const W: usize = DIM_PORT_W as usize;
+        const H: usize = DIM_PORT_H as usize;
+        let (mut d, mut cpu, mut bus, base, _) = text_on_presented_port(16, "oar: $30.00");
+        let before = bus.outline_presentation_rgb().unwrap().2;
+        let rect = Rect {
+            top: 0,
+            left: 0,
+            bottom: H as i16,
+            right: W as i16,
+        };
+        let nodes = |bus: &MacMemoryBus| -> usize {
+            (0..(W * H) as u32)
+                .map(|offset| bus.test_indexed_detail_nodes(base + offset))
+                .sum()
+        };
+        let mut first = 0;
+        for bit in 0..63u32 {
+            let mut pattern = [0u8; 8];
+            pattern[(bit / 8) as usize] = 0x80 >> (bit % 8);
+            d.pn_mode = 11;
+            d.pn_pat = pattern;
+            d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+            if bit == 0 {
+                first = nodes(&bus);
+            }
+        }
+        assert!(
+            nodes(&bus) <= first,
+            "stored ink grew from {first} to {}",
+            nodes(&bus)
+        );
+        let presented = bus.outline_presentation_rgb().unwrap().2;
+        let checked = assert_text_samples(&before, &presented, |original| {
+            (original + 255 * 63 + 32) / 64
+        });
+        assert!(checked > 0);
+    }
+
+    #[test]
+    fn copies_of_dimmed_text_stay_recognized_after_many_paints() {
+        // Text on the left is dimmed and scrolled two pixels (the same
+        // checkerboard phase), then other text is dissolved by 60 paints,
+        // which produce more dimmed cells than the screen has. Gray on the
+        // left again must still not dim the scrolled copies twice.
+        const W: usize = DIM_PORT_W as usize;
+        const H: usize = DIM_PORT_H as usize;
+        const SCALE: usize = 4;
+        let palette: [[u8; 3]; 256] = std::array::from_fn(|i| [255 - i as u8; 3]);
+        let (mut d, mut cpu, mut bus, base, _) = text_on_presented_port(16, "oar");
+        d.pn_loc = (16, 64);
+        for ch in "$30.00 $3".chars() {
+            d.draw_char(&mut cpu, &mut bus, ch);
+        }
+        let left = Rect {
+            top: 0,
+            left: 0,
+            bottom: H as i16,
+            right: 48,
+        };
+        let right = Rect {
+            top: 0,
+            left: 56,
+            bottom: H as i16,
+            right: W as i16,
+        };
+        d.pn_mode = 11;
+        d.pn_pat = GRAY;
+        d.draw_rect(&mut cpu, &mut bus, &left, ShapeOp::Paint);
+        scroll_dim_port(&mut d, &mut cpu, &mut bus, 2, 0, 48);
+        let scrolled = (
+            bus.read_bytes(base, W * H),
+            bus.outline_presentation_rgb().unwrap().2,
+        );
+        for bit in 0..60u32 {
+            let mut pattern = [0u8; 8];
+            pattern[(bit / 8) as usize] = 0x80 >> (bit % 8);
+            d.pn_pat = pattern;
+            d.draw_rect(&mut cpu, &mut bus, &right, ShapeOp::Paint);
+        }
+        d.pn_pat = GRAY;
+        d.draw_rect(&mut cpu, &mut bus, &left, ShapeOp::Paint);
+        let painted = (
+            bus.read_bytes(base, W * H),
+            bus.outline_presentation_rgb().unwrap().2,
+        );
+        for y in 0..H {
+            for x in 0..48 {
+                assert_eq!(
+                    painted.0[y * W + x],
+                    scrolled.0[y * W + x],
+                    "guest ({x}, {y})"
+                );
+                let at = |i: usize| ((y * SCALE + i / SCALE) * W * SCALE + x * SCALE + i % SCALE) * 3;
+                let unchanged = (0..SCALE * SCALE).all(|i| painted.1[at(i)] == scrolled.1[at(i)]);
+                let pixel = palette[usize::from(painted.0[y * W + x])][0];
+                let plain = (0..SCALE * SCALE).all(|i| painted.1[at(i)] == pixel);
+                assert!(unchanged || plain, "guest pixel ({x}, {y}) dimmed again");
+            }
+        }
+    }
+
+    #[test]
+    fn window_moved_by_an_odd_offset_then_gray_clears_dimmed_text() {
+        // Moving a window restores its saved pixels at the new position,
+        // skipping cells that are already identical. By an odd offset the
+        // dimmed text lands on the other checkerboard phase, so gray patBic
+        // then clears it in the guest, and the presentation must clear too,
+        // whether the pixels come back through the window restore or
+        // through CopyBits.
+        const W: usize = DIM_PORT_W as usize;
+        const H: usize = DIM_PORT_H as usize;
+        let rect = Rect {
+            top: 0,
+            left: 0,
+            bottom: H as i16,
+            right: W as i16,
+        };
+        for through_copybits in [false, true] {
+            for text in ["oar: $30.00", "lll III |||"] {
+                for (dh, dv) in [(1i16, 0i16), (0, 1), (3, 0)] {
+                    let (mut d, mut cpu, mut bus, base, _) = text_on_presented_port(16, text);
+                    d.pn_mode = 11;
+                    d.pn_pat = GRAY;
+                    d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+                    let saved = d
+                        .save_screen_rect_pixels(&bus, (0, 0, H as i16 - dv, W as i16 - dh))
+                        .unwrap();
+                    if through_copybits {
+                        let (width, height) = (saved.2 as usize, saved.3 as usize);
+                        for y in 0..height {
+                            for x in 0..width {
+                                let to = (y + dv as usize) * W + x + dh as usize;
+                                bus.copy_saved_pixel(base + to as u32, &saved.4, y * width + x, |i| i);
+                            }
+                        }
+                    } else {
+                        d.restore_screen_rect_pixels(&mut bus, dv, dh, saved.2, saved.3, &saved.4);
+                    }
+                    d.pn_mode = 11;
+                    d.pn_pat = GRAY;
+                    d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+                    let case = format!("{text:?} ({dh}, {dv}) through CopyBits {through_copybits}");
+                    let guest = bus.read_bytes(base, W * H);
+                    assert!(guest.iter().all(|&pixel| pixel == 0), "{case}: guest");
+                    let presented = bus.outline_presentation_rgb().unwrap().2;
+                    let left = presented.iter().filter(|&&value| value != 255).count();
+                    assert_eq!(left, 0, "{case}: presented values left");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fresh_text_copied_in_then_dimmed_dims_as_drawn() {
+        // Undimmed text copied onto the screen (from a buffer saved before
+        // anything was dimmed) is fresh text, even where a cell looks like
+        // some other cell's dimmed result: dimming it must match dimming
+        // the text as drawn.
+        const W: usize = DIM_PORT_W as usize;
+        const H: usize = DIM_PORT_H as usize;
+        let rect = Rect {
+            top: 0,
+            left: 0,
+            bottom: H as i16,
+            right: W as i16,
+        };
+        for text in ["oar: $30.00", "Open... Quit", "Print..."] {
+            let (mut d, mut cpu, mut bus, base, _) = text_on_presented_port(16, text);
+            let fresh = bus.save_pixel_bytes(base, W * H);
+            d.pn_mode = 11;
+            d.pn_pat = GRAY;
+            d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+            let once = (
+                bus.read_bytes(base, W * H),
+                bus.outline_presentation_rgb().unwrap().2,
+            );
+            for i in 0..W * H {
+                bus.copy_saved_pixel(base + i as u32, &fresh, i, |index| index);
+            }
+            d.pn_mode = 11;
+            d.pn_pat = GRAY;
+            d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+            let again = (
+                bus.read_bytes(base, W * H),
+                bus.outline_presentation_rgb().unwrap().2,
+            );
+            assert_eq!(again.0, once.0, "{text:?}: guest pixels");
+            let differing = again.1.iter().zip(&once.1).filter(|(a, b)| a != b).count();
+            assert_eq!(differing, 0, "{text:?}: presented values differing");
+        }
+    }
+
+    #[test]
+    fn dimmed_text_recolored_by_guest_code_keeps_its_outline() {
+        // Guest code recolors dimmed text in place (black to index 200, a
+        // byte loop the presentation follows), then the application dims
+        // it again. A recolor in place is not a copy of dimmed text, so
+        // the text keeps its outline and is dimmed from what it shows.
+        const W: usize = DIM_PORT_W as usize;
+        const H: usize = DIM_PORT_H as usize;
+        const SCALE: usize = 4;
+        let smooth_cells = |rgb: &[u8]| {
+            (0..W * H)
+                .filter(|&cell| {
+                    let (x, y) = (cell % W, cell / W);
+                    let at =
+                        |i: usize| ((y * SCALE + i / SCALE) * W * SCALE + x * SCALE + i % SCALE) * 3;
+                    (1..SCALE * SCALE).any(|i| rgb[at(i)] != rgb[at(0)])
+                })
+                .count()
+        };
+        let rect = Rect {
+            top: 0,
+            left: 0,
+            bottom: H as i16,
+            right: W as i16,
+        };
+        let (mut d, mut cpu, mut bus, base, _) = text_on_presented_port(16, "oar: $30.00");
+        d.pn_mode = 11;
+        d.pn_pat = GRAY;
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        bus.begin_cpu_drawing();
+        for i in 0..W * H {
+            let address = base + i as u32;
+            let value = bus.read_byte(address);
+            bus.write_byte(address, if value == 255 { 200 } else { value });
+        }
+        bus.end_cpu_drawing(true);
+        let recolored = smooth_cells(&bus.outline_presentation_rgb().unwrap().2);
+        assert!(recolored > 0, "the recolor keeps the outline");
+        d.pn_mode = 11;
+        d.pn_pat = GRAY;
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        let after = smooth_cells(&bus.outline_presentation_rgb().unwrap().2);
+        assert_eq!(
+            after, recolored,
+            "cells keeping their outline after dimming again"
+        );
+    }
+
+    #[test]
+    fn rows_restored_one_pixel_down_then_gray_clear() {
+        // Restoring saved rows one row down, a row at a time, flips the
+        // dimmed text's checkerboard phase, so gray then clears it, and the
+        // presentation must clear too, including cells the restore finds
+        // identical and skips.
+        const W: usize = DIM_PORT_W as usize;
+        const H: usize = DIM_PORT_H as usize;
+        let rect = Rect {
+            top: 0,
+            left: 0,
+            bottom: H as i16,
+            right: W as i16,
+        };
+        let (mut d, mut cpu, mut bus, base, _) = text_on_presented_port(16, "lll III |||");
+        d.pn_mode = 11;
+        d.pn_pat = GRAY;
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        let rows: Vec<_> = (0..H)
+            .map(|y| bus.save_pixel_bytes(base + (y * W) as u32, W))
+            .collect();
+        for y in (0..H - 1).rev() {
+            bus.restore_saved_pixels(base + ((y + 1) * W) as u32, &rows[y], 0, W);
+        }
+        d.pn_mode = 11;
+        d.pn_pat = GRAY;
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        let guest = bus.read_bytes(base, W * H);
+        assert!(guest.iter().all(|&pixel| pixel == 0), "guest");
+        let presented = bus.outline_presentation_rgb().unwrap().2;
+        let left = presented.iter().filter(|&&value| value != 255).count();
+        assert_eq!(left, 0, "presented values left");
+    }
+
+    #[test]
+    fn pat_bic_dimming_handles_a_port_at_the_coordinate_limit() {
+        // A one-row screen port whose local coordinates run from 32764 to
+        // 32767: the pattern tile alignment must not overflow i16, and the
+        // paint follows the pattern at those coordinates (32764 % 8 = 4).
+        const W: usize = DIM_PORT_W as usize;
+        let (mut d, mut cpu, mut bus, base, pixmap) = text_on_presented_port(16, "oar");
+        bus.fill_bytes(base, 3, 255);
+        let (left, right) = (32764i16, 32767i16);
+        bus.write_word(pixmap + 6, 0);
+        bus.write_word(pixmap + 8, left as u16);
+        bus.write_word(pixmap + 10, 1);
+        bus.write_word(pixmap + 12, right as u16);
+        let port = *d.current_port;
+        write_rect(&mut bus, port + 16, 0, left, 1, right);
+        let rgn = bus.alloc(10);
+        let rgn_handle = bus.alloc(4);
+        make_rgn(&mut bus, rgn, rgn_handle, 0, left, 1, right);
+        bus.write_long(port + 24, rgn_handle);
+        bus.write_long(port + 28, rgn_handle);
+        d.set_current_port_state(&mut bus, &mut cpu, port, None);
+        d.pn_mode = 11;
+        d.pn_pat = GRAY;
+        let rect = Rect { top: 0, left, bottom: 1, right };
+        d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
+        // Gray's first row is 0xAA: local x % 8 of 4 and 6 are cleared, 5 is not.
+        assert_eq!(bus.read_bytes(base, 3), vec![0, 255, 0]);
+        assert_eq!(bus.read_bytes(base + 3, W - 3).iter().filter(|&&p| p == 255).count(), 0);
+    }
+
     #[test]
     fn outline_detail_survives_copybits_scrollrect_and_invertrect() {
         let (mut d, mut cpu, mut bus) = setup_with_port();
@@ -7758,7 +9957,7 @@
         bus.fill_bytes(base, 256, 0);
         let palette = std::array::from_fn(|i| [255 - i as u8; 3]);
         bus.enable_outline_presentation(d.screen_mode, palette, 4);
-        let port = *d.current_port;
+        let port = bus.read_long(bus.read_long(cpu.read_reg(Register::A5)));
         let pixmap = install_row_path_test_port(&mut d, &mut cpu, &mut bus, port, base, 0, 0);
         let offscreen = bus.alloc(50);
         write_pixmap_8(&mut bus, offscreen, scratch, 16, 16, 0);
@@ -8021,7 +10220,7 @@
 
     #[test]
     fn copy_bits_src_copy_rows_follow_region_spans_and_decline_without_writing() {
-        let (_d, _cpu, mut bus) = setup_with_port();
+        let (d, _cpu, mut bus) = setup_with_port();
         let (src_base, dst_base) = alloc_row_path_test_bitmaps(&mut bus);
         let info = |base| CopyBitmapInfo {
             base,
@@ -8034,7 +10233,7 @@
             ctab_handle: 0,
         };
         let (src_info, dst_info) = (info(src_base), info(dst_base));
-        let vis = make_row_path_test_rgn(&mut bus);
+        let vis = make_row_path_test_rgn(&d, &mut bus);
         let cache = TrapDispatcher::build_region_membership_cache(&bus, vis, 0, 16)
             .expect("complex region decodes");
         let mut table = [0u8; 256];
@@ -8128,7 +10327,7 @@
         // through StdBits. Compare the row helper against the former pixel
         // operation using a saved source, including an overlapping target.
         let run = |rows: bool, overlap: bool, translated: bool, first_row: u32, shifted: bool| {
-            let (_d, _cpu, mut bus) = setup_with_port();
+            let (d, _cpu, mut bus) = setup_with_port();
             let stride = if shifted { 20 } else { 16 };
             let (bounds_top, bounds_left, src_left, dst_left, width) = if shifted {
                 (-5, 7, 10, 2, 12)
@@ -8160,7 +10359,7 @@
             // This also makes the overlap test catch a row-at-a-time copy
             // that accidentally reads a destination written on a prior row.
             bus.fill_bytes(src_base, src_bytes, 42);
-            let vis = make_row_path_test_rgn(&mut bus);
+            let vis = make_row_path_test_rgn(&d, &mut bus);
             let cache = TrapDispatcher::build_region_membership_cache(&bus, vis, 0, 16).unwrap();
             let table = std::array::from_fn(|i| if translated { 255 - i as u8 } else { i as u8 });
             let src_info = CopyBitmapInfo {
@@ -8280,7 +10479,7 @@
                     let palette = std::array::from_fn(|i| [i as u8; 3]);
                     bus.enable_outline_presentation((dst_base, 16, 16, 16, 8), palette, 4);
                 }
-                let vis = make_row_path_test_rgn(&mut bus);
+                let vis = make_row_path_test_rgn(&d, &mut bus);
                 let clip = rect_rgn_handle(&mut bus);
                 install_row_path_test_port(&mut d, &mut cpu, &mut bus, port, dst_base, vis, clip);
                 let src_pixmap = bus.alloc(50);
@@ -8332,7 +10531,7 @@
                     bus.enable_outline_presentation((dst_base, 16, 16, 16, 8), palette, 4);
                 }
                 let vis = rect_rgn_handle(&mut bus);
-                let clip = make_row_path_test_rgn(&mut bus);
+                let clip = make_row_path_test_rgn(&d, &mut bus);
                 let dst_pixmap = install_row_path_test_port(
                     &mut d, &mut cpu, &mut bus, port, dst_base, vis, clip,
                 );
@@ -8437,6 +10636,8 @@
         assert_eq!(bus.read_byte(screen_base + 2 * 16 + 2), 0x7A);
 
         bus.write_byte(screen_base + 2 * 16 + 2, 0);
+        // Replay applies to game-managed dialogs only inside ModalDialog.
+        d.dialog_modal_entered.insert(dialog_ptr);
         d.restore_visible_dialog_snapshots(&mut bus);
         assert_eq!(
             bus.read_byte(screen_base + 2 * 16 + 2),
@@ -8514,16 +10715,77 @@
         assert_eq!(cpu.read_reg(Register::PC), BITS_PROC);
         assert_eq!(bus.read_byte(0x300480), 0x00, "the blit must not have run");
 
-        // CopyBits' own 22-byte frame is popped and StdBits' 18-byte frame plus
-        // a 4-byte return address is pushed in its place.
+        // CopyBits' own 22-byte frame is popped and StdBits' 18-byte frame is
+        // pushed in its place, between the caller's return address and the
+        // return glue the proc goes back through.
         let sp = cpu.read_reg(Register::A7);
-        assert_eq!(sp, TEST_SP + 22 - 22);
-        assert_eq!(bus.read_long(sp), RETURN_PC);
+        assert_eq!(sp, TEST_SP + 22 - 26);
+        assert_eq!(bus.read_long(sp), d.bits_proc_return_glue);
         assert_eq!(bus.read_long(sp + 4), 0, "maskRgn");
         assert_eq!(bus.read_word(sp + 8), 0, "mode");
         assert_eq!(bus.read_long(sp + 10), dst_rect_ptr);
         assert_eq!(bus.read_long(sp + 14), src_rect_ptr);
         assert_eq!(bus.read_long(sp + 18), src_bits_ptr);
+        assert_eq!(bus.read_long(sp + 22), RETURN_PC);
+    }
+
+    /// Runs the bitsProc return glue the way the CPU would after the proc
+    /// pops its 18 bytes of arguments: count the call finished, then return
+    /// to the CopyBits caller.
+    fn return_from_bits_proc(
+        d: &TrapDispatcher,
+        cpu: &mut impl CpuOps,
+        bus: &mut MacMemoryBus,
+    ) {
+        let glue = d.bits_proc_return_glue;
+        assert_eq!(bus.read_word(glue), 0x5379, "SUBQ.W #1,(abs).L");
+        assert_eq!(bus.read_word(glue + 6), 0x4E75, "RTS");
+        let counter = bus.read_long(glue + 2);
+        let sp = cpu.read_reg(Register::A7) + 4 + 18;
+        bus.write_word(counter, bus.read_word(counter).wrapping_sub(1));
+        cpu.write_reg(Register::PC, bus.read_long(sp));
+        cpu.write_reg(Register::A7, sp + 4);
+    }
+
+    #[test]
+    fn copybits_reaches_the_bitsproc_again_after_it_returns() {
+        // The re-entry guard covers only calls made while the proc runs. Once
+        // it has returned, a later CopyBits from deeper in the stack (for
+        // example HyperCard's card update inside a script handler) must go
+        // through the replacement proc again.
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        d
+            .current_port
+            .with_mut(|current_port| *current_port = 0x181000);
+        const BITS_PROC: u32 = 0x0006_F123;
+        const RETURN_PC: u32 = 0x0004_5678;
+        let _ = setup_copybits_through_port_bottleneck(&mut bus, BITS_PROC);
+        cpu.write_reg(Register::PC, RETURN_PC);
+        d.dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::PC), BITS_PROC);
+
+        return_from_bits_proc(&d, &mut cpu, &mut bus);
+        assert_eq!(cpu.read_reg(Register::PC), RETURN_PC);
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 22);
+
+        let deeper_sp = TEST_SP - 0x200;
+        let (src_bits_ptr, src_rect_ptr, dst_rect_ptr) =
+            setup_copybits_through_port_bottleneck(&mut bus, BITS_PROC);
+        bus.write_long(deeper_sp, 0); // maskRgn
+        bus.write_word(deeper_sp + 4, 0); // mode = srcCopy
+        bus.write_long(deeper_sp + 6, dst_rect_ptr);
+        bus.write_long(deeper_sp + 10, src_rect_ptr);
+        bus.write_long(deeper_sp + 14, 0x181000 + 2);
+        bus.write_long(deeper_sp + 18, src_bits_ptr);
+        cpu.write_reg(Register::A7, deeper_sp);
+        cpu.write_reg(Register::PC, 0x0004_9ABC);
+        d.dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::PC), BITS_PROC);
+        assert_eq!(bus.read_byte(0x300480), 0x00, "the blit must not have run");
     }
 
     #[test]
@@ -8629,6 +10891,62 @@
         let (drawn, _) = crate::trap::pict::draw_picture(&mut bus, picture, 0, 0, 1, 2, (screen, 1, 8, 1, 1), &clut, 0, None);
         assert!(drawn);
         assert_eq!(bus.read_byte(screen) & 0xc0, 0xc0);
+    }
+
+    #[test]
+    fn picture_recording_keeps_erase_copybits_and_lines_in_drawing_order() {
+        // OpenPicture hides the pen and saves each drawing call as an opcode
+        // (Inside Macintosh Volume I, I-189). A button image built from an
+        // EraseRect, a CopyBits label and LineTo bevels must replay all of
+        // them in order, not just the bitmap transfer.
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        d.current_port.set(0x181000);
+        setup_copybits_through_port_bottleneck(&mut bus, 0);
+        bus.write_word(0x181000 + 12, 2); // two-row port
+        let frame = bus.alloc(8);
+        write_rect(&mut bus, frame, 0, 0, 2, 8);
+        bus.write_long(TEST_SP, frame);
+        d.dispatch_quickdraw(true, 0x0F3, &mut cpu, &mut bus).unwrap().unwrap();
+        let handle = bus.read_long(TEST_SP + 4);
+
+        let erase = bus.alloc(8);
+        write_rect(&mut bus, erase, 0, 0, 2, 8);
+        bus.write_long(TEST_SP, erase);
+        cpu.write_reg(Register::A7, TEST_SP);
+        d.dispatch_quickdraw(true, 0x0A3, &mut cpu, &mut bus).unwrap().unwrap();
+
+        setup_copybits_through_port_bottleneck(&mut bus, 0);
+        bus.write_word(0x181000 + 12, 2);
+        cpu.write_reg(Register::A7, TEST_SP);
+        d.dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus).unwrap().unwrap();
+
+        for (trap, h, v) in [(0x093, 0, 1), (0x091, 7, 1)] {
+            bus.write_word(TEST_SP, v);
+            bus.write_word(TEST_SP + 2, h);
+            cpu.write_reg(Register::A7, TEST_SP);
+            d.dispatch_quickdraw(true, trap, &mut cpu, &mut bus).unwrap().unwrap();
+        }
+        cpu.write_reg(Register::A7, TEST_SP);
+        d.dispatch_quickdraw(true, 0x0F4, &mut cpu, &mut bus).unwrap().unwrap();
+
+        let picture = bus.read_long(handle);
+        let size = bus.read_word(picture) as usize;
+        let data = bus.read_bytes(picture, size);
+        assert!(matches!(crate::trap::pict::picture_stream_progress(&data), crate::trap::pict::PictureStreamProgress::Complete(end) if end == size));
+        let find = |opcode: u16| {
+            (14..size - 1)
+                .step_by(2)
+                .find(|&i| u16::from_be_bytes([data[i], data[i + 1]]) == opcode)
+                .unwrap_or_else(|| panic!("opcode ${opcode:04X} missing"))
+        };
+        assert!(find(0x0032) < find(0x0098), "EraseRect precedes the transfer");
+
+        let screen = bus.alloc(2);
+        bus.write_bytes(screen, &[0x55, 0x55]);
+        let clut = *d.device_clut;
+        let (drawn, _) = crate::trap::pict::draw_picture(&mut bus, picture, 0, 0, 2, 8, (screen, 1, 8, 2, 1), &clut, 0, None);
+        assert!(drawn);
+        assert_eq!(bus.read_bytes(screen, 2), [0x80, 0xFF]);
     }
 
     #[test]
@@ -9230,6 +11548,28 @@
     }
 
     #[test]
+    fn fill_procedures_record_pattern_in_port_fillpat() {
+        // FillRect, FillOval, FillRoundRect, FillArc, FillPoly and FillRgn
+        // store their pattern in thePort^.fillPat, as Mac OS 8.1 does.
+        const PORT_PTR: u32 = 0x181000;
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        bus.write_bytes(PORT_PTR + 40, &[0xFF; 8]);
+        let pat_ptr = 0x300000u32;
+        bus.write_bytes(pat_ptr, &[0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01]);
+        let rect_ptr = 0x300010u32;
+        write_rect(&mut bus, rect_ptr, 10, 10, 20, 20);
+        bus.write_long(TEST_SP, pat_ptr);
+        bus.write_long(TEST_SP + 4, rect_ptr);
+        d.dispatch_quickdraw(true, 0x0A5, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bus.read_bytes(PORT_PTR + 40, 8),
+            vec![0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01]
+        );
+    }
+
+    #[test]
     fn test_fill_rect() {
         let (mut d, mut cpu, mut bus) = setup_with_port();
         let pat_ptr = 0x300000u32;
@@ -9401,6 +11741,25 @@
         let result = d.dispatch_quickdraw(true, 0x0B1, &mut cpu, &mut bus);
         assert!(result.unwrap().is_ok());
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
+    }
+
+    #[test]
+    fn wrapped_round_rect_is_empty_in_68k_traps() {
+        for trap in [0x0B0, 0x0B1] {
+            let (mut d, mut cpu, mut bus) = setup_with_port();
+            let rect_ptr = 0x300000;
+            write_rect(&mut bus, rect_ptr, i16::MAX, 232, -32743, 320);
+            bus.write_word(TEST_SP, 16);
+            bus.write_word(TEST_SP + 2, 16);
+            bus.write_long(TEST_SP + 4, rect_ptr);
+
+            let screen_base = bus.read_long(0x0824);
+            let before = bus.read_bytes(screen_base, 64 * 342);
+            let result = d.dispatch_quickdraw(true, trap, &mut cpu, &mut bus);
+            assert!(result.unwrap().is_ok());
+            assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
+            assert_eq!(bus.read_bytes(screen_base, 64 * 342), before);
+        }
     }
 
     #[test]
@@ -9933,6 +12292,103 @@
         assert_eq!(bus.read_long(ctab), seed, "RestoreEntries must not reseed");
     }
 
+    fn check_restore_entries_destination(destination_kind: u8) {
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let gdh = d.ensure_main_gdevice(&mut bus);
+        let device_handle = TrapDispatcher::gdevice_ctab_handle(&bus, gdh);
+        let device_table = bus.read_long(device_handle);
+        let device_seed = bus.read_long(device_table);
+        let before_display = *d.device_clut;
+        let before_matching = *d.color_manager_clut;
+        d.clut_protected[42] = true;
+        d.clut_reserved[7] = true;
+
+        let source = bus.alloc(32);
+        bus.fill_zeros(source, 32);
+        bus.write_word(source + 6, 2);
+        let source_handle = bus.alloc(4);
+        bus.write_long(source_handle, source);
+        let colors = [
+            (0x087Au16, [0x1234u16, 0x5678, 0x9ABC]),
+            (0x0042, [0x1111, 0x2222, 0x3333]),
+            (0x062B, [0xABCD, 0x2468, 0x1357]),
+        ];
+        for (i, (value, rgb)) in colors.iter().enumerate() {
+            let entry = source + 8 + i as u32 * 8;
+            bus.write_word(entry, *value);
+            for (component, color) in rgb.iter().enumerate() {
+                bus.write_word(entry + 2 + component as u32 * 2, *color);
+            }
+        }
+        let selection = bus.alloc(8);
+        bus.write_word(selection, 2);
+        for (i, index) in [42u16, 300, 7].iter().enumerate() {
+            bus.write_word(selection + 2 + i as u32 * 2, *index);
+        }
+        let destination = match destination_kind {
+            0 => 0,
+            1 => device_handle,
+            _ => {
+                let table = bus.alloc(8 + 256 * 8);
+                bus.fill_zeros(table, 8 + 256 * 8);
+                bus.write_long(table, 0x13572468);
+                bus.write_word(table + 6, 255);
+                let handle = bus.alloc(4);
+                bus.write_long(handle, table);
+                handle
+            }
+        };
+        let destination_table = if destination == 0 {
+            device_table
+        } else {
+            bus.read_long(destination)
+        };
+        let destination_seed = bus.read_long(destination_table);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, selection);
+        bus.write_long(TEST_SP + 4, destination);
+        bus.write_long(TEST_SP + 8, source_handle);
+        assert!(d
+            .dispatch_quickdraw(true, 0x24A, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 12);
+        assert_eq!(bus.read_word(selection + 4), 0xFFFF);
+        for (index, (value, rgb)) in [(42u32, colors[0]), (7, colors[2])] {
+            let entry = destination_table + 8 + index * 8;
+            assert_eq!(bus.read_word(entry), value);
+            for (component, color) in rgb.iter().enumerate() {
+                assert_eq!(bus.read_word(entry + 2 + component as u32 * 2), *color);
+            }
+            if destination_kind < 2 {
+                assert_eq!(d.device_clut[index as usize], rgb);
+            }
+        }
+        if destination_kind == 2 {
+            assert_eq!(*d.device_clut, before_display);
+        } else {
+            assert_eq!(d.device_clut[8], before_display[8]);
+        }
+        assert_eq!(bus.read_long(destination_table), destination_seed);
+        assert_eq!(bus.read_long(device_table), device_seed);
+        assert_eq!(*d.color_manager_clut, before_matching);
+    }
+
+    #[test]
+    fn restore_entries_nil_device_updates_memory_and_display_without_reseeding() {
+        check_restore_entries_destination(0);
+    }
+
+    #[test]
+    fn restore_entries_explicit_device_updates_memory_and_display_without_reseeding() {
+        check_restore_entries_destination(1);
+    }
+
+    #[test]
+    fn restore_entries_offscreen_destination_leaves_display_unchanged() {
+        check_restore_entries_destination(2);
+    }
+
     #[test]
     fn getsubtable_pascal_procedure_preserves_stack_across_five_calls() {
         // IM:V 1986 p. V-142 (Color Manager — Color Manager Routines):
@@ -10262,6 +12718,47 @@
     }
 
     #[test]
+    fn makeitable_wraps_a_color_table_at_the_top_of_the_address_space() {
+        // Each table is an application table (ctFlags bit 15 clear) whose
+        // fields continue at address 0: the entries, then also ctSize, then
+        // also ctFlags.
+        let tables: [(u32, &[(u32, u16)], usize); 3] = [
+            (0xFFFF_FFF8, &[(0, 5)], 6),
+            (0xFFFF_FFFA, &[(0, 1), (2, 0), (10, 7)], 8),
+            (0xFFFF_FFFC, &[(0, 0), (2, 1), (4, 0), (12, 9)], 10),
+        ];
+        for (ctab_ptr, low_words, covered) in tables {
+            let (mut d, mut cpu, mut bus) = setup();
+            for &(address, value) in low_words {
+                bus.write_word(address, value);
+            }
+            let ctab_handle = bus.alloc(4);
+            bus.write_long(ctab_handle, ctab_ptr);
+            let itab_ptr = bus.alloc(0);
+            let itab_handle = bus.alloc(4);
+            bus.write_long(itab_handle, itab_ptr);
+
+            assert_eq!(
+                TrapDispatcher::ctab_covered_entry_count(&bus, ctab_handle),
+                covered,
+                "table at {ctab_ptr:#x}"
+            );
+
+            bus.write_word(TEST_SP, 4);
+            bus.write_long(TEST_SP + 2, itab_handle);
+            bus.write_long(TEST_SP + 6, ctab_handle);
+            let result = d.dispatch_quickdraw(true, 0x239, &mut cpu, &mut bus);
+            assert!(result.unwrap().is_ok());
+            let itab_ptr = bus.read_long(itab_handle);
+            assert_eq!(bus.read_word(itab_ptr + 4), 4);
+            assert!(bus
+                .read_bytes(itab_ptr + 6, 4096)
+                .iter()
+                .all(|&index| usize::from(index) < covered));
+        }
+    }
+
+    #[test]
     fn index2color_realcolor_pascal_call_preserves_stack_across_five_calls() {
         // IM:V 1986 p. V-141 (Color Manager — Color Manager Routines —
         // Color Conversion):
@@ -10446,6 +12943,85 @@
     }
 
     #[test]
+    fn fillcrect_raw_pixpat_respects_complex_vis_region_holes() {
+        // IM:I I-149: every drawing operation is clipped to visRgn and
+        // clipRgn, not to their bounding boxes. A window partly covered by a
+        // dialog has a visRgn with a hole; THINK Class Library fills pane
+        // backgrounds with FillCRect and a 'ppat', which painted into the hole.
+        let (mut d, mut cpu, mut bus) = setup();
+        let row_bytes = 64u32;
+        let screen_base = bus.alloc(row_bytes * 64);
+        bus.fill_zeros(screen_base, row_bytes * 64);
+        d.screen_mode = (screen_base, row_bytes, 64, 64, 8);
+        d.device_clut.replace([[0, 0, 0]; 256]);
+        d.device_clut.set_entry(7, [0x1111, 0x0000, 0x0000]);
+        d.device_clut.set_entry(8, [0x0000, 0x2222, 0x0000]);
+        d.device_clut.set_entry(9, [0x0000, 0x0000, 0x3333]);
+        d.color_manager_clut.replace(*d.device_clut);
+
+        let port = bus.alloc(128);
+        let pixmap_handle = bus.alloc(4);
+        let pixmap = bus.alloc(50);
+        bus.write_long(pixmap_handle, pixmap);
+        bus.write_long(port + 2, pixmap_handle);
+        bus.write_word(port + 6, 0xC000);
+        bus.write_long(pixmap, screen_base);
+        bus.write_word(pixmap + 4, 0x8000 | row_bytes as u16);
+        bus.write_word(pixmap + 6, 0);
+        bus.write_word(pixmap + 8, 0);
+        bus.write_word(pixmap + 10, 64);
+        bus.write_word(pixmap + 12, 64);
+        bus.write_word(pixmap + 32, 8);
+
+        // visRgn: row 0 spans [0, 4); row 1 spans [0, 1) and [3, 4), leaving
+        // a hole at x 1..3 where another window covers this one.
+        let vis_handle = bus.alloc(4);
+        let rows = vec![vec![0, 4], vec![0, 1, 3, 4]];
+        assert!(d.write_region_from_rows(&mut bus, vis_handle, 0, &rows));
+        bus.write_long(port + 24, vis_handle);
+
+        let clip = bus.alloc(10);
+        bus.write_word(clip, 10);
+        bus.write_word(clip + 6, 64);
+        bus.write_word(clip + 8, 64);
+        let clip_handle = bus.alloc(4);
+        bus.write_long(clip_handle, clip);
+        bus.write_long(port + 28, clip_handle);
+
+        d
+            .current_port
+            .with_mut(|current_port| *current_port = port);
+        let globals_ptr = bus.read_long(cpu.read_reg(Register::A5));
+        bus.write_long(globals_ptr, port);
+
+        let rect_ptr = bus.alloc(8);
+        write_rect(&mut bus, rect_ptr, 0, 0, 2, 4);
+        let pp_handle = make_raw_color_pixpat_handle(&mut bus);
+
+        bus.write_long(TEST_SP, pp_handle);
+        bus.write_long(TEST_SP + 4, rect_ptr);
+        let result = d.dispatch_quickdraw(true, 0x20E, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+
+        assert_eq!(read_surface_pixel(&bus, screen_base, row_bytes, 0, 0), 7);
+        assert_eq!(read_surface_pixel(&bus, screen_base, row_bytes, 1, 0), 8);
+        assert_eq!(read_surface_pixel(&bus, screen_base, row_bytes, 2, 0), 9);
+        assert_eq!(read_surface_pixel(&bus, screen_base, row_bytes, 3, 0), 8);
+        assert_eq!(read_surface_pixel(&bus, screen_base, row_bytes, 0, 1), 9);
+        assert_eq!(
+            read_surface_pixel(&bus, screen_base, row_bytes, 1, 1),
+            0,
+            "pixels in the visRgn hole must stay untouched"
+        );
+        assert_eq!(
+            read_surface_pixel(&bus, screen_base, row_bytes, 2, 1),
+            0,
+            "pixels in the visRgn hole must stay untouched"
+        );
+        assert_eq!(read_surface_pixel(&bus, screen_base, row_bytes, 3, 1), 8);
+    }
+
+    #[test]
     fn fillcrgn_tiles_raw_color_pixpat_resource_on_8bpp_cgrafport() {
         let (mut d, mut cpu, mut bus) = setup();
         let row_bytes = 64u32;
@@ -10497,7 +13073,7 @@
         // Non-rectangular region: row 0 has [0, 4), row 1 has [2, 4)
         let rgn = bus.alloc(4);
         let rows = vec![vec![0, 4], vec![2, 4]];
-        assert!(TrapDispatcher::write_region_from_rows(&mut bus, rgn, 0, &rows));
+        assert!(d.write_region_from_rows(&mut bus, rgn, 0, &rows));
 
         let pp_handle = make_raw_color_pixpat_handle(&mut bus);
 
@@ -10575,7 +13151,7 @@
         }
 
         let pixpat = d
-            .decode_raw_pixpat(&bus, pp_handle)
+            .decode_raw_pixpat(&mut bus, pp_handle)
             .expect("raw type-1 PixPat should decode");
         assert_eq!(&pixpat.clut[..expected.len()], &expected);
     }
@@ -11241,6 +13817,248 @@
     }
 
     #[test]
+    fn framerect_draws_with_a_pattern_stored_in_the_ports_pnpat() {
+        // MacPaint 1.3 animates its selection rectangle by storing a new
+        // pattern in thePort^.pnPat each tick, without PenPat, then calling
+        // FrameRect. The port record is QuickDraw's pen (Inside Macintosh
+        // Volume I, I-150): the stored pattern draws.
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let port = 0x181000;
+        d.current_port
+            .with_mut(|current_port| *current_port = port);
+        d.process_quickdraw_port_state_attached = true;
+        let screen_base = bus.read_long(0x0824);
+        let rect = bus.alloc(8);
+        write_rect(&mut bus, rect, 10, 16, 30, 48);
+        let mut frame = |d: &mut TrapDispatcher, cpu: &mut super::super::test_helpers::MockCpu, bus: &mut MacMemoryBus| {
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, rect);
+            d.dispatch_quickdraw(true, 0x0A1, cpu, bus).unwrap().unwrap();
+            bus.read_byte(screen_base + 10 * 64 + 3)
+        };
+
+        // PenNormal: a black pen, written to the port.
+        d.dispatch_quickdraw(true, 0x09E, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame(&mut d, &mut cpu, &mut bus), 0xFF);
+
+        // The application stores stripes in pnPat itself.
+        bus.write_bytes(port + 58, &[0xAA; 8]);
+        assert_eq!(
+            frame(&mut d, &mut cpu, &mut bus),
+            0xAA,
+            "the top edge follows the stored pattern"
+        );
+
+        // The state cached as the port is left (SetPort), then black stored
+        // in pnPat directly: the stored pattern still wins over the cache.
+        d.save_current_port_draw_state();
+        bus.write_bytes(port + 58, &[0xFF; 8]);
+        assert_eq!(frame(&mut d, &mut cpu, &mut bus), 0xFF);
+
+        // Stripes stored again, then PenNormal: the pen is black again.
+        bus.write_bytes(port + 58, &[0xAA; 8]);
+        assert_eq!(frame(&mut d, &mut cpu, &mut bus), 0xAA);
+        d.dispatch_quickdraw(true, 0x09E, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame(&mut d, &mut cpu, &mut bus), 0xFF);
+    }
+
+    #[test]
+    fn initport_forgets_the_pattern_last_written_to_the_port() {
+        // InitPort resets the pen to black (Inside Macintosh Volume I,
+        // I-164). For a port record on the stack it leaves the record's
+        // bytes alone: whatever pnPat holds there is not a pattern the
+        // application stored after the reset.
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let port = 0x181000;
+        d.current_port
+            .with_mut(|current_port| *current_port = port);
+        d.process_quickdraw_port_state_attached = true;
+
+        // PenPat(stripes): written to the port and remembered.
+        let stripes = bus.alloc(8);
+        bus.write_bytes(stripes, &[0xAA; 8]);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, stripes);
+        d.dispatch_quickdraw(true, 0x09D, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.pn_pat, [0xAA; 8]);
+
+        // The port is left (its state cached, as SetPort does), the record's
+        // pnPat cleared, then InitPort with the stack pointer next to the
+        // record.
+        d.save_current_port_draw_state();
+        d.current_port.with_mut(|current_port| *current_port = 0);
+        bus.write_bytes(port + 58, &[0x00; 8]);
+        let sp = port + 0x200;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, port);
+        d.dispatch_quickdraw(true, 0x06D, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.pn_pat, [0xFF; 8], "InitPort leaves a black pen");
+    }
+
+    #[test]
+    fn openrgn_keeps_its_save_handle_in_the_port_until_closergn() {
+        // Imaging With QuickDraw (1994), p. 3-88: OpenRgn allocates temporary
+        // space and saves a handle to it in the port's rgnSave field.
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let port = 0x181000;
+        d.current_port
+            .with_mut(|current_port| *current_port = port);
+        assert_eq!(bus.read_long(port + 96), 0);
+
+        d.dispatch_quickdraw(true, 0x0DA, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_ne!(bus.read_long(port + 96), 0, "OpenRgn sets rgnSave");
+
+        let dst_ptr = bus.alloc(10);
+        let dst = bus.alloc(4);
+        make_rgn(&mut bus, dst_ptr, dst, 0, 0, 0, 0);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, dst);
+        d.dispatch_quickdraw(true, 0x0DB, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_long(port + 96), 0, "CloseRgn clears rgnSave");
+    }
+
+    #[test]
+    fn erase_rect_does_not_add_to_an_open_region() {
+        // Imaging With QuickDraw (1994), p. 3-87: only lines and framed
+        // shapes affect an open region's outline.
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let port = 0x181000;
+        d.current_port.with_mut(|current_port| *current_port = port);
+        d.dispatch_quickdraw(true, 0x0DA, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let rect = bus.alloc(8);
+        for (i, v) in [10u16, 10, 30, 30].into_iter().enumerate() {
+            bus.write_word(rect + i as u32 * 2, v);
+        }
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, rect);
+        d.dispatch_quickdraw(true, 0x0A3, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let dst_ptr = bus.alloc(10);
+        let dst = bus.alloc(4);
+        make_rgn(&mut bus, dst_ptr, dst, 1, 1, 2, 2);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, dst);
+        d.dispatch_quickdraw(true, 0x0DB, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let region = bus.read_long(dst);
+        let bbox: Vec<u16> = (0..4).map(|i| bus.read_word(region + 2 + i * 2)).collect();
+        assert_eq!(bbox, [0, 0, 0, 0], "the region stays empty");
+    }
+
+    #[test]
+    fn openrgn_on_a_full_heap_leaves_rgnsave_alone_and_still_collects() {
+        // With no room for the save handle, OpenRgn writes nothing at
+        // address zero, leaves rgnSave NIL and collects for the whole span.
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let port = 0x181000;
+        d.current_port
+            .with_mut(|current_port| *current_port = port);
+        let dst_ptr = bus.alloc(10);
+        let dst = bus.alloc(4);
+        make_rgn(&mut bus, dst_ptr, dst, 0, 0, 0, 0);
+        for size in [1 << 16, 1 << 8, 4] {
+            while bus.alloc(size) != 0 {}
+        }
+        bus.write_long(0, 0x1234_5678);
+
+        d.dispatch_quickdraw(true, 0x0DA, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_long(port + 96), 0, "no save handle to publish");
+        assert_eq!(
+            bus.read_long(0),
+            0x1234_5678,
+            "nothing written at address zero"
+        );
+
+        // A rectangle: its region fits the 10 bytes dstRgn already has.
+        let vertices = [(10i16, 10i16), (10, 50), (50, 50), (50, 10)];
+        for index in 0..vertices.len() {
+            let (from, to) = (vertices[index], vertices[(index + 1) % vertices.len()]);
+            for (trap, (v, h)) in [(0x093, from), (0x091, to)] {
+                cpu.write_reg(Register::A7, TEST_SP);
+                bus.write_word(TEST_SP, v as u16);
+                bus.write_word(TEST_SP + 2, h as u16);
+                d.dispatch_quickdraw(true, trap, &mut cpu, &mut bus)
+                    .unwrap()
+                    .unwrap();
+            }
+        }
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, dst);
+        d.dispatch_quickdraw(true, 0x0DB, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert!(TrapDispatcher::region_contains_point(&bus, dst, 20, 20));
+    }
+
+    #[test]
+    fn lines_drawn_while_rgnsave_is_cleared_stay_out_of_the_open_region() {
+        // MacPaint 1.3's filled polygon draws each side twice between OpenRgn
+        // and CloseRgn, the second time with the port's rgnSave cleared.
+        // QuickDraw collects only while rgnSave is set; collecting both
+        // copies cancels every side and leaves an empty region.
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let port = 0x181000;
+        d.current_port
+            .with_mut(|current_port| *current_port = port);
+        let dst_ptr = bus.alloc(10);
+        let dst = bus.alloc(4);
+        make_rgn(&mut bus, dst_ptr, dst, 0, 0, 0, 0);
+
+        d.dispatch_quickdraw(true, 0x0DA, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let rgn_save = bus.read_long(port + 96);
+        assert_ne!(rgn_save, 0);
+
+        let vertices = [(10i16, 10i16), (10, 50), (50, 10)];
+        for index in 0..vertices.len() {
+            let (from, to) = (vertices[index], vertices[(index + 1) % vertices.len()]);
+            for collected in [true, false] {
+                bus.write_long(port + 96, if collected { rgn_save } else { 0 });
+                for (trap, (v, h)) in [(0x093, from), (0x091, to)] {
+                    cpu.write_reg(Register::A7, TEST_SP);
+                    bus.write_word(TEST_SP, v as u16);
+                    bus.write_word(TEST_SP + 2, h as u16);
+                    d.dispatch_quickdraw(true, trap, &mut cpu, &mut bus)
+                        .unwrap()
+                        .unwrap();
+                }
+            }
+        }
+        bus.write_long(port + 96, rgn_save);
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, dst);
+        d.dispatch_quickdraw(true, 0x0DB, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        assert!(
+            TrapDispatcher::region_contains_point(&bus, dst, 20, 20),
+            "the triangle's inside is in the region"
+        );
+        assert!(!TrapDispatcher::region_contains_point(&bus, dst, 45, 45));
+    }
+
+    #[test]
     fn closergn_preserves_framed_oval_and_round_rect_scanlines() {
         // Imaging With QuickDraw (1994), pp. 3-87--3-89: framed-shape
         // boundaries form closed loops in an open region, independent of the
@@ -11661,6 +14479,57 @@
         assert_eq!(bus.read_bytes(dst_base + 4, 8), expected);
     }
 
+    // A read-only byte inside an opaque run must not stop the classic trap.
+    // At 8 bits the bus skips the protected byte and still stores the
+    // writable byte after it. A 16-bit CopyMask takes the deep-mask transfer,
+    // which leaves the pixel that overlaps the protected byte unchanged.
+    #[test]
+    fn copymask_opaque_run_writes_past_a_read_only_destination_byte() {
+        const SOURCE: u32 = 0x00D0_0000;
+        const DESTINATION: u32 = 0x00E0_0000;
+        for (depth, width, mask_row, expected) in [
+            (8, 4, 0xf0, [1, 2, 3, 4, 5, 6, 0xaa, 8]),
+            (16, 2, 0xc0, [1, 2, 3, 4, 5, 6, 0xaa, 0xaa]),
+        ] {
+            let (mut d, mut cpu, mut bus) = setup();
+            let mut memory = GuestAddressSpace::new();
+            memory.add_region(SOURCE, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+            memory.add_region(DESTINATION, vec![0xaa; 8]);
+            memory.add_readonly_region(DESTINATION + 6, vec![0xaa]);
+            bus.attach_guest_address_space(memory.shared_view());
+
+            let src_pixmap = bus.alloc(50);
+            let mask_bits = bus.alloc(14);
+            let dst_pixmap = bus.alloc(50);
+            let mask_base = bus.alloc(2);
+            if depth == 8 {
+                write_pixmap_8(&mut bus, src_pixmap, SOURCE, 4, 2, 0);
+                write_pixmap_8(&mut bus, dst_pixmap, DESTINATION, 4, 2, 0);
+            } else {
+                write_direct_pixmap(&mut bus, src_pixmap, SOURCE, 2, 2, 16);
+                write_direct_pixmap(&mut bus, dst_pixmap, DESTINATION, 2, 2, 16);
+            }
+            write_bitmap_1bpp(&mut bus, mask_bits, mask_base, 1, (0, 0, 2, width));
+            bus.write_byte(mask_base, mask_row);
+            bus.write_byte(mask_base + 1, mask_row);
+
+            let rect = bus.alloc(8);
+            write_rect(&mut bus, rect, 0, 0, 2, width);
+            bus.write_long(TEST_SP, rect);
+            bus.write_long(TEST_SP + 4, rect);
+            bus.write_long(TEST_SP + 8, rect);
+            bus.write_long(TEST_SP + 12, dst_pixmap);
+            bus.write_long(TEST_SP + 16, mask_bits);
+            bus.write_long(TEST_SP + 20, src_pixmap);
+
+            let result = d.dispatch_quickdraw(true, 0x017, &mut cpu, &mut bus);
+            assert!(result.unwrap().is_ok());
+            let mut actual = [0; 8];
+            memory.read_bytes_into(DESTINATION, &mut actual).unwrap();
+            assert_eq!(actual, expected, "depth={depth}");
+        }
+    }
+
     // Opaque runs are stored as spans. On a presented screen that must match
     // per-pixel stores: retained text under opaque pixels is replaced, and
     // text under transparent pixels stays as it was.
@@ -11822,6 +14691,86 @@
     }
 
     #[test]
+    fn copymask_expands_bitmap_bits_using_current_port_colors() {
+        let (mut d, mut cpu, mut bus) = setup();
+        let port = bus.alloc(108);
+        d.current_port.with_mut(|current_port| *current_port = port);
+        bus.write_word(port + 6, 0xC000);
+        bus.write_word(port + 36, 0xFFFF); // Red foreground.
+        bus.write_word(port + 46, 0xFFFF); // Blue background.
+
+        let src_bits = bus.alloc(14);
+        let mask_bits = bus.alloc(14);
+        let dst_pixmap = bus.alloc(50);
+        let src_base = bus.alloc(2);
+        let mask_base = bus.alloc(2);
+        let dst_base = bus.alloc(8);
+        let ctab = bus.alloc(0x100 + 8 + 2 * 8);
+        let rect = bus.alloc(8);
+        write_color_table(
+            &mut bus,
+            ctab,
+            0x1111_1111,
+            &[(17, 0xFFFF, 0, 0), (42, 0, 0, 0xFFFF)],
+        );
+        write_bitmap_1bpp(&mut bus, src_bits, src_base, 2, (0, 0, 1, 4));
+        write_bitmap_1bpp(&mut bus, mask_bits, mask_base, 2, (0, 0, 1, 4));
+        write_pixmap_8(&mut bus, dst_pixmap, dst_base, 4, 2, ctab);
+        write_rect(&mut bus, rect, 0, 0, 1, 4);
+        bus.write_byte(src_base, 0b1010_0000);
+        bus.write_byte(mask_base, 0b1100_0000);
+        bus.write_long(dst_base, 0x0707_0707);
+        bus.write_long(TEST_SP, rect);
+        bus.write_long(TEST_SP + 4, rect);
+        bus.write_long(TEST_SP + 8, rect);
+        bus.write_long(TEST_SP + 12, dst_pixmap);
+        bus.write_long(TEST_SP + 16, mask_bits);
+        bus.write_long(TEST_SP + 20, src_bits);
+
+        let result = d.dispatch_quickdraw(true, 0x017, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(
+            bus.read_long(dst_base).to_be_bytes(),
+            [17, 42, 7, 7],
+            "CopyMask must apply both port colors and preserve the pixels outside the mask"
+        );
+    }
+
+    #[test]
+    fn copymask_draws_frames_from_a_bitmap_with_transposed_bounds() {
+        let (mut d, mut cpu, mut bus) = setup();
+        let src_bits = bus.alloc(14);
+        let mask_bits = bus.alloc(14);
+        let dst_bits = bus.alloc(14);
+        let src_base = bus.alloc(192);
+        let mask_base = bus.alloc(32);
+        let dst_base = bus.alloc(32);
+        write_bitmap_1bpp(&mut bus, src_bits, src_base, 2, (0, 0, 16, 96));
+        write_bitmap_1bpp(&mut bus, mask_bits, mask_base, 2, (0, 0, 16, 16));
+        write_bitmap_1bpp(&mut bus, dst_bits, dst_base, 2, (0, 0, 16, 16));
+
+        let src_rect = bus.alloc(8);
+        let frame_rect = bus.alloc(8);
+        write_rect(&mut bus, src_rect, 80, 0, 96, 16);
+        write_rect(&mut bus, frame_rect, 0, 0, 16, 16);
+        bus.write_word(src_base + 160, 0b1010_1111_0000_0000);
+        bus.write_word(mask_base, 0b1111_0000_0000_0000);
+        bus.write_word(dst_base, 0b0101_0101_0101_0101);
+        bus.write_long(TEST_SP, frame_rect);
+        bus.write_long(TEST_SP + 4, frame_rect);
+        bus.write_long(TEST_SP + 8, src_rect);
+        bus.write_long(TEST_SP + 12, dst_bits);
+        bus.write_long(TEST_SP + 16, mask_bits);
+        bus.write_long(TEST_SP + 20, src_bits);
+
+        let result = d.dispatch_quickdraw(true, 0x017, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(bus.read_word(dst_base), 0b1010_0101_0101_0101);
+        assert_eq!(bus.read_word(src_bits + 10), 16);
+        assert_eq!(bus.read_word(src_bits + 12), 96);
+    }
+
+    #[test]
     fn copymask_scales_source_and_mask_into_destination_rect() {
         // Imaging With QuickDraw (1994), pp. 3-119..3-120: CopyMask scales the
         // source image to fit dstRect when srcRect and dstRect differ.
@@ -11890,7 +14839,7 @@
         write_rect(&mut bus, dst_rect, 0, 0, 1, 16);
 
         let mask_rgn = bus.alloc(4);
-        assert!(TrapDispatcher::write_region(
+        assert!(d.write_region(
             &mut bus,
             mask_rgn,
             Some((0, 4, 1, 12)),
@@ -11943,7 +14892,7 @@
         write_rect(&mut bus, dst_rect, 0, 0, 1, 16);
 
         let mask_rgn = bus.alloc(4);
-        assert!(TrapDispatcher::write_region(
+        assert!(d.write_region(
             &mut bus,
             mask_rgn,
             Some((0, 4, 1, 12)),
@@ -13324,6 +16273,8 @@
         assert_eq!(bus.read_byte(screen_base + 2 * 16 + 2), 0x7A);
 
         bus.write_byte(screen_base + 2 * 16 + 2, 0);
+        // Replay applies to game-managed dialogs only inside ModalDialog.
+        d.dialog_modal_entered.insert(dialog_ptr);
         d.restore_visible_dialog_snapshots(&mut bus);
 
         assert_eq!(
@@ -13432,6 +16383,8 @@
                 }
                 assert!(d.dialog_visible_snapshots.contains_key(&dialog));
                 bus.write_bytes(SCREEN + 2 * 16 + 2, &[0, 0]);
+                // Replay applies to game-managed dialogs only inside ModalDialog.
+                d.dialog_modal_entered.insert(dialog);
                 d.restore_visible_dialog_snapshots(&mut bus);
                 assert_eq!(bus.read_bytes(SCREEN + 2 * 16 + 2, 2), vec![1, 11]);
                 assert_eq!(
@@ -13464,7 +16417,7 @@
         write_rect(&mut bus, dst_rect, 0, 0, 1, 4);
 
         let mask_rgn = bus.alloc(4);
-        assert!(TrapDispatcher::write_region(&mut bus, mask_rgn, None, &[]));
+        assert!(d.write_region(&mut bus, mask_rgn, None, &[]));
 
         bus.write_long(TEST_SP, mask_rgn);
         bus.write_word(TEST_SP + 4, 0u16);
@@ -13529,7 +16482,7 @@
         write_rect(&mut bus, dst_rect, 0, 0, 1, 4);
 
         let mask_rgn = bus.alloc(4);
-        assert!(TrapDispatcher::write_region(&mut bus, mask_rgn, None, &[]));
+        assert!(d.write_region(&mut bus, mask_rgn, None, &[]));
 
         bus.write_long(TEST_SP, mask_rgn);
         bus.write_word(TEST_SP + 4, 0u16);
@@ -15550,6 +18503,82 @@ fn copy_bits_converts_between_direct_color_depths() {
     }
 
     #[test]
+    fn test_copy_bits_screen_blit_keeps_indices_of_a_source_seeded_before_palette_animation() {
+        // Warcraft copies the screen device's ctSeed into the CTable of its
+        // briefing art, fades every animated cell to black with
+        // AnimatePalette and then CopyBits the art to the screen. The ROM
+        // restores the device seed after animating, so the pixels keep their
+        // indices and fade back in. A fresh seed made CopyBits match the art
+        // against the black device table, leaving only the white endpoint.
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let gdh = d.ensure_main_gdevice(&mut bus);
+        let gd = bus.read_long(gdh);
+        let screen_pm_handle = bus.read_long(gd + 22);
+        let screen_pm = bus.read_long(screen_pm_handle);
+        let screen_base = bus.read_long(screen_pm);
+        let screen_row_bytes = (bus.read_word(screen_pm + 4) & 0x3FFF) as u32;
+        d.screen_mode = (screen_base, screen_row_bytes, 800, 600, 8);
+
+        let window = 0x0020_5100u32;
+        let usage = super::PM_ANIMATED | super::PM_EXPLICIT;
+        let palette = d.create_palette_from_ctab(&mut bus, 3, 0, usage, 0);
+        d.set_window_palette_association(window, palette, 0);
+        d.front_window = window;
+        d.activate_associated_palette_for_window(&mut bus, window);
+        let screen_ctab_handle = TrapDispatcher::gdevice_ctab_handle(&bus, gdh);
+        let screen_seed = TrapDispatcher::ctab_seed(&bus, screen_ctab_handle).unwrap();
+        let logical = d.read_ctab_handle_clut(&bus, screen_ctab_handle)[1];
+        let animated_rgb = [0x1234, 0x5678, 0x9ABC];
+        assert_ne!(logical, animated_rgb);
+
+        let src_pixmap = 0x31A280u32;
+        let src_base = 0x31B280u32;
+        let src_ctab_handle = 0x31C280u32;
+        let src_rect = 0x31D280u32;
+        let dst_rect = 0x31D290u32;
+        write_color_table(
+            &mut bus,
+            src_ctab_handle,
+            screen_seed,
+            &[(1, logical[0], logical[1], logical[2])],
+        );
+        write_pixmap_8(&mut bus, src_pixmap, src_base, 1, 1, src_ctab_handle);
+        bus.write_byte(src_base, 1);
+        bus.write_byte(screen_base, 0);
+        write_rect(&mut bus, src_rect, 0, 0, 1, 1);
+        write_rect(&mut bus, dst_rect, 0, 0, 1, 1);
+
+        // AnimateEntry(window, 1, animated_rgb)
+        d.current_port
+            .with_mut(|current_port| *current_port = window);
+        let src_rgb = bus.alloc(6);
+        bus.write_word(src_rgb, animated_rgb[0]);
+        bus.write_word(src_rgb + 2, animated_rgb[1]);
+        bus.write_word(src_rgb + 4, animated_rgb[2]);
+        bus.write_long(TEST_SP, src_rgb);
+        bus.write_word(TEST_SP + 4, 1);
+        bus.write_long(TEST_SP + 6, window);
+        let result = d.dispatch_quickdraw(true, 0x299, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(d.device_clut[1], animated_rgb);
+        assert_eq!(
+            TrapDispatcher::ctab_seed(&bus, screen_ctab_handle),
+            Some(screen_seed)
+        );
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0);
+        bus.write_word(TEST_SP + 4, 0u16);
+        bus.write_long(TEST_SP + 6, dst_rect);
+        bus.write_long(TEST_SP + 10, src_rect);
+        bus.write_long(TEST_SP + 14, screen_pm);
+        bus.write_long(TEST_SP + 18, src_pixmap);
+        let result = d.dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(bus.read_byte(screen_base), 1);
+    }
+
+    #[test]
     fn test_copy_bits_screen_blit_preserves_same_device_indices_after_set_entries() {
         let (mut d, mut cpu, mut bus) = setup_with_port();
         let gdh = d.ensure_main_gdevice(&mut bus);
@@ -16142,6 +19171,35 @@ fn copy_bits_converts_between_direct_color_depths() {
     }
 
     #[test]
+    fn fore_and_back_color_select_quickdraw_colors_from_cmy_plane_bits() {
+        // Color QuickDraw's ForeColor/BackColor (QDUtil.a) ignore every bit
+        // of the planar value except normal (bit 0) and cyan/magenta/yellow
+        // (bits 8..6). 500 Cards' heart and diamond PICTs record FgColor 197
+        // (normal + yellow + magenta + blue bit), which is red, not CLUT 197.
+        let cases = [
+            (197u32, (0xDD6B, 0x08C2, 0x06A2)), // red planes + stray blue bit
+            (0x0001, (0x0000, 0x0000, 0x0000)), // normal, no planes: black
+            (0x0000, (0xFFFF, 0xFFFF, 0xFFFF)), // normal bit clear: white
+            (0x0155, (0x0000, 0x8000, 0x11B0)), // greenColor
+            (0x0141, (0x0000, 0x8000, 0x11B0)), // green planes only
+            (0x01C1, (0xFFFF, 0xFFFF, 0xFFFF)), // all CMY planes: white entry
+        ];
+        for (color, rgb) in cases {
+            let (mut d, mut cpu, mut bus) = setup_with_port();
+            bus.write_long(TEST_SP, color);
+            let result = d.dispatch_quickdraw(true, 0x062, &mut cpu, &mut bus);
+            assert!(result.unwrap().is_ok());
+            assert_eq!(d.fg_color, rgb, "ForeColor({color})");
+
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, color);
+            let result = d.dispatch_quickdraw(true, 0x063, &mut cpu, &mut bus);
+            assert!(result.unwrap().is_ok());
+            assert_eq!(d.bg_color, rgb, "BackColor({color})");
+        }
+    }
+
+    #[test]
     fn fore_color_resolves_the_cgrafport_foreground_pixel() {
         let (mut d, mut cpu, mut bus) = setup_with_port();
         let port = 0x181000u32;
@@ -16331,6 +19389,54 @@ fn copy_bits_converts_between_direct_color_depths() {
         assert!(result.unwrap().is_ok());
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 2);
         assert_ne!(bus.read_long(TEST_SP + 2), 0);
+    }
+
+    #[test]
+    fn getpixpat_returns_independent_copy_that_survives_dispospixpat() {
+        // Imaging With QuickDraw (1994), pp. 4-88 and 4-103: GetPixPat
+        // returns a newly allocated pixel pattern that the caller releases
+        // with DisposePixPat. Apeiron fills its playfield with
+        // GetPixPat/FillCRect/DisposPixPat at the start of every life, so
+        // the second GetPixPat for the same ID must still see the pattern.
+        let (mut d, mut cpu, mut bus) = setup();
+        let template = make_raw_color_pixpat_handle(&mut bus);
+        let ppat_bytes = bus.read_bytes(bus.read_long(template), 128);
+        let resource_ptr = d.install_test_resource(&mut bus, *b"ppat", 130, &ppat_bytes);
+
+        macro_rules! get_pix_pat {
+            () => {{
+                cpu.write_reg(Register::A7, TEST_SP);
+                bus.write_word(TEST_SP, 130);
+                assert!(d.dispatch_quickdraw(true, 0x20C, &mut cpu, &mut bus).unwrap().is_ok());
+                bus.read_long(TEST_SP + 2)
+            }};
+        }
+
+        let first = get_pix_pat!();
+        assert_ne!(first, 0);
+        let first_record = bus.read_long(first);
+        assert_ne!(first_record, resource_ptr);
+        assert_eq!(bus.read_bytes(first_record, 128), ppat_bytes);
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, first);
+        assert!(d.dispatch_quickdraw(true, 0x208, &mut cpu, &mut bus).unwrap().is_ok());
+
+        assert!(
+            bus.get_alloc_size(resource_ptr).is_some(),
+            "DisposPixPat must release the caller's copy, not the 'ppat' resource block"
+        );
+
+        let second = get_pix_pat!();
+        assert_ne!(second, 0);
+        let second_record = bus.read_long(second);
+        assert_ne!(second_record, 0);
+        assert_ne!(second_record, resource_ptr);
+        assert_eq!(
+            bus.read_bytes(second_record, 128),
+            ppat_bytes,
+            "DisposPixPat of the first pattern must not release the 'ppat' resource"
+        );
     }
 
     // ==================== Color Icon Traps ====================
@@ -16654,6 +19760,48 @@ fn copy_bits_converts_between_direct_color_depths() {
     }
 
     #[test]
+    fn plotcicon_draws_into_standard_grafport_with_shifted_bitmap_bounds() {
+        // Inside Macintosh Volume I, I-148: GrafPort.device precedes
+        // portBits, so its embedded BitMap begins at byte 2, not byte 0.
+        let (mut d, mut cpu, mut bus) = setup();
+        let destination = bus.alloc(4);
+        bus.write_bytes(destination, &[0x0F, 0xA5, 0xC3, 0x69]);
+        let port = bus.alloc(128);
+        bus.fill_zeros(port, 128);
+        bus.write_word(port, 0x1234); // device is not part of baseAddr
+        bus.write_long(port + 2, destination);
+        bus.write_word(port + 6, 2);
+        write_rect(&mut bus, port + 8, -2, -8, 0, 8);
+        write_rect(&mut bus, port + 16, -2, -8, 0, 8);
+        let globals = bus.read_long(cpu.read_reg(Register::A5));
+        bus.write_long(globals, port);
+        bus.write_long(TEST_SP, port);
+        d.dispatch_quickdraw(true, 0x073, &mut cpu, &mut bus)
+            .unwrap().unwrap();
+
+        let artwork = make_test_cicn_resource(0xF0, 0x00, 0x55);
+        d.install_test_resource(&mut bus, *b"cicn", 128, &artwork);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_word(TEST_SP, 128);
+        d.dispatch_quickdraw(true, 0x21E, &mut cpu, &mut bus)
+            .unwrap().unwrap();
+        let icon = bus.read_long(TEST_SP + 2);
+        assert_ne!(icon, 0);
+        let rect = bus.alloc(8);
+        write_rect(&mut bus, rect, -2, -8, -1, 0);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, icon);
+        bus.write_long(TEST_SP + 4, rect);
+        d.dispatch_quickdraw(true, 0x21F, &mut cpu, &mut bus)
+            .unwrap().unwrap();
+
+        assert_eq!(bus.read_bytes(destination, 4), [0x5F, 0xA5, 0xC3, 0x69]);
+        assert_eq!(bus.read_word(port), 0x1234);
+        assert_eq!(bus.read_long(port + 2), destination);
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
+    }
+
+    #[test]
     fn plotcicon_consumes_theicon_and_therect_arguments() {
         // More Macintosh Toolbox (1993), p. 5-25: PlotCIcon is a
         // procedure with Rect and CIconHandle arguments.
@@ -16666,6 +19814,66 @@ fn copy_bits_converts_between_direct_color_depths() {
         let result = d.dispatch_quickdraw(true, 0x21F, &mut cpu, &mut bus);
         assert!(result.unwrap().is_ok());
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
+    }
+
+    #[test]
+    fn plotcicon_uses_selected_port_when_a5_is_absent_or_unrelated() {
+        // PlotCIcon draws into the current graphics port selected by SetPort.
+        // A5 is application state, not a required pointer to QuickDraw globals.
+        let (mut d, mut cpu, mut bus) = setup();
+        let destination = bus.alloc(8);
+        let pixmap_handle = bus.alloc(4);
+        let pixmap = bus.alloc(64);
+        bus.fill_zeros(pixmap, 64);
+        bus.write_long(pixmap_handle, pixmap);
+        bus.write_long(pixmap, destination);
+        bus.write_word(pixmap + 4, 1);
+        write_rect(&mut bus, pixmap + 6, 0, 0, 1, 8);
+        bus.write_word(pixmap + 32, 1);
+        let port = bus.alloc(128);
+        bus.fill_zeros(port, 128);
+        bus.write_long(port + 2, pixmap_handle);
+        bus.write_word(port + 6, 0xC000);
+
+        bus.write_long(TEST_SP, port);
+        d.dispatch_quickdraw(true, 0x073, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        let icon_data = make_test_cicn_resource(0xF0, 0x00, 0x55);
+        d.install_test_resource(&mut bus, *b"cicn", 128, &icon_data);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_word(TEST_SP, 128);
+        d.dispatch_quickdraw(true, 0x21E, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let icon = bus.read_long(TEST_SP + 2);
+        assert_ne!(icon, 0);
+        let rect = 0x300120;
+        write_rect(&mut bus, rect, 0, 0, 1, 8);
+        let unrelated_a5 = bus.alloc(4);
+        let unrelated_globals = bus.alloc(4);
+        bus.write_long(unrelated_a5, unrelated_globals);
+        bus.write_long(unrelated_globals, 0);
+
+        for a5 in [0, unrelated_a5] {
+            cpu.write_reg(Register::A5, a5);
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_byte(destination, 0x0F);
+            bus.write_long(TEST_SP, icon);
+            bus.write_long(TEST_SP + 4, rect);
+            d.dispatch_quickdraw(true, 0x21F, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                bus.read_byte(destination),
+                0x5F,
+                "the selected port receives the icon's masked pixels with A5={a5:#x}"
+            );
+            assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
+            assert_eq!(cpu.read_reg(Register::A5), a5);
+            assert_eq!(bus.read_long(unrelated_globals), 0);
+        }
     }
 
     #[test]
@@ -17827,6 +21035,51 @@ fn copy_bits_converts_between_direct_color_depths() {
     }
 
     #[test]
+    fn makergbpat_fill_ignores_port_resolved_foreground_pixel() {
+        // IM:V V-73: a MakeRGBPat pattern approximates its requested color
+        // whatever the port's colors are. Lose Your Marbles! sets ForeColor
+        // to black (resolving fgColor) and then fills its Help tabs with a
+        // gray MakeRGBPat pattern; those fills must stay gray, not black.
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let (screen_base, row_bytes) = setup_color_polygon_surface(&mut d, &cpu, &mut bus);
+        let requested = (0xCCCD, 0xCCCD, 0xCCCD);
+        d.device_clut.replace([[0xFFFF, 0xFFFF, 0xFFFF]; 256]);
+        d.device_clut.set_entry(7, [requested.0, requested.1, requested.2]);
+        d.device_clut.set_entry(255, [0, 0, 0]);
+        let port = *d.current_port;
+        bus.write_long(port + 80, 255);
+        bus.write_long(port + 84, 0);
+        d.resolved_port_color_fields.insert(port, 0x03);
+
+        let color_ptr = bus.alloc(6);
+        bus.write_word(color_ptr, requested.0);
+        bus.write_word(color_ptr + 2, requested.1);
+        bus.write_word(color_ptr + 4, requested.2);
+        let rect_ptr = bus.alloc(8);
+        for (trap, top) in [(0x20E, 10), (0x20F, 30)] {
+            let pp_handle =
+                make_pixpat_handle(&mut bus, [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55]);
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, color_ptr);
+            bus.write_long(TEST_SP + 4, pp_handle);
+            assert!(d.dispatch_quickdraw(true, 0x20D, &mut cpu, &mut bus).unwrap().is_ok());
+
+            write_rect(&mut bus, rect_ptr, top, 10, top + 16, 26);
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, pp_handle);
+            bus.write_long(TEST_SP + 4, rect_ptr);
+            assert!(d.dispatch_quickdraw(true, trap, &mut cpu, &mut bus).unwrap().is_ok());
+            assert_eq!(
+                read_surface_pixel(&bus, screen_base, row_bytes, 18, top as u32 + 8),
+                7,
+                "trap ${trap:03X} must fill with the MakeRGBPat color, not the port's black fgColor"
+            );
+        }
+        assert_eq!(bus.read_long(port + 80), 255, "the port's fgColor is untouched");
+        assert!(d.generated_fill_rgb.is_none());
+    }
+
+    #[test]
     fn makergbpat_constructs_documented_rgb_pattern_backing() {
         // IM:V V-73: an RGB PixPat has an 8-by-8 patMap with rowBytes=2
         // and color backing that remains valid until DisposPixPat.
@@ -17861,6 +21114,46 @@ fn copy_bits_converts_between_direct_color_depths() {
             ),
             (0, 0, 8, 8)
         );
+    }
+
+    #[test]
+    fn makergbpat_sizes_new_pixpat_pattern_data_before_writing_it() {
+        // ROM MakeRGBPat (Patterns.a) calls RSetHSize to make patData the
+        // 16 bytes of its 8x8 2-bit dither before filling it. NewPixPat
+        // leaves patData empty, so writing the dither in place overran the
+        // next heap block (Digital Wipeout lost a master pointer to it).
+        let (mut d, mut cpu, mut bus) = setup();
+        assert!(d
+            .dispatch_quickdraw(true, 0x207, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+        let pp_handle = bus.read_long(TEST_SP);
+        assert_ne!(pp_handle, 0);
+        let pat_data_handle = bus.read_long(bus.read_long(pp_handle) + 6);
+        let empty_data = bus.read_long(pat_data_handle);
+        let neighbour = bus.alloc(16);
+        let sentinel = [0x5Au8; 16];
+        bus.write_bytes(neighbour, &sentinel);
+
+        let color_ptr = bus.alloc(6);
+        bus.write_word(color_ptr, 0xFFFF);
+        bus.write_word(color_ptr + 2, 0);
+        bus.write_word(color_ptr + 4, 0);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, color_ptr);
+        bus.write_long(TEST_SP + 4, pp_handle);
+        assert!(d
+            .dispatch_quickdraw(true, 0x20D, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+
+        let pat_data = bus.read_long(pat_data_handle);
+        assert_eq!(bus.read_long(bus.read_long(pp_handle) + 6), pat_data_handle);
+        assert!(
+            bus.get_alloc_size(pat_data).unwrap_or(0) >= 16,
+            "patData must hold the 16-byte RGB dither (was ${empty_data:08X})"
+        );
+        assert_eq!(bus.read_bytes(neighbour, 16), sentinel.to_vec());
     }
 
     #[test]
@@ -18382,9 +21675,10 @@ fn copy_bits_converts_between_direct_color_depths() {
         let result = d.dispatch_quickdraw(true, 0x295, &mut cpu, &mut bus);
         assert!(result.unwrap().is_ok());
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 10);
-        assert_eq!(d.device_clut[0], [0x1111, 0x2222, 0x3333]);
+        // Cell 0 stays the white endpoint; entry 1 is installed at once.
+        assert_eq!(d.device_clut[0], [0xFFFF; 3]);
         assert_eq!(d.device_clut[1], [0x4444, 0x5555, 0x6666]);
-        assert_eq!(d.color_manager_clut[0], [0x1111, 0x2222, 0x3333]);
+        assert_eq!(d.color_manager_clut[1], [0x4444, 0x5555, 0x6666]);
     }
 
     #[test]
@@ -18447,17 +21741,18 @@ fn copy_bits_converts_between_direct_color_depths() {
             assert_eq!(bus.read_word(ctab + 6), (entries - 1) as u16);
             let window = 0x204100;
             d.front_window = window;
+            // Entry 1: cell 0 is the reserved white endpoint.
             let palette = d.create_palette_from_ctab(
                 &mut bus,
-                1,
+                2,
                 0,
                 super::PM_TOLERANT | super::PM_EXPLICIT,
                 0,
             );
             let palette_ptr = bus.read_long(palette);
-            bus.write_word(palette_ptr + 16, 0x1234);
-            bus.write_word(palette_ptr + 18, 0x5678);
-            bus.write_word(palette_ptr + 20, 0x9ABC);
+            bus.write_word(palette_ptr + 32, 0x1234);
+            bus.write_word(palette_ptr + 34, 0x5678);
+            bus.write_word(palette_ptr + 36, 0x9ABC);
             let device_before = bus.read_bytes(gd, 50);
             let pixmap_before = bus.read_bytes(pm, 50);
             let adjacent_before = bus.read_bytes(ctab + 8 + entries * 8, 64);
@@ -18471,9 +21766,9 @@ fn copy_bits_converts_between_direct_color_depths() {
                 .is_ok());
             assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 10);
             assert_eq!(bus.read_word(ctab + 6), (entries - 1) as u16);
-            assert_eq!(bus.read_word(ctab + 10), 0x1234);
-            assert_eq!(bus.read_word(ctab + 12), 0x5678);
-            assert_eq!(bus.read_word(ctab + 14), 0x9ABC);
+            assert_eq!(bus.read_word(ctab + 18), 0x1234);
+            assert_eq!(bus.read_word(ctab + 20), 0x5678);
+            assert_eq!(bus.read_word(ctab + 22), 0x9ABC);
             assert_eq!(bus.read_bytes(gd, 50), device_before);
             assert_eq!(bus.read_bytes(pm, 50), pixmap_before);
             assert_eq!(bus.read_bytes(ctab + 8 + entries * 8, 64), adjacent_before);
@@ -18484,11 +21779,13 @@ fn copy_bits_converts_between_direct_color_depths() {
     fn activatepalette_consumes_windowptr_argument_and_updates_device_clut() {
         let (mut d, mut cpu, mut bus) = setup();
         let window = 0x0020_4100u32;
-        let palette_ptr = bus.alloc(32);
+        let palette_ptr = bus.alloc(48);
         let palette_handle = bus.alloc(4);
 
         bus.write_long(palette_handle, palette_ptr);
-        bus.write_word(palette_ptr, 1);
+        // Two entries: cell 0 is the reserved white endpoint, so entry 1
+        // carries the requested color.
+        bus.write_word(palette_ptr, 2);
         bus.write_word(palette_ptr + 2, 0);
         bus.write_word(palette_ptr + 4, 0);
         bus.write_word(palette_ptr + 6, 0);
@@ -18496,11 +21793,18 @@ fn copy_bits_converts_between_direct_color_depths() {
         bus.write_word(palette_ptr + 10, 0);
         bus.write_word(palette_ptr + 12, 0);
         bus.write_word(palette_ptr + 14, 0);
-        bus.write_word(palette_ptr + 16, 0x1234);
-        bus.write_word(palette_ptr + 18, 0x5678);
-        bus.write_word(palette_ptr + 20, 0x9ABC);
+        bus.write_word(palette_ptr + 16, 0xFFFF);
+        bus.write_word(palette_ptr + 18, 0xFFFF);
+        bus.write_word(palette_ptr + 20, 0xFFFF);
         bus.write_word(
             palette_ptr + 22,
+            (super::PM_TOLERANT | super::PM_EXPLICIT) as u16,
+        );
+        bus.write_word(palette_ptr + 32, 0x1234);
+        bus.write_word(palette_ptr + 34, 0x5678);
+        bus.write_word(palette_ptr + 36, 0x9ABC);
+        bus.write_word(
+            palette_ptr + 38,
             (super::PM_TOLERANT | super::PM_EXPLICIT) as u16,
         );
 
@@ -18517,8 +21821,8 @@ fn copy_bits_converts_between_direct_color_depths() {
         assert!(result.unwrap().is_ok());
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 4);
         assert_ne!(d.device_clut, before);
-        assert_eq!(d.device_clut[0], [0x1234, 0x5678, 0x9ABC]);
-        assert_eq!(d.color_manager_clut[0], [0x1234, 0x5678, 0x9ABC]);
+        assert_eq!(d.device_clut[1], [0x1234, 0x5678, 0x9ABC]);
+        assert_eq!(d.color_manager_clut[1], [0x1234, 0x5678, 0x9ABC]);
     }
 
     #[test]
@@ -18661,6 +21965,48 @@ fn copy_bits_converts_between_direct_color_depths() {
     }
 
     #[test]
+    fn nsetpalette_restores_standard_indices_for_prerendered_art() {
+        let (mut d, mut cpu, mut bus) = setup();
+        let window = 0x0020_4120;
+        d.front_window = window;
+
+        let standard_clut = TrapDispatcher::standard_mac_8bpp_clut();
+        let custom_rgb = [0x1234, 0x5678, 0x9ABC];
+        let custom_ctab = make_test_ctab_handle(&mut bus, &[custom_rgb], 1, 0);
+        let custom_palette =
+            d.create_palette_from_ctab(&mut bus, 1, custom_ctab, super::PM_TOLERANT, 0);
+
+        // A game may request the entire system color set in a different
+        // order while keeping sprites pre-rendered in standard CLUT indices.
+        let mut requests = standard_clut;
+        requests.rotate_right(1);
+        let system_ctab = make_test_ctab_handle(&mut bus, &requests, 2, 0);
+        let system_palette =
+            d.create_palette_from_ctab(&mut bus, 256, system_ctab, super::PM_TOLERANT, 0);
+
+        for palette in [custom_palette, system_palette] {
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_word(TEST_SP, super::PM_ALL_UPDATES as u16);
+            bus.write_long(TEST_SP + 2, palette);
+            bus.write_long(TEST_SP + 6, window);
+            d.dispatch_quickdraw(true, 0x295, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            if palette == custom_palette {
+                assert_eq!(d.device_clut[16], custom_rgb);
+            }
+        }
+
+        assert_eq!(*d.device_clut, standard_clut);
+        for (entry, _) in requests.iter().enumerate() {
+            assert_eq!(
+                d.palette_device_indices[&(system_palette, entry as u16)],
+                entry.wrapping_sub(1) as u8,
+            );
+        }
+    }
+
+    #[test]
     fn activatepalette_invalidates_windows_according_to_their_update_modes() {
         let (mut d, mut cpu, mut bus) = setup();
         let front = bus.alloc(256);
@@ -18763,12 +22109,15 @@ fn copy_bits_converts_between_direct_color_depths() {
         let (mut d, mut cpu, mut bus) = setup();
         let window = 0x0020_4160u32;
         let usage = super::PM_TOLERANT | super::PM_EXPLICIT;
-        let palette = d.create_palette_from_ctab(&mut bus, 1, 0, usage, 0);
+        let palette = d.create_palette_from_ctab(&mut bus, 2, 0, usage, 0);
         let palette_ptr = TrapDispatcher::palette_ptr(&bus, palette);
+        let before = *d.device_clut;
+        // Entry 0 keeps the endpoint's own color; entry 1 requests a new one.
+        TrapDispatcher::write_palette_color_info(&mut bus, palette_ptr, 0, before[0], usage, 0);
         TrapDispatcher::write_palette_color_info(
             &mut bus,
             palette_ptr,
-            0,
+            1,
             [0x1234, 0x5678, 0x9ABC],
             usage,
             0,
@@ -18778,14 +22127,61 @@ fn copy_bits_converts_between_direct_color_depths() {
         d
             .current_port
             .with_mut(|current_port| *current_port = window);
-        let before = *d.device_clut;
         bus.write_long(TEST_SP, window);
 
         let result = d.dispatch_quickdraw(true, 0x294, &mut cpu, &mut bus);
         assert!(result.unwrap().is_ok());
-        assert_eq!(d.device_clut[0], [0x1234, 0x5678, 0x9ABC]);
-        assert_eq!(d.color_manager_clut[0], [0x1234, 0x5678, 0x9ABC]);
-        assert_eq!(d.device_clut[1..], before[1..]);
+        assert_eq!(d.device_clut[1], [0x1234, 0x5678, 0x9ABC]);
+        assert_eq!(d.color_manager_clut[1], [0x1234, 0x5678, 0x9ABC]);
+        assert_eq!(d.device_clut[0], before[0]);
+        assert_eq!(d.device_clut[2..], before[2..]);
+    }
+
+    #[test]
+    fn explicit_palette_entries_never_replace_the_white_and_black_endpoints() {
+        // WarCraft II installs a PC-derived 256-entry pmExplicit palette
+        // (black at entry 0, white at entry 255) and fades it in with
+        // AnimatePalette, while its Mac-remapped art draws black as index
+        // 255. The Palette Manager keeps device cells 0 and 255 white and
+        // black, so explicit and animated entries there must not change
+        // them. Inside Macintosh Volume V (1986), V-162; Volume VI (1991),
+        // 20-13.
+        let (mut d, mut cpu, mut bus) = setup();
+        let window = 0x0020_4170u32;
+        let usage = super::PM_ANIMATED | super::PM_TOLERANT | super::PM_EXPLICIT;
+        let palette = d.create_palette_from_ctab(&mut bus, 256, 0, usage, 0);
+        let palette_ptr = TrapDispatcher::palette_ptr(&bus, palette);
+        let before = *d.device_clut;
+        assert_eq!(before[0], [0xFFFF; 3]);
+        assert_eq!(before[255], [0; 3]);
+        TrapDispatcher::write_palette_color_info(&mut bus, palette_ptr, 0, [0; 3], usage, 0);
+        TrapDispatcher::write_palette_color_info(&mut bus, palette_ptr, 255, [0xFCFC; 3], usage, 0);
+        TrapDispatcher::write_palette_color_info(&mut bus, palette_ptr, 7, [0x1111, 0x2222, 0x3333], usage, 0);
+        d.set_window_palette_association(window, palette, 0);
+        d.front_window = window;
+        d
+            .current_port
+            .with_mut(|current_port| *current_port = window);
+        bus.write_long(TEST_SP, window);
+
+        let result = d.dispatch_quickdraw(true, 0x294, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(d.device_clut[7], [0x1111, 0x2222, 0x3333]);
+        assert_eq!(d.device_clut[0], [0xFFFF; 3]);
+        assert_eq!(d.device_clut[255], [0; 3]);
+
+        // AnimatePalette(window, srcCTab, srcIndex 0, dstEntry 255, 1).
+        let src_ctab = make_test_ctab_handle(&mut bus, &[[0xFCFC; 3]], 0x3333_4444, 0);
+        bus.write_word(TEST_SP, 1);
+        bus.write_word(TEST_SP + 2, 255);
+        bus.write_word(TEST_SP + 4, 0);
+        bus.write_long(TEST_SP + 6, src_ctab);
+        bus.write_long(TEST_SP + 10, window);
+        let result = d.dispatch_quickdraw(true, 0x29A, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(d.device_clut[255], [0; 3]);
+        assert_eq!(d.color_manager_clut[255], [0; 3]);
+        assert_eq!(d.device_clut[0], [0xFFFF; 3]);
     }
 
     #[test]
@@ -18879,13 +22275,14 @@ fn copy_bits_converts_between_direct_color_depths() {
              bus.read_word(ctab_ptr + 22)],
             animated_rgb
         );
-        assert_ne!(bus.read_long(ctab_ptr), seed_before);
+        // The ROM restores the device ctSeed after animating (PaletteMgr.a).
+        assert_eq!(bus.read_long(ctab_ptr), seed_before);
         // Un-animated explicit-animated entries reactivate to their OWN
         // palette colors (explicit+animated installs at the exact index,
         // IM:ACI 1995 pp. 1-12..1-14), not the animated value.
-        let (rgb0, _, _) = TrapDispatcher::read_palette_color_info(&bus, palette, 0).unwrap();
+        // Cell 0 is the reserved white endpoint, whatever entry 0 lists.
         let (rgb2, _, _) = TrapDispatcher::read_palette_color_info(&bus, palette, 2).unwrap();
-        assert_eq!(d.device_clut[0], rgb0);
+        assert_eq!(d.device_clut[0], [0xFFFF; 3]);
         assert_eq!(d.device_clut[2], rgb2);
         assert_ne!(d.device_clut[0], animated_rgb);
         assert_ne!(d.device_clut[2], animated_rgb);
@@ -18988,11 +22385,133 @@ fn copy_bits_converts_between_direct_color_depths() {
         );
     }
 
+    /// A classic GrafPort whose portBits address a 16x16 8-bit screen, with
+    /// every pixel distinct, ready for `scroll_classic_port`.
+    fn classic_port_on_deep_screen(
+        clip: (i16, i16, i16, i16),
+    ) -> (TrapDispatcher, super::super::test_helpers::MockCpu, MacMemoryBus, u32, u32) {
+        let (mut d, cpu, mut bus) = setup_with_port();
+        let base = bus.alloc(256);
+        d.screen_mode = (base, 16, 16, 16, 8);
+        bus.write_long(0x0824, base);
+        for i in 0..256u32 {
+            bus.write_byte(base + i, (i % 250 + 3) as u8);
+        }
+        let port = bus.read_long(bus.read_long(cpu.read_reg(Register::A5)));
+        d.current_port.with_mut(|current_port| *current_port = port);
+        bus.write_long(port + 2, base);
+        bus.write_word(port + 6, 16);
+        write_rect(&mut bus, port + 8, 0, 0, 16, 16);
+        write_rect(&mut bus, port + 16, 0, 0, 16, 16);
+        let vis = bus.alloc(10);
+        let vis_handle = bus.alloc(4);
+        make_rgn(&mut bus, vis, vis_handle, 0, 0, 16, 16);
+        bus.write_long(port + 24, vis_handle);
+        let clip_rgn = bus.alloc(10);
+        let clip_handle = bus.alloc(4);
+        make_rgn(&mut bus, clip_rgn, clip_handle, clip.0, clip.1, clip.2, clip.3);
+        bus.write_long(port + 28, clip_handle);
+        let update = bus.alloc(10);
+        let update_handle = bus.alloc(4);
+        make_rgn(&mut bus, update, update_handle, 0, 0, 0, 0);
+        (d, cpu, bus, base, update_handle)
+    }
+
+    fn scroll_classic_port(
+        d: &mut TrapDispatcher,
+        cpu: &mut super::super::test_helpers::MockCpu,
+        bus: &mut MacMemoryBus,
+        update_handle: u32,
+        dh: i16,
+        dv: i16,
+    ) {
+        let rect_ptr = bus.alloc(8);
+        write_rect(bus, rect_ptr, 0, 0, 16, 16);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, update_handle);
+        bus.write_word(TEST_SP + 4, dv as u16);
+        bus.write_word(TEST_SP + 6, dh as u16);
+        bus.write_long(TEST_SP + 8, rect_ptr);
+        assert!(d
+            .dispatch_quickdraw(true, 0x0EF, cpu, bus)
+            .unwrap()
+            .is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 12);
+    }
+
+    #[test]
+    fn scroll_rect_moves_whole_pixels_of_a_classic_port_on_a_deep_screen() {
+        // A classic GrafPort can address an 8-bit screen (NewWindow under
+        // Color QuickDraw). ScrollRect is CopyBits within portBits
+        // (BitMaps.a), so it moves 8-bit pixels across the whole rect; it
+        // must not treat the bytes as 1-bit pixels (the Powerball Manual
+        // scrolled only a 74-pixel stripe and mixed its colours).
+        let (mut d, mut cpu, mut bus, base, update) = classic_port_on_deep_screen((0, 0, 16, 16));
+        let before = bus.read_bytes(base, 256);
+        scroll_classic_port(&mut d, &mut cpu, &mut bus, update, 0, -1);
+        let after = bus.read_bytes(base, 256);
+        assert_eq!(&after[..240], &before[16..], "every row moves up one whole row");
+        assert_eq!(read_rgn_bbox(&bus, update), (15, 0, 16, 16));
+        assert!(
+            after[240..].iter().all(|&pixel| pixel == after[240]),
+            "the vacated row is erased: {:?}",
+            &after[240..]
+        );
+
+        let (mut d, mut cpu, mut bus, base, update) = classic_port_on_deep_screen((0, 0, 16, 16));
+        scroll_classic_port(&mut d, &mut cpu, &mut bus, update, 3, 0);
+        let after = bus.read_bytes(base, 256);
+        for row in 0..16 {
+            let row = row * 16;
+            assert_eq!(
+                &after[row + 3..row + 16],
+                &before[row..row + 13],
+                "row {} moves right three pixels",
+                row / 16
+            );
+        }
+        assert_eq!(read_rgn_bbox(&bus, update), (0, 0, 16, 3));
+    }
+
+    #[test]
+    fn scroll_rect_stays_inside_the_clip_region() {
+        // srcRgn := srcRect ∩ visRgn ∩ clipRgn; pixels outside it neither
+        // move nor erase, and updateRgn is srcRgn minus the moved copy.
+        // BitMaps.a ScrollRect.
+        let (mut d, mut cpu, mut bus, base, update) = classic_port_on_deep_screen((0, 0, 16, 8));
+        let before = bus.read_bytes(base, 256);
+        scroll_classic_port(&mut d, &mut cpu, &mut bus, update, 0, -2);
+        let after = bus.read_bytes(base, 256);
+        for row in 0..16usize {
+            let at = row * 16;
+            assert_eq!(&after[at + 8..at + 16], &before[at + 8..at + 16], "row {row} right half");
+            if row < 14 {
+                assert_eq!(&after[at..at + 8], &before[at + 32..at + 40], "row {row} left half");
+            }
+        }
+        assert_eq!(read_rgn_bbox(&bus, update), (14, 0, 16, 8));
+    }
+
+    #[test]
+    fn scroll_rect_without_a_delta_empties_the_update_region() {
+        // BitMaps.a ABORT: dh = dv = 0 scrolls nothing and empties updateRgn.
+        let (mut d, mut cpu, mut bus, base, update) = classic_port_on_deep_screen((0, 0, 16, 16));
+        let rgn = bus.read_long(update);
+        write_rect(&mut bus, rgn + 2, 1, 1, 5, 5);
+        let before = bus.read_bytes(base, 256);
+        scroll_classic_port(&mut d, &mut cpu, &mut bus, update, 0, 0);
+        assert_eq!(bus.read_bytes(base, 256), before);
+        let (top, left, bottom, right) = read_rgn_bbox(&bus, update);
+        assert!(top >= bottom || left >= right, "updateRgn is empty");
+    }
+
     #[test]
     fn test_scroll_rect_update_rgn_clamps_oversize_vertical_delta() {
         // IM:I I-178: updateRgn is the vacated area. For |dv| >= rect height,
         // the full rect is vacated, so updateRgn bbox should equal r.
-        let (mut d, mut cpu, mut bus) = setup();
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let port = bus.read_long(bus.read_long(cpu.read_reg(Register::A5)));
+        d.current_port.with_mut(|current_port| *current_port = port);
         let rect_ptr = 0x300200u32;
         let rgn_ptr = 0x300300u32;
         let rgn_handle = 0x300400u32;
@@ -19424,6 +22943,41 @@ fn copy_bits_converts_between_direct_color_depths() {
         assert_eq!((d.screen_mode.2, d.screen_mode.3), (800, 600));
         assert_eq!(bus.read_word(pm + 10), 600);
         assert_eq!(bus.read_word(pm + 12), 800);
+    }
+
+    #[test]
+    fn displaydispatch_set_display_mode_retargets_window_manager_ports() {
+        // Bubble Trouble switches to 640x480, then zooms its nag dialog
+        // open with FrameRect/EraseRect in GetCWMgrPort. Both Window
+        // Manager ports must take the new screen rowBytes, as InitGDevice's
+        // PortList walk does (boot3 QuickDraw/GDevice.a), or the erase is
+        // smeared across the screen at the old 800-pixel stride.
+        let (mut d, mut cpu, mut bus) = setup();
+        let main_gdh = d.ensure_main_gdevice(&mut bus);
+        let wmgr_cport = d.ensure_color_window_manager_port(&mut bus);
+        let wmgr_port = d.ensure_window_manager_port(&mut bus);
+        let cport_pixmap = bus.read_long(bus.read_long(wmgr_cport + 2));
+        let old_row_bytes = bus.read_word(cport_pixmap + 4) & 0x3FFF;
+        assert_ne!(old_row_bytes, 640);
+        assert_eq!(bus.read_word(wmgr_port + 6), old_row_bytes);
+        let depth_mode = 0x0031_1100u32;
+        bus.write_long(depth_mode, 0x83);
+
+        cpu.write_reg(Register::D0, 0x0A11);
+        bus.write_long(TEST_SP, 0); // displayState
+        bus.write_long(TEST_SP + 4, 0); // reserved
+        bus.write_long(TEST_SP + 8, depth_mode);
+        bus.write_long(TEST_SP + 12, 0x0000_0080); // 640x480
+        bus.write_long(TEST_SP + 16, main_gdh);
+        let result = d.dispatch_quickdraw(true, 0x3EB, &mut cpu, &mut bus);
+
+        assert!(result.unwrap().is_ok());
+        assert_eq!(bus.read_word(TEST_SP + 20), 0);
+        assert_eq!(d.screen_mode.1, 640);
+        assert_eq!(bus.read_word(cport_pixmap + 4), 0x8000 | 640);
+        assert_eq!(bus.read_word(cport_pixmap + 32), 8);
+        assert_eq!(bus.read_word(wmgr_port + 6), 640);
+        assert_eq!(bus.read_long(wmgr_port + 2), d.screen_mode.0);
     }
 
     #[test]
@@ -19991,6 +23545,36 @@ fn copy_bits_converts_between_direct_color_depths() {
     }
 
     #[test]
+    fn set_depth_keeps_chunky_depth_low_memory_in_step() {
+        // SysEqu.a: ChunkyDepth ($0D60) holds the main screen's pixel depth.
+        // Utopia reads it straight from low memory and refuses its colour
+        // boards when it is below 8, so SetDepth must keep it current.
+        let (mut d, mut cpu, mut bus) = setup();
+        let chunky_depth = crate::memory::globals::addr::CHUNKY_DEPTH;
+        assert_eq!(bus.read_word(chunky_depth), 8);
+        let main_gdh = d.ensure_main_gdevice(&mut bus);
+
+        for depth in [4u16, 1, 2, 8] {
+            cpu.write_reg(Register::A7, TEST_SP);
+            cpu.write_reg(Register::D0, 0x0A13);
+            bus.write_word(TEST_SP, u16::from(depth > 1)); // flags: colour unless 1-bit
+            bus.write_word(TEST_SP + 2, 1); // whichFlags: gdDevType
+            bus.write_word(TEST_SP + 4, depth);
+            bus.write_long(TEST_SP + 6, main_gdh);
+            let result = d.dispatch_quickdraw(true, 0x2A2, &mut cpu, &mut bus);
+
+            assert!(result.unwrap().is_ok());
+            assert_eq!(bus.read_word(TEST_SP + 10), 0, "SetDepth({depth}) result");
+            assert_eq!(d.screen_mode.4, depth);
+            assert_eq!(
+                bus.read_word(chunky_depth),
+                depth,
+                "ChunkyDepth after SetDepth({depth})"
+            );
+        }
+    }
+
+    #[test]
     fn set_depth_two_wires_packed_screen_and_color_table() {
         // Imaging With QuickDraw (1994), pp. 4-10--4-11 and 5-34--5-35:
         // 2bpp is an indexed device depth, and SetDepth imposes the selected
@@ -20371,6 +23955,7 @@ fn copy_bits_converts_between_direct_color_depths() {
         let screen_base = bus.read_long(0x0824);
         let initial_row_bytes = TrapDispatcher::row_bytes_for_depth(800, 1).unwrap();
         d.set_screen_mode_for_test(screen_base, initial_row_bytes, 800, 600, 1);
+        bus.write_word(crate::memory::globals::addr::CHUNKY_DEPTH, 1);
         let gdh = d.ensure_main_gdevice(&mut bus);
         let gd = bus.read_long(gdh);
         let pixmap = bus.read_long(bus.read_long(gd + 22));
@@ -20412,6 +23997,7 @@ fn copy_bits_converts_between_direct_color_depths() {
             bus.read_word(crate::memory::globals::addr::SCREEN_ROW),
             before_screen_row
         );
+        assert_eq!(bus.read_word(crate::memory::globals::addr::CHUNKY_DEPTH), 1);
         assert_eq!(
             bus.read_bytes(crate::memory::globals::addr::SCREEN_BITS, 14),
             before_screen_bits
@@ -20909,6 +24495,57 @@ fn copy_bits_converts_between_direct_color_depths() {
     }
 
     #[test]
+    fn palettedispatch_restore_fore_and_back_resolve_cgrafport_pixels() {
+        // Warcraft II's button CDEF saves black text, sets RGBForeColor white
+        // for an emboss pass, then RestoreFore before drawing the label. The
+        // port's fgColor/bkColor pixels must follow the restored RGB, as they
+        // do when the ROM's RestoreFore/RestoreBack call RGBForeColor and
+        // RGBBackColor. Inside Macintosh Volume VI (1991), pp. 20-21 to 20-22.
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let port = 0x181000u32;
+        bus.write_word(port + 6, 0xC000);
+        d.set_current_port_state(&mut bus, &mut cpu, port, None);
+        let black = bus.alloc(6);
+        let white = bus.alloc(6);
+        for offset in [0, 2, 4] {
+            bus.write_word(black + offset, 0);
+            bus.write_word(white + offset, 0xFFFF);
+        }
+        macro_rules! call {
+            ($selector:expr, $trap:expr, $arg:expr) => {{
+                if let Some(selector) = $selector {
+                    cpu.write_reg(Register::D0, selector);
+                }
+                cpu.write_reg(Register::A7, TEST_SP);
+                bus.write_long(TEST_SP, $arg);
+                let result = d.dispatch_quickdraw(true, $trap, &mut cpu, &mut bus);
+                assert!(result.unwrap().is_ok());
+            }};
+        }
+        call!(None::<u32>, 0x214, black); // RGBForeColor
+        call!(None::<u32>, 0x215, white); // RGBBackColor
+        let black_pixel = bus.read_long(port + 80);
+        let white_pixel = bus.read_long(port + 84);
+        assert_ne!(black_pixel, white_pixel);
+
+        let saved_fore = bus.alloc(8);
+        let saved_back = bus.alloc(8);
+        call!(Some(0x040D), 0x2A2, saved_fore);
+        call!(Some(0x040E), 0x2A2, saved_back);
+        call!(None::<u32>, 0x214, white);
+        call!(None::<u32>, 0x215, black);
+        assert_eq!(bus.read_long(port + 80), white_pixel);
+        assert_eq!(bus.read_long(port + 84), black_pixel);
+
+        call!(Some(0x040F), 0x2A2, saved_fore);
+        call!(Some(0x0410), 0x2A2, saved_back);
+        assert_eq!(d.fg_color, (0, 0, 0));
+        assert_eq!(d.bg_color, (0xFFFF, 0xFFFF, 0xFFFF));
+        assert_eq!(bus.read_long(port + 80), black_pixel, "fgColor pixel");
+        assert_eq!(bus.read_long(port + 84), white_pixel, "bkColor pixel");
+    }
+
+    #[test]
     fn palettedispatch_save_and_restore_preserve_palette_handle_and_entry() {
         let (mut d, mut cpu, mut bus) = setup();
         let palette = d.create_palette_from_ctab(&mut bus, 4, 0, super::PM_TOLERANT, 0);
@@ -21069,13 +24706,14 @@ fn copy_bits_converts_between_direct_color_depths() {
              bus.read_word(ctab_ptr + 22)],
             animated_rgb
         );
-        assert_ne!(bus.read_long(ctab_ptr), seed_before);
+        // The ROM restores the device ctSeed after animating (PaletteMgr.a).
+        assert_eq!(bus.read_long(ctab_ptr), seed_before);
         // Un-animated explicit-animated entries reactivate to their OWN
         // palette colors (explicit+animated installs at the exact index,
         // IM:ACI 1995 pp. 1-12..1-14), not the animated value.
-        let (rgb0, _, _) = TrapDispatcher::read_palette_color_info(&bus, palette, 0).unwrap();
+        // Cell 0 is the reserved white endpoint, whatever entry 0 lists.
         let (rgb2, _, _) = TrapDispatcher::read_palette_color_info(&bus, palette, 2).unwrap();
-        assert_eq!(d.device_clut[0], rgb0);
+        assert_eq!(d.device_clut[0], [0xFFFF; 3]);
         assert_eq!(d.device_clut[2], rgb2);
         assert_ne!(d.device_clut[0], animated_rgb);
         assert_ne!(d.device_clut[2], animated_rgb);
@@ -21968,7 +25606,37 @@ fn copy_bits_converts_between_direct_color_depths() {
         let gworld = bus.read_long(gworld_ptr_ptr);
         let pixmap_handle = bus.read_long(gworld + 2);
         let pixmap = bus.read_long(pixmap_handle);
-        assert_eq!(bus.read_word(pixmap + 4) & 0x3FFF, 640);
+        // NewGWorld pads even 16-byte-aligned scanlines. Gridz stores its
+        // 640x460 title image at this 656-byte stride and reads it straight
+        // into the GWorld; a 640-byte stride shears the board into stripes.
+        assert_eq!(bus.read_word(pixmap + 4) & 0x3FFF, 656);
+    }
+
+    #[test]
+    fn offscreen_row_bytes_pad_long_aligned_rows_to_sixteen_bytes() {
+        // Strides Gridz stored for its GWorld images (8-bit) and Angel Egg's
+        // 384-pixel 8- and 16-bit rows.
+        for (width, depth, expected) in [
+            (13, 8, 32),
+            (18, 8, 32),
+            (31, 8, 48),
+            (33, 8, 48),
+            (45, 8, 64),
+            (74, 8, 80),
+            (78, 8, 96),
+            (84, 8, 96),
+            (144, 8, 160),
+            (640, 8, 656),
+            (384, 8, 400),
+            (384, 16, 784),
+            (100, 1, 32),
+        ] {
+            assert_eq!(
+                TrapDispatcher::offscreen_row_bytes(width, depth),
+                expected,
+                "{width}x{depth}"
+            );
+        }
     }
 
     #[test]
@@ -22697,6 +26365,70 @@ fn copy_bits_converts_between_direct_color_depths() {
     }
 
     #[test]
+    fn disposegworld_in_powerpc_process_releases_pixel_storage() {
+        // IWQD 1994 p. 6-25: DisposeGWorld releases the offscreen world's
+        // PixMap and pixel image. In a PowerPC process the 68K caller is a
+        // Mixed Mode code resource; SCS Mines' CDEF builds and disposes a
+        // GWorld on every draw, so retained storage exhausted the heap.
+        use crate::guest_call::ExecutionTaskId;
+        use crate::guest_procedure::GuestIsa;
+        let (mut d, mut cpu, mut bus) = setup();
+        assert!(d
+            .guest_calls
+            .bind_task_entry_isa(ExecutionTaskId::APPLICATION, GuestIsa::PowerPc));
+        let first = new_and_dispose_gworld(&mut d, &mut cpu, &mut bus);
+        for _ in 0..50 {
+            // Freed blocks are reused, so the world keeps landing in place.
+            assert_eq!(new_and_dispose_gworld(&mut d, &mut cpu, &mut bus), first);
+        }
+    }
+
+    /// NewGWorld then DisposeGWorld through _QDExtensions; asserts every
+    /// block the world owned is released and returns the world's address.
+    fn new_and_dispose_gworld<C: CpuOps>(
+        d: &mut TrapDispatcher,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+    ) -> u32 {
+        let bounds_ptr = 0x300000u32;
+        let gworld_ptr_ptr = 0x300100u32;
+        write_rect(bus, bounds_ptr, 0, 0, 20, 58);
+        cpu.write_reg(Register::A7, TEST_SP);
+        cpu.write_reg(Register::D0, 0x0016_0000);
+        bus.write_long(TEST_SP, 0u32);
+        bus.write_long(TEST_SP + 4, 0u32);
+        bus.write_long(TEST_SP + 8, 0u32);
+        bus.write_long(TEST_SP + 12, bounds_ptr);
+        bus.write_word(TEST_SP + 16, 8u16);
+        bus.write_long(TEST_SP + 18, gworld_ptr_ptr);
+        assert!(d.dispatch_quickdraw(true, 0x31D, cpu, bus).unwrap().is_ok());
+
+        let gworld = bus.read_long(gworld_ptr_ptr);
+        let pixmap_handle = bus.read_long(gworld + 2);
+        let pixmap = bus.read_long(pixmap_handle);
+        let pixel_handle = bus.read_long(pixmap);
+        let pixels = bus.read_long(pixel_handle);
+        let ctab_handle = bus.read_long(pixmap + 42);
+        let ctab = bus.read_long(ctab_handle);
+        let gd = bus.read_long(d.gworld_devices[&gworld]);
+        let itable_handle = bus.read_long(gd + 6);
+        let owned = [pixmap_handle, pixmap, pixel_handle, pixels, ctab_handle, ctab, itable_handle];
+        for address in owned {
+            assert_ne!(bus.get_alloc_size(address), None, "${address:08X} not allocated");
+        }
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        cpu.write_reg(Register::D0, 0x0004_0004);
+        bus.write_long(TEST_SP, gworld);
+        assert!(d.dispatch_quickdraw(true, 0x31D, cpu, bus).unwrap().is_ok());
+        for address in owned {
+            assert_eq!(bus.get_alloc_size(address), None, "${address:08X} still allocated");
+        }
+        assert!(!d.gworld_pixel_states.has_quickdraw_pixel_state(pixmap_handle));
+        gworld
+    }
+
+    #[test]
     fn disposegworld_stale_portbits_pointer_still_resolves_pixmap() {
         let (mut d, mut cpu, mut bus) = setup();
         let bounds_ptr = 0x300000u32;
@@ -22836,6 +26568,101 @@ fn copy_bits_converts_between_direct_color_depths() {
         assert_eq!(info.bounds_left, -64);
         assert_eq!(info.bounds_bottom, 411);
         assert_eq!(info.bounds_right, 576);
+    }
+
+    #[test]
+    fn resolve_copy_bitmap_dereferences_a_native_process_window_pixmap() {
+        // A PowerPC process carves window ports and their PixMaps from its
+        // native heap without classic allocation records. A 68K CDEF it
+        // calls still passes `&thePort->portBits` to CopyBits (WarCraft II).
+        let (d, _cpu, mut bus) = setup();
+        let heap_base = bus.alloc(0x200);
+        let pm_handle = heap_base;
+        let pm_ptr = heap_base + 0x10;
+        let port = heap_base + 0x80;
+        let pix_base = bus.alloc(640 * 480);
+        bus.write_long(pm_handle, pm_ptr);
+        write_pixmap_8(&mut bus, pm_ptr, pix_base, 640, 480, 0);
+        bus.write_long(port + 2, pm_handle);
+        bus.write_word(port + 6, 0xC000);
+        assert_eq!(d.resolve_copy_bitmap(&bus, port + 2).base, u32::MAX);
+
+        let heap = |heap_cursor| crate::process_context::ProcessNativeHeapState {
+            heap_base,
+            heap_cursor,
+            heap_limit: heap_base + 0x200,
+            last_mem_error: 0,
+            heap_maximized: false,
+            master_pointer_blocks_requested: 0,
+        };
+        // The PixMap must lie inside the allocated part of the native heap.
+        d.process_memory_manager()
+            .borrow_mut()
+            .publish_native_allocator(heap(heap_base + 0x20), &[], &[], &[]);
+        assert_eq!(d.resolve_copy_bitmap(&bus, port + 2).base, u32::MAX);
+
+        d.process_memory_manager()
+            .borrow_mut()
+            .publish_native_allocator(heap(heap_base + 0x100), &[], &[], &[]);
+        let info = d.resolve_copy_bitmap(&bus, port + 2);
+        assert_eq!(info.base, pix_base);
+        assert_eq!(info.row_bytes, 640);
+        assert_eq!(info.bounds_bottom, 480);
+        assert_eq!(info.bounds_right, 640);
+        assert_eq!(info.pixel_size, 8);
+
+        // A BitMap-shaped record (rowBytes bit 15 clear) is not a PixMap.
+        bus.write_word(pm_ptr + 4, 640);
+        assert_eq!(d.resolve_copy_bitmap(&bus, port + 2).base, u32::MAX);
+    }
+
+    #[test]
+    fn get_aux_ctl_gives_a_native_process_control_an_aux_record() {
+        // WarCraft II's 68K tab CDEF calls GetAuxCtl on controls the PowerPC
+        // application created in its native heap, and reads acCTable from
+        // the handle it gets back.
+        let (mut d, mut cpu, mut bus) = setup();
+        let heap_base = bus.alloc(0x200);
+        let ctrl_handle = heap_base;
+        let ctrl_ptr = heap_base + 0x10;
+        bus.write_long(ctrl_handle, ctrl_ptr);
+        let aux_out = bus.alloc(4);
+        let get_aux_ctl = |d: &mut TrapDispatcher,
+                           cpu: &mut super::super::test_helpers::MockCpu,
+                           bus: &mut MacMemoryBus| {
+            let sp = 0x300100;
+            cpu.write_reg(Register::A7, sp);
+            bus.write_long(sp, aux_out);
+            bus.write_long(sp + 4, ctrl_handle);
+            bus.write_word(sp + 8, 0xFFFF);
+            assert!(d.dispatch_quickdraw(true, 0x244, cpu, bus).unwrap().is_ok());
+            (bus.read_long(aux_out), bus.read_word(sp + 8))
+        };
+
+        // Outside any native heap the handle is unknown: NIL and FALSE.
+        assert_eq!(get_aux_ctl(&mut d, &mut cpu, &mut bus), (0, 0));
+
+        d.process_memory_manager().borrow_mut().publish_native_allocator(
+            crate::process_context::ProcessNativeHeapState {
+                heap_base,
+                heap_cursor: heap_base + 0x100,
+                heap_limit: heap_base + 0x200,
+                last_mem_error: 0,
+                heap_maximized: false,
+                master_pointer_blocks_requested: 0,
+            },
+            &[],
+            &[],
+            &[],
+        );
+        let (aux_handle, result) = get_aux_ctl(&mut d, &mut cpu, &mut bus);
+        assert_ne!(aux_handle, 0);
+        assert_eq!(result, 0x0100);
+        let aux_ptr = bus.read_long(aux_handle);
+        assert_eq!(bus.read_long(aux_ptr + 4), ctrl_handle, "acOwner");
+        assert_ne!(bus.read_long(aux_ptr + 8), 0, "acCTable");
+        // Later calls return the same record.
+        assert_eq!(get_aux_ctl(&mut d, &mut cpu, &mut bus), (aux_handle, 0x0100));
     }
 
     #[test]
@@ -24199,7 +28026,7 @@ fn copy_bits_converts_between_direct_color_depths() {
             super::REGION_STOP,
             super::REGION_STOP,
         ];
-        assert!(TrapDispatcher::write_region(
+        assert!(d.write_region(
             &mut bus,
             clip_rgn,
             Some((0, 0, 2, 4)),
@@ -26192,7 +30019,12 @@ fn copy_bits_converts_between_direct_color_depths() {
         let (mut d, mut cpu, mut bus) = setup();
         let result = d.dispatch_quickdraw(true, 0x228, &mut cpu, &mut bus);
         assert!(result.unwrap().is_ok());
-        assert_eq!(bus.read_long(TEST_SP), 1);
+        assert!(bus.read_long(TEST_SP) > 1023);
+
+        // Wrapping the counter must also skip the predefined table seeds.
+        d.next_ct_seed = u32::MAX;
+        assert_eq!(d.next_color_table_seed(), u32::MAX);
+        assert!(d.next_color_table_seed() > 1023);
     }
 
     #[test]
@@ -27550,6 +31382,66 @@ fn copy_bits_converts_between_direct_color_depths() {
         assert_eq!(cpu.read_reg(Register::A7), sp_pre);
     }
 
+    #[test]
+    fn setdeskcpat_repaints_exposed_pixels_and_restores_binary_pattern() {
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let (base, stride) = setup_polygon_surface(&mut d, &mut bus);
+        bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 8);
+        d.menu_bar_hidden = false;
+        d.fullscreen_locked = false;
+        d.front_window = 0;
+        d.window_list.replace(vec![]);
+        bus.fill_bytes(base, stride * 64, 42);
+        d.device_clut.replace([[0xFFFF; 3]; 256]);
+        d.device_clut.set_entry(7, [0xFFFF, 0, 0]);
+        d.device_clut.set_entry(9, [0, 0, 0]);
+        let handle = make_pixpat_handle(&mut bus, [0xAA; 8]);
+        let rgb = bus.alloc(6);
+        bus.write_long(rgb, 0xFFFF_0000);
+        bus.write_word(rgb + 4, 0);
+        bus.write_long(TEST_SP, rgb);
+        bus.write_long(TEST_SP + 4, handle);
+        d.dispatch_quickdraw(true, 0x20D, &mut cpu, &mut bus).unwrap().unwrap();
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, handle);
+        d.dispatch_quickdraw(true, 0x247, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 4);
+        let pixel = base + stride * 8;
+        assert_eq!(bus.read_byte(pixel - 1), 42, "menu bar");
+        assert_eq!(bus.read_word(pixel), 0x0707, "solid red desktop");
+        bus.write_word(pixel, 0);
+        d.fill_theme_desktop_rect(&mut bus, 8, 0, 9, 2);
+        assert_eq!(bus.read_word(pixel), 0x0707, "newly exposed area");
+
+        bus.write_bytes(0x0A3C, &[0x80; 8]); // DeskPattern
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0);
+        d.dispatch_quickdraw(true, 0x247, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(bus.read_word(pixel), 0x0900, "one black bit followed by white");
+        assert_eq!(bus.read_byte(pixel - 1), 42);
+    }
+
+    #[test]
+    fn setdeskcpat_tiles_color_resource_at_screen_origin() {
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let base = bus.alloc(8 * 4 * 8);
+        d.screen_mode = (base, 32, 8, 8, 32);
+        d.menu_bar_hidden = false;
+        d.fullscreen_locked = false;
+        d.front_window = 0;
+        d.window_list.replace(vec![]);
+        bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 1);
+        let handle = make_raw_color_pixpat_handle(&mut bus);
+        bus.write_long(TEST_SP, handle);
+        d.dispatch_quickdraw(true, 0x247, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(bus.read_long(base + 32), 0x00000033);
+        assert_eq!(bus.read_long(base + 64), 0x00110000);
+        bus.write_long(base + 64 + 20, 0);
+        d.fill_theme_desktop_rect(&mut bus, 2, 5, 3, 6);
+        assert_eq!(bus.read_long(base + 64 + 20), 0x00002200);
+    }
+
     // SetDeskCPat ($AA47) — Window Manager Tool-bit Pascal PROCEDURE
     // per IM:V 1986 p. V-210. Five successive SetDeskCPat(NIL)
     // dispatches must each pop their 4-byte PixPatHandle argument and
@@ -28060,8 +31952,8 @@ fn copy_bits_converts_between_direct_color_depths() {
             let port = bus.alloc(108);
             write_bitmap_1bpp(&mut bus, port + 2, base, 1, (0, 0, 8, 8));
             write_rect(&mut bus, port + 16, 0, 0, 8, 8);
-            let vis = make_complex_rgn(&mut bus, (0, 0, 8, 8), &[]);
-            let clip = make_complex_rgn(&mut bus, (1, 1, 7, 7), &[]);
+            let vis = make_complex_rgn(&d, &mut bus, (0, 0, 8, 8), &[]);
+            let clip = make_complex_rgn(&d, &mut bus, (1, 1, 7, 7), &[]);
             bus.write_long(port + 24, vis);
             bus.write_long(port + 28, clip);
             bus.write_bytes(port + 40, &[0xaa; 8]);
@@ -28135,8 +32027,8 @@ fn copy_bits_converts_between_direct_color_depths() {
                     let port = bus.alloc(108);
                     write_bitmap_1bpp(&mut bus, port + 2, base, 2, (0, 0, 16, 16));
                     write_rect(&mut bus, port + 16, 0, 0, 16, 16);
-                    let vis = make_complex_rgn(&mut bus, (0, 0, 16, 16), &[]);
-                    let clip = make_complex_rgn(&mut bus, (1, 1, 13, 12), &[]);
+                    let vis = make_complex_rgn(&d, &mut bus, (0, 0, 16, 16), &[]);
+                    let clip = make_complex_rgn(&d, &mut bus, (1, 1, 13, 12), &[]);
                     bus.write_long(port + 24, vis);
                     bus.write_long(port + 28, clip);
                     bus.write_bytes(port + 40, &[0xaa; 8]);
@@ -28199,8 +32091,8 @@ fn copy_bits_converts_between_direct_color_depths() {
         let port = bus.alloc(108);
         write_bitmap_1bpp(&mut bus, port + 2, base, 1, (0, 0, 8, 8));
         write_rect(&mut bus, port + 16, 0, 0, 8, 8);
-        let vis = make_complex_rgn(&mut bus, (0, 0, 8, 8), &[]);
-        let clip = make_complex_rgn(&mut bus, (1, 2, 7, 6), &[]);
+        let vis = make_complex_rgn(&d, &mut bus, (0, 0, 8, 8), &[]);
+        let clip = make_complex_rgn(&d, &mut bus, (1, 2, 7, 6), &[]);
         bus.write_long(port + 24, vis);
         bus.write_long(port + 28, clip);
         d.set_current_port_state(&mut bus, &mut cpu, port, None);
@@ -28256,4 +32148,191 @@ fn copy_bits_converts_between_direct_color_depths() {
         assert_eq!(bus.read_byte(callback_sp + 8), 1); // paint verb
         let rect = bus.read_long(callback_sp + 4);
         assert_eq!(read_rect(&bus, rect), (2, 3, 6, 7));
+    }
+
+    #[test]
+    fn ctab_handles_decode_identically_8bpp_matches_full_clut_resolution() {
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let write_ctab = |bus: &mut MacMemoryBus,
+                          handle: u32,
+                          ptr: u32,
+                          seed: u32,
+                          flags: u16,
+                          entries: &[(u16, [u16; 3])]| {
+            bus.write_long(handle, ptr);
+            bus.write_long(ptr, seed);
+            bus.write_word(ptr + 4, flags);
+            bus.write_word(ptr + 6, (entries.len() - 1) as u16);
+            for (i, &(value, rgb)) in entries.iter().enumerate() {
+                let off = ptr + 8 + (i as u32) * 8;
+                bus.write_word(off, value);
+                bus.write_word(off + 2, rgb[0]);
+                bus.write_word(off + 4, rgb[1]);
+                bus.write_word(off + 6, rgb[2]);
+            }
+        };
+
+        let base_entries: Vec<(u16, [u16; 3])> = (0u16..4)
+            .map(|i| (i, [i * 0x4000, 0xFFFF - i * 0x3000, i * 0x2000]))
+            .collect();
+        let device_alt_values: Vec<(u16, [u16; 3])> = base_entries
+            .iter()
+            .enumerate()
+            .map(|(i, &(_, rgb))| ((i as u16) ^ 0x00FF, rgb))
+            .collect();
+        let mut diff_rgb = base_entries.clone();
+        diff_rgb[2].1[1] ^= 0x0001;
+        let mut swapped_values = base_entries.clone();
+        swapped_values[1].0 = 2;
+        swapped_values[2].0 = 1;
+
+        let h_dev_a = 0x320000;
+        let h_dev_b = 0x320004;
+        let h_dev_alias = 0x320008;
+        let h_dev_diff = 0x32000C;
+        let h_img_a = 0x320010;
+        let h_img_b = 0x320014;
+        let h_img_swapped = 0x320018;
+        let h_short = 0x32001C;
+        let h_null_ptr = 0x320020;
+
+        write_ctab(&mut bus, h_dev_a, 0x321000, 100, 0x8000, &base_entries);
+        write_ctab(&mut bus, h_dev_b, 0x321100, 101, 0x8000, &device_alt_values);
+        bus.write_long(h_dev_alias, 0x321000);
+        write_ctab(&mut bus, h_dev_diff, 0x321200, 100, 0x8000, &diff_rgb);
+        write_ctab(&mut bus, h_img_a, 0x321300, 102, 0x0000, &base_entries);
+        write_ctab(&mut bus, h_img_b, 0x321400, 103, 0x0000, &base_entries);
+        write_ctab(&mut bus, h_img_swapped, 0x321500, 104, 0x0000, &swapped_values);
+        write_ctab(&mut bus, h_short, 0x321600, 105, 0x8000, &base_entries[..3]);
+        bus.write_long(h_null_ptr, 0);
+
+        // Same handle and shared pointer fast paths.
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_dev_a, false), Some(true));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_dev_alias, false), Some(true));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, 0, 0, false), Some(true));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_null_ptr, h_null_ptr, false), Some(false));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, 0, h_null_ptr, false), Some(false));
+
+        // Device-vs-device ignores ColorSpec.value, detects RGB differences.
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_dev_b, false), Some(true));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_dev_diff, false), None);
+
+        // Image-vs-image matches identical tables and rejects reordered values.
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_img_a, h_img_b, false), Some(true));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_img_a, h_img_swapped, false), None);
+
+        // Mixed device-vs-image requires identity ColorSpec.value and matching RGB.
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_img_a, false), Some(true));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_img_a, h_dev_b, false), Some(true));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_img_swapped, false), None);
+
+        // Different entry counts fall back to full CLUT resolution.
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_short, false), None);
+
+        // Unmapped handles still return known=false rather than claiming provenance.
+        let unmapped_handle = bus.ram_size() + 0x1000;
+        assert_eq!(
+            d.ctab_handles_decode_identically_8bpp(&bus, unmapped_handle, unmapped_handle, false),
+            Some(false)
+        );
+
+        // Screen destination with dst_handle=0 resolves through main_gdevice_handle.
+        let gdevice_handle = 0x320040;
+        let gdevice_ptr = 0x322000;
+        let gd_pmap_handle = 0x320044;
+        let gd_pmap_ptr = 0x322100;
+        bus.write_long(gdevice_handle, gdevice_ptr);
+        bus.write_long(gdevice_ptr + 22, gd_pmap_handle);
+        bus.write_long(gd_pmap_handle, gd_pmap_ptr);
+        bus.write_long(gd_pmap_ptr + 42, h_dev_b);
+        d.main_gdevice_handle = gdevice_handle;
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, 0, true), Some(true));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_diff, 0, true), None);
+
+        // End-to-end transparent CopyBits (mode 36) with identical 8bpp tables
+        // declines RowCopy and must still lazily decode CLUTs to skip bg color.
+        let src_pixmap = 0x323000;
+        let dst_pixmap = 0x323100;
+        let src_base = 0x324000;
+        let dst_base = 0x324100;
+        let src_rect = 0x324200;
+        let dst_rect = 0x324210;
+        write_pixmap_8(&mut bus, src_pixmap, src_base, 4, 1, h_img_a);
+        write_pixmap_8(&mut bus, dst_pixmap, dst_base, 4, 1, h_img_b);
+        bus.write_bytes(src_base, &[1, 2, 3, 2]);
+        bus.write_bytes(dst_base, &[9, 9, 9, 9]);
+        write_rect(&mut bus, src_rect, 0, 0, 1, 4);
+        write_rect(&mut bus, dst_rect, 0, 0, 1, 4);
+        // Set port backColor to entry 2's RGB so pixel 2 is transparent.
+        let port = *d.current_port;
+        d.port_draw_states.remove(&port);
+        d.bg_color = (
+            base_entries[2].1[0],
+            base_entries[2].1[1],
+            base_entries[2].1[2],
+        );
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0); // maskRgn
+        bus.write_word(TEST_SP + 4, 36); // transparent mode
+        bus.write_long(TEST_SP + 6, dst_rect);
+        bus.write_long(TEST_SP + 10, src_rect);
+        bus.write_long(TEST_SP + 14, dst_pixmap);
+        bus.write_long(TEST_SP + 18, src_pixmap);
+        d.dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_bytes(dst_base, 4), vec![1, 9, 3, 9]);
+
+        // Distinct RGB tables under the explicit-palette exception and under
+        // the device-to-screen exception must preserve raw indices through the
+        // RowCopy/Indexed8Scaling fast path (even with horizontal scaling) and
+        // still fall back cleanly without conflating the exception with
+        // ctab_handles_decode_identically_8bpp.
+        assert_eq!(
+            d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_dev_diff, false),
+            None
+        );
+        // 1) Explicit-palette exception with distinct RGB tables and 2:1 horizontal shrink.
+        let src_scale_base = 0x325000;
+        let dst_scale_base = 0x325100;
+        write_pixmap_8(&mut bus, src_pixmap, src_scale_base, 4, 1, h_dev_a);
+        write_pixmap_8(&mut bus, dst_pixmap, dst_scale_base, 2, 1, h_dev_diff);
+        bus.write_bytes(src_scale_base, &[0, 1, 2, 3]);
+        bus.write_bytes(dst_scale_base, &[9, 9]);
+        write_rect(&mut bus, src_rect, 0, 0, 1, 4);
+        write_rect(&mut bus, dst_rect, 0, 0, 1, 2);
+        d.explicit_palette_ctabs.insert(h_dev_a);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0);
+        bus.write_word(TEST_SP + 4, 0); // srcCopy
+        bus.write_long(TEST_SP + 6, dst_rect);
+        bus.write_long(TEST_SP + 10, src_rect);
+        bus.write_long(TEST_SP + 14, dst_pixmap);
+        bus.write_long(TEST_SP + 18, src_pixmap);
+        d.dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let explicit_shrunk = bus.read_bytes(dst_scale_base, 2);
+        assert_eq!(explicit_shrunk, vec![1, 3]);
+        d.explicit_palette_ctabs.remove(&h_dev_a);
+
+        // 2) Device-to-screen fade exception with distinct RGB tables (h_dev_a vs screen's h_dev_diff).
+        bus.write_long(gd_pmap_ptr + 42, h_dev_diff);
+        write_pixmap_8(&mut bus, src_pixmap, src_scale_base, 4, 1, h_dev_a);
+        write_pixmap_8(&mut bus, dst_pixmap, dst_scale_base, 2, 1, 0);
+        bus.write_bytes(src_scale_base, &[0, 1, 2, 3]);
+        bus.write_bytes(dst_scale_base, &[9, 9]);
+        d.screen_palette_fade_active = true;
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0);
+        bus.write_word(TEST_SP + 4, 0); // srcCopy
+        bus.write_long(TEST_SP + 6, dst_rect);
+        bus.write_long(TEST_SP + 10, src_rect);
+        bus.write_long(TEST_SP + 14, dst_pixmap);
+        bus.write_long(TEST_SP + 18, src_pixmap);
+        d.dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_bytes(dst_scale_base, 2), explicit_shrunk);
+        d.screen_palette_fade_active = false;
     }

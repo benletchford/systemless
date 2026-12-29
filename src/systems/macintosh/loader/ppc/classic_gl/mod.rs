@@ -16,6 +16,7 @@ mod bitmap;
 pub mod consts;
 pub mod functions;
 pub mod glu;
+pub mod gpu;
 pub mod math;
 mod pipeline;
 pub(crate) mod raster;
@@ -122,6 +123,13 @@ pub enum GlCall {
         height: u32,
         pixels: Option<Rc<Vec<[f32; 4]>>>,
     },
+    TexImage2DU8 {
+        level: usize,
+        internal: u32,
+        width: u32,
+        height: u32,
+        pixels: Option<Rc<Vec<[u8; 4]>>>,
+    },
     TexSubImage2D {
         level: usize,
         x: i32,
@@ -129,6 +137,14 @@ pub enum GlCall {
         width: u32,
         height: u32,
         pixels: Rc<Vec<[f32; 4]>>,
+    },
+    TexSubImage2DU8 {
+        level: usize,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        pixels: Rc<Vec<[u8; 4]>>,
     },
     CopyTexImage2D {
         level: usize,
@@ -169,6 +185,8 @@ pub struct GlContext {
     transform: Option<Rc<VertexTransform>>,
     list_depth: u32,
     double_buffered: bool,
+    gpu: gpu::ClassicGlGpuSlot,
+    gpu_batch: gpu::ClassicGlGpuBatch,
 }
 
 impl std::fmt::Debug for VertexTransform {
@@ -223,7 +241,233 @@ impl GlContext {
             transform: None,
             list_depth: 0,
             double_buffered,
+            gpu: gpu::ClassicGlGpuSlot::default(),
+            gpu_batch: gpu::ClassicGlGpuBatch::default(),
         }
+    }
+
+    pub(crate) fn set_gpu_slot(&mut self, slot: gpu::ClassicGlGpuSlot) {
+        self.gpu = slot;
+    }
+
+    /// Install an optional host GPU renderer on this context directly (e.g. in tests).
+    pub fn set_gpu_renderer(&mut self, renderer: Box<dyn gpu::ClassicGlGpuRenderer>) {
+        self.gpu = gpu::ClassicGlGpuSlot::new(renderer);
+    }
+
+    /// Discard any pending GPU batch (e.g. when the drawable is detached or resized).
+    pub fn discard_gpu_batch(&mut self) {
+        self.gpu_batch.clear();
+    }
+
+    fn sync_depth_to_cpu(&self, framebuffer: &mut ClassicGlFramebuffer) {
+        if framebuffer.deferred_depth.is_empty() {
+            return;
+        }
+        let batches = std::mem::take(&mut framebuffer.deferred_depth);
+        let fb_id = framebuffer.id();
+        let rev = framebuffer.depth_revision();
+        let w = framebuffer.width();
+        let h = framebuffer.height();
+        if !matches!(
+            self.gpu.readback_depth(fb_id, rev, w, h, framebuffer.depth_mut()),
+            Ok(true)
+        ) {
+            // Replay deferred GPU depth batches in order on CPU, leaving
+            // already presented color planes untouched.
+            for batch in &batches {
+                gpu::replay_depth_on_cpu(batch, framebuffer);
+            }
+        }
+    }
+
+    /// Flush any pending GPU commands into `framebuffer` (replaying on CPU if
+    /// the GPU backend fails or is unavailable), synchronizing both color and
+    /// depth back to CPU memory.
+    pub fn flush_gpu_into(
+        &mut self,
+        framebuffer: &mut ClassicGlFramebuffer,
+    ) -> Option<gpu::ClassicGlGpuFlushStats> {
+        self.flush_gpu_into_mode(framebuffer, false)
+    }
+
+    /// Flush any pending GPU commands into `framebuffer` for `aglSwapBuffers`,
+    /// where only the color buffer is presented and depth can stay resident on
+    /// the GPU until a CPU consumer needs it.
+    pub fn flush_gpu_into_for_swap(
+        &mut self,
+        framebuffer: &mut ClassicGlFramebuffer,
+    ) -> Option<gpu::ClassicGlGpuFlushStats> {
+        self.flush_gpu_into_mode(framebuffer, true)
+    }
+
+    fn flush_gpu_into_mode(
+        &mut self,
+        framebuffer: &mut ClassicGlFramebuffer,
+        defer_depth_readback: bool,
+    ) -> Option<gpu::ClassicGlGpuFlushStats> {
+        if self.gpu_batch.is_empty() {
+            if !defer_depth_readback && framebuffer.depth_cpu_stale() {
+                self.sync_depth_to_cpu(framebuffer);
+            }
+            return None;
+        }
+        let mut batch = std::mem::take(&mut self.gpu_batch);
+        let result = if let Some(buffer) = batch.target_buffer {
+            if batch.width == framebuffer.width() && batch.height == framebuffer.height() {
+                let gpu_has_depth = self.gpu.is_available()
+                    && self.gpu.has_resident_depth(
+                        framebuffer.id(),
+                        framebuffer.depth_revision(),
+                        framebuffer.width(),
+                        framebuffer.height(),
+                    );
+                // Never seed a new GPU target from stale CPU depth after
+                // eviction or device loss; if the GPU already holds the live
+                // depth plane, keep it resident across consecutive batches.
+                if framebuffer.depth_cpu_stale()
+                    && !batch.starts_with_full_depth_clear()
+                    && !gpu_has_depth
+                {
+                    self.sync_depth_to_cpu(framebuffer);
+                }
+                if self.gpu.is_available() {
+                    let (color_plane_id, color_revision) = framebuffer.color_plane_state(buffer);
+                    batch.fb_id = framebuffer.id();
+                    batch.color_plane_id = color_plane_id;
+                    batch.color_revision = color_revision;
+                    batch.next_color_revision = if batch.writes_color {
+                        color_revision.wrapping_add(1)
+                    } else {
+                        color_revision
+                    };
+                    batch.depth_revision = framebuffer.depth_revision();
+                    batch.next_depth_revision = if batch.writes_depth {
+                        batch.depth_revision.wrapping_add(1)
+                    } else {
+                        batch.depth_revision
+                    };
+                    let can_defer_depth = framebuffer.can_defer_depth_batch(
+                        batch.vertices.len(),
+                        batch.starts_with_full_depth_clear(),
+                    );
+                    batch.skip_depth_readback = defer_depth_readback
+                        && can_defer_depth
+                        && self.gpu.supports_deferred_depth_readback();
+                    let gpu_res = if let Some(target) = framebuffer.gpu_target_mut(buffer) {
+                        self.gpu.execute_batch(&batch, target.color, target.depth)
+                    } else {
+                        Err("Classic GL color buffer unavailable".to_owned())
+                    };
+                    match gpu_res {
+                        Ok(stats) => {
+                            if batch.writes_color {
+                                framebuffer.bump_color_revision(buffer);
+                            }
+                            if batch.writes_depth {
+                                framebuffer.bump_depth_revision();
+                                if batch.skip_depth_readback && !stats.readback_depth {
+                                    if batch.starts_with_full_depth_clear() {
+                                        framebuffer.deferred_depth.clear();
+                                    }
+                                    // Drop texture snapshots unless a depth-writing draw uses
+                                    // alpha testing, so deferred batches do not retain `Arc`
+                                    // references to dynamic textures updated next frame.
+                                    let needs_textures_for_depth = batch.commands.iter().any(|cmd| {
+                                        matches!(
+                                            cmd,
+                                            gpu::ClassicGlGpuCommand::Draw { state, .. }
+                                                if state.depth_test && state.depth_mask && state.alpha_test
+                                        )
+                                    });
+                                    let mut saved = std::mem::take(&mut batch);
+                                    if !needs_textures_for_depth {
+                                        saved.clear_textures();
+                                    }
+                                    framebuffer.deferred_depth.push(saved);
+                                } else {
+                                    framebuffer.deferred_depth.clear();
+                                }
+                            }
+                            if !defer_depth_readback && framebuffer.depth_cpu_stale() {
+                                self.sync_depth_to_cpu(framebuffer);
+                            }
+                            Some(stats)
+                        }
+                        Err(_) => {
+                            if framebuffer.depth_cpu_stale() {
+                                for prev in std::mem::take(&mut framebuffer.deferred_depth) {
+                                    gpu::replay_depth_on_cpu(&prev, framebuffer);
+                                }
+                            }
+                            gpu::replay_batch_on_cpu(&batch, framebuffer);
+                            None
+                        }
+                    }
+                } else {
+                    if framebuffer.depth_cpu_stale() {
+                        for prev in std::mem::take(&mut framebuffer.deferred_depth) {
+                            gpu::replay_depth_on_cpu(&prev, framebuffer);
+                        }
+                    }
+                    gpu::replay_batch_on_cpu(&batch, framebuffer);
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        batch.clear();
+        self.gpu_batch = batch;
+        result
+    }
+
+    pub fn flush_gpu(
+        &mut self,
+        framebuffer: &mut Option<&mut ClassicGlFramebuffer>,
+    ) -> Option<gpu::ClassicGlGpuFlushStats> {
+        if let Some(fb) = framebuffer.as_deref_mut() {
+            self.flush_gpu_into(fb)
+        } else {
+            self.gpu_batch.clear();
+            None
+        }
+    }
+
+    fn draw_processed_primitives(
+        &mut self,
+        mode: u32,
+        vertices: &[ClipVertex],
+        framebuffer: &mut Option<&mut ClassicGlFramebuffer>,
+    ) {
+        if self.state.raster.draw_buffer == NONE {
+            return;
+        }
+        let Some((fb_w, fb_h)) = framebuffer.as_deref().map(|fb| (fb.width(), fb.height())) else {
+            return;
+        };
+        let buffer = self.color_buffer(self.state.raster.draw_buffer);
+        if self.gpu.is_available() && gpu::can_batch_draw(&self.state, mode, fb_w, fb_h) {
+            if !self.gpu_batch.is_empty() && !self.gpu_batch.matches_target(buffer, fb_w, fb_h) {
+                self.flush_gpu(framebuffer);
+            }
+            gpu::append_draw_to_batch(
+                &mut self.gpu_batch,
+                &self.state,
+                buffer,
+                fb_w,
+                fb_h,
+                mode,
+                vertices,
+            );
+            return;
+        }
+        self.flush_gpu(framebuffer);
+        self.with_target(framebuffer, |state, target| {
+            pipeline::draw_primitives(state, target, mode, vertices);
+        });
     }
 
     /// AGL initialises the viewport and scissor box to the drawable's size the
@@ -249,7 +493,7 @@ impl GlContext {
         self.begin.is_some()
     }
 
-    fn submit(&mut self, call: GlCall, framebuffer: &mut Option<&mut ClassicGlFramebuffer>) {
+    pub fn submit(&mut self, call: GlCall, framebuffer: &mut Option<&mut ClassicGlFramebuffer>) {
         if let Some((_, execute, list)) = self.compiling.as_mut() {
             let execute = *execute;
             list.push(call.clone());
@@ -327,6 +571,7 @@ impl GlContext {
                 if !raster.position.valid {
                     return;
                 }
+                self.flush_gpu(framebuffer);
                 self.with_target(framebuffer, |state, target| {
                     raster::draw_bitmap(state, target, &bitmap);
                 });
@@ -346,9 +591,7 @@ impl GlContext {
                     state.set_error(INVALID_OPERATION);
                     return;
                 };
-                self.with_target(framebuffer, |state, target| {
-                    pipeline::draw_primitives(state, target, mode, &vertices);
-                });
+                self.draw_processed_primitives(mode, &vertices, framebuffer);
             }
             GlCall::Vertex(position) => {
                 let vertex = self.current_vertex(position);
@@ -386,9 +629,7 @@ impl GlContext {
                         pipeline::process_vertex(&self.state, &transform, &vertex)
                     })
                     .collect();
-                self.with_target(framebuffer, |state, target| {
-                    pipeline::draw_primitives(state, target, POLYGON, &vertices);
-                });
+                self.draw_processed_primitives(POLYGON, &vertices, framebuffer);
             }
             GlCall::DrawVertices(mode, vertices) => {
                 let transform = VertexTransform::new(state);
@@ -396,9 +637,7 @@ impl GlContext {
                     .iter()
                     .map(|vertex| pipeline::process_vertex(&self.state, &transform, vertex))
                     .collect();
-                self.with_target(framebuffer, |state, target| {
-                    pipeline::draw_primitives(state, target, mode, &processed);
-                });
+                self.draw_processed_primitives(mode, &processed, framebuffer);
             }
             GlCall::Enable(cap, enabled) => {
                 if !set_capability(state, cap, enabled) {
@@ -459,12 +698,68 @@ impl GlContext {
                     state.set_error(INVALID_VALUE);
                     return;
                 }
+                let Some((fb_w, fb_h)) = framebuffer.as_deref().map(|fb| (fb.width(), fb.height()))
+                else {
+                    return;
+                };
+                let to_u8 = |c: f32| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                let buffer = self.color_buffer(self.state.raster.draw_buffer);
+                if self.gpu.is_available() {
+                    let raster = &self.state.raster;
+                    // Stencil is CPU-only; clear it directly without disturbing
+                    // any pending GPU color/depth batch.
+                    if mask & STENCIL_BUFFER_BIT != 0 {
+                        if let Some(fb) = framebuffer.as_deref_mut() {
+                            fb.clear(super::classic_gl_framebuffer::ClassicGlClear {
+                                color: None,
+                                color_mask: [false; 4],
+                                depth: None,
+                                depth_mask: false,
+                                stencil: Some(raster.stencil_clear as u8),
+                                stencil_mask: raster.stencil_write_mask as u8,
+                                scissor: raster.enables.scissor_test.then(|| {
+                                    let [x, y, w, h] = raster.scissor;
+                                    (x, y, w.max(0) as u32, h.max(0) as u32)
+                                }),
+                            });
+                        }
+                    }
+                    let want_color = mask & COLOR_BUFFER_BIT != 0
+                        && raster.draw_buffer != NONE
+                        && raster.color_mask.iter().any(|&m| m);
+                    let want_depth = mask & DEPTH_BUFFER_BIT != 0 && raster.depth_mask;
+                    if want_color || want_depth {
+                        let scissor = if raster.enables.scissor_test {
+                            let Some(clamped) = gpu::clamp_scissor(raster.scissor, fb_w, fb_h)
+                            else {
+                                return;
+                            };
+                            Some(clamped)
+                        } else {
+                            None
+                        };
+                        let cmd = gpu::ClassicGlGpuClearCmd {
+                            color: want_color.then_some(raster.clear_color),
+                            color_u8: want_color.then(|| raster.clear_color.map(to_u8)),
+                            color_mask: raster.color_mask,
+                            depth: want_depth.then_some(raster.depth_clear),
+                            depth_mask: raster.depth_mask,
+                            scissor,
+                        };
+                        if !self.gpu_batch.is_empty()
+                            && !self.gpu_batch.matches_target(buffer, fb_w, fb_h)
+                        {
+                            self.flush_gpu(framebuffer);
+                        }
+                        self.gpu_batch.push_clear(buffer, fb_w, fb_h, cmd);
+                    }
+                    return;
+                }
+                self.flush_gpu(framebuffer);
                 let Some(framebuffer) = framebuffer.as_deref_mut() else {
                     return;
                 };
                 let raster = &self.state.raster;
-                let to_u8 = |c: f32| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                let buffer = self.color_buffer(raster.draw_buffer);
                 let clear = super::classic_gl_framebuffer::ClassicGlClear {
                     color: (mask & COLOR_BUFFER_BIT != 0 && raster.draw_buffer != NONE)
                         .then(|| (buffer, raster.clear_color.map(to_u8))),
@@ -769,6 +1064,28 @@ impl GlContext {
                     pixels.map(|pixels| (*pixels).clone()),
                 );
             }
+            GlCall::TexImage2DU8 {
+                level,
+                internal,
+                width,
+                height,
+                pixels,
+            } => {
+                let Some(base) = BaseFormat::from_internal(internal) else {
+                    state.set_error(INVALID_VALUE);
+                    return;
+                };
+                let unit = state.raster.active_unit;
+                let texture = state.bound_texture_mut(unit);
+                texture.specify_level_u8(
+                    level,
+                    internal,
+                    base,
+                    width,
+                    height,
+                    pixels.as_deref().map(Vec::as_slice),
+                );
+            }
             GlCall::TexSubImage2D {
                 level,
                 x,
@@ -786,6 +1103,23 @@ impl GlContext {
                     state.set_error(INVALID_VALUE);
                 }
             }
+            GlCall::TexSubImage2DU8 {
+                level,
+                x,
+                y,
+                width,
+                height,
+                pixels,
+            } => {
+                let unit = state.raster.active_unit;
+                let texture = state.bound_texture_mut(unit);
+                if x < 0
+                    || y < 0
+                    || !texture.update_level_u8(level, x as u32, y as u32, width, height, &pixels)
+                {
+                    state.set_error(INVALID_VALUE);
+                }
+            }
             GlCall::CopyTexImage2D {
                 level,
                 internal,
@@ -798,6 +1132,7 @@ impl GlContext {
                     state.set_error(INVALID_VALUE);
                     return;
                 };
+                self.flush_gpu(framebuffer);
                 let pixels = self.read_color_rect(framebuffer, x, y, width, height);
                 let unit = self.state.raster.active_unit;
                 let texture = self.state.bound_texture_mut(unit);
@@ -812,6 +1147,7 @@ impl GlContext {
                 width,
                 height,
             } => {
+                self.flush_gpu(framebuffer);
                 let Some(pixels) = self.read_color_rect(framebuffer, x, y, width, height) else {
                     return;
                 };
@@ -1258,6 +1594,36 @@ fn unpack_image(
     let bytes = super::memory::ppc_memory_read_bytes(memory, pointer, bytes_needed as u32)
         .ok_or(INVALID_VALUE)?;
     texture::unpack_rgba(
+        &bytes,
+        width as usize,
+        height as usize,
+        format,
+        kind,
+        &store,
+        &ctx.state.raster.transfer,
+    )
+    .map(Some)
+    .ok_or(INVALID_VALUE)
+}
+
+fn unpack_image_u8(
+    ctx: &GlContext,
+    memory: &mut PpcSectionMem,
+    width: u32,
+    height: u32,
+    format: u32,
+    kind: u32,
+    pointer: u32,
+) -> Result<Option<Vec<[u8; 4]>>, u32> {
+    let layout = PixelLayout::new(format, kind).ok_or(INVALID_ENUM)?;
+    if pointer == 0 {
+        return Ok(None);
+    }
+    let store = ctx.state.client.unpack;
+    let bytes_needed = layout.span_bytes(width as usize, height as usize, &store);
+    let bytes = super::memory::ppc_memory_read_bytes(memory, pointer, bytes_needed as u32)
+        .ok_or(INVALID_VALUE)?;
+    texture::unpack_rgba_u8(
         &bytes,
         width as usize,
         height as usize,
@@ -2227,7 +2593,7 @@ fn decode_named(
                     ctx.state.raster.units[ctx.state.raster.active_unit].binding_2d
                 );
             }
-            match unpack_image(
+            match unpack_image_u8(
                 ctx,
                 args.memory(),
                 width as u32,
@@ -2236,7 +2602,7 @@ fn decode_named(
                 kind,
                 pointer,
             ) {
-                Ok(pixels) => Call(GlCall::TexImage2D {
+                Ok(pixels) => Call(GlCall::TexImage2DU8 {
                     level: level as usize,
                     internal,
                     width: width as u32,
@@ -2262,7 +2628,7 @@ fn decode_named(
             if level < 0 || width < 0 || height < 0 {
                 return Call(GlCall::Error(INVALID_VALUE));
             }
-            match unpack_image(
+            match unpack_image_u8(
                 ctx,
                 args.memory(),
                 width as u32,
@@ -2271,7 +2637,7 @@ fn decode_named(
                 kind,
                 pointer,
             ) {
-                Ok(Some(pixels)) => Call(GlCall::TexSubImage2D {
+                Ok(Some(pixels)) => Call(GlCall::TexSubImage2DU8 {
                     level: level as usize,
                     x,
                     y,
@@ -2480,7 +2846,17 @@ fn decode_named(
             }
             done()
         }
-        GlNamed::Finish | GlNamed::Flush => done(),
+        GlNamed::Finish => {
+            // On a double-buffered back buffer, no guest operation can observe
+            // rendered pixels until `aglSwapBuffers`, `glReadPixels`,
+            // `glCopyTex*`, a CPU raster fallback, or a context switch (all of
+            // which already flush). Flush eagerly only for front-buffer draws.
+            if ctx.gpu_batch.target_buffer == Some(ClassicGlColorBuffer::Front) {
+                ctx.flush_gpu(framebuffer);
+            }
+            done()
+        }
+        GlNamed::Flush => done(),
         GlNamed::GetError => value(ctx.state.take_error()),
         GlNamed::GetString => {
             let name = args.u32();
@@ -2641,6 +3017,9 @@ fn decode_named(
             if PixelLayout::new(format, kind).is_none() {
                 ctx.state.set_error(INVALID_ENUM);
                 return done();
+            }
+            if format != STENCIL_INDEX {
+                ctx.flush_gpu(framebuffer);
             }
             let values: Vec<[f32; 4]> = match format {
                 DEPTH_COMPONENT => {

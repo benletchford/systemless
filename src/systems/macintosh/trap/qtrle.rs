@@ -1,4 +1,4 @@
-//! QuickTime Animation (`rle `) 8-bit decoder, pure Rust.
+//! QuickTime Animation (`rle `) decoders, pure Rust.
 //!
 //! Each frame updates a contiguous band of scanlines (`startLine`..`+numLines`)
 //! of a persistent indexed frame; skipped lines and skipped pixels keep their
@@ -37,7 +37,9 @@ impl QtRleDecoder {
             return Err("qtrle: zero dimensions");
         }
         if data.len() < 8 {
-            return Err("qtrle: frame too short");
+            // A sample shorter than a line-range header repeats the previous
+            // frame (Bad Mojo's trailer holds 7-byte "no change" samples).
+            return Ok(&self.indices);
         }
         let header = u16::from_be_bytes([data[4], data[5]]);
         let (start_line, num_lines, mut p) = if header & 0x0008 != 0 {
@@ -146,7 +148,9 @@ impl QtRle16Decoder {
             return Err("qtrle: zero dimensions");
         }
         if data.len() < 8 {
-            return Err("qtrle: frame too short");
+            // A sample shorter than a line-range header repeats the previous
+            // frame (Bad Mojo's trailer holds 7-byte "no change" samples).
+            return Ok(&self.pixels);
         }
         let header = u16::from_be_bytes([data[4], data[5]]);
         let (start_line, num_lines, mut p) = if header & 0x0008 != 0 {
@@ -228,6 +232,134 @@ impl QtRle16Decoder {
         }
 
         Ok(&self.pixels)
+    }
+}
+
+/// Persistent QuickTime Animation decoder for direct-colour samples (16-bit
+/// RGB555, 24-bit RGB and 32-bit ARGB), reconstructing RGBA8 pixels.
+///
+/// Direct depths count skips and run/literal lengths in single pixels rather
+/// than the 8-bit codec's four-pixel groups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QtRleDirectDecoder {
+    width: usize,
+    height: usize,
+    bytes_per_pixel: usize,
+    /// Reconstructed frame, four bytes (R, G, B, 255) per pixel.
+    rgba: Vec<u8>,
+}
+
+impl QtRleDirectDecoder {
+    /// `depth` is the ImageDescription depth: 16, 24 or 32.
+    pub(crate) fn new(width: usize, height: usize, depth: u16) -> Option<Self> {
+        let bytes_per_pixel = match depth {
+            16 => 2,
+            24 => 3,
+            32 => 4,
+            _ => return None,
+        };
+        let mut rgba = vec![0; width.checked_mul(height)?.checked_mul(4)?];
+        for pixel in rgba.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+        Some(Self {
+            width,
+            height,
+            bytes_per_pixel,
+            rgba,
+        })
+    }
+
+    fn pixel(&self, bytes: &[u8]) -> [u8; 4] {
+        match self.bytes_per_pixel {
+            2 => {
+                let value = u16::from_be_bytes([bytes[0], bytes[1]]);
+                let expand = |shift: u16| {
+                    let channel = ((value >> shift) & 0x1F) as u8;
+                    (channel << 3) | (channel >> 2)
+                };
+                [expand(10), expand(5), expand(0), 255]
+            }
+            3 => [bytes[0], bytes[1], bytes[2], 255],
+            _ => [bytes[1], bytes[2], bytes[3], 255],
+        }
+    }
+
+    /// Decode one sample and return the reconstructed RGBA8 frame. Lines and
+    /// pixels the sample skips keep their previous values.
+    pub(crate) fn decode(&mut self, data: &[u8]) -> Result<&[u8], &'static str> {
+        if self.width == 0 || self.height == 0 {
+            return Err("qtrle: zero dimensions");
+        }
+        if data.len() < 8 {
+            // A sample shorter than a line-range header repeats the previous
+            // frame (Bad Mojo's trailer holds 7-byte "no change" samples).
+            return Ok(&self.rgba);
+        }
+        let header = u16::from_be_bytes([data[4], data[5]]);
+        let (start_line, num_lines, mut p) = if header & 0x0008 != 0 {
+            if data.len() < 14 {
+                return Err("qtrle: truncated header");
+            }
+            let start = u16::from_be_bytes([data[6], data[7]]) as usize;
+            let lines = u16::from_be_bytes([data[10], data[11]]) as usize;
+            (start, lines, 14usize)
+        } else {
+            (0usize, self.height, 6usize)
+        };
+        let bpp = self.bytes_per_pixel;
+        let w = self.width;
+        let take = |p: &mut usize, n: usize| -> Option<std::ops::Range<usize>> {
+            let range = *p..p.checked_add(n)?;
+            if range.end > data.len() {
+                return None;
+            }
+            *p = range.end;
+            Some(range)
+        };
+
+        let mut row = start_line;
+        for _ in 0..num_lines {
+            if row >= self.height {
+                break;
+            }
+            let row_base = row * w;
+            let Some(skip) = take(&mut p, 1) else { break };
+            let mut x = data[skip.start] as isize - 1;
+            loop {
+                let Some(code) = take(&mut p, 1) else { break };
+                let code = data[code.start] as i8;
+                if code == -1 {
+                    break;
+                }
+                if code == 0 {
+                    let Some(skip) = take(&mut p, 1) else { break };
+                    x += data[skip.start] as isize - 1;
+                } else if code < 0 {
+                    let Some(bytes) = take(&mut p, bpp) else { break };
+                    let pixel = self.pixel(&data[bytes]);
+                    for _ in 0..-(code as isize) {
+                        if x >= 0 && (x as usize) < w {
+                            let at = (row_base + x as usize) * 4;
+                            self.rgba[at..at + 4].copy_from_slice(&pixel);
+                        }
+                        x += 1;
+                    }
+                } else {
+                    for _ in 0..code {
+                        let Some(bytes) = take(&mut p, bpp) else { break };
+                        let pixel = self.pixel(&data[bytes]);
+                        if x >= 0 && (x as usize) < w {
+                            let at = (row_base + x as usize) * 4;
+                            self.rgba[at..at + 4].copy_from_slice(&pixel);
+                        }
+                        x += 1;
+                    }
+                }
+            }
+            row += 1;
+        }
+        Ok(&self.rgba)
     }
 }
 
@@ -336,5 +468,42 @@ mod tests {
         let mut dec = QtRle16Decoder::new(6, 1);
         let out = dec.decode(&s).expect("decode");
         assert_eq!(out, &[0, 0x7FFF, 0x7FFF, 0, 0x001F, 0]);
+    }
+
+    #[test]
+    fn direct_24_bit_runs_literals_and_skips() {
+        // 5x1 RGB: skip=2 (one pixel), run of two red, then one literal blue.
+        let body = [2u8, (-2i8) as u8, 0xFF, 0, 0, 1, 0, 0, 0xFF, 0xFF];
+        let s = sample(0, 1, &body);
+        let mut dec = QtRleDirectDecoder::new(5, 1, 24).expect("24-bit");
+        let out = dec.decode(&s).expect("decode");
+        assert_eq!(
+            out,
+            &[0, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 255, 0, 0, 0, 255]
+        );
+    }
+
+    #[test]
+    fn direct_decoders_keep_unwritten_lines_and_expand_rgb555() {
+        let mut dec = QtRleDirectDecoder::new(1, 2, 16).expect("16-bit");
+        let mut body = Vec::new();
+        for _ in 0..2 {
+            body.extend_from_slice(&[1, 1, 0x7C, 0x00, 0xFF]); // red
+        }
+        dec.decode(&sample(0, 2, &body)).expect("f0");
+        let f1 = sample(1, 1, &[1, 1, 0x00, 0x1F, 0xFF]); // blue on line 1
+        assert_eq!(
+            dec.decode(&f1).expect("f1"),
+            &[255, 0, 0, 255, 0, 0, 255, 255]
+        );
+        // A 7-byte sample is a header-only "no change" frame.
+        assert_eq!(
+            dec.decode(&[0, 0, 0, 7, 0, 0, 0]).expect("no change"),
+            &[255, 0, 0, 255, 0, 0, 255, 255]
+        );
+        let mut argb = QtRleDirectDecoder::new(1, 1, 32).expect("32-bit");
+        let f = sample(0, 1, &[1, 1, 0x00, 1, 2, 3, 0xFF]);
+        assert_eq!(argb.decode(&f).expect("argb"), &[1, 2, 3, 255]);
+        assert!(QtRleDirectDecoder::new(1, 1, 8).is_none());
     }
 }

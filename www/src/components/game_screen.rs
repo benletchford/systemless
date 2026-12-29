@@ -302,7 +302,8 @@ fn GameRuntime(
     let save_files = RwSignal::new(Vec::<DownloadableSaveFile>::new());
     let machine_handle = Rc::new(RefCell::new(None::<RuntimeHandle>));
     let machine_ready = RwSignal::new(false);
-    let mobile_controls = game.settings.mobile_controls;
+    let settings = game.settings_for(architecture);
+    let mobile_controls = settings.mobile_controls;
     let selected_plugin_ids_for_effect = selected_plugin_ids.clone();
     let selected_plugin_ids_for_shelf = selected_plugin_ids.clone();
 
@@ -359,17 +360,18 @@ fn GameRuntime(
             .assets
             .web_pack_path
             .map(|_| asset_path(game.assets.archive_for(architecture).0));
-        let arrows_as_numpad = game.settings.arrows_as_numpad;
-        let launch_modifiers = game.settings.launch_modifiers;
-        let show_menu_bar = game.settings.show_menu_bar;
-        let screen_depth = game.settings.screen_depth;
-        let addressing_24_bit = game.settings.addressing_24_bit;
-        let screen_size = game.settings.screen_size;
-        let application_partition_size = game.settings.application_partition_size;
-        let executable_path = game.settings.executable_path;
-        let remove_paths = game.settings.remove_paths;
-        let file_mappings = game.settings.file_mappings;
-        let runtime_pacing = game.settings.runtime_pacing;
+        let arrows_as_numpad = settings.arrows_as_numpad;
+        let launch_modifiers = settings.launch_modifiers;
+        let show_menu_bar = settings.show_menu_bar;
+        let present_settled_frames = settings.present_settled_frames;
+        let screen_depth = settings.screen_depth;
+        let addressing_24_bit = settings.addressing_24_bit;
+        let screen_size = settings.screen_size;
+        let application_partition_size = settings.application_partition_size;
+        let executable_path = settings.executable_path;
+        let remove_paths = settings.remove_paths;
+        let file_mappings = settings.file_mappings;
+        let runtime_pacing = settings.runtime_pacing;
         let selected_plugin_ids = selected_plugin_ids_for_effect.clone();
         let alive = alive.clone();
         let audio_bootstrap = audio_bootstrap.clone();
@@ -416,7 +418,7 @@ fn GameRuntime(
             }
             let selected_plugins = selected_plugin_ids
                 .iter()
-                .filter_map(|id| game.settings.plugins.iter().find(|plugin| plugin.id == *id))
+                .filter_map(|id| settings.plugins.iter().find(|plugin| plugin.id == *id))
                 .collect::<Vec<_>>();
             let plugin_files = match fetch_selected_plugins(&selected_plugins, status).await {
                 Ok(files) => files,
@@ -448,9 +450,10 @@ fn GameRuntime(
             if !alive.load(Ordering::Relaxed) {
                 return;
             }
-            if game.settings.worker {
+            if settings.worker {
                 set_status(status, "Starting runtime worker\u{2026}".into());
                 match boot_catalogue_worker(
+                    &canvas,
                     &bytes,
                     &plugin_files,
                     game,
@@ -486,7 +489,7 @@ fn GameRuntime(
                             &canvas,
                             RuntimeHandle::Worker(runtime.clone()),
                             alive.clone(),
-                            game.settings.key_mappings,
+                            settings.key_mappings,
                             &input_listeners,
                         );
                         if mobile_controls.enabled {
@@ -558,6 +561,7 @@ fn GameRuntime(
                 }
             };
             machine.set_arrows_as_numpad(arrows_as_numpad);
+            machine.set_settled_frame_presentation(present_settled_frames);
             if !alive.load(Ordering::Relaxed) {
                 return;
             }
@@ -572,7 +576,7 @@ fn GameRuntime(
                 &canvas,
                 RuntimeHandle::Local(machine.clone()),
                 alive.clone(),
-                game.settings.key_mappings,
+                settings.key_mappings,
                 &input_listeners,
             );
             if mobile_controls.enabled {
@@ -640,9 +644,9 @@ fn GameRuntime(
                 tabindex="0"
                 data-game-id=game.id
                 data-architecture=architecture.key()
-                data-arrows-as-numpad=bool_attr(game.settings.arrows_as_numpad)
-                data-show-menu-bar=bool_attr(game.settings.show_menu_bar)
-                data-app-partition-size=game.settings.application_partition_size.map(|bytes| bytes.to_string())
+                data-arrows-as-numpad=bool_attr(settings.arrows_as_numpad)
+                data-show-menu-bar=bool_attr(settings.show_menu_bar)
+                data-app-partition-size=settings.application_partition_size.map(|bytes| bytes.to_string())
             />
             <div class="game-status" class:hidden={move || status.get().is_empty()}>
                 {move || status.get()}
@@ -1258,7 +1262,8 @@ fn mark_canvas_runtime_ready(
     worker: bool,
     status: RwSignal<String>,
 ) {
-    let settings = &game.settings;
+    crate::popularity::start_play(canvas, game.id);
+    let settings = game.settings_for(architecture);
     for (name, value) in [
         ("data-runtime-game-id", game.id.to_string()),
         ("data-runtime-worker", bool_attr(worker).to_string()),
@@ -2024,9 +2029,10 @@ fn start_render_loop(
         }
 
         let force_debug_paint = debug_enabled || debug_visibility_changed;
-        let painted_frame =
-            should_paint_frame(frame_result, size_changed, painted_once, force_debug_paint)
-                || frame.needs_snapshot();
+        let wants_paint =
+            should_paint_frame(frame_result, size_changed, painted_once, force_debug_paint);
+        let may_hold = painted_once && !size_changed && !force_debug_paint;
+        let painted_frame = m.settled_frame_gate(wants_paint, may_hold) || frame.needs_snapshot();
         if painted_frame {
             let render_start_ms = if timing_enabled { perf_now_ms() } else { 0.0 };
             frame.set_cursor_css(&canvas, m.cursor_css());
@@ -2088,6 +2094,7 @@ fn start_render_loop(
         if let Some(error) = save_error {
             set_status(status, error);
         }
+        crate::popularity::play_heartbeat(&canvas, frame_result.running);
         if frame_result.running {
             schedule_runtime_raf(&cb_cell_self, &request_for_callback);
         } else {
@@ -2503,6 +2510,7 @@ impl WorkerRuntime {
 }
 
 async fn boot_catalogue_worker(
+    canvas: &HtmlCanvasElement,
     game_bytes: &[u8],
     plugin_files: &[PluginFile],
     game: &Game,
@@ -2514,6 +2522,7 @@ async fn boot_catalogue_worker(
     audio_bootstrap: Rc<RefCell<Option<AudioBootstrap>>>,
     input_listeners: InputListeners,
 ) -> Result<Rc<WorkerRuntime>, String> {
+    let settings = game.settings_for(architecture);
     let assets = systemless_runtime_assets();
     if assets.length() != 2 {
         return Err("runtime assets were not discoverable".to_string());
@@ -2550,17 +2559,18 @@ async fn boot_catalogue_worker(
     set_js_property(&message, "gameBytes", bytes.buffer().as_ref());
     let config = serde_json::json!({
         "id": game.id, "architecture": architecture.key(),
-        "launch_modifiers": game.settings.launch_modifiers,
-        "show_menu_bar": game.settings.show_menu_bar,
-        "screen_depth": game.settings.screen_depth,
-        "addressing_24_bit": game.settings.addressing_24_bit,
-        "screen_size": game.settings.screen_size,
-        "application_partition_size": game.settings.application_partition_size,
-        "executable_path": game.settings.executable_path,
-        "remove_paths": game.settings.remove_paths,
-        "file_mappings": game.settings.file_mappings,
-        "runtime_pacing": game.settings.runtime_pacing,
-        "arrows_as_numpad": game.settings.arrows_as_numpad,
+        "launch_modifiers": settings.launch_modifiers,
+        "show_menu_bar": settings.show_menu_bar,
+        "present_settled_frames": settings.present_settled_frames,
+        "screen_depth": settings.screen_depth,
+        "addressing_24_bit": settings.addressing_24_bit,
+        "screen_size": settings.screen_size,
+        "application_partition_size": settings.application_partition_size,
+        "executable_path": settings.executable_path,
+        "remove_paths": settings.remove_paths,
+        "file_mappings": settings.file_mappings,
+        "runtime_pacing": settings.runtime_pacing,
+        "arrows_as_numpad": settings.arrows_as_numpad,
         "plugins": plugin_files.iter().map(crate::worker_runtime::PluginMetadata::from).collect::<Vec<_>>(),
     });
     set_js_property(&message, "config", &JsValue::from_str(&config.to_string()));
@@ -2578,7 +2588,9 @@ async fn boot_catalogue_worker(
     let search = web_sys::window()
         .and_then(|window| window.location().search().ok())
         .unwrap_or_default();
-    if let Some(options) = crate::gpu_proxy::ComputeOptions::from_query(&search) {
+    if let Some(options) =
+        crate::gpu_proxy::ComputeOptions::from_query_with_default(&search, settings.gpu_compute)
+    {
         let compute = Object::new();
         set_js_property(&compute, "mode", &JsValue::from_str(options.mode));
         if let Some(ms) = options.timeout_ms {
@@ -2593,6 +2605,16 @@ async fn boot_catalogue_worker(
         }
         set_js_property(&message, "gpuCompute", compute.as_ref());
     }
+    set_js_property(
+        &message,
+        "m68kWasmJit",
+        &JsValue::from_bool(crate::m68k_wasm_jit::m68k_wasm_jit_from_query(&search)),
+    );
+    set_js_property(
+        &message,
+        "ppcWasmJit",
+        &JsValue::from_bool(crate::ppc_wasm_jit::ppc_wasm_jit_from_query(&search)),
+    );
     let on_progress = Closure::wrap(Box::new(move |value: JsValue| {
         if let Some(progress) = value
             .as_string()
@@ -2661,6 +2683,7 @@ async fn boot_catalogue_worker(
     let render_for_message = render_loop.clone();
     let listeners_for_message = input_listeners.clone();
     let last_sequence = Cell::new(0.0);
+    let popularity_canvas = canvas.clone();
     let on_message = Closure::wrap(Box::new(move |event: MessageEvent| {
         let data = event.data();
         if js_number_property(&data, "generation") != Some(generation as f64) {
@@ -2745,6 +2768,7 @@ async fn boot_catalogue_worker(
             state.save_error = Some(error);
         }
         state.running = js_bool_property(&data, "running").unwrap_or(false);
+        crate::popularity::play_heartbeat(&popularity_canvas, state.running);
         if let Ok(audio_bytes) = Reflect::get(&data, &JsValue::from_str("audio")) {
             if !audio_bytes.is_undefined() {
                 let samples = Uint8Array::new(&audio_bytes).to_vec();
@@ -4769,6 +4793,27 @@ fn map_key(key: &str, code: &str) -> Option<(u8, u8)> {
     // Returns (mac_adb_keycode, char_code) for the common keys a player needs.
     // Mac keycodes from Inside Macintosh Vol V — Appendix C (ADB keyboard).
     match code {
+        // Match the native frontend's ADB codes and kFunctionKeyCharCode.
+        "F1" => return Some((0x7A, 0x10)),
+        "F2" => return Some((0x78, 0x10)),
+        // F3 remains the host-only performance toggle.
+        "F3" => return None,
+        "F4" => return Some((0x76, 0x10)),
+        "F5" => return Some((0x60, 0x10)),
+        "F6" => return Some((0x61, 0x10)),
+        "F7" => return Some((0x62, 0x10)),
+        "F8" => return Some((0x64, 0x10)),
+        "F9" => return Some((0x65, 0x10)),
+        "F10" => return Some((0x6D, 0x10)),
+        "F11" => return Some((0x67, 0x10)),
+        "F12" => return Some((0x6F, 0x10)),
+        "F13" => return Some((0x69, 0x10)),
+        "F14" => return Some((0x6B, 0x10)),
+        "F15" => return Some((0x71, 0x10)),
+        "F16" => return Some((0x6A, 0x10)),
+        "F17" => return Some((0x40, 0x10)),
+        "F18" => return Some((0x4F, 0x10)),
+        "F19" => return Some((0x50, 0x10)),
         "NumpadDecimal" => return Some((0x41, 0)),
         "NumpadMultiply" => return Some((0x43, 0)),
         "NumpadAdd" => return Some((0x45, 0)),

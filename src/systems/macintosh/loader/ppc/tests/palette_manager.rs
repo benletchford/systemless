@@ -18,6 +18,60 @@ use super::*;
     }
 
     #[test]
+    fn palette_update_accessors_preserve_modes_by_handle() {
+        use PpcImportDispatcherTarget::{GetPaletteUpdates, QuickDrawCompatibility, SetPaletteUpdates};
+
+        for library in ["InterfaceLib", "CarbonLib"] {
+            assert_eq!(
+                dispatcher_target_for_import(library, "SetPaletteUpdates"),
+                SetPaletteUpdates
+            );
+            assert_eq!(
+                dispatcher_target_for_import(library, "GetPaletteUpdates"),
+                GetPaletteUpdates
+            );
+        }
+        let pef = synthetic_pef_with_import(b"SetPaletteUpdates");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        assert_eq!(loaded.imports[0].dispatcher_target, SetPaletteUpdates);
+        let mut palettes = [0; 2];
+        for (palette, mode) in palettes.iter_mut().zip([0x8000u16, 0xa000]) {
+            loaded.cpu.gpr[3] = 1;
+            loaded.cpu.gpr[4] = 0;
+            loaded.cpu.gpr[5] = 0;
+            loaded.cpu.gpr[6] = 0;
+            run_test_import(
+                &mut loaded,
+                QuickDrawCompatibility(PpcQuickDrawCompatibilityOperation::NewPalette),
+            );
+            *palette = loaded.cpu.gpr[3];
+            assert_ne!(*palette, 0);
+            run_test_import(&mut loaded, GetPaletteUpdates);
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(0xe000u16 as i16));
+            loaded.cpu.gpr[3] = *palette;
+            loaded.cpu.gpr[4] = 0xabcd0000 | u32::from(mode);
+            run_test_import(&mut loaded, SetPaletteUpdates);
+            assert_eq!(loaded.cpu.gpr[3], *palette);
+        }
+        for (palette, mode) in palettes.into_iter().zip([0x8000u16, 0xa000]) {
+            loaded.cpu.gpr[3] = palette;
+            run_test_import(&mut loaded, GetPaletteUpdates);
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(mode as i16));
+        }
+        loaded.cpu.gpr[3] = palettes[0];
+        run_test_import(
+            &mut loaded,
+            QuickDrawCompatibility(PpcQuickDrawCompatibilityOperation::DisposePalette),
+        );
+        loaded.cpu.gpr[3] = palettes[0];
+        run_test_import(&mut loaded, GetPaletteUpdates);
+        assert_eq!(loaded.cpu.gpr[3], 0);
+        loaded.cpu.gpr[3] = palettes[1];
+        run_test_import(&mut loaded, GetPaletteUpdates);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(0xa000u16 as i16));
+    }
+
+    #[test]
     fn hle_import_runner_new_palette_initializes_entries_from_color_table() {
         let pef = synthetic_pef_with_import(b"NewPalette");
         let mut loaded = load_pef_application(&pef).unwrap();
@@ -127,16 +181,32 @@ use super::*;
     }
 
     #[test]
-    fn hle_import_runner_get_new_palette_returns_initialized_resource_copy() {
+    fn get_new_palette_returns_resource_copy_without_modifying_current_dialog() {
         let pef = synthetic_pef_with_import(b"GetNewPalette");
         let mut loaded = load_pef_application(&pef).unwrap();
         let window = PPC_DATA_BASE + 0x3000;
         loaded
             .memory
-            .add_region(window, vec![0; PPC_CGRAF_PORT_SIZE as usize]);
+            .add_region(
+                window,
+                vec![0; crate::dialog_manager::DIALOG_PUBLIC_RECORD_SIZE as usize],
+            );
         loaded
             .current_gworld
             .with_mut(|current_gworld| *current_gworld = window);
+        loaded.memory.write_u16_be(
+            window + PPC_CWINDOW_WINDOW_KIND_OFFSET,
+            crate::dialog_manager::DIALOG_WINDOW_KIND,
+        ).unwrap();
+        loaded.memory.write_u32_be(
+            window + crate::dialog_manager::DIALOG_ITEMS_OFFSET, 0x1122_3344,
+        ).unwrap();
+        loaded.memory.write_u32_be(
+            window + crate::dialog_manager::DIALOG_TEXT_HANDLE_OFFSET, 0x5566_7788,
+        ).unwrap();
+        let original_dialog = ppc_memory_read_bytes(
+            &mut loaded.memory, window, crate::dialog_manager::DIALOG_PUBLIC_RECORD_SIZE,
+        ).unwrap();
         let mut palette_resource = vec![0xbb; 32];
         palette_resource[..2].copy_from_slice(&1u16.to_be_bytes());
         palette_resource[16..22].copy_from_slice(&[0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc]);
@@ -172,17 +242,14 @@ use super::*;
             assert_eq!(loaded.memory.read_u8(palette + offset), Some(0));
         }
         assert_eq!(
-            loaded
-                .memory
-                .read_u32_be(window + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET),
-            Some(palette_handle)
+            ppc_memory_read_bytes(
+                &mut loaded.memory, window, crate::dialog_manager::DIALOG_PUBLIC_RECORD_SIZE,
+            ),
+            Some(original_dialog)
         );
-        assert_eq!(
-            loaded
-                .memory
-                .read_u16_be(window + PPC_CGRAF_PORT_PALETTE_UPDATES_OFFSET),
-            Some(1)
-        );
+        loaded.cpu.gpr[3] = window;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::GetPalette);
+        assert_eq!(loaded.cpu.gpr[3], 0);
     }
 
     #[test]
@@ -359,15 +426,11 @@ use super::*;
         assert_eq!(probe.handled_import_count, 1);
         assert_eq!(probe.unsupported_import_index, None);
         assert_eq!(
-            loaded
-                .memory
-                .read_u32_be(window_ptr + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET),
+            loaded.toolbox_startup.port_palettes.get(&window_ptr).map(|entry| entry.0),
             Some(palette_handle)
         );
         assert_eq!(
-            loaded
-                .memory
-                .read_u16_be(window_ptr + PPC_CGRAF_PORT_PALETTE_UPDATES_OFFSET),
+            loaded.toolbox_startup.port_palettes.get(&window_ptr).map(|entry| entry.1),
             Some(0x1234)
         );
 
@@ -376,13 +439,7 @@ use super::*;
         loaded
             .memory
             .add_region(window_ptr, vec![0; PPC_CGRAF_PORT_SIZE as usize]);
-        loaded
-            .memory
-            .write_u32_be(
-                window_ptr + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET,
-                palette_handle,
-            )
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(window_ptr, (palette_handle, 0));
         loaded.cpu.gpr[3] = window_ptr;
 
         let probe = loaded.run_with_hle_imports(64);
@@ -390,6 +447,32 @@ use super::*;
         assert_eq!(probe.handled_import_count, 1);
         assert_eq!(probe.unsupported_import_index, None);
         assert_eq!(loaded.cpu.gpr[3], palette_handle);
+    }
+
+    #[test]
+    fn palette_association_leaves_bytes_after_window_record_alone() {
+        let pef = synthetic_pef_with_import(b"NSetPalette");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let window_ptr = PPC_DATA_BASE + 0x1000;
+        let tail = window_ptr + PPC_CWINDOW_RECORD_SIZE;
+        let mut storage = vec![0; PPC_CWINDOW_RECORD_SIZE as usize];
+        storage.extend_from_slice(&[0xaa; 8]);
+        loaded.memory.add_region(window_ptr, storage);
+        loaded.cpu.gpr[3] = window_ptr;
+        loaded.cpu.gpr[4] = PPC_DATA_BASE + 0x2000;
+        loaded.cpu.gpr[5] = 0x1234;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.unsupported_import_index, None);
+        let trailing: Vec<u8> = (0..8)
+            .map(|offset| loaded.memory.read_u8(tail + offset).unwrap())
+            .collect();
+        assert_eq!(trailing, vec![0xaa; 8]);
+        assert_eq!(
+            ppc_window_palette_handle(&loaded.toolbox_startup, window_ptr),
+            PPC_DATA_BASE + 0x2000
+        );
     }
 
     #[test]
@@ -452,7 +535,7 @@ use super::*;
             }
         );
         assert_eq!(
-            loaded.toolbox_startup.dialog_palettes.get(&dialog),
+            loaded.toolbox_startup.port_palettes.get(&dialog),
             Some(&(palette, 1))
         );
 
@@ -492,6 +575,7 @@ use super::*;
             row_bytes: 1,
             pixels_locked: false,
             pixels_no_purge: false,
+            private_gdevice: false,
         });
         loaded.memory.add_region(palette_handle, vec![0; 4]);
         loaded.memory.add_region(palette, vec![0; 32]);
@@ -517,7 +601,10 @@ use super::*;
         assert_eq!(probe.unsupported_import_index, None);
         assert_eq!(loaded.toolbox_startup.application_palette, palette_handle);
         assert_eq!(loaded.toolbox_startup.application_palette_updates, 0xc000);
-        assert_eq!(loaded.screen_clut[1], [0x1234, 0x5678, 0x9abc]);
+        assert_eq!(
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_handle, 0)],
+            [0x1234, 0x5678, 0x9abc]
+        );
 
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
@@ -574,6 +661,7 @@ use super::*;
                 row_bytes: 1,
                 pixels_locked: false,
                 pixels_no_purge: false,
+                private_gdevice: false,
             });
             loaded.window_list.insert(0, window);
         }
@@ -617,9 +705,12 @@ use super::*;
         loaded.cpu.gpr[4] = palette_a_handle;
         loaded.cpu.gpr[5] = 1;
         loaded.run_with_hle_imports(64);
-        assert_eq!(loaded.screen_clut[1], color_a);
         assert_eq!(
-            ppc_front_visible_window(&mut loaded.memory, &loaded.gworlds),
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_a_handle, 0)],
+            color_a
+        );
+        assert_eq!(
+            ppc_front_visible_window(&mut loaded.memory, &loaded.gworlds, &loaded.window_list),
             Some(window_a)
         );
 
@@ -628,34 +719,46 @@ use super::*;
         loaded.cpu.gpr[5] = 1;
         run_target(&mut loaded, PpcImportDispatcherTarget::NSetPalette);
         assert_eq!(
-            loaded.screen_clut[1], color_a,
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_a_handle, 0)], color_a,
             "nonfront NSetPalette is deferred"
         );
 
         let current_port = *loaded.current_gworld;
         loaded.cpu.gpr[3] = window_b;
         run_target(&mut loaded, PpcImportDispatcherTarget::SelectWindow);
-        assert_eq!(loaded.screen_clut[1], color_b);
+        assert_eq!(
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_b_handle, 0)],
+            color_b
+        );
         assert_eq!(*loaded.current_gworld, current_port);
         assert_eq!(
-            ppc_front_visible_window(&mut loaded.memory, &loaded.gworlds),
+            ppc_front_visible_window(&mut loaded.memory, &loaded.gworlds, &loaded.window_list),
             Some(window_b)
         );
 
         loaded.cpu.gpr[3] = window_b;
         run_target(&mut loaded, PpcImportDispatcherTarget::HideWindow);
-        assert_eq!(loaded.screen_clut[1], color_a);
+        assert_eq!(
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_a_handle, 0)],
+            color_a
+        );
         assert_eq!(*loaded.current_gworld, current_port);
 
         loaded.cpu.gpr[3] = window_b;
         loaded.cpu.gpr[4] = palette_b2_handle;
         loaded.cpu.gpr[5] = 1;
         run_target(&mut loaded, PpcImportDispatcherTarget::NSetPalette);
-        assert_eq!(loaded.screen_clut[1], color_a);
+        assert_eq!(
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_a_handle, 0)],
+            color_a
+        );
 
         loaded.cpu.gpr[3] = window_b;
         run_target(&mut loaded, PpcImportDispatcherTarget::ShowWindow);
-        assert_eq!(loaded.screen_clut[1], color_b2);
+        assert_eq!(
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_b2_handle, 0)],
+            color_b2
+        );
     }
 
     #[test]
@@ -700,6 +803,65 @@ use super::*;
     }
 
     #[test]
+    fn front_window_palette_activation_matches_the_device_table_not_the_faded_clut() {
+        // HeartQuest fades the screen with SetEntries, writes its saved
+        // colors back into the main device's ColorTable without SetEntries,
+        // and then opens its game window. Activating the application palette
+        // there must keep that ColorTable (the starting point of the game's
+        // fade-in) and must not touch hardware cells the palette already finds
+        // in the table.
+        let pef = synthetic_pef_with_import(b"NewCWindow");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let standard = TrapDispatcher::standard_mac_8bpp_clut();
+        let pink = [[0xffff, 0x6666, 0xffff]; 256];
+        ppc_write_device_color_table(
+            &mut loaded.memory,
+            PPC_MAIN_GDEVICE,
+            &standard,
+            &mut loaded.toolbox_startup,
+        );
+        loaded.screen_clut.replace(pink);
+        loaded.color_manager_clut.replace(pink);
+
+        let palette_handle = PPC_DATA_BASE + 0x2000;
+        let palette = palette_handle + 0x10;
+        loaded.memory.add_region(palette_handle, vec![0; 0x40]);
+        loaded.memory.write_u32_be(palette_handle, palette).unwrap();
+        loaded.memory.write_u16_be(palette, 1).unwrap();
+        let requested = standard[35];
+        loaded.memory.write_u16_be(palette + 16, requested[0]).unwrap();
+        loaded.memory.write_u16_be(palette + 18, requested[1]).unwrap();
+        loaded.memory.write_u16_be(palette + 20, requested[2]).unwrap();
+        loaded.memory.write_u16_be(palette + 22, 0x0002).unwrap(); // pmTolerant
+        loaded.toolbox_startup.application_palette = palette_handle;
+
+        let scratch = PPC_DATA_BASE + 0x1000;
+        loaded.memory.add_region(scratch, vec![0; 32]);
+        ppc_write_rect(&mut loaded.memory, scratch, 0, 0, 600, 800).unwrap();
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = scratch;
+        loaded.cpu.gpr[5] = scratch + 8;
+        loaded.cpu.gpr[6] = 1;
+        loaded.cpu.gpr[7] = 2;
+        loaded.cpu.gpr[8] = u32::MAX;
+        loaded.cpu.gpr[9] = 0;
+        loaded.cpu.gpr[10] = 0;
+
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::NewCWindow);
+
+        assert_eq!(
+            loaded.toolbox_startup.active_device_palettes.get(&PPC_MAIN_GDEVICE),
+            Some(&palette_handle)
+        );
+        let table = ppc_gdevice_ctable_handle(&mut loaded.memory, PPC_MAIN_GDEVICE).unwrap();
+        assert_eq!(
+            ppc_read_ctable_clut(&mut loaded.memory, table, &pink),
+            Some(standard)
+        );
+        assert_eq!(loaded.screen_clut, pink);
+    }
+
+    #[test]
     fn send_close_and_palette_less_front_transitions_activate_next_palette() {
         fn add_window(loaded: &mut PpcLoadedApp, window: u32, visible: bool) {
             loaded
@@ -722,6 +884,7 @@ use super::*;
                 row_bytes: 1,
                 pixels_locked: false,
                 pixels_no_purge: false,
+                private_gdevice: false,
             });
             loaded.window_list.insert(0, window);
         }
@@ -740,10 +903,7 @@ use super::*;
             loaded.memory.write_u16_be(palette + 18, color[1]).unwrap();
             loaded.memory.write_u16_be(palette + 20, color[2]).unwrap();
             loaded.memory.write_u16_be(palette + 22, 0x0002).unwrap();
-            loaded
-                .memory
-                .write_u32_be(window + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET, handle)
-                .unwrap();
+            loaded.toolbox_startup.port_palettes.insert(window, (handle, 0));
         }
         fn run_target(loaded: &mut PpcLoadedApp, target: PpcImportDispatcherTarget) {
             loaded.cpu.pc = loaded.entry_pc;
@@ -769,6 +929,7 @@ use super::*;
             add_window(&mut loaded, window, true);
         }
         add_window(&mut loaded, no_palette, false);
+        let palette_handles = [0, 1, 2].map(|index| PPC_DATA_BASE + 0x5000 + index * 0x1000);
         for (index, (window, color)) in windows.into_iter().zip(colors).enumerate() {
             associate_palette(
                 &mut loaded,
@@ -797,7 +958,10 @@ use super::*;
             &mut loaded,
             PpcImportDispatcherTarget::LegacyWindow(PpcLegacyWindowOperation::SendBehind),
         );
-        assert_eq!(loaded.screen_clut[1], colors[1]);
+        assert_eq!(
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_handles[1], 0)],
+            colors[1]
+        );
         assert_eq!(*loaded.current_gworld, PPC_MAIN_GWORLD);
 
         loaded.cpu.gpr[3] = windows[2];
@@ -805,7 +969,10 @@ use super::*;
             &mut loaded,
             PpcImportDispatcherTarget::LegacyWindow(PpcLegacyWindowOperation::BringToFront),
         );
-        assert_eq!(loaded.screen_clut[1], colors[2]);
+        assert_eq!(
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_handles[2], 0)],
+            colors[2]
+        );
 
         loaded.cpu.gpr[3] = windows[2];
         loaded.cpu.gpr[4] = windows[0];
@@ -813,11 +980,17 @@ use super::*;
             &mut loaded,
             PpcImportDispatcherTarget::LegacyWindow(PpcLegacyWindowOperation::SendBehind),
         );
-        assert_eq!(loaded.screen_clut[1], colors[1]);
+        assert_eq!(
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_handles[1], 0)],
+            colors[1]
+        );
 
         loaded.cpu.gpr[3] = windows[1];
         run_target(&mut loaded, PpcImportDispatcherTarget::CloseWindow);
-        assert_eq!(loaded.screen_clut[1], colors[0]);
+        assert_eq!(
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_handles[0], 0)],
+            colors[0]
+        );
 
         loaded.cpu.gpr[3] = no_palette;
         run_target(&mut loaded, PpcImportDispatcherTarget::ShowWindow);
@@ -827,17 +1000,23 @@ use super::*;
             "a palette-less front window uses the built-in default palette"
         );
         assert_eq!(
-            ppc_front_visible_window(&mut loaded.memory, &loaded.gworlds),
+            ppc_front_visible_window(&mut loaded.memory, &loaded.gworlds, &loaded.window_list),
             Some(no_palette)
         );
 
         loaded.cpu.gpr[3] = no_palette;
         run_target(&mut loaded, PpcImportDispatcherTarget::HideWindow);
-        assert_eq!(loaded.screen_clut[1], colors[0]);
+        assert_eq!(
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_handles[0], 0)],
+            colors[0]
+        );
 
         loaded.cpu.gpr[3] = windows[0];
         run_target(&mut loaded, PpcImportDispatcherTarget::CloseWindow);
-        assert_eq!(loaded.screen_clut[1], colors[2]);
+        assert_eq!(
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_handles[2], 0)],
+            colors[2]
+        );
 
         loaded.cpu.gpr[3] = windows[2];
         run_target(&mut loaded, PpcImportDispatcherTarget::CloseWindow);
@@ -877,10 +1056,7 @@ use super::*;
         )
         .unwrap();
         loaded.memory.write_u16_be(palette + 38, 0x000c).unwrap();
-        loaded
-            .memory
-            .write_u32_be(window + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET, handle)
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(window, (handle, 0));
         loaded.gworlds.push(PpcGWorldRecord {
             ui_theme: crate::ui_theme::UiThemeId::ClassicSystem7,
             port: window,
@@ -894,6 +1070,7 @@ use super::*;
             row_bytes: 1,
             pixels_locked: false,
             pixels_no_purge: false,
+            private_gdevice: false,
         });
         assert!(with_test_display_cluts!(
             loaded,
@@ -953,13 +1130,7 @@ use super::*;
             loaded.memory.write_u16_be(info + 4, rgb[2]).unwrap();
             loaded.memory.write_u16_be(info + 6, 0x0002).unwrap();
         }
-        loaded
-            .memory
-            .write_u32_be(
-                PPC_MAIN_GWORLD + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET,
-                0x1234,
-            )
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(PPC_MAIN_GWORLD, (0x1234, 0));
         loaded.cpu.gpr[3] = PPC_MAIN_GWORLD;
         loaded.cpu.gpr[4] = palette_handle;
         loaded.cpu.gpr[5] = 1;
@@ -967,7 +1138,10 @@ use super::*;
         let probe = loaded.run_with_hle_imports(64);
 
         assert_eq!(probe.unsupported_import_index, None);
-        assert_eq!(loaded.screen_clut[1], [0x1234, 0x5678, 0x9abc]);
+        assert_eq!(
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_handle, 0)],
+            [0x1234, 0x5678, 0x9abc]
+        );
         assert_eq!(
             loaded.display_gamma.table(),
             crate::display::default_display_gamma()
@@ -1033,13 +1207,7 @@ use super::*;
                 .write_u16_be(info_ptr + 4, palette_rgb.blue)
                 .unwrap();
             loaded.memory.write_u16_be(info_ptr + 6, usage).unwrap();
-            loaded
-                .memory
-                .write_u32_be(
-                    PPC_MAIN_GWORLD + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET,
-                    palette_handle,
-                )
-                .unwrap();
+            loaded.toolbox_startup.port_palettes.insert(PPC_MAIN_GWORLD, (palette_handle, 0));
             loaded.cpu.gpr[3] = 1;
 
             let probe = loaded.run_with_hle_imports(64);
@@ -1079,10 +1247,7 @@ use super::*;
             .active_device_palettes
             .insert(PPC_MAIN_GDEVICE, handle);
         loaded.toolbox_startup.application_palette = 0;
-        loaded
-            .memory
-            .write_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET, 0)
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(PPC_MAIN_GWORLD, (0, 0));
         let expected_fore = loaded.quickdraw_fore_color;
         let expected_back = loaded.quickdraw_back_color;
         loaded.cpu.gpr[3] = 0;
@@ -1148,10 +1313,7 @@ use super::*;
             .active_device_palettes
             .insert(PPC_MAIN_GDEVICE, handle);
         loaded.toolbox_startup.application_palette = 0;
-        loaded
-            .memory
-            .write_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET, 0)
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(PPC_MAIN_GWORLD, (0, 0));
         let original = ppc_read_rgb_color(&mut loaded.memory, palette + 16).unwrap();
         loaded.cpu.gpr[3] = PPC_MAIN_GWORLD;
         loaded.cpu.gpr[4] = ctable_handle;
@@ -1199,13 +1361,7 @@ use super::*;
         loaded.memory.write_u16_be(info_ptr + 2, 0xf331).unwrap();
         loaded.memory.write_u16_be(info_ptr + 4, 0xcccc).unwrap();
         loaded.memory.write_u16_be(info_ptr + 6, 0x000c).unwrap();
-        loaded
-            .memory
-            .write_u32_be(
-                PPC_MAIN_GWORLD + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET,
-                palette_handle,
-            )
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(PPC_MAIN_GWORLD, (palette_handle, 0));
         loaded.cpu.gpr[3] = u32::from(entry);
 
         let probe = loaded.run_with_hle_imports(64);
@@ -1383,13 +1539,7 @@ use super::*;
             loaded.memory.write_u16_be(info_ptr + 4, rgb[2]).unwrap();
             loaded.memory.write_u16_be(info_ptr + 6, 0x0002).unwrap();
         }
-        loaded
-            .memory
-            .write_u32_be(
-                window_ptr + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET,
-                palette_handle,
-            )
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(window_ptr, (palette_handle, 0));
         loaded
             .memory
             .write_u8(window_ptr + PPC_CWINDOW_VISIBLE_OFFSET, 1)
@@ -1407,6 +1557,7 @@ use super::*;
             row_bytes: 1,
             pixels_locked: false,
             pixels_no_purge: false,
+            private_gdevice: false,
         });
         loaded.window_list.push(window_ptr);
         loaded.cpu.gpr[3] = window_ptr;
@@ -1415,20 +1566,50 @@ use super::*;
 
         assert_eq!(probe.handled_import_count, 1);
         assert_eq!(probe.unsupported_import_index, None);
-        assert_eq!(loaded.screen_clut[1], [0x1234, 0x5678, 0x9abc]);
-        assert_eq!(loaded.screen_clut[2], [0xdef0, 0x1357, 0x2468]);
+        assert_eq!(
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_handle, 0)],
+            [0x1234, 0x5678, 0x9abc]
+        );
+        assert_eq!(
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_handle, 1)],
+            [0xdef0, 0x1357, 0x2468]
+        );
         assert_eq!(
             loaded.display_gamma.table(),
             crate::display::default_display_gamma()
         );
         let device_ctable = loaded.memory.read_u32_be(PPC_MAIN_CTABLE_HANDLE).unwrap();
-        assert_eq!(loaded.memory.read_u16_be(device_ctable + 18), Some(0x1234));
-        assert_eq!(loaded.memory.read_u16_be(device_ctable + 20), Some(0x5678));
-        assert_eq!(loaded.memory.read_u16_be(device_ctable + 22), Some(0x9abc));
+        let cell_rgb =
+            device_ctable + 10 + 8 * ppc_test_palette_cell(&loaded, palette_handle, 0) as u32;
+        assert_eq!(loaded.memory.read_u16_be(cell_rgb), Some(0x1234));
+        assert_eq!(loaded.memory.read_u16_be(cell_rgb + 2), Some(0x5678));
+        assert_eq!(loaded.memory.read_u16_be(cell_rgb + 4), Some(0x9abc));
         assert!(loaded
             .event_queue
             .iter()
             .any(|event| event.what == 6 && event.message == window_ptr));
+
+        // A mode change still installs the palette's colors. With background
+        // updates enabled, only the other visible window requests a redraw.
+        let back_window = PPC_DATA_BASE + 0x4000;
+        loaded.memory.add_region(back_window, vec![0; PPC_CGRAF_PORT_SIZE as usize]);
+        loaded.memory.write_u8(back_window + PPC_CWINDOW_VISIBLE_OFFSET, 1).unwrap();
+        loaded.toolbox_startup.port_palettes.insert(back_window, (palette_handle, 0));
+        loaded.window_list.push(back_window);
+        loaded.event_queue.clear();
+        loaded.cpu.gpr[3] = palette_handle;
+        loaded.cpu.gpr[4] = 0xa000;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::SetPaletteUpdates);
+        assert!(loaded.event_queue.is_empty());
+        loaded.memory.write_u16_be(palette_ptr + 16, 0x4321).unwrap();
+        loaded.cpu.gpr[3] = window_ptr;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::ActivatePalette);
+        assert_eq!(
+            loaded.screen_clut[ppc_test_palette_cell(&loaded, palette_handle, 0)][0],
+            0x4321
+        );
+        assert!(loaded.event_queue.iter().any(|event| event.what == 6 && event.message == back_window));
+        assert!(!loaded.event_queue.iter().any(|event| event.what == 6 && event.message == window_ptr));
     }
 
     #[test]
@@ -1463,6 +1644,7 @@ use super::*;
                 row_bytes: 1,
                 pixels_locked: false,
                 pixels_no_purge: false,
+                private_gdevice: false,
             });
         }
         loaded.memory.add_region(palette_handle, vec![0; 4]);
@@ -1481,13 +1663,7 @@ use super::*;
         .unwrap();
         loaded.memory.write_u16_be(palette + 22, 0x0002).unwrap();
         for window in [background, offscreen] {
-            loaded
-                .memory
-                .write_u32_be(
-                    window + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET,
-                    palette_handle,
-                )
-                .unwrap();
+            loaded.toolbox_startup.port_palettes.insert(window, (palette_handle, 0));
         }
         let original = *loaded.screen_clut;
 
@@ -1552,7 +1728,12 @@ use super::*;
             allocation.entry_to_index[1],
             Some(pict::closest_clut_index(0x4444, 0, 0, &original))
         );
-        assert_eq!(allocation.entry_to_index[2], Some(1));
+        // PaletteMgr.a Correlate: a missed tolerant entry in a palette with
+        // fewer than 33 tolerant colors takes its own closest index in place.
+        let yanked = pict::closest_clut_index(0x1234, 0x5678, 0x9abc, &original);
+        assert_eq!(allocation.entry_to_index[2], Some(yanked));
+        assert_eq!(loaded.screen_clut[usize::from(yanked)], [0x1234, 0x5678, 0x9abc]);
+        assert_eq!(loaded.screen_clut[1], original[1]);
         assert_eq!(allocation.entry_to_index[3], Some(3));
         assert_eq!(allocation.entry_to_index[4], None);
         assert_eq!(loaded.screen_clut[0], original[0]);
@@ -1561,6 +1742,138 @@ use super::*;
             "pure explicit does not write"
         );
         assert_eq!(loaded.screen_clut[100], original[100]);
+    }
+
+    fn write_tolerant_test_palette(
+        loaded: &mut PpcLoadedApp,
+        handle: u32,
+        palette: u32,
+        colors: &[[u16; 3]],
+    ) {
+        loaded.memory.add_region(handle, vec![0; 4]);
+        loaded
+            .memory
+            .add_region(palette, vec![0; 16 + colors.len() * 16]);
+        loaded.memory.write_u32_be(handle, palette).unwrap();
+        loaded
+            .memory
+            .write_u16_be(palette, colors.len() as u16)
+            .unwrap();
+        for (entry, rgb) in colors.iter().enumerate() {
+            let info = palette + 16 + entry as u32 * 16;
+            loaded.memory.write_u16_be(info, rgb[0]).unwrap();
+            loaded.memory.write_u16_be(info + 2, rgb[1]).unwrap();
+            loaded.memory.write_u16_be(info + 4, rgb[2]).unwrap();
+            loaded.memory.write_u16_be(info + 6, 0x0002).unwrap();
+            loaded.memory.write_u16_be(info + 8, 0).unwrap();
+        }
+    }
+
+    #[test]
+    fn large_tolerant_palette_takes_spread_indices_after_its_first_miss() {
+        // Odyssey activates a 255-entry pmTolerant palette (tolerance 0).
+        // PaletteMgr.a Correlate/AnalyzeDev: entries are matched until the
+        // first miss, which takes its closest index in place; with 33 or
+        // more tolerators every later entry takes the next index from a list
+        // walking the table downward with nibble-swapped indices ($EF, $DF,
+        // ...). Filling the lowest free cells instead turned index 250 (the
+        // menu bar's dimmed-title gray) bright green in Odyssey.
+        let pef = synthetic_pef_with_import(b"ActivatePalette");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let handle = PPC_DATA_BASE + 0x5400;
+        let palette = PPC_DATA_BASE + 0x5500;
+        let original = *loaded.screen_clut;
+        let present = original[200];
+        let mut colors = vec![present];
+        colors.extend(
+            (1..40u16).map(|n| [0x8000 + 0x0123 * n, 0x4000 + 0x0211 * n, 0x6000 + 0x0099 * n]),
+        );
+        // A color already in the table is still given a new index once the
+        // palette has missed.
+        colors.push(present);
+        write_tolerant_test_palette(&mut loaded, handle, palette, &colors);
+        assert!(with_test_screen_clut!(
+            loaded,
+            |screen_clut| ppc_apply_palette(
+                &mut loaded.memory,
+                handle,
+                PPC_MAIN_GDEVICE,
+                screen_clut,
+                &mut loaded.toolbox_startup,
+            )
+        ));
+        let allocation = loaded
+            .toolbox_startup
+            .palette_allocations
+            .iter()
+            .find(|allocation| allocation.palette == handle)
+            .unwrap();
+        assert_eq!(allocation.entry_to_index[0], Some(200), "matched in place");
+        assert_eq!(loaded.screen_clut[200], present);
+        let first_miss =
+            pict::closest_clut_index(colors[1][0], colors[1][1], colors[1][2], &original);
+        assert_eq!(allocation.entry_to_index[1], Some(first_miss), "first miss yanks");
+        let mut expected = (0..=255u8)
+            .rev()
+            .map(|index| index.rotate_right(4))
+            .filter(|index| ![0, 255, 200, first_miss].contains(index));
+        for entry in 2..colors.len() {
+            let index = expected.next().unwrap();
+            assert_eq!(allocation.entry_to_index[entry], Some(index), "entry {entry}");
+            assert_eq!(loaded.screen_clut[usize::from(index)], colors[entry]);
+        }
+        assert_eq!(allocation.entry_to_index[2], Some(0xef));
+        assert_eq!(allocation.entry_to_index[3], Some(0xdf));
+        assert_eq!(loaded.screen_clut[1], original[1]);
+        assert_eq!(loaded.screen_clut[250], original[250]);
+    }
+
+    #[test]
+    fn tolerant_index_list_offers_unyanked_cells_first() {
+        let pef = synthetic_pef_with_import(b"ActivatePalette");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let handle = PPC_DATA_BASE + 0x5800;
+        let palette = PPC_DATA_BASE + 0x5900;
+        let other = PPC_DATA_BASE + 0x5a00;
+        let original = *loaded.screen_clut;
+        // Another palette's tolerant color already sits in $EF, so the list
+        // offers it only after every unyanked cell.
+        loaded
+            .toolbox_startup
+            .palette_allocations
+            .push(PpcPaletteAllocation {
+                palette: other,
+                gdevice: PPC_MAIN_GDEVICE,
+                entry_to_index: vec![Some(0xef)],
+                entry_mappings: vec![PpcPaletteEntryMapping::TolerantInstalled(0xef)],
+                reserved_indices: vec![],
+            });
+        let colors: Vec<[u16; 3]> = (1..=40u16)
+            .map(|n| [0x8000 + 0x0123 * n, 0x4000 + 0x0211 * n, 0x6000 + 0x0099 * n])
+            .collect();
+        write_tolerant_test_palette(&mut loaded, handle, palette, &colors);
+        assert!(with_test_screen_clut!(
+            loaded,
+            |screen_clut| ppc_apply_palette(
+                &mut loaded.memory,
+                handle,
+                PPC_MAIN_GDEVICE,
+                screen_clut,
+                &mut loaded.toolbox_startup,
+            )
+        ));
+        let allocation = loaded
+            .toolbox_startup
+            .palette_allocations
+            .iter()
+            .find(|allocation| allocation.palette == handle)
+            .unwrap();
+        let first_miss =
+            pict::closest_clut_index(colors[0][0], colors[0][1], colors[0][2], &original);
+        assert_eq!(allocation.entry_to_index[0], Some(first_miss));
+        assert_ne!(first_miss, 0xef);
+        assert_eq!(allocation.entry_to_index[1], Some(0xdf));
+        assert!(!allocation.entry_to_index.contains(&Some(0xef)));
     }
 
     #[test]
@@ -2248,10 +2561,7 @@ use super::*;
             &other_clut,
             &mut loaded.toolbox_startup,
         );
-        loaded
-            .memory
-            .write_u32_be(window + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET, current)
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(window, (current, 0));
         let mappings = (1..=254)
             .map(|index| PpcPaletteEntryMapping::AnimatedReserved(index))
             .collect::<Vec<_>>();
@@ -2621,13 +2931,7 @@ use super::*;
             .memory
             .write_u16_be(ctable + 14, animated[2])
             .unwrap();
-        loaded
-            .memory
-            .write_u32_be(
-                PPC_MAIN_GWORLD + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET,
-                handle,
-            )
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(PPC_MAIN_GWORLD, (handle, 0));
 
         assert!(with_test_screen_clut!(
             loaded,
@@ -2831,13 +3135,7 @@ use super::*;
                 .write_u16_be(ctable + 8 + entry * 8, entry as u16)
                 .unwrap();
         }
-        loaded
-            .memory
-            .write_u32_be(
-                PPC_MAIN_GWORLD + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET,
-                handle,
-            )
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(PPC_MAIN_GWORLD, (handle, 0));
         let linked = ppc_copy_bits_palette_index_map(
             &mut loaded.memory,
             ctable_handle,
@@ -2990,13 +3288,7 @@ use super::*;
                 &mut loaded.toolbox_startup,
             )
         ));
-        loaded
-            .memory
-            .write_u32_be(
-                PPC_MAIN_GWORLD + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET,
-                handle,
-            )
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(PPC_MAIN_GWORLD, (handle, 0));
         loaded.cpu.gpr[3] = 0;
         loaded.run_with_hle_imports(64);
         assert_eq!(
@@ -3036,13 +3328,7 @@ use super::*;
         loaded.memory.write_u32_be(palette_handle, palette).unwrap();
         loaded.memory.write_u16_be(palette, 1).unwrap();
         loaded.memory.write_u16_be(palette + 22, 0x0004).unwrap();
-        loaded
-            .memory
-            .write_u32_be(
-                PPC_MAIN_GWORLD + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET,
-                palette_handle,
-            )
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(PPC_MAIN_GWORLD, (palette_handle, 0));
         loaded
             .memory
             .write_u32_be(other_gdevice, other_device)
@@ -3127,12 +3413,10 @@ use super::*;
             row_bytes: 1,
             pixels_locked: false,
             pixels_no_purge: false,
+            private_gdevice: false,
         });
         for port in [PPC_MAIN_GWORLD, window] {
-            loaded
-                .memory
-                .write_u32_be(port + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET, old_palette)
-                .unwrap();
+            loaded.toolbox_startup.port_palettes.insert(port, (old_palette, 0));
         }
         loaded
             .toolbox_startup
@@ -3169,10 +3453,7 @@ use super::*;
                 .memory
                 .write_u8(window + PPC_CWINDOW_VISIBLE_OFFSET, 1)
                 .unwrap();
-            loaded
-                .memory
-                .write_u32_be(window + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET, palette)
-                .unwrap();
+            loaded.toolbox_startup.port_palettes.insert(window, (palette, 0));
             loaded.gworlds.push(PpcGWorldRecord {
                 ui_theme: crate::ui_theme::UiThemeId::ClassicSystem7,
                 port: window,
@@ -3186,6 +3467,7 @@ use super::*;
                 row_bytes: 1,
                 pixels_locked: false,
                 pixels_no_purge: false,
+                private_gdevice: false,
             });
         }
         let defaults = TrapDispatcher::standard_mac_8bpp_clut();
@@ -3308,6 +3590,73 @@ use super::*;
     }
 
     #[test]
+    fn animate_palette_before_activation_updates_palette_entries() {
+        // Heretic PPC animates its title colours into a window palette before
+        // ActivatePalette reserves device indexes; the later activation must
+        // reserve the animated colours, so AnimatePalette stores them in the
+        // palette even though there is no device reservation yet.
+        let pef = synthetic_pef_with_import(b"AnimatePalette");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let palette_handle = PPC_DATA_BASE + 0x1000;
+        let palette_ptr = PPC_DATA_BASE + 0x2000;
+        let ctable_handle = PPC_DATA_BASE + 0x3000;
+        let ctable_ptr = PPC_DATA_BASE + 0x4000;
+        loaded.memory.add_region(palette_handle, vec![0; 4]);
+        loaded.memory.add_region(palette_ptr, vec![0; 48]);
+        loaded.memory.add_region(ctable_handle, vec![0; 4]);
+        loaded.memory.add_region(ctable_ptr, vec![0; 24]);
+        loaded
+            .memory
+            .write_u32_be(palette_handle, palette_ptr)
+            .unwrap();
+        loaded.memory.write_u16_be(palette_ptr, 2).unwrap();
+        // Entry 0 animated, entry 1 courteous (must stay untouched).
+        for (entry, usage) in [0x000Cu16, 0x0000].into_iter().enumerate() {
+            let info = palette_ptr + 16 + entry as u32 * 16;
+            loaded.memory.write_u16_be(info, 0x0101).unwrap();
+            loaded.memory.write_u16_be(info + 6, usage).unwrap();
+        }
+        loaded
+            .memory
+            .write_u32_be(ctable_handle, ctable_ptr)
+            .unwrap();
+        loaded.memory.write_u16_be(ctable_ptr + 6, 1).unwrap();
+        for (entry, rgb) in [[0x1234u16, 0x5678, 0x9abc], [0xdef0u16, 0x1357, 0x2468]]
+            .into_iter()
+            .enumerate()
+        {
+            let spec = ctable_ptr + 8 + entry as u32 * 8;
+            loaded.memory.write_u16_be(spec + 2, rgb[0]).unwrap();
+            loaded.memory.write_u16_be(spec + 4, rgb[1]).unwrap();
+            loaded.memory.write_u16_be(spec + 6, rgb[2]).unwrap();
+        }
+        loaded
+            .toolbox_startup
+            .port_palettes
+            .insert(PPC_MAIN_GWORLD, (palette_handle, 0));
+        let screen_before = loaded.screen_clut.clone();
+        loaded.cpu.gpr[3] = PPC_MAIN_GWORLD;
+        loaded.cpu.gpr[4] = ctable_handle;
+        loaded.cpu.gpr[5] = 0;
+        loaded.cpu.gpr[6] = 0;
+        loaded.cpu.gpr[7] = 2;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(
+            ppc_read_rgb_color(&mut loaded.memory, palette_ptr + 16),
+            Some(PpcRgbColor {
+                red: 0x1234,
+                green: 0x5678,
+                blue: 0x9abc,
+            })
+        );
+        assert_eq!(loaded.memory.read_u16_be(palette_ptr + 32), Some(0x0101));
+        assert_eq!(loaded.screen_clut, screen_before);
+    }
+
+    #[test]
     fn hle_import_runner_animates_only_reserved_device_rgb_entries() {
         let pef = synthetic_pef_with_import(b"AnimatePalette");
         let mut loaded = load_pef_application(&pef).unwrap();
@@ -3347,13 +3696,7 @@ use super::*;
             loaded.memory.write_u16_be(spec + 4, rgb[1]).unwrap();
             loaded.memory.write_u16_be(spec + 6, rgb[2]).unwrap();
         }
-        loaded
-            .memory
-            .write_u32_be(
-                PPC_MAIN_GWORLD + PPC_CGRAF_PORT_PALETTE_HANDLE_OFFSET,
-                palette_handle,
-            )
-            .unwrap();
+        loaded.toolbox_startup.port_palettes.insert(PPC_MAIN_GWORLD, (palette_handle, 0));
         let device_ctable = loaded.memory.read_u32_be(PPC_MAIN_CTABLE_HANDLE).unwrap();
         loaded
             .memory

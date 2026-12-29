@@ -64,6 +64,86 @@ fn long_file_completion_resumes_without_changing_foreground_context() {
     assert_eq!(loaded.memory.read_u32_be(parameter_block), Some(0));
 }
 
+/// Inside Macintosh: Files (1992), "Completion Routines": a completion routine
+/// runs at interrupt level, so the interrupted code does not run again before
+/// it returns. Interleaving them let the foreground's calls overwrite the
+/// routine's saved return address on the shared stack (DroidWorks returned to
+/// $43300000 after Test Droid).
+#[test]
+fn long_file_completion_parks_until_it_returns_before_the_foreground_resumes() {
+    let pef = synthetic_pef_with_import(b"PBReadAsync");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.toolbox_startup.execution.calls().start_native_engine();
+    assert!(loaded.toolbox_startup.execution.calls().bind_task_entry_isa(
+        crate::guest_call::ExecutionTaskId::APPLICATION,
+        crate::guest_procedure::GuestIsa::PowerPc,
+    ));
+    let parameter_block = PPC_DATA_BASE + 0x1000;
+    let callback = PPC_DATA_BASE + 0x2000;
+    loaded.memory.add_region(parameter_block, vec![0xff; 0x100]);
+    loaded.memory.add_region(callback, vec![0; 0x100]);
+    for (index, instruction) in [
+        0x3880_0014u32, // li r4, 20
+        0x3884_ffff,    // addi r4, r4, -1
+        0x2c04_0000,    // cmpwi r4, 0
+        0x4082_fff8,    // bne to addi
+        0x9083_0000,    // stw r4, 0(r3)
+        0x4e80_0020,    // blr
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        loaded
+            .memory
+            .write_u32_be(callback + (index as u32) * 4, instruction)
+            .unwrap();
+    }
+    loaded.cpu.pc = PPC_HALT_PC;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = 0x1234_5678;
+    let foreground = loaded.cpu.capture_execution_context();
+    let mut cfm = loaded.cfm.take().unwrap();
+    let mut memory_manager = ProcessMemoryManager::default();
+
+    let first = loaded.run_file_completion_callback_with_process_services(
+        parameter_block,
+        callback,
+        4,
+        false,
+        false,
+        &mut memory_manager,
+        &mut cfm,
+    );
+    loaded.cfm = Some(cfm);
+    assert!(matches!(first.result, PpcRunResult::CycleLimit { .. }));
+    assert!(loaded.parked_interrupt_callback.is_some());
+    assert!(loaded.file_completion_context.is_none());
+    assert!(loaded.interrupts_masked());
+    assert_ne!(
+        loaded.cpu.capture_execution_context().architectural(),
+        foreground.architectural()
+    );
+    assert_eq!(loaded.memory.read_u32_be(parameter_block), Some(0xffff_ffff));
+
+    let mut completed = false;
+    for _ in 0..40 {
+        let next = loaded.run_with_hle_imports(8);
+        assert_eq!(next.unsupported_import_index, None);
+        if loaded.parked_interrupt_callback.is_none() {
+            completed = true;
+            break;
+        }
+        assert!(matches!(next.result, PpcRunResult::CycleLimit { .. }));
+    }
+    assert!(completed, "a finite completion routine must resume and return");
+    assert!(!loaded.interrupts_masked());
+    assert_eq!(
+        loaded.cpu.capture_execution_context().architectural(),
+        foreground.architectural()
+    );
+    assert_eq!(loaded.memory.read_u32_be(parameter_block), Some(0));
+}
+
 #[test]
 fn pb_read_async_queues_completion_on_eof() {
     let pef = synthetic_pef_with_import(b"PBReadAsync");
@@ -146,6 +226,94 @@ fn carbonlib_pb_read_async_queues_completion_after_successful_read() {
     assert_eq!(ppc_memory_read_bytes(&mut loaded.memory, pb + 0x80, 4), Some(b"read".to_vec()));
     assert_eq!(loaded.pending_file_completions.pop_front(), Some((pb, completion)));
     assert!(loaded.pending_file_completions.is_empty());
+}
+
+/// Run one `PBReadSync` of `requested` bytes at the mark of an open file
+/// holding `data`, returning (result, ioActCount, ioPosOffset, bytes read).
+fn pb_read_sync_at_mark(
+    loaded: &mut PpcLoadedApp,
+    requested: u32,
+    pos_mode: u16,
+) -> (i16, u32, u32, Vec<u8>) {
+    let pb = PPC_DATA_BASE + 0x1000;
+    let buffer = pb + 0x80;
+    loaded
+        .memory
+        .write_u16_be(pb + 24, PPC_FIRST_FILE_REF_NUM as u16)
+        .unwrap();
+    loaded.memory.write_u32_be(pb + 32, buffer).unwrap();
+    loaded.memory.write_u32_be(pb + 36, requested).unwrap();
+    loaded.memory.write_u16_be(pb + 44, pos_mode).unwrap();
+    loaded.memory.write_u32_be(pb + 46, 0).unwrap();
+    loaded.cpu.gpr[3] = pb;
+    loaded.cpu.pc = loaded.entry_pc;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    assert_eq!(probe.unsupported_import_index, None);
+    let actual = loaded.memory.read_u32_be(pb + 40).unwrap();
+    (
+        loaded.memory.read_u16_be(pb + 16).unwrap() as i16,
+        actual,
+        loaded.memory.read_u32_be(pb + 46).unwrap(),
+        ppc_memory_read_bytes(&mut loaded.memory, buffer, actual).unwrap(),
+    )
+}
+
+fn load_pb_read_sync_with_open_file(data: &[u8]) -> PpcLoadedApp {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PBReadSync")).unwrap();
+    loaded
+        .memory
+        .add_region(PPC_DATA_BASE + 0x1000, vec![0; 0x400]);
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Prefs/roster.ini".to_string(),
+        data: data.to_vec().into(),
+        creator: 0,
+        file_type: 0,
+        finder_flags: 0,
+        dirty: false,
+    });
+    loaded.push_test_open_file(PpcFileRecord {
+        ref_num: PPC_FIRST_FILE_REF_NUM,
+        path: "Prefs/roster.ini".to_string(),
+        position: 0,
+    });
+    loaded
+}
+
+#[test]
+fn pb_read_newline_mode_returns_one_line_per_read() {
+    let mut loaded = load_pb_read_sync_with_open_file(b"[Section]\rKEY=VALUE\r\r");
+
+    // Return-delimited newline mode at the mark, as a line-by-line reader asks.
+    assert_eq!(
+        pb_read_sync_at_mark(&mut loaded, 500, 0x0D80),
+        (PPC_NO_ERR, 10, 10, b"[Section]\r".to_vec())
+    );
+    assert_eq!(
+        pb_read_sync_at_mark(&mut loaded, 500, 0x0D80),
+        (PPC_NO_ERR, 10, 20, b"KEY=VALUE\r".to_vec())
+    );
+    // The final newline is the file's last byte: still not end of file.
+    assert_eq!(
+        pb_read_sync_at_mark(&mut loaded, 500, 0x0D80),
+        (PPC_NO_ERR, 1, 21, b"\r".to_vec())
+    );
+    assert_eq!(
+        pb_read_sync_at_mark(&mut loaded, 500, 0x0D80),
+        (PPC_EOF_ERR, 0, 21, Vec::new())
+    );
+}
+
+#[test]
+fn pb_read_newline_mode_returns_eof_without_delimiter() {
+    let mut loaded = load_pb_read_sync_with_open_file(b"tail");
+
+    assert_eq!(
+        pb_read_sync_at_mark(&mut loaded, 16, 0x0D80),
+        (PPC_EOF_ERR, 4, 4, b"tail".to_vec())
+    );
 }
 
 #[test]
@@ -764,6 +932,50 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
             Some(b"Test App Prefs".as_slice())
         );
         assert_eq!(loaded.memory.read_u8(was_changed_ptr), Some(0));
+    }
+
+    #[test]
+    fn get_alias_info_reports_the_target_name_and_folders() {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(b"GetAliasInfo")).unwrap();
+        let out = PPC_DATA_BASE + 0x1000;
+        loaded.memory.add_region(out, vec![0xAA; 64]);
+        let aliases = [PpcAliasRecord {
+            handle: 0x1234_0000,
+            target_vref: -1,
+            target_dir_id: 77,
+            target_name: b"Pub".to_vec(),
+        }];
+        let directories = [PpcVfsDirectory {
+            dir_id: 77,
+            parent_dir_id: 2,
+            path: "Disk/Folder".to_string(),
+            creator: 0,
+            file_type: 0,
+            finder_flags: 0,
+            dirty: false,
+        }];
+        let mut cpu = loaded.cpu.clone();
+        cpu.gpr[3] = 0x1234_0000;
+        cpu.gpr[5] = out;
+        cpu.gpr[4] = 0;
+        assert_eq!(ppc_get_alias_info(&cpu, &mut loaded.memory, &directories, &[], &aliases), PPC_NO_ERR);
+        assert_eq!(ppc_read_pascal_string(&mut loaded.memory, out).as_deref(), Some(&b"Pub"[..]));
+        cpu.gpr[4] = 1;
+        assert_eq!(ppc_get_alias_info(&cpu, &mut loaded.memory, &directories, &[], &aliases), PPC_NO_ERR);
+        assert_eq!(ppc_read_pascal_string(&mut loaded.memory, out).as_deref(), Some(&b"Folder"[..]));
+        cpu.gpr[4] = 5;
+        assert_eq!(ppc_get_alias_info(&cpu, &mut loaded.memory, &directories, &[], &aliases), PPC_NO_ERR);
+        assert_eq!(ppc_read_pascal_string(&mut loaded.memory, out).as_deref(), Some(&b""[..]));
+
+        // theString is a Str63, even for a longer host folder name.
+        let long_name = "F".repeat(80);
+        let directories = [PpcVfsDirectory {
+            path: format!("Disk/{long_name}"),
+            ..directories[0].clone()
+        }];
+        cpu.gpr[4] = 1;
+        assert_eq!(ppc_get_alias_info(&cpu, &mut loaded.memory, &directories, &[], &aliases), PPC_NO_ERR);
+        assert_eq!(loaded.memory.read_u8(out), Some(63));
     }
 
     #[test]
@@ -1800,6 +2012,36 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
+    fn hle_import_runner_resolve_alias_file_accepts_working_directory_vref() {
+        // Powerball: HGetVol's working-directory refnum plus a catalog dirID
+        // in the FSSpec; the folder must still report targetIsFolder.
+        let pef = synthetic_pef_with_import(b"ResolveAliasFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let scratch = PPC_HEAP_BASE;
+        let target_is_folder_ptr = scratch + 80;
+        let was_aliased_ptr = scratch + 81;
+        loaded.memory.add_region(scratch, vec![0; 128]);
+        write_ppc_fsspec(
+            &mut loaded.memory,
+            scratch,
+            32,
+            PPC_SYSTEM_FOLDER_DIR_ID,
+            b"Preferences",
+        );
+        loaded.cpu.gpr[3] = scratch;
+        loaded.cpu.gpr[4] = 1;
+        loaded.cpu.gpr[5] = target_is_folder_ptr;
+        loaded.cpu.gpr[6] = was_aliased_ptr;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+        assert_eq!(loaded.memory.read_u8(target_is_folder_ptr), Some(1));
+        assert_eq!(loaded.memory.read_u8(was_aliased_ptr), Some(0));
+    }
+
+    #[test]
     fn hle_import_runner_resolve_alias_file_missing_target_returns_fnf() {
         let pef = synthetic_pef_with_import(b"ResolveAliasFile");
         let mut loaded = load_pef_application(&pef).unwrap();
@@ -1960,6 +2202,131 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
+    fn hle_import_runner_makes_boot_volume_root_fsspec() {
+        // Inside Macintosh: Files, table 2-10: a full pathname overrides
+        // vRefNum/dirID. The root directory's parent is fsRtParID (1).
+        let pef = synthetic_pef_with_import(b"FSMakeFSSpec");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let scratch = PPC_HEAP_BASE;
+        loaded.memory.add_region(scratch, vec![0; 256]);
+        let volume_name = crate::trap::TrapDispatcher::boot_volume_name();
+        write_ppc_pstring(
+            &mut loaded.memory,
+            scratch,
+            format!("{volume_name}:").as_bytes(),
+        );
+        let spec = scratch + 128;
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = PPC_PREFERENCES_DIR_ID;
+        loaded.cpu.gpr[5] = scratch;
+        loaded.cpu.gpr[6] = spec;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+        assert_eq!(loaded.memory.read_u16_be(spec), Some(PPC_BOOT_VOLUME_REF_NUM as u16));
+        assert_eq!(loaded.memory.read_u32_be(spec + 2), Some(1));
+        assert_eq!(
+            ppc_read_pstring_bytes(&mut loaded.memory, spec + 6),
+            Some(encode_mac_roman_lossy(volume_name))
+        );
+    }
+
+    #[test]
+    fn hle_import_runner_resolves_absolute_boot_volume_fsspec() {
+        let volume_name = crate::trap::TrapDispatcher::boot_volume_name();
+        for (suffix, expected_error, parent, leaf) in [
+            ("System Folder:Preferences:", PPC_NO_ERR, PPC_SYSTEM_FOLDER_DIR_ID, "Preferences"),
+            ("System Folder:Missing", PPC_FNF_ERR, PPC_SYSTEM_FOLDER_DIR_ID, "Missing"),
+            ("Missing:Child", PPC_DIR_NF_ERR, 0, ""),
+        ] {
+            let pef = synthetic_pef_with_import(b"FSMakeFSSpec");
+            let mut loaded = load_pef_application(&pef).unwrap();
+            let scratch = PPC_HEAP_BASE;
+            loaded.memory.add_region(scratch, vec![0; 256]);
+            write_ppc_pstring(
+                &mut loaded.memory,
+                scratch,
+                format!("{volume_name}:{suffix}").as_bytes(),
+            );
+            let spec = scratch + 128;
+            loaded.cpu.gpr[3] = 1234; // Ignored for the full pathname.
+            loaded.cpu.gpr[4] = 0xFFFF_FFFF; // Likewise not a starting directory.
+            loaded.cpu.gpr[5] = scratch;
+            loaded.cpu.gpr[6] = spec;
+
+            loaded.run_with_hle_imports(64);
+
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(expected_error), "{suffix}");
+            assert_eq!(loaded.memory.read_u32_be(spec + 2), Some(parent), "{suffix}");
+            assert_eq!(
+                ppc_read_pstring_bytes(&mut loaded.memory, spec + 6),
+                Some(leaf.as_bytes().to_vec()),
+                "{suffix}"
+            );
+            if expected_error == PPC_DIR_NF_ERR {
+                assert_eq!(loaded.memory.read_u16_be(spec), Some(0));
+            } else {
+                assert_eq!(loaded.memory.read_u16_be(spec), Some(PPC_BOOT_VOLUME_REF_NUM as u16));
+            }
+        }
+    }
+
+    #[test]
+    fn hle_import_runner_canonicalizes_empty_name_directory_fsspecs() {
+        // Inside Macintosh: Files, table 2-10: empty/NIL names identify
+        // the directory itself. FSSpec still stores its parent and leaf.
+        let volume = crate::trap::TrapDispatcher::boot_volume_name();
+        for null_name in [false, true] {
+            for (vref, dir_id, parent, leaf) in [
+                (PPC_BOOT_VOLUME_REF_NUM, PPC_PREFERENCES_DIR_ID,
+                    PPC_SYSTEM_FOLDER_DIR_ID, "Preferences"),
+                (0, PPC_PREFERENCES_DIR_ID, PPC_SYSTEM_FOLDER_DIR_ID, "Preferences"),
+                (0, 0, PPC_SYSTEM_FOLDER_DIR_ID, "Preferences"),
+                (PPC_BOOT_VOLUME_REF_NUM, 0, 1, volume),
+                (PPC_BOOT_VOLUME_REF_NUM, PPC_ROOT_DIR_ID, 1, volume),
+                (77, 0, PPC_SYSTEM_FOLDER_DIR_ID, "Preferences"),
+                (77, PPC_SYSTEM_FOLDER_DIR_ID, PPC_ROOT_DIR_ID, "System Folder"),
+            ] {
+                let pef = synthetic_pef_with_import(b"FSMakeFSSpec");
+                let mut loaded = load_pef_application(&pef).unwrap();
+                loaded.seed_vfs_directories(
+                    initial_ppc_vfs_directories(),
+                    PPC_PREFERENCES_DIR_ID,
+                    PPC_FIRST_DYNAMIC_DIR_ID,
+                );
+                loaded.working_directories.with_mut(|directories| {
+                    directories.insert(77, ProcessWorkingDirectory {
+                        ref_num: 77,
+                        volume_ref_num: PPC_BOOT_VOLUME_REF_NUM,
+                        dir_id: PPC_PREFERENCES_DIR_ID,
+                        proc_id: 0,
+                    });
+                });
+                let scratch = PPC_HEAP_BASE;
+                loaded.memory.add_region(scratch, vec![0; 256]);
+                let spec = scratch + 128;
+                loaded.cpu.gpr[3] = vref as u16 as u32;
+                loaded.cpu.gpr[4] = dir_id;
+                loaded.cpu.gpr[5] = if null_name { 0 } else { scratch };
+                loaded.cpu.gpr[6] = spec;
+
+                let probe = loaded.run_with_hle_imports(64);
+
+                assert_eq!(probe.unsupported_import_index, None);
+                assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+                assert_eq!(loaded.memory.read_u16_be(spec),
+                    Some(PPC_BOOT_VOLUME_REF_NUM as u16));
+                assert_eq!(loaded.memory.read_u32_be(spec + 2), Some(parent),
+                    "vref={vref} dir={dir_id} null={null_name}");
+                assert_eq!(ppc_read_pstring_bytes(&mut loaded.memory, spec + 6),
+                    Some(encode_mac_roman_lossy(leaf)));
+            }
+        }
+    }
+
+    #[test]
     fn hle_import_runner_makes_existing_directory_fsspec() {
         let pef = synthetic_pef_with_import(b"FSMakeFSSpec");
         let mut loaded = load_pef_application(&pef).unwrap();
@@ -2107,7 +2474,9 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
-    fn hle_import_runner_make_fsspec_canonicalizes_unique_archive_suffix_path() {
+    fn hle_import_runner_make_fsspec_does_not_search_the_volume_for_a_partial_path() {
+        // :audio:song_pangea names a folder under the root that doesn't exist,
+        // so FSMakeFSSpec reports it rather than finding Data:Audio:Song_Pangea.
         let pef = synthetic_pef_with_import(b"FSMakeFSSpec");
         let mut loaded = load_pef_application(&pef).unwrap();
         let data_dir_id = PPC_FIRST_DYNAMIC_DIR_ID;
@@ -2153,15 +2522,9 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
 
         assert_eq!(probe.handled_import_count, 1);
         assert_eq!(probe.unsupported_import_index, None);
-        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
-        assert_eq!(loaded.memory.read_u32_be(spec_ptr + 2), Some(audio_dir_id));
-        assert_eq!(loaded.memory.read_u8(spec_ptr + 6), Some(11));
-        for (offset, byte) in b"Song_Pangea".iter().enumerate() {
-            assert_eq!(
-                loaded.memory.read_u8(spec_ptr + 7 + offset as u32),
-                Some(*byte)
-            );
-        }
+        // dirNFErr: "directory not found or incomplete pathname".
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_DIR_NF_ERR));
+        assert_ne!(loaded.memory.read_u32_be(spec_ptr + 2), Some(audio_dir_id));
     }
 
     #[test]
@@ -2289,6 +2652,47 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
+    fn hle_import_runner_catalog_info_resolves_working_directory_reference() {
+        // A working-directory reference plus dirID zero selects that folder,
+        // whereas a volume reference plus zero selects the volume root.
+        for (vref, dir_id, expected_dir, expected_name) in [
+            (77, 0, PPC_PREFERENCES_DIR_ID, "Preferences"),
+            (PPC_BOOT_VOLUME_REF_NUM, 0, PPC_ROOT_DIR_ID,
+                crate::trap::TrapDispatcher::boot_volume_name()),
+            (77, PPC_SYSTEM_FOLDER_DIR_ID, PPC_SYSTEM_FOLDER_DIR_ID, "System Folder"),
+        ] {
+            let pef = synthetic_pef_with_import(b"PBGetCatInfoSync");
+            let mut loaded = load_pef_application(&pef).unwrap();
+            loaded.working_directories.with_mut(|directories| {
+                directories.insert(77, ProcessWorkingDirectory {
+                    ref_num: 77,
+                    volume_ref_num: PPC_BOOT_VOLUME_REF_NUM,
+                    dir_id: PPC_PREFERENCES_DIR_ID,
+                    proc_id: 0,
+                });
+            });
+            let pb = PPC_DATA_BASE + 0x1000;
+            let name = pb + 128;
+            loaded.memory.add_region(pb, vec![0; 384]);
+            loaded.memory.write_u32_be(pb + 18, name).unwrap();
+            loaded.memory.write_u16_be(pb + 22, vref as u16).unwrap();
+            loaded.memory.write_u16_be(pb + 28, (-1i16) as u16).unwrap();
+            loaded.memory.write_u32_be(pb + 48, dir_id).unwrap();
+            loaded.cpu.gpr[3] = pb;
+
+            let probe = loaded.run_with_hle_imports(64);
+
+            assert_eq!(probe.unsupported_import_index, None);
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+            assert_eq!(loaded.memory.read_u32_be(pb + 48), Some(expected_dir));
+            assert_eq!(
+                ppc_read_pstring_bytes(&mut loaded.memory, name),
+                Some(encode_mac_roman_lossy(expected_name))
+            );
+        }
+    }
+
+    #[test]
     fn hle_import_runner_pb_get_finfo_uses_default_directory() {
         let pef = synthetic_pef_with_import(b"PBGetFInfoSync");
         let mut loaded = load_pef_application(&pef).unwrap();
@@ -2337,6 +2741,59 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         assert_eq!(loaded.memory.read_u32_be(pb + 54), Some(5));
         assert_eq!(loaded.memory.read_u32_be(pb + 58), Some(5));
         assert_eq!(loaded.memory.read_u32_be(pb + 100), Some(0xdead_beef));
+    }
+
+    #[test]
+    fn hle_import_runner_get_finfo_full_pathname_names_its_volume() {
+        // Skull Cracker probes "SkullCracker:Data:imain.Mov" for its CD and
+        // must not receive the hard-disk copy through a leaf-name match.
+        let pef = synthetic_pef_with_import(b"GetFInfo");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let scratch = PPC_DATA_BASE + 0x1000;
+        let name_ptr = scratch;
+        let finfo_ptr = scratch + 0x100;
+        loaded.memory.add_region(scratch, vec![0; 0x200]);
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: "Skullcracker Demo/Movies/imain.mov".to_string(),
+            data: (b"moov".to_vec()).into(),
+            creator: u32::from_be_bytes(*b"TVOD"),
+            file_type: u32::from_be_bytes(*b"MooV"),
+            finder_flags: 0,
+            dirty: false,
+        });
+        for (name, expected) in [
+            (&b"SkullCracker:Data:imain.Mov"[..], PPC_NSV_ERR),
+            (&b"MacintoshHD:Skullcracker Demo:Local:imain.Mov"[..], PPC_FNF_ERR),
+            (&b"MacintoshHD:Skullcracker Demo:Movies:imain.Mov"[..], PPC_NO_ERR),
+            // A bare name is looked up in the default directory only.
+            (&b"imain.Mov"[..], PPC_FNF_ERR),
+        ] {
+            write_ppc_pstring(&mut loaded.memory, name_ptr, name);
+            loaded.cpu.pc = loaded.entry_pc;
+            loaded.cpu.lr = PPC_HALT_PC;
+            loaded.cpu.gpr[3] = name_ptr;
+            loaded.cpu.gpr[4] = 0;
+            loaded.cpu.gpr[5] = finfo_ptr;
+
+            let probe = loaded.run_with_hle_imports(64);
+
+            assert_eq!(probe.handled_import_count, 1);
+            assert_eq!(
+                loaded.cpu.gpr[3],
+                ppc_i16_result(expected),
+                "{}",
+                String::from_utf8_lossy(name)
+            );
+            let expected_type = if expected == PPC_NO_ERR {
+                u32::from_be_bytes(*b"MooV")
+            } else {
+                0
+            };
+            assert_eq!(
+                ppc_read_finfo(&mut loaded.memory, finfo_ptr).map(|info| info.0),
+                Some(expected_type)
+            );
+        }
     }
 
     #[test]
@@ -2662,6 +3119,82 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
+    fn hle_import_runner_standard_get_file_list_draws_folder_and_document_glyphs() {
+        // Odyssey's PowerPC Open dialog listed its "Web Links" folder as
+        // "Web Links >" with no icon. Standard File rows start with a small
+        // folder or document glyph (Mac OS 8.1 shows one per row), as the
+        // 68k list already draws; the name follows the glyph.
+        let pef = synthetic_pef_with_import(b"StandardGetFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let reply = PPC_DATA_BASE + 0x1000;
+        loaded.memory.add_region(reply, vec![0xaa; 88]);
+        loaded.vfs_directories.push(PpcVfsDirectory {
+            dir_id: 42,
+            parent_dir_id: PPC_ROOT_DIR_ID,
+            path: "Alpha Folder".to_string(),
+            creator: PPC_DIRECTORY_CREATOR,
+            file_type: PPC_DIRECTORY_FILE_TYPE,
+            finder_flags: 0,
+            dirty: false,
+        });
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: "Beta Document".to_string(),
+            data: (b"text".to_vec()).into(),
+            creator: u32::from_be_bytes(*b"SHWC"),
+            file_type: u32::from_be_bytes(*b"TEXT"),
+            finder_flags: 0,
+            dirty: false,
+        });
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = u32::MAX; // numTypes -1: all file types
+        loaded.cpu.gpr[5] = 0;
+        loaded.cpu.gpr[6] = reply;
+
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+        let tracking = loaded
+            .toolbox_startup
+            .standard_file_get_tracking
+            .clone()
+            .expect("StandardGetFile must retain its dialog across the import yield");
+        let names: Vec<_> = tracking.entries.iter().map(|entry| entry.name.clone()).collect();
+        assert_eq!(names[..2], [b"Alpha Folder".to_vec(), b"Beta Document".to_vec()]);
+        assert_eq!(tracking.selected, 0);
+        let front = tracking.front_buffer;
+        let white = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_WHITE).unwrap();
+        let black = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_BLACK).unwrap();
+        let glyph_left =
+            i32::from(tracking.bounds.1 + PPC_STANDARD_FILE_GET_LIST_RECT.1) + 4;
+        let row_top = |row: i16| {
+            i32::from(
+                tracking.bounds.0
+                    + PPC_STANDARD_FILE_GET_LIST_RECT.0
+                    + 2
+                    + row * PPC_STANDARD_FILE_GET_ROW_HEIGHT,
+            ) + 1
+        };
+        let mut pixel = |x: i32, y: i32| {
+            ppc_quickdraw_read_pixel(&mut loaded.memory, front, (glyph_left + x, y)).unwrap()
+        };
+        // Selected folder row: inverted, so the folder's tab and body edge
+        // are white on the black highlight while its empty top row is black.
+        assert_eq!(pixel(0, row_top(0)), black, "folder glyph row 0 is blank");
+        assert_eq!(pixel(4, row_top(0) + 1), white, "folder tab must be drawn");
+        assert_eq!(pixel(0, row_top(0) + 3), white, "folder body must be drawn");
+        assert_eq!(pixel(11, row_top(0) + 9), white, "folder bottom-right corner");
+        // Unselected document row: black glyph on the white list.
+        assert_eq!(pixel(0, row_top(1)), white, "document glyph column 0 is blank");
+        assert_eq!(pixel(1, row_top(1)), black, "document top edge must be drawn");
+        assert_eq!(pixel(10, row_top(1) + 9), black, "document bottom edge");
+        // The name starts after the glyph; nothing is drawn between them.
+        for x in 12..16 {
+            for y in row_top(1)..row_top(1) + 11 {
+                assert_eq!(pixel(x, y), white, "gap after document glyph at ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
     fn hle_import_runner_standard_get_file_gui_navigates_and_filters_vfs_entries() {
         let pef = synthetic_pef_with_import(b"StandardGetFile");
         let mut loaded = load_pef_application(&pef).unwrap();
@@ -2760,6 +3293,432 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         );
     }
 
+    fn standard_get_file_in_nested_folders() -> (PpcLoadedApp, (i16, i16, i16, i16)) {
+        let pef = synthetic_pef_with_import(b"StandardGetFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let reply = PPC_DATA_BASE + 0x1000;
+        loaded.memory.add_region(reply, vec![0xaa; 88]);
+        for (dir_id, parent_dir_id, path) in [
+            (42, PPC_ROOT_DIR_ID, "Outer"),
+            (43, 42, "Outer/Inner"),
+        ] {
+            loaded.vfs_directories.push(PpcVfsDirectory {
+                dir_id,
+                parent_dir_id,
+                path: path.to_string(),
+                creator: PPC_DIRECTORY_CREATOR,
+                file_type: PPC_DIRECTORY_FILE_TYPE,
+                finder_flags: 0,
+                dirty: false,
+            });
+        }
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = 0xffff;
+        loaded.cpu.gpr[5] = 0;
+        loaded.cpu.gpr[6] = reply;
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+        let bounds = loaded
+            .toolbox_startup
+            .standard_file_get_tracking
+            .as_ref()
+            .unwrap()
+            .bounds;
+        (loaded, bounds)
+    }
+
+    fn standard_get_file_mouse(
+        loaded: &mut PpcLoadedApp,
+        what: u16,
+        when: u32,
+        where_v: i16,
+        where_h: i16,
+    ) {
+        loaded.set_event_queue([PpcQueuedEvent {
+            what,
+            message: 0,
+            when,
+            where_v,
+            where_h,
+            modifiers: 0,
+        }]);
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+    }
+
+    fn standard_get_file_dir(loaded: &PpcLoadedApp) -> u32 {
+        loaded
+            .toolbox_startup
+            .standard_file_get_tracking
+            .as_ref()
+            .unwrap()
+            .current_dir_id
+    }
+
+    #[test]
+    fn standard_get_file_double_click_opens_only_within_double_time() {
+        let (mut loaded, bounds) = standard_get_file_in_nested_folders();
+        let v = bounds.0 + PPC_STANDARD_FILE_GET_LIST_RECT.0 + 5;
+        let h = bounds.1 + PPC_STANDARD_FILE_GET_LIST_RECT.1 + 10;
+        let slow = PPC_DEFAULT_DOUBLE_TIME_TICKS + 1;
+
+        standard_get_file_mouse(&mut loaded, 1, 100, v, h);
+        standard_get_file_mouse(&mut loaded, 1, 100 + slow, v, h);
+        assert_eq!(standard_get_file_dir(&loaded), PPC_ROOT_DIR_ID);
+
+        standard_get_file_mouse(&mut loaded, 1, 100 + slow + 5, v, h);
+        assert_eq!(standard_get_file_dir(&loaded), 42);
+    }
+
+    fn standard_get_file_reopen(loaded: &mut PpcLoadedApp) {
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = 0xffff;
+        loaded.cpu.gpr[5] = 0;
+        loaded.cpu.gpr[6] = PPC_DATA_BASE + 0x1000;
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+    }
+
+    fn standard_get_file_cancel(loaded: &mut PpcLoadedApp) {
+        loaded.set_event_queue([PpcQueuedEvent {
+            what: 3,
+            message: (0x35 << 8) | 0x1b,
+            when: 0,
+            where_v: 0,
+            where_h: 0,
+            modifiers: 0,
+        }]);
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+        assert!(loaded.toolbox_startup.standard_file_get_tracking.is_none());
+    }
+
+    #[test]
+    fn standard_get_file_dims_application_menu_titles_while_open() {
+        // Mac OS 8.1 dims the application's menu titles while a Standard
+        // File dialog is up and redraws them enabled once it closes
+        // (tests/toolbox-showcase/reference/sheepshaver-ppc/
+        // overview-12-open.png). Odyssey left its menus live behind Open Game.
+        let pef = synthetic_pef_with_import(b"StandardGetFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        super::menu_manager::install_test_menu(
+            &mut loaded,
+            PPC_DATA_BASE + 0x2000,
+            128,
+            b"File",
+            b"Open",
+        );
+        let menu_list = ppc_current_menu_list(&mut loaded.memory);
+        let region = ppc_menu_list_definition(&mut loaded.memory, menu_list)
+            .unwrap()
+            .regular_title_regions()[0];
+        let title_has_black_ink = |loaded: &mut PpcLoadedApp| {
+            let front = ppc_live_front_buffer_for_gworld(
+                &mut loaded.memory,
+                &loaded.gworlds,
+                PPC_MAIN_GWORLD,
+            )
+            .unwrap();
+            let black =
+                ppc_physical_screen_color_pixel(front, PPC_RGB_BLACK, &loaded.screen_clut).unwrap();
+            let (top, left, bottom, right) = region.highlighted_rect(20);
+            (i32::from(top) + 1..i32::from(bottom) - 1).any(|y| {
+                (i32::from(left)..i32::from(right)).any(|x| {
+                    ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)) == Some(black)
+                })
+            })
+        };
+
+        let reply = PPC_DATA_BASE + 0x1000;
+        loaded.memory.add_region(reply, vec![0xaa; 88]);
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = 0xffff;
+        loaded.cpu.gpr[5] = 0;
+        loaded.cpu.gpr[6] = reply;
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+        assert!(loaded.toolbox_startup.standard_file_get_tracking.is_some());
+        assert!(
+            !title_has_black_ink(&mut loaded),
+            "File title stayed enabled under the Standard File dialog",
+        );
+
+        standard_get_file_cancel(&mut loaded);
+        assert!(
+            title_has_black_ink(&mut loaded),
+            "File title was not redrawn enabled after the dialog closed",
+        );
+    }
+
+    #[test]
+    fn standard_get_file_reopens_in_the_folder_it_last_showed() {
+        // Inside Macintosh: Files (1992), p. 3-65: Standard File records the
+        // directory it displayed in CurDirStore, so the next dialog opens in
+        // the same folder (RoboWar's Open Robot... reopened at its root).
+        let (mut loaded, bounds) = standard_get_file_in_nested_folders();
+        let v = bounds.0 + PPC_STANDARD_FILE_GET_LIST_RECT.0 + 5;
+        let h = bounds.1 + PPC_STANDARD_FILE_GET_LIST_RECT.1 + 10;
+        standard_get_file_mouse(&mut loaded, 1, 100, v, h);
+        standard_get_file_mouse(&mut loaded, 1, 105, v, h);
+        assert_eq!(standard_get_file_dir(&loaded), 42);
+        standard_get_file_cancel(&mut loaded);
+        let default_dir = loaded
+            .memory
+            .read_u32_be(crate::memory::globals::addr::CUR_DIR_STORE)
+            .unwrap();
+        assert_ne!(default_dir, 42, "the File Manager default directory is unchanged");
+
+        standard_get_file_reopen(&mut loaded);
+        assert_eq!(standard_get_file_dir(&loaded), 42);
+        let entries = &loaded
+            .toolbox_startup
+            .standard_file_get_tracking
+            .as_ref()
+            .unwrap()
+            .entries;
+        assert_eq!(entries.len(), 1, "Outer lists only Inner");
+        standard_get_file_cancel(&mut loaded);
+
+        // An application that points CurDirStore elsewhere wins.
+        loaded
+            .memory
+            .write_u32_be(crate::memory::globals::addr::CUR_DIR_STORE, 43)
+            .unwrap();
+        standard_get_file_reopen(&mut loaded);
+        assert_eq!(standard_get_file_dir(&loaded), 43);
+    }
+
+    #[test]
+    fn standard_get_file_double_click_ignores_a_click_before_a_key_press() {
+        let (mut loaded, bounds) = standard_get_file_in_nested_folders();
+        let v = bounds.0 + PPC_STANDARD_FILE_GET_LIST_RECT.0 + 5;
+        let h = bounds.1 + PPC_STANDARD_FILE_GET_LIST_RECT.1 + 10;
+
+        standard_get_file_mouse(&mut loaded, 1, 100, v, h);
+        loaded.set_event_queue([PpcQueuedEvent {
+            what: 3,
+            message: 0x7d << 8,
+            when: 101,
+            where_v: 0,
+            where_h: 0,
+            modifiers: 0,
+        }]);
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+        standard_get_file_mouse(&mut loaded, 1, 102, v, h);
+        assert_eq!(standard_get_file_dir(&loaded), PPC_ROOT_DIR_ID);
+    }
+
+    #[test]
+    fn standard_get_file_double_click_in_a_scrolled_list_opens_the_first_selection() {
+        let (mut loaded, _) = standard_get_file_in_nested_folders();
+        for n in 0..12u32 {
+            loaded.vfs_directories.push(PpcVfsDirectory {
+                dir_id: 100 + n,
+                parent_dir_id: PPC_ROOT_DIR_ID,
+                path: format!("Folder {n:02}"),
+                creator: PPC_DIRECTORY_CREATOR,
+                file_type: PPC_DIRECTORY_FILE_TYPE,
+                finder_flags: 0,
+                dirty: false,
+            });
+        }
+        // Reopen the dialog so it lists the new folders.
+        let reply = PPC_DATA_BASE + 0x1000;
+        let tracking = loaded.toolbox_startup.standard_file_get_tracking.take();
+        let bounds = tracking.unwrap().bounds;
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = 0xffff;
+        loaded.cpu.gpr[5] = 0;
+        loaded.cpu.gpr[6] = reply;
+        loaded.run_with_hle_imports(64);
+        let tracking = loaded.toolbox_startup.standard_file_get_tracking.as_mut();
+        let tracking = tracking.unwrap();
+        // Selecting index 9 scrolls the list so row 0 shows index 2.
+        tracking.selected = 9;
+        let expected = tracking.entries[7].dir_id;
+        let v = bounds.0
+            + PPC_STANDARD_FILE_GET_LIST_RECT.0
+            + 2
+            + 5 * PPC_STANDARD_FILE_GET_ROW_HEIGHT
+            + 4;
+        let h = bounds.1 + PPC_STANDARD_FILE_GET_LIST_RECT.1 + 10;
+
+        standard_get_file_mouse(&mut loaded, 1, 100, v, h);
+        standard_get_file_mouse(&mut loaded, 1, 105, v, h);
+
+        assert_eq!(standard_get_file_dir(&loaded), expected);
+    }
+
+    #[test]
+    fn standard_get_file_type_select_picks_the_first_name_at_or_after_the_typed_prefix() {
+        // Inside Macintosh: Files (1992), p. 3-8: typing selects by name, and a
+        // pause starts a new search (RoboWar's long robot lists).
+        let (mut loaded, _) = standard_get_file_in_nested_folders();
+        for (n, name) in ["Alpha", "Bravo", "Brute", "Charlie", "Delta"].iter().enumerate() {
+            loaded.vfs_directories.push(PpcVfsDirectory {
+                dir_id: 200 + n as u32,
+                parent_dir_id: PPC_ROOT_DIR_ID,
+                path: (*name).to_string(),
+                creator: PPC_DIRECTORY_CREATOR,
+                file_type: PPC_DIRECTORY_FILE_TYPE,
+                finder_flags: 0,
+                dirty: false,
+            });
+        }
+        let reply = PPC_DATA_BASE + 0x1000;
+        loaded.toolbox_startup.standard_file_get_tracking.take();
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = 0xffff;
+        loaded.cpu.gpr[5] = 0;
+        loaded.cpu.gpr[6] = reply;
+        loaded.run_with_hle_imports(64);
+        let type_key = |loaded: &mut PpcLoadedApp, character: u8, when: u32| {
+            loaded.set_event_queue([PpcQueuedEvent {
+                what: 3,
+                message: u32::from(character),
+                when,
+                where_v: 0,
+                where_h: 0,
+                modifiers: 0,
+            }]);
+            loaded.run_with_hle_imports(64);
+            let tracking = loaded.toolbox_startup.standard_file_get_tracking.as_ref().unwrap();
+            tracking.entries[tracking.selected].name.clone()
+        };
+        assert_eq!(type_key(&mut loaded, b'b', 1000), b"Bravo");
+        assert_eq!(type_key(&mut loaded, b'r', 1005), b"Bravo");
+        assert_eq!(type_key(&mut loaded, b'u', 1010), b"Brute");
+        assert_eq!(type_key(&mut loaded, b'x', 1015), b"Charlie", "brux sorts after Brute");
+        // After a pause the prefix restarts.
+        assert_eq!(type_key(&mut loaded, b'd', 1200), b"Delta");
+        assert_eq!(type_key(&mut loaded, b'a', 1400), b"Alpha");
+    }
+
+    #[test]
+    fn standard_get_file_folder_popup_navigates_to_enclosing_folders() {
+        let (mut loaded, bounds) = standard_get_file_in_nested_folders();
+        let list_v = bounds.0 + PPC_STANDARD_FILE_GET_LIST_RECT.0 + 5;
+        let list_h = bounds.1 + PPC_STANDARD_FILE_GET_LIST_RECT.1 + 10;
+        for when in [100, 105, 200, 205] {
+            standard_get_file_mouse(&mut loaded, 1, when, list_v, list_h);
+        }
+        assert_eq!(standard_get_file_dir(&loaded), 43);
+        let tracking = loaded.toolbox_startup.standard_file_get_tracking.as_ref();
+        let chain = &tracking.unwrap().folder_chain;
+        assert_eq!(
+            chain.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            [43, 42, PPC_ROOT_DIR_ID]
+        );
+        assert_eq!(chain[0].1, b"Inner".to_vec());
+
+        let button_v = bounds.0 + PPC_STANDARD_FILE_GET_VOLUME_RECT.0 + 5;
+        let button_h = bounds.1 + PPC_STANDARD_FILE_GET_VOLUME_RECT.1 + 5;
+        let row_v = |row: i16| {
+            bounds.0
+                + PPC_STANDARD_FILE_GET_FOLDER_MENU_RECT.0
+                + row * PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT
+                + 4
+        };
+        let menu_h = bounds.1 + PPC_STANDARD_FILE_GET_FOLDER_MENU_RECT.1 + 10;
+
+        // A release left over from an earlier click must not close the menu.
+        let event = |what, where_v, where_h| PpcQueuedEvent {
+            what,
+            message: 0,
+            when: 300,
+            where_v,
+            where_h,
+            modifiers: 0,
+        };
+        loaded.set_event_queue([event(2, list_v, list_h), event(1, button_v, button_h)]);
+        loaded.run_with_hle_imports(64);
+        loaded.run_with_hle_imports(64);
+        let tracking = loaded.toolbox_startup.standard_file_get_tracking.as_ref();
+        assert!(tracking.unwrap().folder_popup_open);
+
+        // Release on the button, then click a row.
+        standard_get_file_mouse(&mut loaded, 2, 301, button_v, button_h);
+        standard_get_file_mouse(&mut loaded, 1, 302, row_v(1), menu_h);
+        assert_eq!(standard_get_file_dir(&loaded), 42);
+
+        // Press on the button and release over a row.
+        standard_get_file_mouse(&mut loaded, 1, 400, button_v, button_h);
+        standard_get_file_mouse(&mut loaded, 2, 401, row_v(1), menu_h);
+        assert_eq!(standard_get_file_dir(&loaded), PPC_ROOT_DIR_ID);
+
+        // A click outside the menu closes it without navigating.
+        standard_get_file_mouse(&mut loaded, 1, 500, button_v, button_h);
+        standard_get_file_mouse(&mut loaded, 1, 501, list_v + 100, list_h + 300);
+        let tracking = loaded.toolbox_startup.standard_file_get_tracking.as_ref();
+        assert!(!tracking.unwrap().folder_popup_open);
+        assert_eq!(standard_get_file_dir(&loaded), PPC_ROOT_DIR_ID);
+    }
+
+    #[test]
+    fn standard_get_file_folder_menu_inverts_the_row_under_the_pointer() {
+        let (mut loaded, bounds) = standard_get_file_in_nested_folders();
+        let list_v = bounds.0 + PPC_STANDARD_FILE_GET_LIST_RECT.0 + 5;
+        let list_h = bounds.1 + PPC_STANDARD_FILE_GET_LIST_RECT.1 + 10;
+        for when in [100, 105, 200, 205] {
+            standard_get_file_mouse(&mut loaded, 1, when, list_v, list_h);
+        }
+        assert_eq!(standard_get_file_dir(&loaded), 43);
+        let button_v = bounds.0 + PPC_STANDARD_FILE_GET_VOLUME_RECT.0 + 5;
+        let button_h = bounds.1 + PPC_STANDARD_FILE_GET_VOLUME_RECT.1 + 5;
+        let menu_left = bounds.1 + PPC_STANDARD_FILE_GET_FOLDER_MENU_RECT.1;
+        let row_top = |row: i16| {
+            bounds.0
+                + PPC_STANDARD_FILE_GET_FOLDER_MENU_RECT.0
+                + row * PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT
+        };
+        // The pointer reaches the dialog through low-memory Mouse, which the
+        // input snapshot mirrors.
+        let set_mouse = |loaded: &mut PpcLoadedApp, mouse_v: i16, mouse_h: i16| {
+            loaded.set_input_snapshot(PpcInputSnapshot {
+                mouse_button: true,
+                mouse_v,
+                mouse_h,
+                ..PpcInputSnapshot::default()
+            });
+        };
+        // Press the popup button and keep the button down.
+        set_mouse(&mut loaded, button_v, button_h);
+        standard_get_file_mouse(&mut loaded, 1, 300, button_v, button_h);
+        let tracking = loaded.toolbox_startup.standard_file_get_tracking.clone().unwrap();
+        assert!(tracking.folder_popup_open);
+        let front = tracking.front_buffer;
+        let white = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_WHITE).unwrap();
+        let black = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_BLACK).unwrap();
+        // Each row's top scan line, just under the row edge and above its
+        // label: black across the row when highlighted, white otherwise.
+        let row_fill = |loaded: &mut PpcLoadedApp, row: i16| {
+            let y = i32::from(row_top(row)) + 1;
+            let pixels: Vec<_> = (i32::from(menu_left) + 8..i32::from(menu_left) + 40)
+                .map(|x| ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)).unwrap())
+                .collect();
+            assert!(pixels.iter().all(|pixel| *pixel == pixels[0]), "{pixels:?}");
+            pixels[0]
+        };
+        assert_eq!(row_fill(&mut loaded, 0), white, "no row is under the pointer yet");
+        assert_eq!(row_fill(&mut loaded, 1), white);
+
+        // Drag down onto the second row: only it is inverted.
+        set_mouse(&mut loaded, row_top(1) + 4, menu_left + 10);
+        loaded.run_with_hle_imports(64);
+        assert_eq!(row_fill(&mut loaded, 0), white);
+        assert_eq!(row_fill(&mut loaded, 1), black, "the row under the pointer is inverted");
+
+        // Moving to the first row moves the highlight with it.
+        set_mouse(&mut loaded, row_top(0) + 4, menu_left + 10);
+        loaded.run_with_hle_imports(64);
+        assert_eq!(row_fill(&mut loaded, 0), black);
+        assert_eq!(row_fill(&mut loaded, 1), white);
+    }
+
     #[test]
     fn hle_import_runner_sf_get_file_gui_cancel_uses_legacy_reply_abi() {
         let pef = synthetic_pef_with_import(b"SFGetFile");
@@ -2788,7 +3747,14 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         loaded.cpu.gpr[9] = reply;
         let probe = loaded.run_with_hle_imports(64);
         assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
-        assert!(loaded.toolbox_startup.standard_file_get_tracking.is_some());
+        let tracking = loaded.toolbox_startup.standard_file_get_tracking.as_ref().unwrap();
+        let front = tracking.front_buffer;
+        let (top, left, bottom, right) = tracking.bounds;
+        assert_eq!(top, (front.height as i16 - PPC_STANDARD_FILE_GET_DIALOG_HEIGHT) / 2);
+        assert_eq!(left, (front.width as i16 - PPC_STANDARD_FILE_GET_DIALOG_WIDTH) / 2);
+        // The outer frame extends one pixel beyond the dialog on every side.
+        assert!(top > 0 && left > 0);
+        assert!(bottom < front.height as i16 && right < front.width as i16);
         loaded.set_event_queue([PpcQueuedEvent {
             what: 3,
             message: u32::from(PPC_KEY_ESCAPE) << 8,
@@ -2893,6 +3859,573 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         );
     }
 
+    /// Starts StandardPutFile("Untitled") over a root folder named "Saves"
+    /// (dirID 42) and returns the reply pointer.
+    fn start_put_dialog_with_saves_folder(loaded: &mut PpcLoadedApp) -> u32 {
+        let reply = PPC_DATA_BASE + 0x1400;
+        let default_name = PPC_DATA_BASE + 0x1500;
+        loaded.memory.add_region(reply, vec![0xaa; 88]);
+        loaded.memory.add_region(default_name, vec![0; 64]);
+        write_ppc_pstring(&mut loaded.memory, default_name, b"Untitled");
+        loaded.vfs_directories.push(PpcVfsDirectory {
+            dir_id: 42,
+            parent_dir_id: PPC_ROOT_DIR_ID,
+            path: "Saves".to_string(),
+            creator: PPC_DIRECTORY_CREATOR,
+            file_type: PPC_DIRECTORY_FILE_TYPE,
+            finder_flags: 0,
+            dirty: false,
+        });
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = default_name;
+        loaded.cpu.gpr[5] = reply;
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+        reply
+    }
+
+    fn put_dialog_event(loaded: &mut PpcLoadedApp, event: PpcQueuedEvent) -> PpcRunResult {
+        loaded.set_event_queue([event]);
+        loaded.run_with_hle_imports(64).result
+    }
+
+    fn put_dialog_click(loaded: &mut PpcLoadedApp, local: (i16, i16)) -> PpcRunResult {
+        let bounds = loaded
+            .toolbox_startup
+            .standard_file_put_tracking
+            .as_ref()
+            .expect("the put dialog stays up across import yields")
+            .bounds;
+        put_dialog_event(
+            loaded,
+            PpcQueuedEvent {
+                what: 1,
+                message: 0,
+                when: 0,
+                where_v: bounds.0 + local.0,
+                where_h: bounds.1 + local.1,
+                modifiers: 0,
+            },
+        )
+    }
+
+    fn put_dialog_command_key(loaded: &mut PpcLoadedApp, key_code: u8, character: u8) {
+        let result = put_dialog_event(
+            loaded,
+            PpcQueuedEvent {
+                what: 3,
+                message: (u32::from(key_code) << 8) | u32::from(character),
+                when: 0,
+                where_v: 0,
+                where_h: 0,
+                modifiers: 0x0100,
+            },
+        );
+        assert!(matches!(result, PpcRunResult::CycleLimit { .. }));
+    }
+
+    fn put_dialog_dir_id(loaded: &PpcLoadedApp) -> u32 {
+        loaded
+            .toolbox_startup
+            .standard_file_put_tracking
+            .as_ref()
+            .unwrap()
+            .dir_id
+    }
+
+    /// Clicks the list row showing "Saves" until the folder opens.
+    fn put_dialog_open_saves_folder(loaded: &mut PpcLoadedApp) {
+        let index = loaded
+            .toolbox_startup
+            .standard_file_put_tracking
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .position(|entry| entry.name == b"Saves" && entry.is_directory)
+            .expect("the put list shows the folders in the folder it browses");
+        assert!(index < 8, "row {index} is scrolled out of view");
+        let row = (
+            PPC_STANDARD_FILE_PUT_LIST_RECT.0 + 2 + index as i16 * PPC_STANDARD_FILE_GET_ROW_HEIGHT + 4,
+            PPC_STANDARD_FILE_PUT_LIST_RECT.1 + 30,
+        );
+        // The first click selects the folder; a click on the selection opens it.
+        put_dialog_click(loaded, row);
+        assert_eq!(
+            loaded
+                .toolbox_startup
+                .standard_file_put_tracking
+                .as_ref()
+                .unwrap()
+                .selected,
+            Some(index)
+        );
+        put_dialog_click(loaded, row);
+        assert_eq!(put_dialog_dir_id(loaded), 42);
+    }
+
+    #[test]
+    fn idle_put_dialog_passes_leave_the_drawn_dialog_alone() {
+        // RoboWar's New Robot SFPutFile: repainting the whole dialog on every
+        // idle import pass made each tick with it open ~400 times slower than
+        // an idle application. Only an event redraws it.
+        let pef = synthetic_pef_with_import(b"StandardPutFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        start_put_dialog_with_saves_folder(&mut loaded);
+        let tracking = loaded.toolbox_startup.standard_file_put_tracking.clone().unwrap();
+        let front = tracking.front_buffer;
+        let probe = (
+            i32::from(tracking.bounds.1 + PPC_STANDARD_FILE_PUT_LIST_RECT.1 + 60),
+            i32::from(tracking.bounds.0 + PPC_STANDARD_FILE_PUT_LIST_RECT.2 - 4),
+        );
+        let drawn = ppc_quickdraw_read_pixel(&mut loaded.memory, front, probe).unwrap();
+        let black = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_BLACK).unwrap();
+        assert_ne!(drawn, black, "the list's empty bottom row is white");
+        ppc_quickdraw_write_pixel(&mut loaded.memory, front, probe, PPC_RGB_BLACK);
+
+        loaded.set_event_queue(std::iter::empty());
+        let probe_result = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe_result.result, PpcRunResult::CycleLimit { .. }));
+        assert!(loaded.toolbox_startup.standard_file_put_tracking.is_some());
+        assert_eq!(
+            ppc_quickdraw_read_pixel(&mut loaded.memory, front, probe),
+            Some(black),
+            "an idle pass must not repaint the dialog"
+        );
+
+        // Typing into the name field redraws the dialog.
+        let result = put_dialog_event(
+            &mut loaded,
+            PpcQueuedEvent {
+                what: 3,
+                message: (0x00 << 8) | u32::from(b'a'),
+                when: 0,
+                where_v: 0,
+                where_h: 0,
+                modifiers: 0,
+            },
+        );
+        assert!(matches!(result, PpcRunResult::CycleLimit { .. }));
+        assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, probe), Some(drawn));
+    }
+
+    #[test]
+    fn put_dialog_folder_menu_follows_the_pointer_while_idle() {
+        let pef = synthetic_pef_with_import(b"StandardPutFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        start_put_dialog_with_saves_folder(&mut loaded);
+        put_dialog_open_saves_folder(&mut loaded);
+        let tracking = loaded.toolbox_startup.standard_file_put_tracking.clone().unwrap();
+        assert_eq!(tracking.folder_chain.len(), 2);
+        let bounds = tracking.bounds;
+        let front = tracking.front_buffer;
+        let popup = ppc_standard_file_folder_popup_rect(
+            PPC_STANDARD_FILE_PUT_VOLUME_RECT,
+            PPC_STANDARD_FILE_PUT_LIST_RECT,
+            &tracking.folder_chain,
+        );
+        let set_mouse = |loaded: &mut PpcLoadedApp, mouse_v: i16, mouse_h: i16| {
+            loaded.set_input_snapshot(PpcInputSnapshot {
+                mouse_button: true,
+                mouse_v,
+                mouse_h,
+                ..PpcInputSnapshot::default()
+            });
+        };
+        let button = (popup.0 + 5, popup.1 + 5);
+        set_mouse(&mut loaded, bounds.0 + button.0, bounds.1 + button.1);
+        put_dialog_click(&mut loaded, button);
+        assert!(loaded.toolbox_startup.standard_file_put_tracking.as_ref().unwrap().folder_popup_open);
+        let menu_left = bounds.1 + popup.1;
+        let row_top = |row: i16| bounds.0 + popup.2 + row * PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT;
+        let white = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_WHITE).unwrap();
+        let black = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_BLACK).unwrap();
+        let row_fill = |loaded: &mut PpcLoadedApp, row: i16| {
+            let y = i32::from(row_top(row)) + 1;
+            let x = i32::from(menu_left) + 3;
+            ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)).unwrap()
+        };
+
+        loaded.set_event_queue(std::iter::empty());
+        set_mouse(&mut loaded, row_top(1) + 4, menu_left + 10);
+        loaded.run_with_hle_imports(64);
+        assert_eq!(row_fill(&mut loaded, 0), white);
+        assert_eq!(row_fill(&mut loaded, 1), black, "the row under the pointer is inverted");
+
+        set_mouse(&mut loaded, row_top(0) + 4, menu_left + 10);
+        loaded.run_with_hle_imports(64);
+        assert_eq!(row_fill(&mut loaded, 0), black);
+        assert_eq!(row_fill(&mut loaded, 1), white);
+    }
+
+    #[test]
+    fn save_list_clips_wide_folder_names() {
+        fn outside_list(name: &[u8]) -> Vec<Option<u16>> {
+            let pef = synthetic_pef_with_import(b"StandardPutFile");
+            let mut loaded = load_pef_application(&pef).unwrap();
+            loaded.set_ui_theme(UiThemeId::ClassicSystem7);
+            start_put_dialog_with_saves_folder(&mut loaded);
+            let mut tracking = loaded.toolbox_startup.standard_file_put_tracking.clone().unwrap();
+            tracking.entries.truncate(1);
+            tracking.entries[0].name = name.to_vec();
+            ppc_standard_file_draw_put_dialog(&mut loaded.memory, &loaded.gworlds, &tracking);
+            let (top, left, _, _) = tracking.bounds;
+            let mut pixels = Vec::new();
+            for y in 40..54 {
+                for x in 252..340 {
+                    pixels.push(ppc_quickdraw_read_pixel(
+                        &mut loaded.memory, tracking.front_buffer,
+                        (i32::from(left + x), i32::from(top + y)),
+                    ));
+                }
+            }
+            pixels
+        }
+        let short = outside_list(b"W");
+        let wide = outside_list(&[b'W'; 31]);
+        assert_eq!(short.iter().zip(wide).filter(|(a,b)| **a != *b).count(), 0);
+    }
+
+    #[test]
+    fn save_list_dims_documents_and_keeps_them_unselectable() {
+        // The put list shows existing documents dimmed so the user can see
+        // what a name would replace; only folders can be chosen (Mac OS 8.1
+        // reference capture sheepshaver-ppc/overview-12-save.png).
+        let pef = synthetic_pef_with_import(b"StandardPutFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        loaded.set_ui_theme(UiThemeId::ClassicSystem7);
+        loaded.vfs_directories.push(PpcVfsDirectory {
+            dir_id: 43,
+            parent_dir_id: PPC_ROOT_DIR_ID,
+            path: "Archive".to_string(),
+            creator: PPC_DIRECTORY_CREATOR,
+            file_type: PPC_DIRECTORY_FILE_TYPE,
+            finder_flags: 0,
+            dirty: false,
+        });
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: "Notes".to_string(),
+            data: b"saved".to_vec().into(),
+            creator: u32::from_be_bytes(*b"ttxt"),
+            file_type: u32::from_be_bytes(*b"TEXT"),
+            finder_flags: 0,
+            dirty: false,
+        });
+        start_put_dialog_with_saves_folder(&mut loaded);
+        put_dialog_command_key(&mut loaded, 0x02, b'd');
+        let tracking = loaded.toolbox_startup.standard_file_put_tracking.clone().unwrap();
+        let index_of = |name: &[u8]| {
+            tracking
+                .entries
+                .iter()
+                .position(|entry| entry.name == name)
+                .unwrap_or_else(|| panic!("{} is listed", String::from_utf8_lossy(name)))
+        };
+        let (archive, notes, saves) = (index_of(b"Archive"), index_of(b"Notes"), index_of(b"Saves"));
+        assert_eq!((notes, saves), (archive + 1, archive + 2), "sorted by name");
+        assert!(saves < 8, "all three rows are visible");
+
+        // The document's glyph and name are gray; a folder's are black.
+        ppc_standard_file_draw_put_dialog(&mut loaded.memory, &loaded.gworlds, &tracking);
+        let front = tracking.front_buffer;
+        let black = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_BLACK);
+        let white = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_WHITE);
+        let list = PPC_STANDARD_FILE_PUT_LIST_RECT;
+        let (list_top, list_left, list_right) = (
+            tracking.bounds.0 + list.0,
+            tracking.bounds.1 + list.1,
+            tracking.bounds.1 + list.3,
+        );
+        let mut row_inks = |index: usize| {
+            let top = list_top + 2 + index as i16 * PPC_STANDARD_FILE_GET_ROW_HEIGHT;
+            let mut inks = std::collections::BTreeSet::new();
+            for y in top..top + PPC_STANDARD_FILE_GET_ROW_HEIGHT {
+                for x in list_left + 2..list_right - 2 {
+                    inks.insert(ppc_quickdraw_read_pixel(
+                        &mut loaded.memory,
+                        front,
+                        (i32::from(x), i32::from(y)),
+                    ));
+                }
+            }
+            inks.remove(&white);
+            inks
+        };
+        let folder_inks = row_inks(archive);
+        let document_inks = row_inks(notes);
+        assert_eq!(folder_inks, std::collections::BTreeSet::from([black]));
+        assert_eq!(document_inks.len(), 1, "one gray ink: {document_inks:?}");
+        assert!(!document_inks.contains(&black));
+
+        // A click on the document leaves the selection alone.
+        let row = |index: usize| {
+            (
+                PPC_STANDARD_FILE_PUT_LIST_RECT.0 + 2 + index as i16 * PPC_STANDARD_FILE_GET_ROW_HEIGHT + 4,
+                PPC_STANDARD_FILE_PUT_LIST_RECT.1 + 30,
+            )
+        };
+        let selected = |loaded: &PpcLoadedApp| {
+            loaded.toolbox_startup.standard_file_put_tracking.as_ref().unwrap().selected
+        };
+        put_dialog_click(&mut loaded, row(archive));
+        assert_eq!(selected(&loaded), Some(archive));
+        put_dialog_click(&mut loaded, row(notes));
+        assert_eq!(selected(&loaded), Some(archive));
+
+        // The arrows step over the document between the two folders.
+        let arrow = |loaded: &mut PpcLoadedApp, key_code: u8, character: u8| {
+            let result = put_dialog_event(
+                loaded,
+                PpcQueuedEvent {
+                    what: 3,
+                    message: (u32::from(key_code) << 8) | u32::from(character),
+                    when: 0,
+                    where_v: 0,
+                    where_h: 0,
+                    modifiers: 0,
+                },
+            );
+            assert!(matches!(result, PpcRunResult::CycleLimit { .. }));
+        };
+        arrow(&mut loaded, 0x7d, 0x1f);
+        assert_eq!(selected(&loaded), Some(saves));
+        arrow(&mut loaded, 0x7e, 0x1e);
+        assert_eq!(selected(&loaded), Some(archive));
+    }
+
+    #[test]
+    fn classic_put_dialog_draws_the_68k_package_geometry() {
+        // The PowerPC put dialog draws as the 68K Standard File package does:
+        // plainDBox's frame one pixel outside the dialog, the name field's
+        // frame three pixels outside its item, and the default button's
+        // three-pixel ring four pixels outside the button.
+        let pef = synthetic_pef_with_import(b"StandardPutFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        loaded.set_ui_theme(UiThemeId::ClassicSystem7);
+        start_put_dialog_with_saves_folder(&mut loaded);
+        let tracking = loaded
+            .toolbox_startup
+            .standard_file_put_tracking
+            .clone()
+            .unwrap();
+        ppc_standard_file_draw_put_dialog(&mut loaded.memory, &loaded.gworlds, &tracking);
+        let front = tracking.front_buffer;
+        let (top, left, bottom, _) = tracking.bounds;
+        let black = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_BLACK);
+        let white = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_WHITE);
+        let mut pixel = |local: (i16, i16)| {
+            ppc_quickdraw_read_pixel(
+                &mut loaded.memory,
+                front,
+                (i32::from(left + local.1), i32::from(top + local.0)),
+            )
+        };
+        // Dialog frame: just outside the content, which is white to its edge.
+        assert_eq!(pixel((-1, 100)), black);
+        assert_eq!(pixel((0, 100)), white);
+        assert_eq!(pixel((bottom - top, 100)), black);
+        // Name field: framed at the item rect outset by three.
+        let name = PPC_STANDARD_FILE_PUT_NAME_RECT;
+        assert_eq!(pixel((name.0 - 3, 100)), black);
+        assert_eq!(pixel((name.0 - 2, 100)), white);
+        assert_eq!(pixel((name.2 + 2, 100)), black);
+        // Default ring around Save: outset by four, three pixels thick.
+        let save = PPC_STANDARD_FILE_PUT_SAVE_RECT;
+        let middle = (save.1 + save.3) / 2;
+        for v in save.0 - 4..save.0 - 1 {
+            assert_eq!(pixel((v, middle)), black, "ring row {v}");
+        }
+        assert_eq!(pixel((save.0 - 1, middle)), white);
+        // Save's own outline is the classic button's rounded rectangle.
+        assert_eq!(pixel((save.0, middle)), black);
+        assert_eq!(pixel((save.0, save.1)), white, "rounded corner");
+    }
+
+    #[test]
+    fn classic_put_dialog_draws_folder_and_disk_glyphs_beside_locations() {
+        // Mac OS 8.1's Standard File shows the current folder's small icon in
+        // the folder popup (the disk's at the volume root) and the disk's icon
+        // before the volume name (SheepShaver capture
+        // tests/toolbox-showcase/reference/sheepshaver-ppc/overview-12-legacy-open.png).
+        let pef = synthetic_pef_with_import(b"StandardPutFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        loaded.set_ui_theme(UiThemeId::ClassicSystem7);
+        start_put_dialog_with_saves_folder(&mut loaded);
+        let black_at = |loaded: &mut PpcLoadedApp, local: (i16, i16)| {
+            let tracking = loaded
+                .toolbox_startup
+                .standard_file_put_tracking
+                .clone()
+                .unwrap();
+            ppc_standard_file_draw_put_dialog(&mut loaded.memory, &loaded.gworlds, &tracking);
+            let front = tracking.front_buffer;
+            let black = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_BLACK);
+            let (top, left, _, _) = tracking.bounds;
+            ppc_quickdraw_read_pixel(
+                &mut loaded.memory,
+                front,
+                (i32::from(left + local.1), i32::from(top + local.0)),
+            ) == black
+        };
+        let icon_origin = |loaded: &PpcLoadedApp| {
+            let popup = ppc_standard_file_put_popup_rect(
+                loaded.toolbox_startup.standard_file_put_tracking.as_ref().unwrap(),
+            );
+            (popup.0 + (popup.2 - popup.0 - 11) / 2, popup.1 + 5)
+        };
+        // At the volume root the popup shows the disk glyph: a box whose top
+        // (row 2) and bottom (row 8) edges are solid.
+        assert_eq!(put_dialog_dir_id(&loaded), PPC_ROOT_DIR_ID);
+        let (v, h) = icon_origin(&loaded);
+        assert!(black_at(&mut loaded, (v + 2, h + 9)));
+        assert!(black_at(&mut loaded, (v + 8, h + 9)));
+        assert!(!black_at(&mut loaded, (v + 3, h + 5)));
+        // The volume name is preceded by the same disk glyph.
+        let label = PPC_STANDARD_FILE_PUT_VOLUME_LABEL_RECT;
+        assert!(black_at(&mut loaded, (label.0 + 4, label.1 - 10)));
+        assert!(black_at(&mut loaded, (label.0 + 10, label.1 - 10)));
+
+        // Inside the "Saves" folder: the folder glyph, whose lid row (row 3)
+        // is solid and whose row 2 has only the tab's two sides.
+        put_dialog_open_saves_folder(&mut loaded);
+        let (v, h) = icon_origin(&loaded);
+        assert!(black_at(&mut loaded, (v + 3, h + 5)));
+        assert!(black_at(&mut loaded, (v + 2, h + 1)));
+        assert!(!black_at(&mut loaded, (v + 2, h + 9)));
+    }
+
+    #[test]
+    fn standard_file_folder_popup_fits_the_folder_name() {
+        // A short name keeps the dialog's popup item; a long one widens the
+        // popup about the list's centre, up to the list's width.
+        let base = PPC_STANDARD_FILE_PUT_VOLUME_RECT;
+        let list = PPC_STANDARD_FILE_PUT_LIST_RECT;
+        let short = ppc_standard_file_folder_popup_rect(base, list, &[(2, b"HD".to_vec())]);
+        assert_eq!(short, base);
+        let long = ppc_standard_file_folder_popup_rect(
+            base,
+            list,
+            &[(42, b"Civilization II PPC Demo".to_vec())],
+        );
+        assert!(long.3 - long.1 > base.3 - base.1);
+        assert!(long.1 >= list.1 && long.3 <= list.3);
+        let (left_gap, right_gap) = (long.1 - list.1, list.3 - long.3);
+        assert!(matches!(right_gap - left_gap, 0 | 1), "centred over the list");
+        let huge = ppc_standard_file_folder_popup_rect(base, list, &[(42, vec![b'W'; 63])]);
+        assert_eq!((huge.1, huge.3), (list.1, list.3));
+    }
+
+    #[test]
+    fn standard_put_file_lists_the_resource_only_file_once_while_its_fork_is_open() {
+        let pef = synthetic_pef_with_import(b"StandardPutFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let path = "Showcase";
+        loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
+            path: path.to_string(),
+            creator: 0,
+            file_type: 0,
+            finder_flags: 0,
+            resource_len: 0,
+            raw_data: None,
+            map_attrs: 0,
+            dirty: false,
+        });
+        let backing = format!("{PPC_OPEN_RESOURCE_FORK_PREFIX}{path}");
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: backing.clone(),
+            data: Vec::new().into(),
+            creator: 0,
+            file_type: 0,
+            finder_flags: 0,
+            dirty: false,
+        });
+        start_put_dialog_with_saves_folder(&mut loaded);
+        put_dialog_command_key(&mut loaded, 0x02, b'd');
+        let entries = &loaded
+            .toolbox_startup
+            .standard_file_put_tracking
+            .as_ref()
+            .unwrap()
+            .entries;
+        assert_eq!(entries.iter().filter(|entry| entry.path == path).count(), 1);
+        assert!(!entries.iter().any(|entry| entry.path == backing));
+    }
+
+    #[test]
+    fn standard_put_file_saves_into_the_folder_opened_from_its_list() {
+        // The put dialog browses folders like the get dialog; the reply names
+        // the folder shown when Save is clicked. Inside Macintosh: Files
+        // (1992), pp. 3-8--3-12.
+        let pef = synthetic_pef_with_import(b"StandardPutFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let reply = start_put_dialog_with_saves_folder(&mut loaded);
+        // Command-D shows the desktop (the volume's root folder).
+        put_dialog_command_key(&mut loaded, 0x02, b'd');
+        assert_eq!(put_dialog_dir_id(&loaded), PPC_ROOT_DIR_ID);
+        put_dialog_open_saves_folder(&mut loaded);
+        let tracking = loaded.toolbox_startup.standard_file_put_tracking.as_ref().unwrap();
+        assert_eq!(tracking.folder_chain.first().map(|(dir_id, _)| *dir_id), Some(42));
+        assert_eq!(tracking.selected, None);
+
+        let save = (
+            (PPC_STANDARD_FILE_PUT_SAVE_RECT.0 + PPC_STANDARD_FILE_PUT_SAVE_RECT.2) / 2,
+            (PPC_STANDARD_FILE_PUT_SAVE_RECT.1 + PPC_STANDARD_FILE_PUT_SAVE_RECT.3) / 2,
+        );
+        assert!(matches!(
+            put_dialog_click(&mut loaded, save),
+            PpcRunResult::Halted { .. }
+        ));
+        assert_eq!(loaded.memory.read_u8(reply), Some(1));
+        assert_eq!(loaded.memory.read_u32_be(reply + 8), Some(42));
+        assert_eq!(
+            ppc_read_pstring_bytes(&mut loaded.memory, reply + 12),
+            Some(b"Untitled".to_vec())
+        );
+    }
+
+    #[test]
+    fn standard_put_file_folder_popup_and_command_up_show_enclosing_folders() {
+        let pef = synthetic_pef_with_import(b"StandardPutFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        start_put_dialog_with_saves_folder(&mut loaded);
+        let desktop = (
+            (PPC_STANDARD_FILE_PUT_DESKTOP_RECT.0 + PPC_STANDARD_FILE_PUT_DESKTOP_RECT.2) / 2,
+            (PPC_STANDARD_FILE_PUT_DESKTOP_RECT.1 + PPC_STANDARD_FILE_PUT_DESKTOP_RECT.3) / 2,
+        );
+        put_dialog_click(&mut loaded, desktop);
+        assert_eq!(put_dialog_dir_id(&loaded), PPC_ROOT_DIR_ID);
+        put_dialog_open_saves_folder(&mut loaded);
+
+        // The popup lists the folder, then the volume; choosing the volume
+        // shows its root.
+        let popup = (
+            (PPC_STANDARD_FILE_PUT_VOLUME_RECT.0 + PPC_STANDARD_FILE_PUT_VOLUME_RECT.2) / 2,
+            (PPC_STANDARD_FILE_PUT_VOLUME_RECT.1 + PPC_STANDARD_FILE_PUT_VOLUME_RECT.3) / 2,
+        );
+        put_dialog_click(&mut loaded, popup);
+        assert!(loaded
+            .toolbox_startup
+            .standard_file_put_tracking
+            .as_ref()
+            .unwrap()
+            .folder_popup_open);
+        put_dialog_click(
+            &mut loaded,
+            (
+                PPC_STANDARD_FILE_GET_FOLDER_MENU_RECT.0
+                    + PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT
+                    + PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT / 2,
+                PPC_STANDARD_FILE_GET_FOLDER_MENU_RECT.1 + 20,
+            ),
+        );
+        assert_eq!(put_dialog_dir_id(&loaded), PPC_ROOT_DIR_ID);
+
+        put_dialog_open_saves_folder(&mut loaded);
+        // Command-Up Arrow shows the enclosing folder.
+        put_dialog_command_key(&mut loaded, 0x7e, 0x1e);
+        assert_eq!(put_dialog_dir_id(&loaded), PPC_ROOT_DIR_ID);
+    }
+
     #[test]
     fn hle_import_runner_standard_put_file_gui_edits_name_and_accepts() {
         let pef = synthetic_pef_with_import(b"StandardPutFile");
@@ -2988,6 +4521,11 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
             },
             vref: PPC_BOOT_VOLUME_REF_NUM,
             dir_id: PPC_ROOT_DIR_ID,
+            entries: Vec::new(),
+            selected: None,
+            folder_chain: Vec::new(),
+            folder_popup_open: false,
+            folder_menu_hover: None,
             prompt: Vec::new(),
             name: vec![b'x'; 63],
             sel_start: 63,
@@ -3040,6 +4578,7 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         let pb = PPC_DATA_BASE + 0x1000;
         let name_ptr = pb + 128;
         loaded.memory.add_region(pb, vec![0; 256]);
+        loaded.memory.write_u32_be(pb + 100, 0xdead_beef).unwrap();
         write_ppc_pstring(&mut loaded.memory, name_ptr, b"Test App HighScores");
         loaded.memory.write_u16_be(pb + 16, 0x3fff).unwrap();
         loaded.memory.write_u32_be(pb + 18, name_ptr).unwrap();
@@ -3105,9 +4644,10 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
             .len() as u32
         );
         assert_eq!(
-            loaded.memory.read_u32_be(pb + 100),
-            Some(PPC_PREFERENCES_DIR_ID)
+            loaded.memory.read_u32_be(pb + 48),
+            Some(ppc_synthetic_file_id("System Folder/Preferences/Test App HighScores"))
         );
+        assert_eq!(loaded.memory.read_u32_be(pb + 100), Some(0xdead_beef));
     }
 
     #[test]
@@ -3291,6 +4831,109 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
+    fn catalog_and_finfo_calls_report_the_file_catalog_dates() {
+        // Inside Macintosh: Files (1992), pp. 2-194 and 2-212: ioFlCrDat and
+        // ioFlMdDat come from the file's catalog record. Monkey Shines 2
+        // compares ioFlMdDat with its shipped world's date before playing it.
+        let path = "System Folder/Preferences/Test World";
+        for symbol in [&b"PBGetCatInfoSync"[..], &b"PBHGetFInfoSync"[..]] {
+            let pef = synthetic_pef_with_import(symbol);
+            let mut loaded = load_pef_application(&pef).unwrap();
+            let pb = PPC_DATA_BASE + 0x1000;
+            let name_ptr = pb + 128;
+            loaded.memory.add_region(pb, vec![0; 256]);
+            write_ppc_pstring(&mut loaded.memory, name_ptr, b"Test World");
+            loaded.memory.write_u32_be(pb + 18, name_ptr).unwrap();
+            loaded
+                .memory
+                .write_u16_be(pb + 22, PPC_BOOT_VOLUME_REF_NUM as u16)
+                .unwrap();
+            loaded
+                .memory
+                .write_u32_be(pb + 48, PPC_PREFERENCES_DIR_ID)
+                .unwrap();
+            loaded.memory.write_u32_be(pb + 72, 0xFFFF_FFFF).unwrap();
+            loaded.memory.write_u32_be(pb + 76, 0xFFFF_FFFF).unwrap();
+            loaded.push_test_vfs_file(PpcVfsFileRecord {
+                path: path.to_string(),
+                data: (b"world".to_vec()).into(),
+                creator: u32::from_be_bytes(*b"bNzD"),
+                file_type: u32::from_be_bytes(*b"wRlD"),
+                finder_flags: 0,
+                dirty: false,
+            });
+            loaded
+                .process_file_system
+                .classic_vfs_metadata
+                .with_mut(|metadata| {
+                    metadata.insert(
+                        path.to_string(),
+                        crate::process_context::ProcessVfsMetadata {
+                            finder_location_and_folder: [0; 6],
+                            file_id: 40,
+                            parent_dir_id: PPC_PREFERENCES_DIR_ID,
+                            file_type: u32::from_be_bytes(*b"wRlD"),
+                            creator: u32::from_be_bytes(*b"bNzD"),
+                            finder_flags: 0,
+                            created_date: 0xB173_9443,
+                            modified_date: 0xB69F_7611,
+                        },
+                    );
+                });
+            loaded.cpu.gpr[3] = pb;
+
+            let probe = loaded.run_with_hle_imports(64);
+
+            assert_eq!(probe.handled_import_count, 1);
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+            assert_eq!(loaded.memory.read_u32_be(pb + 72), Some(0xB173_9443));
+            assert_eq!(loaded.memory.read_u32_be(pb + 76), Some(0xB69F_7611));
+        }
+    }
+
+    #[test]
+    fn pb_get_cat_info_searches_a_working_directory_and_keeps_its_ref() {
+        let pef = synthetic_pef_with_import(b"PBGetCatInfoSync");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let wd_ref = -32000i16;
+        loaded.working_directories.with_mut(|directories| {
+            directories.insert(
+                wd_ref,
+                ProcessWorkingDirectory {
+                    ref_num: wd_ref,
+                    volume_ref_num: PPC_BOOT_VOLUME_REF_NUM,
+                    dir_id: PPC_PREFERENCES_DIR_ID,
+                    proc_id: 0,
+                },
+            );
+        });
+        let pb = PPC_DATA_BASE + 0x1000;
+        let name_ptr = pb + 128;
+        loaded.memory.add_region(pb, vec![0; 256]);
+        write_ppc_pstring(&mut loaded.memory, name_ptr, b"Test App Prefs");
+        loaded.memory.write_u32_be(pb + 18, name_ptr).unwrap();
+        loaded.memory.write_u16_be(pb + 22, wd_ref as u16).unwrap();
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: "System Folder/Preferences/Test App Prefs".to_string(),
+            data: (b"prefs".to_vec()).into(),
+            creator: u32::from_be_bytes(*b"NanO"),
+            file_type: u32::from_be_bytes(*b"pref"),
+            finder_flags: 0,
+            dirty: false,
+        });
+        loaded.cpu.gpr[3] = pb;
+
+        loaded.run_with_hle_imports(64);
+
+        assert_eq!(loaded.memory.read_u16_be(pb + 16), Some(PPC_NO_ERR as u16));
+        assert_eq!(loaded.memory.read_u16_be(pb + 22), Some(wd_ref as u16));
+        assert_eq!(
+            loaded.memory.read_u32_be(pb + 100),
+            Some(PPC_PREFERENCES_DIR_ID)
+        );
+    }
+
+    #[test]
     fn pb_get_cat_info_resolves_a_full_path_on_a_mounted_volume() {
         let pef = synthetic_pef_with_import(b"PBGetCatInfoSync");
         let mut loaded = load_pef_application(&pef).unwrap();
@@ -3347,10 +4990,12 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         assert_eq!(probe.unsupported_import_index, None);
         assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
         assert_eq!(loaded.memory.read_u16_be(pb + 22), Some((-2i16) as u16));
-        assert_eq!(loaded.memory.read_u32_be(pb + 100), Some(42));
+        // A file at a mounted volume's root has parent fsRtDirID on that
+        // volume. Inside Macintosh: Files (1992), pp. 1-27 and 2-85.
+        assert_eq!(loaded.memory.read_u32_be(pb + 100), Some(PPC_ROOT_DIR_ID));
         assert_eq!(
             ppc_read_pstring_bytes(&mut loaded.memory, name_ptr),
-            Some(b"ToolBot Power Supply".to_vec())
+            Some(b"Gridz\xaa CD:ToolBot Power Supply".to_vec())
         );
     }
 
@@ -3666,7 +5311,7 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         let pb = PPC_DATA_BASE + 0x1000;
         let name_ptr = pb + 128;
         loaded.memory.add_region(pb, vec![0; 256]);
-        write_ppc_pstring(&mut loaded.memory, name_ptr, b"Preferences");
+        write_ppc_pstring(&mut loaded.memory, name_ptr, b"MacintoshHD:System Folder:Preferences");
         loaded.memory.write_u32_be(pb + 18, name_ptr).unwrap();
         loaded
             .memory
@@ -3686,14 +5331,9 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
         assert_eq!(loaded.memory.read_u16_be(pb + 16), Some(PPC_NO_ERR as u16));
         assert_eq!(loaded.memory.read_u8(pb + 30), Some(0x10));
-        assert_eq!(
-            loaded.memory.read_u32_be(pb + 32),
-            Some(u32::from_be_bytes(*b"fold"))
-        );
-        assert_eq!(
-            loaded.memory.read_u32_be(pb + 36),
-            Some(u32::from_be_bytes(*b"MACS"))
-        );
+        // Preferences has no saved Finder window bounds.
+        assert_eq!(loaded.memory.read_u32_be(pb + 32), Some(0));
+        assert_eq!(loaded.memory.read_u32_be(pb + 36), Some(0));
         assert_eq!(
             loaded.memory.read_u32_be(pb + 48),
             Some(PPC_PREFERENCES_DIR_ID)
@@ -3701,6 +5341,10 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         assert_eq!(
             loaded.memory.read_u32_be(pb + 100),
             Some(PPC_SYSTEM_FOLDER_DIR_ID)
+        );
+        assert_eq!(
+            ppc_read_pstring_bytes(&mut loaded.memory, name_ptr).as_deref(),
+            Some(b"MacintoshHD:System Folder:Preferences".as_slice())
         );
     }
 
@@ -3952,6 +5596,7 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
             .memory
             .write_u32_be(pb + 36, u32::from_be_bytes(*b"ttxt"))
             .unwrap();
+        loaded.memory.write_bytes(pb + 42, &[0, 42, 0, 75, 0, 3]).unwrap();
         loaded.memory.write_u16_be(pb + 40, 0x4000).unwrap();
         loaded
             .memory
@@ -4001,6 +5646,15 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         );
         assert_eq!(loaded.vfs_resource_files[0].finder_flags, 0x4000);
         assert!(loaded.vfs_resource_files[0].dirty);
+        loaded.memory.write_bytes(pb + 42, &[0; 6]).unwrap();
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::PBGetCatInfo;
+        loaded.cpu.gpr[3] = pb;
+        loaded.run_with_hle_imports(64);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+        assert_eq!(loaded.memory.read_u32_be(pb + 42), Some(0x002a_004b));
+        assert_eq!(loaded.memory.read_u16_be(pb + 46), Some(3));
     }
 
     #[test]
@@ -4020,12 +5674,14 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         loaded.memory.write_u16_be(pb + 28, 0).unwrap();
         loaded
             .memory
-            .write_u32_be(pb + 32, u32::from_be_bytes(*b"fold"))
+            .write_u32_be(pb + 32, 0x0064_0078)
             .unwrap();
         loaded
             .memory
-            .write_u32_be(pb + 36, u32::from_be_bytes(*b"MACS"))
+            .write_u32_be(pb + 36, 0x012c_01a4)
             .unwrap();
+        loaded.memory.write_bytes(pb + 42, &[0, 42, 0, 75, 0, 3]).unwrap();
+        loaded.memory.write_bytes(pb + 84, &[0xa5; 16]).unwrap();
         loaded.memory.write_u16_be(pb + 40, 0x0010).unwrap();
         loaded
             .memory
@@ -4054,7 +5710,8 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         loaded.memory.write_u16_be(pb + 16, 0x3fff).unwrap();
         loaded.memory.write_u32_be(pb + 32, 0).unwrap();
         loaded.memory.write_u32_be(pb + 36, 0).unwrap();
-        loaded.memory.write_u16_be(pb + 40, 0).unwrap();
+        loaded.memory.write_bytes(pb + 40, &[0; 8]).unwrap();
+        loaded.memory.write_bytes(pb + 84, &[0; 16]).unwrap();
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
         loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::PBGetCatInfo;
@@ -4069,13 +5726,18 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         assert_eq!(loaded.memory.read_u8(pb + 30), Some(0x10));
         assert_eq!(
             loaded.memory.read_u32_be(pb + 32),
-            Some(PPC_DIRECTORY_FILE_TYPE)
+            Some(0x0064_0078)
         );
         assert_eq!(
             loaded.memory.read_u32_be(pb + 36),
-            Some(PPC_DIRECTORY_CREATOR)
+            Some(0x012c_01a4)
         );
         assert_eq!(loaded.memory.read_u16_be(pb + 40), Some(0x0010));
+        let mut extended = [0; 16];
+        loaded.memory.read_bytes_into(pb + 84, &mut extended).unwrap();
+        assert_eq!(extended, [0xa5; 16]);
+        assert_eq!(loaded.memory.read_u32_be(pb + 42), Some(0x002a_004b));
+        assert_eq!(loaded.memory.read_u16_be(pb + 46), Some(3));
         let exports = loaded.take_dirty_vfs_directories();
         assert_eq!(exports.len(), 1);
         assert_eq!(exports[0].path, "System Folder/Preferences");
@@ -4374,7 +6036,9 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
-    fn hle_import_runner_fsp_open_df_resolves_unique_archive_suffix_path() {
+    fn hle_import_runner_fsp_open_df_does_not_search_the_volume_for_a_partial_path() {
+        // :audio:song_pangea names a folder under the root that doesn't exist;
+        // the file under Data is not found by searching the volume.
         let pef = synthetic_pef_with_import(b"FSpOpenDF");
         let mut loaded = load_pef_application(&pef).unwrap();
         let data_dir_id = PPC_FIRST_DYNAMIC_DIR_ID;
@@ -4425,13 +6089,14 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
 
         assert_eq!(probe.handled_import_count, 1);
         assert_eq!(probe.unsupported_import_index, None);
-        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
-        assert_eq!(loaded.files.len(), 1);
-        assert_eq!(loaded.files[0].path, "Data/Audio/Song_Pangea");
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+        assert!(loaded.files.is_empty());
     }
 
     #[test]
-    fn hle_import_runner_fsp_open_df_prefers_unique_non_empty_file_over_empty_placeholder() {
+    fn hle_import_runner_fsp_open_df_opens_the_named_file_not_a_namesake_elsewhere() {
+        // The FSSpec names a file in the application folder; that file opens,
+        // even when it is empty and a namesake elsewhere has data.
         let pef = synthetic_pef_with_import(b"FSpOpenDF");
         let mut loaded = load_pef_application(&pef).unwrap();
         let app_dir_id = PPC_FIRST_DYNAMIC_DIR_ID;
@@ -4492,10 +6157,7 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         assert_eq!(probe.unsupported_import_index, None);
         assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
         assert_eq!(loaded.files.len(), 1);
-        assert_eq!(
-            loaded.files[0].path,
-            "Gridz Demo/Gridz Data/Gridz Demo Bits"
-        );
+        assert_eq!(loaded.files[0].path, "Gridz Demo/Gridz Demo Bits");
     }
 
     #[test]
@@ -4922,9 +6584,130 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
-    fn hle_import_runner_handles_open_res_file_by_basename() {
+    fn open_res_file_full_path_strips_the_boot_volume_among_duplicates() {
         let pef = synthetic_pef_with_import(b"OpenResFile");
         let mut loaded = load_pef_application(&pef).unwrap();
+        let name_ptr = PPC_DATA_BASE + 0x1000;
+        loaded.memory.add_region(name_ptr, vec![0; 64]);
+        write_ppc_pstring(&mut loaded.memory, name_ptr, b"MacintoshHD:A:RSRC:ITEM.RSL");
+        for path in ["A/RSRC/item.rsl", "B/RSRC/item.rsl"] {
+            loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
+                path: path.to_string(),
+                creator: 0,
+                file_type: 0,
+                finder_flags: 0,
+                resource_len: 0,
+                raw_data: None,
+                map_attrs: 0,
+                dirty: false,
+            });
+        }
+        loaded.cpu.gpr[3] = name_ptr;
+
+        loaded.run_with_hle_imports(64);
+
+        assert_eq!(loaded.test_resource_error(), PPC_NO_ERR);
+        assert_eq!(loaded.resource_files[0].path, "A/RSRC/item.rsl");
+    }
+
+    #[test]
+    fn pb_open_wd_resolves_the_directory_named_by_io_name_ptr() {
+        let pef = synthetic_pef_with_import(b"PBOpenWDSync");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let pb = PPC_DATA_BASE + 0x1000;
+        let name_ptr = pb + 128;
+        loaded.memory.add_region(pb, vec![0; 256]);
+        write_ppc_pstring(&mut loaded.memory, name_ptr, b"System Folder");
+        loaded.memory.write_u32_be(pb + 18, name_ptr).unwrap();
+        loaded.memory.write_u32_be(pb + 48, PPC_ROOT_DIR_ID).unwrap();
+        loaded.cpu.gpr[3] = pb;
+
+        loaded.run_with_hle_imports(64);
+
+        assert_eq!(loaded.memory.read_u16_be(pb + 16), Some(PPC_NO_ERR as u16));
+        assert_ne!(loaded.memory.read_u32_be(pb + 48), Some(PPC_ROOT_DIR_ID));
+
+        write_ppc_pstring(&mut loaded.memory, name_ptr, b"Missing");
+        loaded.memory.write_u32_be(pb + 48, PPC_ROOT_DIR_ID).unwrap();
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = loaded.halt_pc;
+        loaded.cpu.gpr[3] = pb;
+
+        loaded.run_with_hle_imports(64);
+
+        assert_eq!(loaded.memory.read_u16_be(pb + 16), Some(PPC_DIR_NF_ERR as u16));
+    }
+
+    #[test]
+    fn pb_open_wd_resolves_vref_zero_to_the_hset_vol_default_directory() {
+        // Bubble Trouble HSetVols into its music folder, then calls PBOpenWD
+        // with ioVRefNum 0, ioWDDirID 0, and ioNamePtr ":" to obtain a
+        // working directory for that folder.
+        let pef = synthetic_pef_with_import(b"PBOpenWDSync");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let default_wd = 77;
+        loaded.working_directories.with_mut(|directories| {
+            directories.insert(
+                default_wd,
+                ProcessWorkingDirectory {
+                    ref_num: default_wd,
+                    volume_ref_num: PPC_BOOT_VOLUME_REF_NUM,
+                    dir_id: PPC_PREFERENCES_DIR_ID,
+                    proc_id: 0,
+                },
+            );
+        });
+        loaded
+            .application_working_directory_ref_num
+            .with_mut(|ref_num| *ref_num = default_wd);
+        let pb = PPC_DATA_BASE + 0x1000;
+        let name_ptr = pb + 128;
+        loaded.memory.add_region(pb, vec![0; 256]);
+
+        for name in [&b":"[..], &b""[..]] {
+            write_ppc_pstring(&mut loaded.memory, name_ptr, name);
+            loaded.memory.write_u32_be(pb + 18, name_ptr).unwrap();
+            loaded.memory.write_u16_be(pb + 22, 0).unwrap();
+            loaded.memory.write_u32_be(pb + 48, 0).unwrap();
+            loaded.cpu.pc = loaded.entry_pc;
+            loaded.cpu.lr = loaded.halt_pc;
+            loaded.cpu.gpr[3] = pb;
+
+            loaded.run_with_hle_imports(64);
+
+            assert_eq!(
+                loaded.memory.read_u16_be(pb + 16),
+                Some(PPC_NO_ERR as u16),
+                "name {name:?}"
+            );
+            assert_eq!(
+                loaded.memory.read_u32_be(pb + 48),
+                Some(PPC_PREFERENCES_DIR_ID),
+                "name {name:?}"
+            );
+            assert_eq!(
+                loaded.memory.read_u16_be(pb + 32),
+                Some(PPC_BOOT_VOLUME_REF_NUM as u16),
+                "name {name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hle_import_runner_open_res_file_opens_in_the_default_directory() {
+        // OpenResFile opens the named file "in the application's default
+        // directory" (Inside Macintosh: More Macintosh Toolbox (1993),
+        // p. 1-66); a reopen returns the same reference.
+        let pef = synthetic_pef_with_import(b"OpenResFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        // CurDirStore is the default directory every call reads back.
+        loaded
+            .memory
+            .write_u32_be(crate::memory::globals::addr::CUR_DIR_STORE, PPC_PREFERENCES_DIR_ID)
+            .unwrap();
+        loaded
+            .default_dir_id
+            .with_mut(|default_dir_id| *default_dir_id = PPC_PREFERENCES_DIR_ID);
         let name_ptr = PPC_DATA_BASE + 0x1000;
         loaded.memory.add_region(name_ptr, vec![0; 64]);
         write_ppc_pstring(&mut loaded.memory, name_ptr, b"Test App Prefs");
@@ -4974,40 +6757,89 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
-    fn hle_import_runner_open_res_file_scopes_duplicate_basename_to_launched_app() {
-        let pef = synthetic_pef_with_import(b"OpenResFile");
-        let mut loaded = load_pef_application(&pef).unwrap();
-        let name_ptr = PPC_DATA_BASE + 0x1000;
-        loaded.memory.add_region(name_ptr, vec![0; 64]);
-        write_ppc_pstring(&mut loaded.memory, name_ptr, b"Board.Map");
-        loaded.set_launched_app_path("Demo Install/Game Folder/Gridz Demo");
-        for path in [
-            "Full Install/Game Data/Graphics/Board.Map",
-            "Demo Install/Game Folder/Game Data/Graphics/Board.Map",
+    fn hle_import_runner_open_res_file_ignores_a_namesake_outside_the_default_directory() {
+        // OpenResFile looks only in the default directory (More Macintosh
+        // Toolbox, p. 1-66). An application that keeps its art in a folder
+        // makes that folder the default first; a file of the same name
+        // elsewhere on the volume is never chosen, and without the folder
+        // selected the open fails.
+        for (default_folder, expected) in [
+            (Some("Demo Install/Game Folder/Game Data/Graphics"), Some(1usize)),
+            (None, None),
         ] {
-            loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
-                path: path.to_string(),
-                creator: u32::from_be_bytes(*b"BABL"),
-                file_type: u32::from_be_bytes(*b"PICT"),
-                finder_flags: 0,
-                resource_len: 0,
-                raw_data: None,
-                map_attrs: 0,
-                dirty: false,
-            });
+            let pef = synthetic_pef_with_import(b"OpenResFile");
+            let mut loaded = load_pef_application(&pef).unwrap();
+            let name_ptr = PPC_DATA_BASE + 0x1000;
+            loaded.memory.add_region(name_ptr, vec![0; 64]);
+            write_ppc_pstring(&mut loaded.memory, name_ptr, b"Board.Map");
+            let paths = [
+                "Full Install/Game Data/Graphics/Board.Map",
+                "Demo Install/Game Folder/Game Data/Graphics/Board.Map",
+            ];
+            let mut directories = initial_ppc_vfs_directories();
+            let mut next_dir_id = PPC_FIRST_DYNAMIC_DIR_ID;
+            for path in paths {
+                let mut parent = PPC_ROOT_DIR_ID;
+                let mut prefix = String::new();
+                let components: Vec<_> = path.split('/').collect();
+                for component in &components[..components.len() - 1] {
+                    if !prefix.is_empty() {
+                        prefix.push('/');
+                    }
+                    prefix.push_str(component);
+                    if let Some(existing) = directories.iter().find(|dir| dir.path == prefix) {
+                        parent = existing.dir_id;
+                        continue;
+                    }
+                    directories.push(PpcVfsDirectory {
+                        dir_id: next_dir_id,
+                        parent_dir_id: parent,
+                        path: prefix.clone(),
+                        creator: PPC_DIRECTORY_CREATOR,
+                        file_type: PPC_DIRECTORY_FILE_TYPE,
+                        finder_flags: 0,
+                        dirty: false,
+                    });
+                    parent = next_dir_id;
+                    next_dir_id += 1;
+                }
+                loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
+                    path: path.to_string(),
+                    creator: u32::from_be_bytes(*b"BABL"),
+                    file_type: u32::from_be_bytes(*b"PICT"),
+                    finder_flags: 0,
+                    resource_len: 0,
+                    raw_data: None,
+                    map_attrs: 0,
+                    dirty: false,
+                });
+            }
+            let default_dir_id = default_folder
+                .and_then(|folder| directories.iter().find(|dir| dir.path == folder))
+                .map_or(PPC_ROOT_DIR_ID, |dir| dir.dir_id);
+            loaded.seed_vfs_directories(directories, default_dir_id, next_dir_id);
+            loaded
+                .memory
+                .write_u32_be(crate::memory::globals::addr::CUR_DIR_STORE, default_dir_id)
+                .unwrap();
+            loaded.cpu.gpr[3] = name_ptr;
+
+            let probe = loaded.run_with_hle_imports(64);
+
+            assert_eq!(probe.handled_import_count, 1);
+            assert_eq!(probe.unsupported_import_index, None);
+            match expected {
+                Some(index) => {
+                    assert_eq!(loaded.cpu.gpr[3], PPC_FIRST_FILE_REF_NUM as u16 as u32);
+                    assert_eq!(loaded.resource_files.len(), 1);
+                    assert_eq!(loaded.resource_files[0].path, paths[index]);
+                }
+                None => {
+                    assert_eq!(loaded.cpu.gpr[3], u32::from(u16::MAX));
+                    assert!(loaded.resource_files.is_empty());
+                }
+            }
         }
-        loaded.cpu.gpr[3] = name_ptr;
-
-        let probe = loaded.run_with_hle_imports(64);
-
-        assert_eq!(probe.handled_import_count, 1);
-        assert_eq!(probe.unsupported_import_index, None);
-        assert_eq!(loaded.cpu.gpr[3], PPC_FIRST_FILE_REF_NUM as u16 as u32);
-        assert_eq!(loaded.resource_files.len(), 1);
-        assert_eq!(
-            loaded.resource_files[0].path,
-            "Demo Install/Game Folder/Game Data/Graphics/Board.Map"
-        );
     }
 
     #[test]
@@ -5345,36 +7177,6 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
                 && resource.res_type == u32::from_be_bytes(*b"PICT")
                 && resource.data == b"pictdata"
         }));
-    }
-
-    #[test]
-    fn ppc_vfs_file_or_resource_path_matches_path_qualified_parent_basename() {
-        let vfs_files = vec![PpcVfsFileRecord {
-            path: "Gridz Demo/Gridz Data/Control Files/Game Control 2".to_string(),
-            data: (Vec::new()).into(),
-            creator: 0,
-            file_type: 0,
-            finder_flags: 0,
-            dirty: false,
-        }];
-        let vfs_resource_files = Vec::new();
-
-        assert_eq!(
-            ppc_vfs_file_or_resource_path_by_parent_basename(
-                &vfs_files,
-                &vfs_resource_files,
-                "Gridz Demo Mojibake/Gridz Data Mojibake/Control Files/Game Control 2",
-            ),
-            Some("Gridz Demo/Gridz Data/Control Files/Game Control 2".to_string())
-        );
-        assert_eq!(
-            ppc_vfs_file_or_resource_path_by_parent_basename(
-                &vfs_files,
-                &vfs_resource_files,
-                "Gridz Demo Mojibake/Gridz Data Mojibake/Graphics/Common/Game Control 2",
-            ),
-            None
-        );
     }
 
     #[test]
@@ -6154,6 +7956,202 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
+    fn ppc_vfs_resource_index_searches_down_from_the_current_file() {
+        let pict = u32::from_be_bytes(*b"PICT");
+        let record = |ref_num: i16, res_id: i16| PpcVfsResourceRecord {
+            ref_num,
+            path: format!("File {ref_num}"),
+            res_type: pict,
+            res_id,
+            name: Vec::new(),
+            data: Vec::new().into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        };
+        let resources = vec![
+            record(133, 207),
+            record(139, 207),
+            record(140, 1),
+            record(141, 208),
+        ];
+
+        // The most recently opened file below the current one wins.
+        assert_eq!(ppc_vfs_resource_index(&resources, 140, pict, 207, false), Some(1));
+        // The current file still wins over everything else.
+        assert_eq!(ppc_vfs_resource_index(&resources, 133, pict, 207, false), Some(0));
+        // A file below the current one is preferred to one opened later.
+        assert_eq!(ppc_vfs_resource_index(&resources, 135, pict, 207, false), Some(0));
+        // Nothing lower in the chain: an open file is still found.
+        assert_eq!(ppc_vfs_resource_index(&resources, 140, pict, 208, false), Some(3));
+        assert_eq!(ppc_vfs_resource_index(&resources, 140, pict, 999, false), None);
+    }
+
+    #[test]
+    fn ppc_vfs_resource_index_cached_matches_linear_and_tracks_mutations() {
+        let pict = u32::from_be_bytes(*b"PICT");
+        let wctb = u32::from_be_bytes(*b"wctb");
+        let record = |ref_num: i16, path: &str, res_type: u32, res_id: i16| PpcVfsResourceRecord {
+            ref_num,
+            path: path.to_string(),
+            res_type,
+            res_id,
+            name: Vec::new(),
+            data: Vec::new().into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        };
+        let mut resources = ProcessVfsResourceRecords::from(vec![
+            record(PPC_CLOSED_RESOURCE_REF_NUM, "Closed", pict, 207),
+            record(133, "File 133", pict, 207),
+            record(139, "File 139", pict, 207),
+            record(141, "File 141", pict, 208),
+            record(0, "__system__/wctb", wctb, 0),
+        ]);
+
+        assert!(!resources.has_type_id_index());
+        for current_ref in [0, 133, 135, 139, 140, 141, 145] {
+            for current_only in [false, true] {
+                for (res_type, res_id) in [(pict, 207), (pict, 208), (pict, 999), (wctb, 0)] {
+                    assert_eq!(
+                        ppc_vfs_resource_index_cached(
+                            &resources,
+                            current_ref,
+                            res_type,
+                            res_id,
+                            current_only
+                        ),
+                        ppc_vfs_resource_index(
+                            &resources,
+                            current_ref,
+                            res_type,
+                            res_id,
+                            current_only
+                        ),
+                        "mismatch for ref={current_ref} current_only={current_only} type={res_type:#x} id={res_id}"
+                    );
+                }
+            }
+        }
+        assert!(resources.has_type_id_index());
+
+        // Handle updates and incremental pushes keep the cached index warm.
+        resources.set_handle(2, 0x1234_5678);
+        assert!(resources.has_type_id_index());
+        resources.clear_handle(0x1234_5678);
+        assert!(resources.has_type_id_index());
+        assert_eq!(resources[2].handle, 0);
+
+        resources.push(record(140, "File 140", wctb, 0));
+        assert!(resources.has_type_id_index());
+        // An actual open resource now shadows the cached System fallback.
+        assert_eq!(
+            ppc_vfs_resource_index_cached(&resources, 140, wctb, 0, false),
+            Some(5)
+        );
+        assert_eq!(
+            ppc_vfs_resource_index_cached(&resources, 140, wctb, 0, true),
+            Some(5)
+        );
+
+        // Mutating through DerefMut invalidates the index and updates results.
+        resources[2].ref_num = PPC_CLOSED_RESOURCE_REF_NUM;
+        assert!(!resources.has_type_id_index());
+        assert_eq!(
+            ppc_vfs_resource_index_cached(&resources, 140, pict, 207, false),
+            Some(1)
+        );
+        assert!(resources.has_type_id_index());
+
+        resources.remove(1);
+        assert!(!resources.has_type_id_index());
+        assert_eq!(
+            ppc_vfs_resource_index_cached(&resources, 140, pict, 207, false),
+            None
+        );
+    }
+
+    #[test]
+    fn hle_get_and_release_resource_preserve_vfs_resource_index() {
+        let pef = synthetic_pef_with_import(b"GetResource");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        loaded.set_current_resource_refnum(PPC_FIRST_FILE_REF_NUM);
+        let res_type = u32::from_be_bytes(*b"STR#");
+        loaded.process_file_system.push_vfs_resource(PpcVfsResourceRecord {
+            ref_num: PPC_FIRST_FILE_REF_NUM,
+            path: "Strings".to_string(),
+            res_type,
+            res_id: 128,
+            name: Vec::new(),
+            data: vec![0, 1, 2, b'O', b'K'].into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+
+        loaded.cpu.gpr[3] = res_type;
+        loaded.cpu.gpr[4] = 128;
+        let probe = loaded.run_with_hle_imports(64);
+        assert_eq!(probe.handled_import_count, 1);
+        let handle = loaded.cpu.gpr[3];
+        assert_ne!(handle, 0);
+        assert!(
+            loaded
+                .process_file_system
+                .vfs_resources
+                .has_type_id_index(),
+            "GetResource must leave the VFS resource index warm across HLE dispatch"
+        );
+
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::ReleaseResource;
+        loaded.cpu.gpr[3] = handle;
+        let probe = loaded.run_with_hle_imports(64);
+        assert_eq!(probe.handled_import_count, 1);
+        assert!(
+            loaded
+                .process_file_system
+                .vfs_resources
+                .has_type_id_index(),
+            "ReleaseResource must leave the VFS resource index warm"
+        );
+
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::GetResource;
+        loaded.cpu.gpr[3] = res_type;
+        loaded.cpu.gpr[4] = 128;
+        let probe = loaded.run_with_hle_imports(64);
+        assert_eq!(probe.handled_import_count, 1);
+        let reloaded = loaded.cpu.gpr[3];
+        assert_ne!(reloaded, 0);
+
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::RemoveResource;
+        loaded.cpu.gpr[3] = reloaded;
+        let probe = loaded.run_with_hle_imports(64);
+        assert_eq!(probe.handled_import_count, 1);
+        assert!(
+            !loaded
+                .process_file_system
+                .vfs_resources
+                .has_type_id_index(),
+            "RemoveResource mutates the resource list and must invalidate the index"
+        );
+
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::GetResource;
+        loaded.cpu.gpr[3] = res_type;
+        loaded.cpu.gpr[4] = 128;
+        let probe = loaded.run_with_hle_imports(64);
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(loaded.cpu.gpr[3], 0);
+    }
+
+    #[test]
     fn hle_import_runner_handles_get1_ind_resource() {
         let pef = synthetic_pef_with_import(b"Get1IndResource");
         let mut loaded = load_pef_application(&pef).unwrap();
@@ -6461,6 +8459,85 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         assert_eq!(probe.unsupported_import_index, None);
         assert_eq!(loaded.cpu.gpr[3], handle);
         assert_eq!(loaded.test_resource_error(), PPC_NO_ERR);
+    }
+
+    #[test]
+    fn read_only_reopen_gets_closable_refnum_without_closing_first_map() {
+        // Technote 1120: FSpOpenResFile with fsRdPerm on a fork the process
+        // already has open adds a new read-only map with its own refnum.
+        // Diablo II's Storm library reopens the application that way and
+        // closes the refnum; the application's own map (and its cicn dialog
+        // icons) must stay open.
+        let pef = synthetic_pef_with_import(b"FSpCreateResFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let spec_ptr = PPC_DATA_BASE + 0x1000;
+        let data_ptr = PPC_DATA_BASE + 0x1100;
+        let handle = PPC_DATA_BASE + 0x1140;
+        let name_ptr = PPC_DATA_BASE + 0x1150;
+        loaded.memory.add_region(spec_ptr, vec![0; 0x200]);
+        write_ppc_fsspec(
+            &mut loaded.memory,
+            spec_ptr,
+            PPC_BOOT_VOLUME_REF_NUM,
+            PPC_PREFERENCES_DIR_ID,
+            b"Shared Fork",
+        );
+        let call = |loaded: &mut PpcLoadedApp,
+                        target: PpcImportDispatcherTarget,
+                        args: &[u32]| {
+            loaded.cpu.pc = loaded.entry_pc;
+            loaded.imports[0].dispatcher_target = target;
+            for (index, arg) in args.iter().enumerate() {
+                loaded.cpu.gpr[3 + index] = *arg;
+            }
+            let probe = loaded.run_with_hle_imports(64);
+            assert_eq!(probe.handled_import_count, 1);
+            assert_eq!(probe.unsupported_import_index, None);
+            assert_eq!(loaded.test_resource_error(), PPC_NO_ERR);
+        };
+        call(
+            &mut loaded,
+            PpcImportDispatcherTarget::FSpCreateResFile,
+            &[spec_ptr, u32::from_be_bytes(*b"Nano"), u32::from_be_bytes(*b"pref"), 0],
+        );
+        call(&mut loaded, PpcImportDispatcherTarget::FSpOpenResFile, &[spec_ptr, 3]);
+        let first = PPC_FIRST_FILE_REF_NUM;
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(first));
+        for (offset, byte) in b"icon".iter().copied().enumerate() {
+            loaded.memory.write_u8(data_ptr + offset as u32, byte).unwrap();
+        }
+        loaded.memory.write_u32_be(handle, data_ptr).unwrap();
+        write_ppc_pstring(&mut loaded.memory, name_ptr, b"Icon");
+        test_handles!(loaded).push(PpcHandleRecord {
+            handle,
+            ptr: data_ptr,
+            size: 4,
+            capacity: 4,
+        });
+        call(
+            &mut loaded,
+            PpcImportDispatcherTarget::AddResource,
+            &[handle, u32::from_be_bytes(*b"cicn"), 3200, name_ptr],
+        );
+
+        // fsRdPerm reopen: a distinct refnum on top of the chain.
+        call(&mut loaded, PpcImportDispatcherTarget::FSpOpenResFile, &[spec_ptr, 1]);
+        let second = first + 1;
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(second));
+        assert_eq!(*loaded.process_file_system.current_resource_file, second);
+        assert_eq!(loaded.resource_files.len(), 2);
+
+        call(&mut loaded, PpcImportDispatcherTarget::CloseResFile, &[second as u16 as u32]);
+        assert_eq!(loaded.resource_files.len(), 1);
+        assert_eq!(loaded.process_file_system.vfs_resources[0].ref_num, first);
+
+        call(&mut loaded, PpcImportDispatcherTarget::UseResFile, &[first as u16 as u32]);
+        call(
+            &mut loaded,
+            PpcImportDispatcherTarget::Get1Resource,
+            &[u32::from_be_bytes(*b"cicn"), 3200],
+        );
+        assert_eq!(loaded.cpu.gpr[3], handle);
     }
 
     #[test]
@@ -9032,13 +11109,14 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
             handle: 0,
         });
 
-        // CountTypes sees two distinct types; Count1Types sees only STR in
-        // the current file, even though STR also occurs in another file.
+        // CountTypes sees the two distinct types of the open files and the
+        // System file's font families; Count1Types sees only STR in the
+        // current file, even though STR also occurs in another file.
         loaded.cpu.pc = loaded.entry_pc;
         loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::CountTypes;
         let probe = loaded.run_with_hle_imports(64);
         assert_eq!(probe.unsupported_import_index, None);
-        assert_eq!(loaded.cpu.gpr[3] as i16, 2);
+        assert_eq!(loaded.cpu.gpr[3] as i16, 3);
         assert_eq!(loaded.test_resource_error(), PPC_NO_ERR);
 
         loaded.cpu.pc = loaded.entry_pc;
@@ -9053,7 +11131,7 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         loaded.cpu.pc = loaded.entry_pc;
         loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::GetIndType;
         loaded.cpu.gpr[3] = type_output;
-        loaded.cpu.gpr[4] = 1;
+        loaded.cpu.gpr[4] = 2;
         let probe = loaded.run_with_hle_imports(64);
         assert_eq!(probe.unsupported_import_index, None);
         assert_eq!(
@@ -9341,6 +11419,7 @@ fn ppc_pb_get_fcb_info_reports_open_data_and_application_resource_forks() {
             &[],
             &[],
             Some("Escape Velocity"),
+            &[],
         ),
         PPC_NO_ERR
     );
@@ -9376,6 +11455,7 @@ fn ppc_pb_get_fcb_info_reports_open_data_and_application_resource_forks() {
             &resource_forks,
             &[],
             Some(resource_path),
+            &[],
         ),
         PPC_NO_ERR
     );
@@ -9950,6 +12030,15 @@ fn import_bindings_classify_file_manager_imports() {
 
 #[test]
 fn fsp_open_rf_writes_raw_resource_fork_without_changing_data_fork() {
+    exercise_resource_fork_write(true);
+}
+
+#[test]
+fn fsp_open_rf_persists_first_write_to_empty_resource_fork() {
+    exercise_resource_fork_write(false);
+}
+
+fn exercise_resource_fork_write(existing_fork: bool) {
     let pef = synthetic_pef_with_import(b"FSpOpenRF");
     let mut loaded = load_pef_application(&pef).unwrap();
     let path = "Test Fork";
@@ -9974,16 +12063,18 @@ fn fsp_open_rf_writes_raw_resource_fork_without_changing_data_fork() {
         finder_flags: 0,
         dirty: false,
     });
-    loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
-        path: path.to_string(),
-        creator: 0,
-        file_type: 0,
-        finder_flags: 0,
-        resource_len: 4,
-        raw_data: Some(b"fork".to_vec().into()),
-        map_attrs: 0,
-        dirty: false,
-    });
+    if existing_fork {
+        loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
+            path: path.to_string(),
+            creator: 0,
+            file_type: 0,
+            finder_flags: 0,
+            resource_len: 4,
+            raw_data: Some(b"fork".to_vec().into()),
+            map_attrs: 0,
+            dirty: false,
+        });
+    }
     loaded.cpu.gpr[3] = spec_ptr;
     loaded.cpu.gpr[4] = 3;
     loaded.cpu.gpr[5] = ref_num_out_ptr;
@@ -10013,7 +12104,28 @@ fn fsp_open_rf_writes_raw_resource_fork_without_changing_data_fork() {
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
     assert_eq!(loaded.vfs_files.len(), 1);
     assert_eq!(loaded.vfs_files[0].data, b"data");
-    assert_eq!(loaded.vfs_resource_files[0].raw_data.as_ref().unwrap(), b"XYrk");
+    let expected: &[u8] = if existing_fork { b"XYrk" } else { b"XY" };
+    assert_eq!(&loaded.vfs_resource_files[0].raw_data.as_ref().unwrap()[..], expected);
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.imports[0].dispatcher_target = dispatcher_target_for_import("InterfaceLib", "FSpOpenRF");
+    loaded.cpu.gpr[3] = spec_ptr;
+    loaded.cpu.gpr[4] = 1;
+    loaded.cpu.gpr[5] = ref_num_out_ptr;
+    assert_eq!(loaded.run_with_hle_imports(64).handled_import_count, 1);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    let reopened = loaded.memory.read_u16_be(ref_num_out_ptr).unwrap();
+    loaded.memory.write_u32_be(count_ptr, expected.len() as u32).unwrap();
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::FSRead;
+    loaded.cpu.gpr[3] = u32::from(reopened);
+    loaded.cpu.gpr[4] = count_ptr;
+    loaded.cpu.gpr[5] = buffer_ptr;
+    loaded.memory.write_u32_be(buffer_ptr, 0).unwrap();
+    assert_eq!(loaded.run_with_hle_imports(64).handled_import_count, 1);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    for (offset, byte) in expected.iter().enumerate() {
+        assert_eq!(loaded.memory.read_u8(buffer_ptr + offset as u32), Some(*byte));
+    }
 }
 
 #[test]
@@ -10105,6 +12217,82 @@ fn hle_import_runner_uses_typed_parameter_block_create_operation() {
         .vfs_files
         .iter()
         .any(|file| file.path == "Typed Folder/Legacy File"));
+}
+
+#[test]
+fn fs_delete_resolves_full_pathname_before_create() {
+    // Skull Cracker saves scores with FSDelete then Create on
+    // "MacintoshHD:Skullcracker Demo:Skull.sco" (GetVol vRefNum). A full
+    // pathname names its own volume (Inside Macintosh: Files (1992),
+    // pp. 2-27--2-30); when Delete missed it, Create hit dupFNErr.
+    let pef = synthetic_pef_with_import(b"FSDelete");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let folder_id = PPC_FIRST_DYNAMIC_DIR_ID;
+    loaded.vfs_directories.push(PpcVfsDirectory {
+        dir_id: folder_id,
+        parent_dir_id: PPC_ROOT_DIR_ID,
+        path: "Game Folder".to_string(),
+        creator: PPC_DIRECTORY_CREATOR,
+        file_type: PPC_DIRECTORY_FILE_TYPE,
+        finder_flags: 0,
+        dirty: false,
+    });
+    for path in ["Game Folder/Scores", "Game Folder/Keep"] {
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: path.to_string(),
+            data: vec![1, 2, 3].into(),
+            creator: 0,
+            file_type: 0,
+            finder_flags: 0,
+            dirty: false,
+        });
+    }
+    let name_ptr = PPC_DATA_BASE + 0x1100;
+    loaded.memory.add_region(name_ptr, vec![0; 64]);
+    write_ppc_pstring(&mut loaded.memory, name_ptr, b"MacintoshHD:Game Folder:Scores");
+
+    assert_eq!(
+        loaded.imports[0].dispatcher_target,
+        PpcImportDispatcherTarget::DeleteByName(PpcDeleteByNameOperation::LegacyHighLevel)
+    );
+    loaded.cpu.gpr[3] = name_ptr;
+    loaded.cpu.gpr[4] = 0;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert!(!loaded
+        .vfs_files
+        .iter()
+        .any(|file| file.path == "Game Folder/Scores"));
+    assert!(loaded
+        .vfs_files
+        .iter()
+        .any(|file| file.path == "Game Folder/Keep"));
+
+    // A second delete of the same full pathname reports fnfErr.
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = name_ptr;
+    loaded.cpu.gpr[4] = 0;
+    loaded.run_with_hle_imports(64);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+
+    // Create of the same full pathname now succeeds in the named folder.
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Create;
+    loaded.imports[0].symbol_name = "Create".to_string();
+    loaded.cpu.gpr[3] = name_ptr;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = u32::from_be_bytes(*b"SKUL");
+    loaded.cpu.gpr[6] = u32::from_be_bytes(*b"SCOR");
+    loaded.run_with_hle_imports(64);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert!(loaded
+        .vfs_files
+        .iter()
+        .any(|file| file.path == "Game Folder/Scores" && file.file_type == u32::from_be_bytes(*b"SCOR")));
 }
 
 #[test]
@@ -10267,6 +12455,51 @@ fn pbsetvolsync_sets_volume_and_reports_errors_in_ioresult() {
     assert_eq!(loaded.memory.read_u16_be(pb + 16), Some(PPC_NSV_ERR as u16));
 }
 
+
+#[test]
+fn pbhgetvolparmssync_copies_the_shared_attributes_buffer() {
+    // Inside Macintosh: Files (1992), pp. 2-147 and following.
+    let mut loaded =
+        load_pef_application(&synthetic_pef_with_import(b"PBHGetVolParmsSync")).unwrap();
+    let pb = PPC_DATA_BASE + 0x1000;
+    let buffer = PPC_DATA_BASE + 0x1100;
+    loaded.memory.add_region(pb, vec![0; 64]);
+    loaded.memory.add_region(buffer, vec![0; 64]);
+    let info = crate::systems::macintosh::file_manager::vol_parms_info();
+    for (vref, req_count, result, copied, destination) in [
+        (0i16, 64u32, PPC_NO_ERR, 20usize, buffer),
+        (PPC_BOOT_VOLUME_REF_NUM, 6, PPC_NO_ERR, 6, buffer),
+        (0x7fff, 64, PPC_NSV_ERR, 0, buffer),
+        (0, u32::MAX, -50, 0, buffer),
+        (0, 6, -50, 0, 0),
+        (0, 0, 0, 0, 0),
+    ] {
+        for offset in 0..32 {
+            loaded.memory.write_u8(buffer + offset, 0xEE).unwrap();
+        }
+        loaded.memory.write_u32_be(pb + 40, 0xDEAD_BEEF).unwrap();
+        loaded.memory.write_u16_be(pb + 22, vref as u16).unwrap();
+        loaded.memory.write_u32_be(pb + 32, destination).unwrap();
+        loaded.memory.write_u32_be(pb + 36, req_count).unwrap();
+        loaded.cpu.gpr[3] = pb;
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::FileCompatibility(
+                PpcFileCompatibilityOperation::PbHGetVolParmsSync,
+            ),
+        );
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(result));
+        assert_eq!(loaded.memory.read_u16_be(pb + 16), Some(result as u16));
+        let bytes: Vec<u8> = (0..32)
+            .map(|offset| loaded.memory.read_u8(buffer + offset).unwrap())
+            .collect();
+        assert_eq!(&bytes[..copied], &info[..copied]);
+        assert!(bytes[copied..].iter().all(|&byte| byte == 0xEE));
+        if result == PPC_NO_ERR {
+            assert_eq!(loaded.memory.read_u32_be(pb + 40), Some(copied as u32));
+        }
+    }
+}
 
 #[test]
 fn pbhgetvolsync_returns_working_directory_fields_at_wdpb_offsets() {
@@ -11027,7 +13260,7 @@ fn pb_get_cat_info_preserves_literal_slash_and_macroman_basename() {
         let files = loaded.vfs_files.clone();
         let resources = loaded.vfs_resource_files.clone();
         assert_eq!(
-            ppc_path_for_fsspec(&mut loaded.memory, &directories, spec_ptr),
+            ppc_path_for_fsspec(&mut loaded.memory, &directories, spec_ptr, &[]),
             Ok(path.clone())
         );
         assert_eq!(
@@ -11036,7 +13269,8 @@ fn pb_get_cat_info_preserves_literal_slash_and_macroman_basename() {
                 &directories,
                 &files,
                 &resources,
-                spec_ptr
+                spec_ptr,
+                &[],
             ),
             Ok(path.clone())
         );
@@ -11046,7 +13280,8 @@ fn pb_get_cat_info_preserves_literal_slash_and_macroman_basename() {
                     &mut loaded.memory,
                     &directories,
                     &files,
-                    spec_ptr
+                    spec_ptr,
+                    &[],
                 ),
                 Ok(path.clone())
             );
@@ -11375,6 +13610,7 @@ fn ppc_pb_get_fcb_info_reports_file_manager_resource_fork_under_its_own_folder()
             &resource_forks,
             &[],
             Some(path),
+            &[],
         ),
         PPC_NO_ERR
     );
@@ -11386,4 +13622,1783 @@ fn ppc_pb_get_fcb_info_reports_file_manager_resource_fork_under_its_own_folder()
     assert_eq!(memory.read_u16_be(pb + 36), Some(0x0200));
     assert_eq!(memory.read_u32_be(pb + 40), Some(4));
     assert_eq!(memory.read_u32_be(pb + 58), Some(PPC_PREFERENCES_DIR_ID));
+}
+
+#[test]
+fn h_open_res_file_accepts_hgetvol_working_directory_and_explicit_directory_override() {
+    for (requested_vref, requested_dir, expected_path) in [
+        (32, 0, "Game Folder/Data/Sounds"),
+        (32, PPC_FIRST_DYNAMIC_DIR_ID, "Game Folder/Data/Sounds"),
+        (32, PPC_ROOT_DIR_ID, "Data/Sounds"),
+        (0, 0, "Game Folder/Data/Sounds"),
+        (PPC_BOOT_VOLUME_REF_NUM, 0, "Data/Sounds"),
+    ] {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(b"HGetVol")).unwrap();
+        let app_dir = PPC_FIRST_DYNAMIC_DIR_ID;
+        let mut directories = initial_ppc_vfs_directories();
+        for (dir_id, parent_dir_id, path) in [
+            (app_dir, PPC_ROOT_DIR_ID, "Game Folder"),
+            (app_dir + 1, app_dir, "Game Folder/Data"),
+            (app_dir + 2, PPC_ROOT_DIR_ID, "Data"),
+        ] {
+            directories.push(PpcVfsDirectory {
+                dir_id,
+                parent_dir_id,
+                path: path.into(),
+                creator: PPC_DIRECTORY_CREATOR,
+                file_type: PPC_DIRECTORY_FILE_TYPE,
+                finder_flags: 0,
+                dirty: false,
+            });
+        }
+        loaded.seed_vfs_directories(directories, app_dir, app_dir + 3);
+        loaded.working_directories.with_mut(|directories| {
+            directories.insert(
+                32,
+                ProcessWorkingDirectory {
+                    ref_num: 32,
+                    volume_ref_num: PPC_BOOT_VOLUME_REF_NUM,
+                    dir_id: app_dir,
+                    proc_id: 0,
+                },
+            );
+        });
+        loaded
+            .application_working_directory_ref_num
+            .with_mut(|reference| *reference = 32);
+        for path in ["Game Folder/Data/Sounds", "Data/Sounds"] {
+            loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
+                path: path.into(),
+                creator: 0,
+                file_type: 0,
+                finder_flags: 0,
+                resource_len: 0,
+                raw_data: None,
+                map_attrs: 0,
+                dirty: false,
+            });
+        }
+        let scratch = PPC_DATA_BASE + 0x6000;
+        loaded.memory.add_region(scratch, vec![0; 128]);
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = scratch;
+        loaded.cpu.gpr[5] = scratch + 4;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::HGetVol);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+        assert_eq!(loaded.memory.read_u16_be(scratch), Some(32));
+        assert_eq!(loaded.memory.read_u32_be(scratch + 4), Some(app_dir));
+        write_ppc_pstring(&mut loaded.memory, scratch + 16, b":Data:Sounds");
+        loaded.cpu.gpr[3] = requested_vref as u16 as u32;
+        loaded.cpu.gpr[4] = requested_dir;
+        loaded.cpu.gpr[5] = scratch + 16;
+        loaded.cpu.gpr[6] = 1;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::HOpenResFile);
+        assert_eq!(
+            loaded.test_resource_error(),
+            PPC_NO_ERR,
+            "vref={requested_vref}, dir={requested_dir}"
+        );
+        let reference = loaded.cpu.gpr[3] as u16 as i16;
+        assert_ne!(reference, -1);
+        assert_eq!(loaded.resource_files.len(), 1);
+        assert_eq!(loaded.resource_files[0].path, expected_path);
+        assert_eq!(*loaded.process_file_system.current_resource_file, reference);
+
+        for (vref, dir, name, error) in [
+            (33, 0, b":Data:Sounds".as_slice(), PPC_NSV_ERR),
+            (32, 0x7fff_ffff, b":Data:Sounds".as_slice(), PPC_DIR_NF_ERR),
+            (32, app_dir, b":Data:Missing".as_slice(), PPC_FNF_ERR),
+        ] {
+            write_ppc_pstring(&mut loaded.memory, scratch + 16, name);
+            loaded.cpu.gpr[3] = vref;
+            loaded.cpu.gpr[4] = dir;
+            loaded.cpu.gpr[5] = scratch + 16;
+            loaded.cpu.gpr[6] = 1;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::HOpenResFile);
+            assert_eq!(loaded.cpu.gpr[3] as u16 as i16, -1);
+            assert_eq!(loaded.test_resource_error(), error);
+            assert_eq!(loaded.resource_files.len(), 1);
+            assert_eq!(*loaded.process_file_system.current_resource_file, reference);
+            assert_eq!(loaded.vfs_resource_files.len(), 2);
+        }
+    }
+}
+
+#[test]
+fn pbdircreatesync_creates_nested_directory_and_returns_catalog_id() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PBDirCreateSync")).unwrap();
+    let pb = PPC_DATA_BASE + 0x1000;
+    let name = pb + 80;
+    loaded.memory.add_region(pb, vec![0; 512]);
+    write_ppc_pstring(&mut loaded.memory, name, b":Preferences:Temp:");
+    loaded.memory.write_u32_be(pb + 18, name).unwrap();
+    loaded
+        .memory
+        .write_u16_be(pb + 22, PPC_BOOT_VOLUME_REF_NUM as u16)
+        .unwrap();
+    loaded
+        .memory
+        .write_u32_be(pb + 48, PPC_SYSTEM_FOLDER_DIR_ID)
+        .unwrap();
+    loaded.cpu.gpr[3] = pb;
+    let expected_id = *loaded.next_vfs_dir_id;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::FileCompatibility(
+            PpcFileCompatibilityOperation::PbDirCreateSync,
+        ),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(loaded.memory.read_u16_be(pb + 16), Some(0));
+    assert_eq!(loaded.memory.read_u32_be(pb + 48), Some(expected_id));
+    let directory = loaded
+        .vfs_directories
+        .iter()
+        .find(|dir| dir.dir_id == expected_id)
+        .unwrap();
+    assert_eq!(directory.path, "System Folder/Preferences/Temp");
+    assert_eq!(directory.parent_dir_id, PPC_PREFERENCES_DIR_ID);
+    assert!(directory.dirty);
+    assert_eq!(loaded.next_vfs_dir_id, expected_id + 1);
+
+    // A duplicate must not allocate another ID or overwrite the input parent.
+    loaded
+        .memory
+        .write_u32_be(pb + 48, PPC_SYSTEM_FOLDER_DIR_ID)
+        .unwrap();
+    loaded.cpu.gpr[3] = pb;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::FileCompatibility(
+            PpcFileCompatibilityOperation::PbDirCreateSync,
+        ),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_DUP_FN_ERR));
+    assert_eq!(
+        loaded.memory.read_u16_be(pb + 16),
+        Some(PPC_DUP_FN_ERR as u16)
+    );
+    assert_eq!(
+        loaded.memory.read_u32_be(pb + 48),
+        Some(PPC_SYSTEM_FOLDER_DIR_ID)
+    );
+    assert_eq!(loaded.next_vfs_dir_id, expected_id + 1);
+}
+
+#[test]
+fn pbdircreatesync_resolves_a_full_pathname_from_its_volume_as_68k_does() {
+    // A name that starts with a character other than a colon and contains
+    // one is a full pathname: its volume name overrides ioVRefNum and
+    // ioDirID (Inside Macintosh: Files (1992), p. 2-29).
+    let boot = crate::systems::macintosh::file_manager::BOOT_VOLUME_NAME;
+    let full = format!("{boot}:System Folder:Full");
+    for (path, expected) in [
+        (full.as_bytes(), "System Folder/Full"),
+        (&b":Partial"[..], "System Folder/Preferences/Partial"),
+    ] {
+        let mut loaded =
+            load_pef_application(&synthetic_pef_with_import(b"PBDirCreateSync")).unwrap();
+        let pb = PPC_DATA_BASE + 0x1000;
+        let name = pb + 80;
+        loaded.memory.add_region(pb, vec![0; 512]);
+        write_ppc_pstring(&mut loaded.memory, name, path);
+        loaded.memory.write_u32_be(pb + 18, name).unwrap();
+        loaded
+            .memory
+            .write_u16_be(pb + 22, PPC_BOOT_VOLUME_REF_NUM as u16)
+            .unwrap();
+        loaded
+            .memory
+            .write_u32_be(pb + 48, PPC_PREFERENCES_DIR_ID)
+            .unwrap();
+        loaded.cpu.gpr[3] = pb;
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::FileCompatibility(
+                PpcFileCompatibilityOperation::PbDirCreateSync,
+            ),
+        );
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR), "{expected}");
+        let created = loaded.memory.read_u32_be(pb + 48).unwrap();
+        let directory = loaded
+            .vfs_directories
+            .iter()
+            .find(|dir| dir.dir_id == created)
+            .unwrap();
+        assert_eq!(directory.path, expected);
+    }
+}
+
+#[test]
+fn pbdircreatesync_reports_missing_parent_bad_volume_and_bad_parameter() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PBDirCreateSync")).unwrap();
+    let pb = PPC_DATA_BASE + 0x1000;
+    let name = pb + 80;
+    loaded.memory.add_region(pb, vec![0; 512]);
+    let initial_dirs = loaded.vfs_directories.len();
+    let initial_id = *loaded.next_vfs_dir_id;
+    for (path, vref, expected) in [
+        (
+            &b":Absent:Temp:"[..],
+            PPC_BOOT_VOLUME_REF_NUM,
+            PPC_DIR_NF_ERR,
+        ),
+        (&b"Temp"[..], 1234, PPC_NSV_ERR),
+        (&b""[..], PPC_BOOT_VOLUME_REF_NUM, PPC_BD_NAM_ERR),
+    ] {
+        write_ppc_pstring(&mut loaded.memory, name, path);
+        loaded.memory.write_u32_be(pb + 18, name).unwrap();
+        loaded.memory.write_u16_be(pb + 22, vref as u16).unwrap();
+        loaded
+            .memory
+            .write_u32_be(pb + 48, PPC_SYSTEM_FOLDER_DIR_ID)
+            .unwrap();
+        loaded.cpu.gpr[3] = pb;
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::FileCompatibility(
+                PpcFileCompatibilityOperation::PbDirCreateSync,
+            ),
+        );
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(expected));
+        assert_eq!(loaded.memory.read_u16_be(pb + 16), Some(expected as u16));
+        assert_eq!(
+            loaded.memory.read_u32_be(pb + 48),
+            Some(PPC_SYSTEM_FOLDER_DIR_ID)
+        );
+        assert_eq!(loaded.vfs_directories.len(), initial_dirs);
+        assert_eq!(loaded.next_vfs_dir_id, initial_id);
+    }
+    loaded.cpu.gpr[3] = 0;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::FileCompatibility(
+            PpcFileCompatibilityOperation::PbDirCreateSync,
+        ),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_PARAM_ERR));
+}
+
+#[test]
+fn pb_get_v_info_fills_only_the_64_byte_volume_param() {
+    for (symbol, hfs) in [(&b"PBGetVInfoSync"[..], false), (&b"PBHGetVInfoSync"[..], true)] {
+        let pef = synthetic_pef_with_import(symbol);
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let pb = PPC_DATA_BASE + 0x1000;
+        // Bytes after the block stand for the caller's neighbouring data.
+        loaded.memory.add_region(pb, vec![0xa5; 0x100]);
+        for offset in 0..30 {
+            loaded.memory.write_u8(pb + offset, 0).unwrap();
+        }
+        loaded.cpu.gpr[3] = pb;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR), "hfs={hfs}");
+        let tail: Vec<u8> = (64..122).filter_map(|offset| loaded.memory.read_u8(pb + offset)).collect();
+        if hfs {
+            assert_eq!(&tail[..2], &[0x42, 0x44], "HVolumeParam carries ioVSigWord");
+        } else {
+            assert_eq!(tail, vec![0xa5; 58], "VolumeParam ends at offset 64");
+        }
+    }
+
+    // A caller that maps only the 64-byte block is served.
+    let pef = synthetic_pef_with_import(b"PBGetVInfoSync");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let pb = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(pb, vec![0; 64]);
+    loaded.cpu.gpr[3] = pb;
+    let _ = loaded.run_with_hle_imports(64);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+}
+
+#[test]
+fn pb_get_finfo_reports_the_open_fork_reference_number_or_zero() {
+    let pef = synthetic_pef_with_import(b"PBGetFInfoSync");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    // CurDirStore is the default directory every call reads back.
+    loaded
+        .memory
+        .write_u32_be(
+            crate::memory::globals::addr::CUR_DIR_STORE,
+            PPC_PREFERENCES_DIR_ID,
+        )
+        .unwrap();
+    loaded
+        .default_dir_id
+        .with_mut(|default_dir_id| *default_dir_id = PPC_PREFERENCES_DIR_ID);
+    let path = "System Folder/Preferences/Boot Data";
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: "System Folder/Preferences/Boot Data".to_string(),
+            data: b"boot".to_vec().into(),
+            creator: u32::from_be_bytes(*b"TEST"),
+            file_type: u32::from_be_bytes(*b"DATA"),
+            finder_flags: 0,
+            dirty: false,
+        });
+    let pb = PPC_DATA_BASE + 0x1000;
+    let name_ptr = pb + 128;
+    loaded.memory.add_region(pb, vec![0; 256]);
+    assert!(ppc_write_pstring_bytes(&mut loaded.memory, name_ptr, b"Boot Data"));
+    loaded.memory.write_u32_be(pb + 18, name_ptr).unwrap();
+    // The caller's block still holds a value from an earlier call.
+    loaded.memory.write_u16_be(pb + 24, 0x1234).unwrap();
+    loaded.cpu.gpr[3] = pb;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(loaded.memory.read_u16_be(pb + 24), Some(0), "the file is not open");
+
+    loaded.push_test_open_file(PpcFileRecord { ref_num: 7, path: path.to_string(), position: 0 });
+    loaded.memory.write_u16_be(pb + 24, 0x1234).unwrap();
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    // GetFInfo returned the volume in ioVRefNum; ask the default directory
+    // again rather than the root of that volume.
+    loaded.memory.write_u16_be(pb + 22, 0).unwrap();
+    loaded.cpu.gpr[3] = pb;
+    let _ = loaded.run_with_hle_imports(64);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(loaded.memory.read_u16_be(pb + 24), Some(7), "the data fork is open");
+    // An open file's name is returned as well.
+    assert!(ppc_write_pstring_bytes(&mut loaded.memory, name_ptr, b"BOOT DATA"));
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    // GetFInfo returned the volume in ioVRefNum; ask the default directory
+    // again rather than the root of that volume.
+    loaded.memory.write_u16_be(pb + 22, 0).unwrap();
+    loaded.cpu.gpr[3] = pb;
+    let _ = loaded.run_with_hle_imports(64);
+    assert_eq!(
+        ppc_read_pstring_bytes(&mut loaded.memory, name_ptr),
+        Some(b"Boot Data".to_vec())
+    );
+}
+
+#[test]
+fn pb_get_finfo_by_name_leaves_the_callers_name_unchanged() {
+    let pef = synthetic_pef_with_import(b"PBGetFInfoSync");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded
+        .default_dir_id
+        .with_mut(|default_dir_id| *default_dir_id = PPC_PREFERENCES_DIR_ID);
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: "System Folder/Preferences/Boot Data".to_string(),
+            data: b"boot".to_vec().into(),
+            creator: u32::from_be_bytes(*b"TEST"),
+            file_type: u32::from_be_bytes(*b"DATA"),
+            finder_flags: 0,
+            dirty: false,
+        });
+    let pb = PPC_DATA_BASE + 0x1000;
+    let name_ptr = pb + 128;
+    loaded.memory.add_region(pb, vec![0; 256]);
+    // A lookup by name (ioFDirIndex zero) of a file that is not open: the
+    // name is input only, so its spelling, here a full pathname in another
+    // case, must survive.
+    let given = b"macintoshhd:system folder:preferences:BOOT DATA";
+    assert!(ppc_write_pstring_bytes(&mut loaded.memory, name_ptr, given));
+    loaded.memory.write_u32_be(pb + 18, name_ptr).unwrap();
+    loaded.memory.write_u16_be(pb + 28, 0).unwrap();
+    loaded.cpu.gpr[3] = pb;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(loaded.memory.read_u32_be(pb + 54), Some(4));
+    assert_eq!(ppc_read_pstring_bytes(&mut loaded.memory, name_ptr), Some(given.to_vec()));
+}
+
+#[test]
+fn pb_get_finfo_of_an_open_file_leaves_the_callers_pathname_unchanged() {
+    let pef = synthetic_pef_with_import(b"PBGetFInfoSync");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let path = "System Folder/Preferences/Boot Data";
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: path.to_string(),
+        data: b"boot".to_vec().into(),
+        creator: u32::from_be_bytes(*b"TEST"),
+        file_type: u32::from_be_bytes(*b"DATA"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    loaded.push_test_open_file(PpcFileRecord {
+        ref_num: 7,
+        path: path.to_string(),
+        position: 0,
+    });
+    let pb = PPC_DATA_BASE + 0x1000;
+    let name_ptr = pb + 128;
+    loaded.memory.add_region(pb, vec![0; 256]);
+    // The caller builds a full pathname, asks about the file while it has
+    // the file open, and goes on using the same string for later calls.
+    let given = format!(
+        "{}:System Folder:Preferences:Boot Data",
+        crate::trap::TrapDispatcher::boot_volume_name()
+    );
+    assert!(ppc_write_pstring_bytes(
+        &mut loaded.memory,
+        name_ptr,
+        given.as_bytes()
+    ));
+    loaded.memory.write_u32_be(pb + 18, name_ptr).unwrap();
+    loaded.memory.write_u16_be(pb + 28, 0).unwrap();
+    loaded.cpu.gpr[3] = pb;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(
+        loaded.memory.read_u16_be(pb + 24),
+        Some(7),
+        "the data fork is open"
+    );
+    assert_eq!(
+        ppc_read_pstring_bytes(&mut loaded.memory, name_ptr),
+        Some(given.into_bytes())
+    );
+}
+
+#[test]
+fn full_pathnames_select_the_named_file_among_equal_leaf_names() {
+    // Three files share a leaf name, so only the directories in the full
+    // pathname can tell them apart.
+    let pef = synthetic_pef_with_import(b"FSOpen");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Disc/A/BOOT".to_string(),
+        data: b"a".to_vec().into(),
+        creator: u32::from_be_bytes(*b"TEST"),
+        file_type: u32::from_be_bytes(*b"DATA"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Disc/B/BOOT".to_string(),
+        data: b"bb".to_vec().into(),
+        creator: u32::from_be_bytes(*b"TEST"),
+        file_type: u32::from_be_bytes(*b"DATA"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Disc/C/BOOT".to_string(),
+        data: b"ccc".to_vec().into(),
+        creator: u32::from_be_bytes(*b"TEST"),
+        file_type: u32::from_be_bytes(*b"DATA"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let name_ptr = scratch + 16;
+    loaded.memory.add_region(scratch, vec![0; 128]);
+    assert!(ppc_write_pstring_bytes(
+        &mut loaded.memory,
+        name_ptr,
+        format!(
+            "{}:Disc:B:BOOT",
+            crate::trap::TrapDispatcher::boot_volume_name()
+        )
+        .as_bytes()
+    ));
+    loaded.cpu.gpr[3] = name_ptr;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = scratch;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(loaded.files.len(), 1);
+    assert_eq!(loaded.files[0].path, "Disc/B/BOOT");
+
+    let pef = synthetic_pef_with_import(b"PBGetFInfoSync");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Disc/A/BOOT".to_string(),
+        data: b"a".to_vec().into(),
+        creator: u32::from_be_bytes(*b"TEST"),
+        file_type: u32::from_be_bytes(*b"DATA"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Disc/B/BOOT".to_string(),
+        data: b"bb".to_vec().into(),
+        creator: u32::from_be_bytes(*b"TEST"),
+        file_type: u32::from_be_bytes(*b"DATA"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Disc/C/BOOT".to_string(),
+        data: b"ccc".to_vec().into(),
+        creator: u32::from_be_bytes(*b"TEST"),
+        file_type: u32::from_be_bytes(*b"DATA"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    let pb = PPC_DATA_BASE + 0x1000;
+    let name_ptr = pb + 128;
+    loaded.memory.add_region(pb, vec![0; 256]);
+    assert!(ppc_write_pstring_bytes(
+        &mut loaded.memory,
+        name_ptr,
+        format!(
+            "{}:Disc:C:BOOT",
+            crate::trap::TrapDispatcher::boot_volume_name()
+        )
+        .as_bytes()
+    ));
+    loaded.memory.write_u32_be(pb + 18, name_ptr).unwrap();
+    loaded.cpu.gpr[3] = pb;
+
+    let _ = loaded.run_with_hle_imports(64);
+
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(
+        loaded.memory.read_u32_be(pb + 54),
+        Some(3),
+        "the file in folder C"
+    );
+}
+
+#[test]
+fn full_pathnames_are_authoritative_for_open_get_and_set_finfo() {
+    let boot = crate::trap::TrapDispatcher::boot_volume_name();
+    for import in [b"FSOpen".as_slice(), b"PBGetFInfoSync", b"PBSetFInfoSync"] {
+        for (name, expected, selected) in [
+            (format!("{boot}:Target:BOOT"), PPC_NO_ERR, true),
+            (format!("{boot}:Missing:BOOT"), PPC_FNF_ERR, false),
+            ("MissingVolume:Target:BOOT".to_string(), PPC_NSV_ERR, false),
+        ] {
+            let mut loaded = load_pef_application(&synthetic_pef_with_import(import)).unwrap();
+            for (path, length) in [
+                ("Target/BOOT".to_string(), 3),
+                (format!("Shadow/{boot}/Target/BOOT"), 9),
+                ("Other/BOOT".to_string(), 5),
+            ] {
+                loaded.push_test_vfs_file(PpcVfsFileRecord {
+                    path,
+                    data: vec![0; length].into(),
+                    creator: u32::from_be_bytes(*b"TEST"),
+                    file_type: u32::from_be_bytes(*b"DATA"),
+                    finder_flags: 0,
+                    dirty: false,
+                });
+            }
+            let shadow_id = PPC_FIRST_DYNAMIC_DIR_ID;
+            let mut directories = initial_ppc_vfs_directories();
+            directories.push(PpcVfsDirectory {
+                dir_id: shadow_id, parent_dir_id: PPC_ROOT_DIR_ID, path: "Shadow".into(),
+                creator: 0, file_type: 0, finder_flags: 0, dirty: false,
+            });
+            loaded.seed_vfs_directories(directories, PPC_ROOT_DIR_ID, shadow_id + 1);
+            loaded.default_dir_id.with_mut(|id| *id = shadow_id);
+            let pb = PPC_DATA_BASE + 0x1000;
+            let name_ptr = pb + 128;
+            loaded.memory.add_region(pb, vec![0; 512]);
+            assert!(ppc_write_pstring_bytes(
+                &mut loaded.memory,
+                name_ptr,
+                name.as_bytes()
+            ));
+            if import == b"FSOpen" {
+                loaded.cpu.gpr[3] = name_ptr;
+                loaded.cpu.gpr[4] = 0;
+                loaded.cpu.gpr[5] = pb;
+            } else {
+                loaded.memory.write_u32_be(pb + 18, name_ptr).unwrap();
+                loaded
+                    .memory
+                    .write_u32_be(pb + 32, u32::from_be_bytes(*b"NEW!"))
+                    .unwrap();
+                loaded.cpu.gpr[3] = pb;
+            }
+            let probe = loaded.run_with_hle_imports(64);
+            assert_eq!(probe.unsupported_import_index, None);
+            assert_eq!(
+                loaded.cpu.gpr[3],
+                ppc_i16_result(expected),
+                "{import:?}: {name}"
+            );
+            if import == b"FSOpen" {
+                assert_eq!(loaded.files.len(), usize::from(selected));
+                if selected {
+                    assert_eq!(loaded.files[0].path, "Target/BOOT");
+                }
+            } else if import == b"PBGetFInfoSync" && selected {
+                assert_eq!(loaded.memory.read_u32_be(pb + 54), Some(3));
+            } else if import == b"PBSetFInfoSync" {
+                for file in loaded.vfs_files.iter() {
+                    let changed = selected && file.path == "Target/BOOT";
+                    assert_eq!(
+                        file.file_type,
+                        u32::from_be_bytes(if changed { *b"NEW!" } else { *b"DATA" }),
+                        "{}",
+                        file.path
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn full_pathnames_use_the_named_mounted_volume_and_ignore_current_directory() {
+    for import in [b"FSOpen".as_slice(), b"PBGetFInfoSync"] {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(import)).unwrap();
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: "Mounted/Folder/BOOT".into(),
+            data: vec![1, 2, 3, 4].into(),
+            creator: 0,
+            file_type: 0,
+            finder_flags: 0,
+            dirty: false,
+        });
+        let root_dir_id = PPC_FIRST_DYNAMIC_DIR_ID;
+            let mut directories = initial_ppc_vfs_directories();
+            directories.push(PpcVfsDirectory {
+                dir_id: root_dir_id, parent_dir_id: PPC_ROOT_DIR_ID, path: "Mounted".into(),
+                creator: 0, file_type: 0, finder_flags: 0, dirty: false,
+            });
+            loaded.seed_vfs_directories(directories, PPC_ROOT_DIR_ID, root_dir_id + 1);
+        loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+            ref_num: -2,
+            name: "Disc Two".into(),
+            root_dir_id,
+            attributes: 0,
+            file_count: 1,
+            allocation_block_count: 1,
+            allocation_block_size: 512,
+            clump_size: 512,
+            free_blocks: 0,
+            bitmap_start: 0,
+            allocation_pointer: 0,
+            allocation_start: 0,
+            next_catalog_id: 100,
+            created_date: 0,
+            modified_date: 0,
+        }]);
+        loaded.default_dir_id.with_mut(|id| *id = 0xFFFF_FFFE);
+        let pb = PPC_DATA_BASE + 0x1000;
+        let name_ptr = pb + 128;
+        loaded.memory.add_region(pb, vec![0; 512]);
+        assert!(ppc_write_pstring_bytes(
+            &mut loaded.memory,
+            name_ptr,
+            b"disc two:Folder:BOOT"
+        ));
+        if import == b"FSOpen" {
+            loaded.cpu.gpr[3] = name_ptr;
+            loaded.cpu.gpr[4] = 0;
+            loaded.cpu.gpr[5] = pb;
+        } else {
+            loaded.memory.write_u32_be(pb + 18, name_ptr).unwrap();
+            loaded.cpu.gpr[3] = pb;
+        }
+        loaded.run_with_hle_imports(64);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR), "{import:?}");
+        if import == b"FSOpen" {
+            assert_eq!(loaded.files[0].path, "Mounted/Folder/BOOT");
+        } else {
+            assert_eq!(loaded.memory.read_u32_be(pb + 54), Some(4));
+            assert_eq!(loaded.memory.read_u16_be(pb + 22), Some((-2i16) as u16));
+        }
+    }
+}
+
+const SPARE_VREF: i16 = -3;
+const SPARE_ROOT_DIR_ID: u32 = PPC_FIRST_DYNAMIC_DIR_ID;
+const SPARE_GAME_DIR_ID: u32 = PPC_FIRST_DYNAMIC_DIR_ID + 1;
+
+/// A mounted volume laid out as `mount_vfs_volume` lays it out: a top-level
+/// VFS directory named after the volume, holding a root-level game folder.
+fn load_with_spare_volume(import: &[u8]) -> PpcLoadedApp {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(import)).unwrap();
+    let mut directories = initial_ppc_vfs_directories();
+    for (dir_id, parent_dir_id, path) in [
+        (SPARE_ROOT_DIR_ID, PPC_ROOT_DIR_ID, "Spare"),
+        (SPARE_GAME_DIR_ID, SPARE_ROOT_DIR_ID, "Spare/Titanic"),
+        (SPARE_GAME_DIR_ID + 1, PPC_ROOT_DIR_ID, "Boot Folder"),
+    ] {
+        directories.push(PpcVfsDirectory {
+            dir_id,
+            parent_dir_id,
+            path: path.into(),
+            creator: PPC_DIRECTORY_CREATOR,
+            file_type: PPC_DIRECTORY_FILE_TYPE,
+            finder_flags: 0,
+            dirty: false,
+        });
+    }
+    loaded.seed_vfs_directories(directories, PPC_ROOT_DIR_ID, SPARE_GAME_DIR_ID + 2);
+    loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+        ref_num: SPARE_VREF,
+        name: "Spare".into(),
+        root_dir_id: SPARE_ROOT_DIR_ID,
+        attributes: 0,
+        file_count: 1,
+        allocation_block_count: 1,
+        allocation_block_size: 512,
+        clump_size: 512,
+        free_blocks: 0,
+        bitmap_start: 0,
+        allocation_pointer: 0,
+        allocation_start: 0,
+        next_catalog_id: 100,
+        created_date: 0,
+        modified_date: 0,
+    }]);
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Spare/Titanic/BOOTFILE".into(),
+        data: vec![1, 2, 3, 4].into(),
+        creator: 0,
+        file_type: 0,
+        finder_flags: 0,
+        dirty: false,
+    });
+    loaded
+        .memory
+        .add_region(PPC_DATA_BASE + 0x1000, vec![0; 0x400]);
+    loaded
+}
+
+/// Runs PBGetCatInfo and returns (result, name, ioVRefNum, ioDirID, parent).
+fn spare_pb_get_cat_info(
+    loaded: &mut PpcLoadedApp,
+    vref: i16,
+    dir_id: u32,
+    index: i16,
+    name: &[u8],
+) -> (i16, Vec<u8>, i16, u32, u32) {
+    let pb = PPC_DATA_BASE + 0x1000;
+    let name_ptr = pb + 0x200;
+    loaded.memory.write_u32_be(pb + 18, name_ptr).unwrap();
+    write_ppc_pstring(&mut loaded.memory, name_ptr, name);
+    loaded.memory.write_u16_be(pb + 22, vref as u16).unwrap();
+    loaded.memory.write_u16_be(pb + 28, index as u16).unwrap();
+    loaded.memory.write_u32_be(pb + 48, dir_id).unwrap();
+    loaded.memory.write_u32_be(pb + 100, 0xDEAD_BEEF).unwrap();
+    loaded.cpu.gpr[3] = pb;
+    run_test_import(loaded, PpcImportDispatcherTarget::PBGetCatInfo);
+    (
+        loaded.cpu.gpr[3] as i32 as i16,
+        ppc_read_pstring_bytes(&mut loaded.memory, name_ptr).unwrap(),
+        loaded.memory.read_u16_be(pb + 22).unwrap() as i16,
+        loaded.memory.read_u32_be(pb + 48).unwrap(),
+        loaded.memory.read_u32_be(pb + 100).unwrap(),
+    )
+}
+
+/// Runs FSMakeFSSpec and returns (result, vRefNum, parID, name).
+fn spare_fs_make_fsspec(
+    loaded: &mut PpcLoadedApp,
+    vref: i16,
+    dir_id: u32,
+    name: &[u8],
+) -> (i16, i16, u32, Vec<u8>) {
+    let name_ptr = PPC_DATA_BASE + 0x1300;
+    let spec = PPC_DATA_BASE + 0x1380;
+    write_ppc_pstring(&mut loaded.memory, name_ptr, name);
+    loaded.cpu.gpr[3] = vref as u16 as u32;
+    loaded.cpu.gpr[4] = dir_id;
+    loaded.cpu.gpr[5] = name_ptr;
+    loaded.cpu.gpr[6] = spec;
+    run_test_import(loaded, PpcImportDispatcherTarget::FSMakeFSSpec);
+    (
+        loaded.cpu.gpr[3] as i32 as i16,
+        loaded.memory.read_u16_be(spec).unwrap() as i16,
+        loaded.memory.read_u32_be(spec + 2).unwrap(),
+        ppc_read_pstring_bytes(&mut loaded.memory, spec + 6).unwrap(),
+    )
+}
+
+#[test]
+fn pb_get_cat_info_walks_from_a_mounted_folder_to_its_volume_root() {
+    // Inside Macintosh: Files (1992), pp. 1-27 and 2-85: every volume's root
+    // directory has dirID 2 (fsRtDirID), parent dirID 1 (fsRtParID) and the
+    // volume's name, so walking up from a root-level folder names the volume
+    // once. Titanic builds "Spare:Titanic:bootfile" this way (#6042).
+    let mut loaded = load_with_spare_volume(b"PBGetCatInfoSync");
+    let mut path = Vec::new();
+    let (mut vref, mut dir_id) = (SPARE_VREF, SPARE_GAME_DIR_ID);
+    let mut steps = Vec::new();
+    while dir_id != 1 {
+        let (result, name, out_vref, out_dir_id, parent) =
+            spare_pb_get_cat_info(&mut loaded, vref, dir_id, -1, b"");
+        assert_eq!(result, PPC_NO_ERR, "dir {dir_id}");
+        assert_eq!(
+            out_vref, SPARE_VREF,
+            "dir {dir_id} is on the mounted volume"
+        );
+        steps.push((out_dir_id, parent));
+        path.insert(0, decode_mac_roman(&name));
+        (vref, dir_id) = (out_vref, parent);
+        assert!(steps.len() <= 3, "walk did not reach fsRtParID: {steps:?}");
+    }
+    assert_eq!(steps, [(SPARE_GAME_DIR_ID, 2), (2, 1)]);
+    assert_eq!(path.join(":"), "Spare:Titanic");
+
+    // Named lookups relative to the mounted root use that volume's root.
+    let (result, name, out_vref, out_dir_id, parent) =
+        spare_pb_get_cat_info(&mut loaded, SPARE_VREF, 2, 0, b"Titanic");
+    assert_eq!(result, PPC_NO_ERR);
+    assert_eq!(name, b"Titanic");
+    assert_eq!(
+        (out_vref, out_dir_id, parent),
+        (SPARE_VREF, SPARE_GAME_DIR_ID, 2)
+    );
+
+    // The boot volume is unchanged.
+    let (result, name, out_vref, out_dir_id, parent) =
+        spare_pb_get_cat_info(&mut loaded, PPC_BOOT_VOLUME_REF_NUM, 2, -1, b"");
+    assert_eq!(result, PPC_NO_ERR);
+    assert_eq!(
+        name,
+        crate::trap::TrapDispatcher::boot_volume_name().as_bytes()
+    );
+    assert_eq!(
+        (out_vref, out_dir_id, parent),
+        (PPC_BOOT_VOLUME_REF_NUM, 2, 1)
+    );
+    let (result, _, out_vref, out_dir_id, parent) =
+        spare_pb_get_cat_info(&mut loaded, PPC_BOOT_VOLUME_REF_NUM, 2, 0, b"Boot Folder");
+    assert_eq!(result, PPC_NO_ERR);
+    assert_eq!(
+        (out_vref, out_dir_id, parent),
+        (PPC_BOOT_VOLUME_REF_NUM, SPARE_GAME_DIR_ID + 1, 2)
+    );
+}
+
+#[test]
+fn fs_make_fsspec_reports_mounted_volume_roots_as_fs_rt_dir_id() {
+    let mut loaded = load_with_spare_volume(b"FSMakeFSSpec");
+    for (vref, dir_id, name, expected) in [
+        (
+            SPARE_VREF,
+            2,
+            b"Titanic".as_slice(),
+            (SPARE_VREF, 2, b"Titanic".as_slice()),
+        ),
+        (SPARE_VREF, 2, b"", (SPARE_VREF, 1, b"Spare")),
+        (0, 0, b"Spare:Titanic", (SPARE_VREF, 2, b"Titanic")),
+        (0, 0, b"Spare:", (SPARE_VREF, 1, b"Spare")),
+        (
+            0,
+            0,
+            b"Spare:Titanic:bootfile",
+            (SPARE_VREF, SPARE_GAME_DIR_ID, b"BOOTFILE"),
+        ),
+        (
+            SPARE_VREF,
+            2,
+            b":Titanic:bootfile",
+            (SPARE_VREF, SPARE_GAME_DIR_ID, b"BOOTFILE"),
+        ),
+    ] {
+        let (result, out_vref, out_dir_id, out_name) =
+            spare_fs_make_fsspec(&mut loaded, vref, dir_id, name);
+        let label = decode_mac_roman(name);
+        assert_eq!(result, PPC_NO_ERR, "{label}");
+        assert_eq!(
+            (out_vref, out_dir_id, out_name.as_slice()),
+            expected,
+            "{label}"
+        );
+    }
+
+    // The FSSpec of the root-level folder opens files beneath it.
+    let (_, vref, dir_id, _) = spare_fs_make_fsspec(&mut loaded, 0, 0, b"Spare:Titanic");
+    let (result, _, out_dir_id, _) = spare_fs_make_fsspec(&mut loaded, vref, dir_id, b"Titanic");
+    assert_eq!((result, out_dir_id), (PPC_NO_ERR, 2));
+    let (result, _, game_dir_id, _) =
+        spare_pb_get_cat_info_dir(&mut loaded, vref, dir_id, b"Titanic");
+    assert_eq!((result, game_dir_id), (PPC_NO_ERR, SPARE_GAME_DIR_ID));
+}
+
+fn spare_pb_get_cat_info_dir(
+    loaded: &mut PpcLoadedApp,
+    vref: i16,
+    dir_id: u32,
+    name: &[u8],
+) -> (i16, i16, u32, u32) {
+    let (result, _, out_vref, out_dir_id, parent) =
+        spare_pb_get_cat_info(loaded, vref, dir_id, 0, name);
+    (result, out_vref, out_dir_id, parent)
+}
+
+#[test]
+fn h_open_resolves_files_relative_to_a_mounted_volume_root() {
+    let mut loaded = load_with_spare_volume(b"HOpen");
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let ref_num_out_ptr = scratch + 0x100;
+    for (vref, dir_id, name) in [
+        (SPARE_VREF, 2, b":Titanic:bootfile".as_slice()),
+        (SPARE_VREF, SPARE_GAME_DIR_ID, b"bootfile"),
+        (0, 0, b"Spare:Titanic:bootfile"),
+    ] {
+        write_ppc_pstring(&mut loaded.memory, scratch, name);
+        loaded.cpu.gpr[3] = vref as u16 as u32;
+        loaded.cpu.gpr[4] = dir_id;
+        loaded.cpu.gpr[5] = scratch;
+        loaded.cpu.gpr[6] = 1;
+        loaded.cpu.gpr[7] = ref_num_out_ptr;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::HOpen);
+        let label = decode_mac_roman(name);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR), "{label}");
+        assert_eq!(
+            loaded.files.last().unwrap().path,
+            "Spare/Titanic/BOOTFILE",
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn get_process_information_reports_an_app_on_a_mounted_volume() {
+    // processAppSpec names the volume that holds the application, so its
+    // parent ID can be followed on that volume. Inside Macintosh: Processes
+    // (1994), pp. 2-23 to 2-25; Files (1992), pp. 1-27 and 2-85.
+    for (app_path, expected_dir_id) in [
+        ("Spare/Titanic/Titanic", SPARE_GAME_DIR_ID),
+        ("Spare/Launcher", PPC_ROOT_DIR_ID),
+    ] {
+        let mut loaded = load_with_spare_volume(b"GetProcessInformation");
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: app_path.into(),
+            data: Vec::new().into(),
+            creator: u32::from_be_bytes(*b"TEST"),
+            file_type: u32::from_be_bytes(*b"APPL"),
+            finder_flags: 0,
+            dirty: false,
+        });
+        loaded.set_launched_app_path(app_path);
+        let psn_ptr = PPC_DATA_BASE + 0x1000;
+        let info_ptr = PPC_DATA_BASE + 0x1100;
+        let spec_ptr = PPC_DATA_BASE + 0x1200;
+        loaded
+            .memory
+            .write_u32_be(psn_ptr, ProcessSerialNumber::CURRENT.high)
+            .unwrap();
+        loaded
+            .memory
+            .write_u32_be(psn_ptr + 4, ProcessSerialNumber::CURRENT.low)
+            .unwrap();
+        loaded.memory.write_u16_be(info_ptr, 60).unwrap();
+        loaded.memory.write_u32_be(info_ptr + 4, 0).unwrap();
+        loaded.memory.write_u32_be(info_ptr + 56, spec_ptr).unwrap();
+        loaded.cpu.gpr[3] = psn_ptr;
+        loaded.cpu.gpr[4] = info_ptr;
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::GetProcessInformation,
+        );
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR), "{app_path}");
+        assert_eq!(
+            loaded.memory.read_u16_be(spec_ptr),
+            Some(SPARE_VREF as u16),
+            "{app_path}"
+        );
+        assert_eq!(
+            loaded.memory.read_u32_be(spec_ptr + 2),
+            Some(expected_dir_id),
+            "{app_path}"
+        );
+    }
+}
+
+/// A root folder "Game" beside a mounted-media file "Disc/Game": opening the
+/// folder's name at the root must not open the unrelated file.
+fn load_folder_named_like_a_file(import: &[u8]) -> PpcLoadedApp {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(import)).unwrap();
+    let mut directories = initial_ppc_vfs_directories();
+    for (offset, path) in ["Game", "Disc"].into_iter().enumerate() {
+        directories.push(PpcVfsDirectory {
+            dir_id: PPC_FIRST_DYNAMIC_DIR_ID + offset as u32,
+            parent_dir_id: PPC_ROOT_DIR_ID,
+            path: path.to_string(),
+            creator: PPC_DIRECTORY_CREATOR,
+            file_type: PPC_DIRECTORY_FILE_TYPE,
+            finder_flags: 0,
+            dirty: false,
+        });
+    }
+    loaded.seed_vfs_directories(directories, PPC_ROOT_DIR_ID, PPC_FIRST_DYNAMIC_DIR_ID + 2);
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Disc/Game".to_string(),
+        data: b"installer".to_vec().into(),
+        creator: 0,
+        file_type: 0,
+        finder_flags: 0,
+        dirty: false,
+    });
+    loaded.memory.add_region(PPC_DATA_BASE + 0x1000, vec![0; 128]);
+    loaded
+}
+
+#[test]
+fn h_open_df_of_a_folder_is_not_a_file() {
+    let mut loaded = load_folder_named_like_a_file(b"HOpenDF");
+    let name = PPC_DATA_BASE + 0x1000;
+    let ref_num_out = name + 64;
+    write_ppc_pstring(&mut loaded.memory, name, b"Game");
+    loaded.cpu.gpr[3] = PPC_BOOT_VOLUME_REF_NUM as u16 as u32;
+    loaded.cpu.gpr[4] = PPC_ROOT_DIR_ID;
+    loaded.cpu.gpr[5] = name;
+    loaded.cpu.gpr[6] = 1; // fsRdPerm
+    loaded.cpu.gpr[7] = ref_num_out;
+
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HOpen);
+
+    // A folder is not a file the open routines can find: their result codes
+    // have no notAFileErr (Inside Macintosh: Files (1992), p. 2-171).
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+    assert!(loaded.files.is_empty());
+}
+
+#[test]
+fn pbh_open_df_of_a_folder_is_not_a_file() {
+    let mut loaded = load_folder_named_like_a_file(b"PBHOpenDFSync");
+    let pb = PPC_DATA_BASE + 0x1000;
+    let name = pb + 64;
+    write_ppc_pstring(&mut loaded.memory, name, b"Game");
+    loaded.memory.write_u32_be(pb + 18, name).unwrap();
+    loaded
+        .memory
+        .write_u16_be(pb + 22, PPC_BOOT_VOLUME_REF_NUM as u16)
+        .unwrap();
+    loaded.memory.write_u8(pb + 27, 1).unwrap(); // fsRdPerm
+    loaded.memory.write_u32_be(pb + 48, PPC_ROOT_DIR_ID).unwrap();
+    loaded.cpu.gpr[3] = pb;
+
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PBHOpenDF);
+
+    // As for HOpen: the open routines report a folder as fnfErr
+    // (Inside Macintosh: Files (1992), pp. 2-184 and 2-186).
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+    assert_eq!(loaded.memory.read_u16_be(pb + 16), Some(PPC_FNF_ERR as u16));
+    assert!(loaded.files.is_empty());
+}
+
+#[test]
+fn fsp_open_df_of_a_root_folder_is_not_a_file() {
+    // The open routines list no notAFileErr (Inside Macintosh: Files (1992),
+    // pp. 2-155, 2-169--2-172); a folder where a file was named is fnfErr.
+    let mut loaded = load_folder_named_like_a_file(b"FSpOpenDF");
+    let spec = PPC_DATA_BASE + 0x1000;
+    let ref_num_out = spec + 80;
+    write_ppc_fsspec(
+        &mut loaded.memory,
+        spec,
+        PPC_BOOT_VOLUME_REF_NUM,
+        PPC_ROOT_DIR_ID,
+        b"Game",
+    );
+    loaded.cpu.gpr[3] = spec;
+    loaded.cpu.gpr[4] = 1; // fsRdPerm
+    loaded.cpu.gpr[5] = ref_num_out;
+
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::FSpOpenDF);
+
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+    assert!(loaded.files.is_empty());
+}
+
+#[test]
+fn h_open_df_never_searches_the_volume_for_a_file_elsewhere() {
+    let mut loaded = load_folder_named_like_a_file(b"HOpenDF");
+    let name = PPC_DATA_BASE + 0x1000;
+    let ref_num_out = name + 64;
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Disc/Data File".to_string(),
+        data: b"data".to_vec().into(),
+        creator: 0,
+        file_type: 0,
+        finder_flags: 0,
+        dirty: false,
+    });
+    write_ppc_pstring(&mut loaded.memory, name, b"Data File");
+    loaded.cpu.gpr[3] = PPC_BOOT_VOLUME_REF_NUM as u16 as u32;
+    loaded.cpu.gpr[4] = PPC_ROOT_DIR_ID;
+    loaded.cpu.gpr[5] = name;
+    loaded.cpu.gpr[6] = 1; // fsRdPerm
+    loaded.cpu.gpr[7] = ref_num_out;
+
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HOpen);
+
+    // The root directory is named explicitly, and the file isn't in it.
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+    assert!(loaded.files.is_empty());
+
+    // With no directory named, the default directory is searched, and the
+    // only file of that name elsewhere on the volume is not.
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = name;
+    loaded.cpu.gpr[6] = 1;
+    loaded.cpu.gpr[7] = ref_num_out;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HOpen);
+
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+    assert!(loaded.files.is_empty());
+}
+
+#[test]
+fn hfs_names_keep_a_literal_slash_as_one_component() {
+    // Only colons separate HFS pathname components; a slash is a legal
+    // filename character (Inside Macintosh: Files (1992), pp. 2-27--2-29).
+    // Both CPU sides keep it as one component, with the shared VFS stand-in,
+    // so a file 68K code created as "F/A-18 Data" opens on PowerPC too.
+    let pef = synthetic_pef_with_import(b"FSOpen");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let key = format!(
+        "Disc/F{}A-18 Data",
+        crate::systems::macintosh::file_manager::VFS_HFS_LITERAL_SLASH
+    );
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: key.clone(),
+        data: b"jet".to_vec().into(),
+        creator: u32::from_be_bytes(*b"TEST"),
+        file_type: u32::from_be_bytes(*b"DATA"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let name_ptr = scratch + 16;
+    loaded.memory.add_region(scratch, vec![0; 128]);
+    // A partial pathname from the root: full pathnames already kept the
+    // slash; relative names are where the two sides differed.
+    assert!(ppc_write_pstring_bytes(
+        &mut loaded.memory,
+        name_ptr,
+        b":Disc:F/A-18 Data"
+    ));
+    loaded.cpu.gpr[3] = name_ptr;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = scratch;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(loaded.files.len(), 1);
+    assert_eq!(loaded.files[0].path, key);
+}
+
+#[test]
+fn h_open_walks_to_a_sibling_via_the_parent_directory() {
+    let mut loaded = load_folder_named_like_a_file(b"HOpenDF");
+    let name = PPC_DATA_BASE + 0x1000;
+    write_ppc_pstring(&mut loaded.memory, name, b"::Disc:Game");
+    loaded.cpu.gpr[3..8].copy_from_slice(&[
+        PPC_BOOT_VOLUME_REF_NUM as u16 as u32,
+        PPC_FIRST_DYNAMIC_DIR_ID,
+        name,
+        1,
+        name + 64,
+    ]);
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HOpen);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    assert_eq!(loaded.files.last().unwrap().path, "Disc/Game");
+}
+
+#[test]
+fn pbh_open_df_on_a_mounted_volume_ignores_a_boot_folder_of_the_same_name() {
+    const DISC_VREF: i16 = -2;
+    let mut loaded = load_folder_named_like_a_file(b"PBHOpenDFSync");
+    loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+        ref_num: DISC_VREF,
+        name: "Disc".into(),
+        root_dir_id: PPC_FIRST_DYNAMIC_DIR_ID + 1,
+        attributes: 0,
+        file_count: 1,
+        allocation_block_count: 1,
+        allocation_block_size: 512,
+        clump_size: 512,
+        free_blocks: 0,
+        bitmap_start: 0,
+        allocation_pointer: 0,
+        allocation_start: 0,
+        next_catalog_id: 100,
+        created_date: 0,
+        modified_date: 0,
+    }]);
+    let pb = PPC_DATA_BASE + 0x1000;
+    let name = pb + 64;
+    write_ppc_pstring(&mut loaded.memory, name, b"Game");
+    loaded.memory.write_u32_be(pb + 18, name).unwrap();
+    loaded
+        .memory
+        .write_u16_be(pb + 22, DISC_VREF as u16)
+        .unwrap();
+    loaded.memory.write_u8(pb + 27, 1).unwrap(); // fsRdPerm
+    loaded
+        .memory
+        .write_u32_be(pb + 48, PPC_ROOT_DIR_ID)
+        .unwrap();
+    loaded.cpu.gpr[3] = pb;
+
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PBHOpenDF);
+
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(loaded.files.len(), 1);
+    assert_eq!(loaded.files[0].path, "Disc/Game");
+}
+
+#[test]
+fn create_res_file_calls_follow_the_shared_rule() {
+    // HCreateResFile creates the file where its vRefNum, dirID and name
+    // point, on any mounted volume. CreateResFile first looks for an
+    // existing file the way PBOpenRF does, including the System Folder
+    // (Inside Macintosh: More Macintosh Toolbox (1993), pp. 1-56--1-57).
+    use crate::systems::macintosh::loader::ppc::PpcFileManagerOperation;
+    const DISC_VREF: i16 = -2;
+    let disc_root = PPC_FIRST_DYNAMIC_DIR_ID + 1;
+    let mut loaded = load_folder_named_like_a_file(b"HCreateResFile");
+    let mut disc = PpcVfsVolumeRecord {
+        ref_num: DISC_VREF,
+        name: "Disc".into(),
+        root_dir_id: disc_root,
+        attributes: 0,
+        file_count: 1,
+        allocation_block_count: 1,
+        allocation_block_size: 512,
+        clump_size: 512,
+        free_blocks: 0,
+        bitmap_start: 0,
+        allocation_pointer: 0,
+        allocation_start: 0,
+        next_catalog_id: 100,
+        created_date: 0,
+        modified_date: 0,
+    };
+    loaded.seed_vfs_volumes(vec![disc.clone()]);
+    loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
+        path: "System Folder/Shared".to_string(),
+        creator: 0,
+        file_type: 0,
+        finder_flags: 0,
+        resource_len: 0,
+        raw_data: None,
+        map_attrs: 0,
+        dirty: false,
+    });
+    let name = PPC_DATA_BASE + 0x1000;
+
+    write_ppc_pstring(&mut loaded.memory, name, b"New");
+    loaded.cpu.gpr[3] = DISC_VREF as u16 as u32;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = name;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HCreateResFile);
+    assert_eq!(loaded.test_resource_error(), PPC_NO_ERR);
+    assert!(loaded
+        .vfs_resource_files
+        .iter()
+        .any(|file| file.path == "Disc/New"));
+
+    write_ppc_pstring(&mut loaded.memory, name, b"Shared");
+    loaded.cpu.gpr[3] = name;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::FileManager(PpcFileManagerOperation::CreateResFile),
+    );
+    assert_eq!(loaded.test_resource_error(), PPC_DUP_FN_ERR);
+
+    disc.attributes = crate::systems::macintosh::file_manager::VOLUME_HARDWARE_LOCK;
+    loaded.seed_vfs_volumes(vec![disc]);
+    write_ppc_pstring(&mut loaded.memory, name, b"Locked");
+    loaded.cpu.gpr[3] = DISC_VREF as u16 as u32;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = name;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HCreateResFile);
+    assert_eq!(loaded.test_resource_error(), -44);
+    assert!(!loaded.vfs_resource_files.iter().any(|file| file.path == "Disc/Locked"));
+
+}
+
+#[test]
+fn legacy_create_and_delete_resolve_working_directory_from_sf_reply() {
+    // SFPutFile returns a working-directory refnum in SFReply.vRefNum and
+    // callers pass it straight to Create/FSDelete (Inside Macintosh: Files,
+    // 2-27). Odyssey PPC reported "could not create the player file: -35".
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"Create")).unwrap();
+    let folder_id = PPC_FIRST_DYNAMIC_DIR_ID;
+    loaded.vfs_directories.push(PpcVfsDirectory {
+        dir_id: folder_id,
+        parent_dir_id: PPC_ROOT_DIR_ID,
+        path: "Odyssey Folder".to_string(),
+        creator: PPC_DIRECTORY_CREATOR,
+        file_type: PPC_DIRECTORY_FILE_TYPE,
+        finder_flags: 0,
+        dirty: false,
+    });
+    loaded.working_directories.with_mut(|directories| {
+        directories.insert(
+            32,
+            ProcessWorkingDirectory {
+                ref_num: 32,
+                volume_ref_num: PPC_BOOT_VOLUME_REF_NUM,
+                dir_id: folder_id,
+                proc_id: 0,
+            },
+        );
+    });
+    let name = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(name, b"\x06Wally!".to_vec());
+    loaded.cpu.gpr[3] = name;
+    loaded.cpu.gpr[4] = 32;
+    loaded.cpu.gpr[5] = u32::from_be_bytes(*b"ODYS");
+    loaded.cpu.gpr[6] = u32::from_be_bytes(*b"PLYR");
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::Create);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    let file = loaded
+        .vfs_files
+        .iter()
+        .find(|file| file.path == "Odyssey Folder/Wally!")
+        .unwrap();
+    assert_eq!(file.file_type, u32::from_be_bytes(*b"PLYR"));
+
+    loaded.cpu.gpr[3] = name;
+    loaded.cpu.gpr[4] = 33;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::Create);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NSV_ERR));
+
+    loaded.cpu.gpr[3] = name;
+    loaded.cpu.gpr[4] = 32;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::DeleteByName(PpcDeleteByNameOperation::LegacyHighLevel),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert!(!loaded
+        .vfs_files
+        .iter()
+        .any(|file| file.path == "Odyssey Folder/Wally!"));
+}
+
+#[test]
+fn fs_open_grants_read_write_access_whatever_the_volume_reference() {
+    // FSOpen(fileName, vRefNum, VAR refNum) has no permission parameter: it
+    // opens with fsCurPerm, so FSWrite then succeeds. Its vRefNum names the
+    // volume, not a permission: SimCity 2000 saves through vRefNum -1, whose
+    // low byte read as a permission ($FF) used to open the file read-only.
+    for vref in [0i16, PPC_BOOT_VOLUME_REF_NUM] {
+        let pef = synthetic_pef_with_import(b"FSOpen");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: "Disc/New City".to_string(),
+            data: b"city".to_vec().into(),
+            creator: u32::from_be_bytes(*b"SCDH"),
+            file_type: u32::from_be_bytes(*b"MCTY"),
+            finder_flags: 0,
+            dirty: false,
+        });
+        let scratch = PPC_DATA_BASE + 0x1000;
+        let name_ptr = scratch + 16;
+        loaded.memory.add_region(scratch, vec![0; 128]);
+        assert!(ppc_write_pstring_bytes(
+            &mut loaded.memory,
+            name_ptr,
+            format!(
+                "{}:Disc:New City",
+                crate::trap::TrapDispatcher::boot_volume_name()
+            )
+            .as_bytes()
+        ));
+        loaded.cpu.gpr[3] = name_ptr;
+        loaded.cpu.gpr[4] = vref as u16 as u32;
+        loaded.cpu.gpr[5] = scratch;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(
+            loaded.cpu.gpr[3],
+            ppc_i16_result(PPC_NO_ERR),
+            "vRefNum {vref}"
+        );
+        let ref_num = loaded.memory.read_u16_be(scratch).unwrap();
+        assert!(
+            loaded.writable_refnums.contains(&ref_num),
+            "vRefNum {vref} must not open the file read-only"
+        );
+    }
+}
+
+#[test]
+fn fs_open_then_write_respects_the_resolved_volume() {
+    const DISC_VREF: i16 = -2;
+    for (attributes, name, vref) in [
+        (0, "Game", 32),
+        (0x0080, "Game", 32),
+        (0x8000, "Disc:Game", PPC_BOOT_VOLUME_REF_NUM),
+    ] {
+        let mut loaded = load_folder_named_like_a_file(b"FSOpen");
+        loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+            ref_num: DISC_VREF,
+            name: "Disc".into(),
+            root_dir_id: PPC_FIRST_DYNAMIC_DIR_ID + 1,
+            attributes,
+            file_count: 1,
+            allocation_block_count: 1,
+            allocation_block_size: 512,
+            clump_size: 512,
+            free_blocks: 0,
+            bitmap_start: 0,
+            allocation_pointer: 0,
+            allocation_start: 0,
+            next_catalog_id: 100,
+            created_date: 0,
+            modified_date: 0,
+        }]);
+        loaded.working_directories.with_mut(|directories| {
+            directories.insert(32, ProcessWorkingDirectory {
+                ref_num: 32,
+                volume_ref_num: DISC_VREF,
+                dir_id: PPC_FIRST_DYNAMIC_DIR_ID + 1,
+                proc_id: 0,
+            });
+        });
+        let scratch = PPC_DATA_BASE + 0x1000;
+        write_ppc_pstring(&mut loaded.memory, scratch, name.as_bytes());
+        loaded.cpu.gpr[3] = scratch;
+        loaded.cpu.gpr[4] = vref as u16 as u32;
+        loaded.cpu.gpr[5] = scratch + 32;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::FSOpen);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+        loaded.cpu.gpr[3] = u32::from(loaded.memory.read_u16_be(scratch + 32).unwrap());
+        loaded.memory.write_u32_be(scratch + 40, 1).unwrap();
+        loaded.memory.write_u8(scratch + 44, b'I').unwrap();
+        loaded.cpu.gpr[4] = scratch + 40;
+        loaded.cpu.gpr[5] = scratch + 44;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::FSWrite);
+        let file = loaded.vfs_files.iter().find(|file| file.path == "Disc/Game").unwrap();
+        if attributes == 0 {
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+            assert_eq!(file.data, b"Installer");
+            assert!(file.dirty);
+        } else {
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_WR_PERM_ERR));
+            assert_eq!(file.data, b"installer");
+            assert!(!file.dirty);
+        }
+    }
+}
+
+#[test]
+fn hcreate_on_a_mounted_volume_follows_the_shared_create_rule() {
+    // HCreate names the new file with a volume reference, a directory ID and
+    // a name, as 68K PBHCreate does: it is made on that volume, unless the
+    // volume is locked (wPrErr, vLckdErr) or the name is taken (dupFNErr).
+    // Inside Macintosh: Files (1992), pp. 2-186--2-187.
+    const DISC_VREF: i16 = -2;
+    let disc_root = PPC_FIRST_DYNAMIC_DIR_ID + 1;
+    for (attributes, name, expected) in [
+        (0u16, &b"Save"[..], PPC_NO_ERR),
+        (0, b"Game", PPC_DUP_FN_ERR),
+        (0x0080, b"Save", -44),
+        (0x8000, b"Save", -46),
+    ] {
+        let mut loaded = load_folder_named_like_a_file(b"HCreate");
+        loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+            ref_num: DISC_VREF,
+            name: "Disc".into(),
+            root_dir_id: disc_root,
+            attributes,
+            file_count: 1,
+            allocation_block_count: 1,
+            allocation_block_size: 512,
+            clump_size: 512,
+            free_blocks: 0,
+            bitmap_start: 0,
+            allocation_pointer: 0,
+            allocation_start: 0,
+            next_catalog_id: 100,
+            created_date: 0,
+            modified_date: 0,
+        }]);
+        let scratch = PPC_DATA_BASE + 0x1000;
+        write_ppc_pstring(&mut loaded.memory, scratch, name);
+        let count = loaded.vfs_files.len();
+        loaded.cpu.gpr[3] = DISC_VREF as u16 as u32;
+        loaded.cpu.gpr[4] = 0;
+        loaded.cpu.gpr[5] = scratch;
+        loaded.cpu.gpr[6] = u32::from_be_bytes(*b"TEST");
+        loaded.cpu.gpr[7] = u32::from_be_bytes(*b"SAVE");
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::HCreate);
+        let case = format!("attributes {attributes:#x}");
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(expected), "{case}");
+        let created = loaded.vfs_files.iter().any(|file| file.path == "Disc/Save");
+        assert_eq!(created, expected == PPC_NO_ERR, "{case}");
+        assert_eq!(
+            loaded.vfs_files.len(),
+            count + usize::from(created),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn hrename_on_a_mounted_volume_follows_the_shared_rename_rule() {
+    // HRename names the file with a volume reference, a directory ID and a
+    // name, as 68K PBHRename does: it renames on that volume unless the
+    // volume is locked (wPrErr, vLckdErr). Inside Macintosh: Files (1992),
+    // pp. 2-198--2-199.
+    const DISC_VREF: i16 = -2;
+    let disc_root = PPC_FIRST_DYNAMIC_DIR_ID + 1;
+    for (attributes, expected) in [(0u16, PPC_NO_ERR), (0x0080, -44), (0x8000, -46)] {
+        let mut loaded = load_folder_named_like_a_file(b"HRename");
+        loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+            ref_num: DISC_VREF,
+            name: "Disc".into(),
+            root_dir_id: disc_root,
+            attributes,
+            file_count: 1,
+            allocation_block_count: 1,
+            allocation_block_size: 512,
+            clump_size: 512,
+            free_blocks: 0,
+            bitmap_start: 0,
+            allocation_pointer: 0,
+            allocation_start: 0,
+            next_catalog_id: 100,
+            created_date: 0,
+            modified_date: 0,
+        }]);
+        let old_name = PPC_DATA_BASE + 0x1000;
+        let new_name = old_name + 64;
+        write_ppc_pstring(&mut loaded.memory, old_name, b"Game");
+        write_ppc_pstring(&mut loaded.memory, new_name, b"Renamed");
+        loaded.cpu.gpr[3] = DISC_VREF as u16 as u32;
+        loaded.cpu.gpr[4] = 0;
+        loaded.cpu.gpr[5] = old_name;
+        loaded.cpu.gpr[6] = new_name;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::HRename);
+        let case = format!("attributes {attributes:#x}");
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(expected), "{case}");
+        let renamed = loaded
+            .vfs_files
+            .iter()
+            .any(|file| file.path == "Disc/Renamed");
+        let original = loaded.vfs_files.iter().any(|file| file.path == "Disc/Game");
+        assert_eq!(renamed, expected == PPC_NO_ERR, "{case}");
+        assert_eq!(original, expected != PPC_NO_ERR, "{case}");
+    }
+}
+
+#[test]
+fn locked_volume_paths_open_for_writing_read_and_refuse_every_mutation() {
+    // A path can be opened for writing on a locked volume; the error waits
+    // for PBWrite, PBSetEOF or PBAllocate: wPrErr for a hardware lock (vcbAtrb
+    // bit 7), vLckdErr for a software lock (bit 15). Inside Macintosh Volume
+    // II (1985), pp. II-108--II-113 and II-126. This holds for data and
+    // resource fork access paths alike.
+    const DISC_VREF: i16 = -2;
+    const FS_RD_WR_PERM: u32 = 3;
+    let disc_root = PPC_FIRST_DYNAMIC_DIR_ID + 1;
+    for (attributes, lock_error) in [(0x0080u16, -44i16), (0x8000, -46)] {
+        for open in [PpcImportDispatcherTarget::FSpOpenDF, PpcImportDispatcherTarget::FSpOpenRF] {
+            let mut loaded = load_folder_named_like_a_file(b"FSpOpenDF");
+            loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+                ref_num: DISC_VREF,
+                name: "Disc".into(),
+                root_dir_id: disc_root,
+                attributes,
+                file_count: 1,
+                allocation_block_count: 1,
+                allocation_block_size: 512,
+                clump_size: 512,
+                free_blocks: 0,
+                bitmap_start: 0,
+                allocation_pointer: 0,
+                allocation_start: 0,
+                next_catalog_id: 100,
+                created_date: 0,
+                modified_date: 0,
+            }]);
+            loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
+                path: "Disc/Game".to_string(),
+                creator: 0,
+                file_type: 0,
+                finder_flags: 0,
+                resource_len: 4,
+                raw_data: Some(b"fork".to_vec().into()),
+                map_attrs: 0,
+                dirty: false,
+            });
+            let fork: &[u8] = if open == PpcImportDispatcherTarget::FSpOpenDF {
+                b"installer"
+            } else {
+                b"fork"
+            };
+            let case = format!("{open:?} attributes {attributes:#x}");
+            let scratch = PPC_DATA_BASE + 0x1000;
+            let ref_num_out = scratch + 120;
+            let count = scratch + 100;
+            let buffer = scratch + 104;
+            // FSSpec: vRefNum, parID, name.
+            loaded.memory.write_u16_be(scratch, DISC_VREF as u16).unwrap();
+            loaded.memory.write_u32_be(scratch + 2, disc_root).unwrap();
+            write_ppc_pstring(&mut loaded.memory, scratch + 6, b"Game");
+            loaded.cpu.gpr[3] = scratch;
+            loaded.cpu.gpr[4] = FS_RD_WR_PERM;
+            loaded.cpu.gpr[5] = ref_num_out;
+            run_test_import(&mut loaded, open);
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR), "{case} open");
+            let ref_num = u32::from(loaded.memory.read_u16_be(ref_num_out).unwrap());
+            assert!(loaded.writable_refnums.contains(&(ref_num as u16)), "{case}");
+
+            // Reading works.
+            loaded.memory.write_u32_be(count, 2).unwrap();
+            loaded.cpu.gpr[3] = ref_num;
+            loaded.cpu.gpr[4] = count;
+            loaded.cpu.gpr[5] = buffer;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::FSRead);
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR), "{case} read");
+            assert_eq!(loaded.memory.read_u8(buffer), Some(fork[0]), "{case}");
+
+            // Writing reports the lock and writes nothing.
+            loaded.memory.write_u32_be(count, 2).unwrap();
+            loaded.memory.write_u8(buffer, b'X').unwrap();
+            loaded.memory.write_u8(buffer + 1, b'X').unwrap();
+            loaded.cpu.gpr[3] = ref_num;
+            loaded.cpu.gpr[4] = count;
+            loaded.cpu.gpr[5] = buffer;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::FSWrite);
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(lock_error), "{case} write");
+            assert_eq!(loaded.memory.read_u32_be(count), Some(0), "{case} count");
+
+            // SetEOF and AllocContig report the lock too.
+            loaded.cpu.gpr[3] = ref_num;
+            loaded.cpu.gpr[4] = 0;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::SetEOF);
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(lock_error), "{case} SetEOF");
+            loaded.memory.write_u32_be(count, 512).unwrap();
+            loaded.cpu.gpr[3] = ref_num;
+            loaded.cpu.gpr[4] = count;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::AllocContig);
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(lock_error), "{case} Allocate");
+            assert_eq!(loaded.memory.read_u32_be(count), Some(0), "{case} allocated");
+
+            // The fork's bytes and length are unchanged, and nothing is dirty.
+            let path = &loaded
+                .files
+                .iter()
+                .find(|file| u32::from(file.ref_num as u16) == ref_num)
+                .unwrap()
+                .path
+                .clone();
+            let file = loaded.vfs_files.iter().find(|file| &file.path == path).unwrap();
+            assert_eq!(&file.data[..], fork, "{case} bytes");
+            assert!(!file.dirty, "{case} dirty");
+        }
+    }
+}
+
+#[test]
+fn file_opens_build_fcbs_whose_offsets_are_their_reference_numbers() {
+    // Inside Macintosh: Files (1992), pp. 2-81--2-82: each open builds an FCB
+    // in the FCB buffer, whose first word is its length; the FCB's offset is
+    // the file reference number (2, 96, 190, ...); fcbVPtr (byte 20) points
+    // to the volume control block; closing a file clears its FCB.
+    use crate::memory::globals::addr;
+    const TMFO_ERR: i16 = -42;
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"FSOpen")).unwrap();
+    for (path, data) in [("Data", &b"12345"[..]), ("Other", b"6"), ("Third", b"78")] {
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: path.to_string(),
+            data: data.to_vec().into(),
+            creator: 0,
+            file_type: u32::from_be_bytes(*b"DATA"),
+            finder_flags: 0,
+            dirty: false,
+        });
+    }
+    let fcb_buffer = PPC_DATA_BASE + 0x2000;
+    let fcb_len: u16 = 2 + 94 * 3;
+    let vcb = PPC_DATA_BASE + 0x3000;
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 128]);
+    loaded
+        .memory
+        .add_region(fcb_buffer, vec![0; fcb_len as usize]);
+    loaded.memory.add_region(vcb, vec![0; 178]);
+    loaded.memory.write_u16_be(fcb_buffer, fcb_len).unwrap();
+    // The application's resource fork already holds the FCB at 2.
+    loaded.memory.write_u32_be(fcb_buffer + 2, 1).unwrap();
+    loaded
+        .memory
+        .write_u16_be(vcb + 78, PPC_BOOT_VOLUME_REF_NUM as u16)
+        .unwrap();
+    loaded
+        .memory
+        .write_u32_be(addr::VCB_Q_HDR + 2, vcb)
+        .unwrap();
+    loaded
+        .memory
+        .write_u32_be(addr::FCB_S_PTR, fcb_buffer)
+        .unwrap();
+    // CurDirStore is the default directory every call reads back.
+    loaded
+        .memory
+        .write_u32_be(addr::CUR_DIR_STORE, PPC_ROOT_DIR_ID)
+        .unwrap();
+
+    let ref_num_out = scratch + 64;
+    let mut open = |loaded: &mut PpcLoadedApp, name: &[u8]| {
+        write_ppc_pstring(&mut loaded.memory, scratch, name);
+        loaded.cpu.gpr[3] = scratch;
+        loaded.cpu.gpr[4] = 0;
+        loaded.cpu.gpr[5] = ref_num_out;
+        run_test_import(loaded, PpcImportDispatcherTarget::FSOpen);
+        (
+            loaded.cpu.gpr[3] as u16 as i16,
+            loaded.memory.read_u16_be(ref_num_out).unwrap() as i16,
+        )
+    };
+
+    assert_eq!(open(&mut loaded, b"Data"), (PPC_NO_ERR, 96));
+    let fcb = fcb_buffer + 96;
+    assert_ne!(loaded.memory.read_u32_be(fcb), Some(0), "fcbFlNum");
+    assert_eq!(
+        loaded.memory.read_u16_be(fcb + 4).unwrap() & 0x0200,
+        0,
+        "data fork"
+    );
+    assert_eq!(loaded.memory.read_u32_be(fcb + 8), Some(5), "fcbEOF");
+    assert_eq!(loaded.memory.read_u32_be(fcb + 20), Some(vcb), "fcbVPtr");
+    assert_eq!(
+        loaded.memory.read_u32_be(fcb + 50),
+        Some(u32::from_be_bytes(*b"DATA")),
+        "fcbFType"
+    );
+    assert_eq!(
+        ppc_read_pstring_bytes(&mut loaded.memory, fcb + 62).unwrap(),
+        b"Data"
+    );
+
+    assert_eq!(open(&mut loaded, b"Other"), (PPC_NO_ERR, 190));
+    // A full buffer: tmfoErr, "too many files open".
+    assert_eq!(open(&mut loaded, b"Third").0, TMFO_ERR);
+
+    loaded.cpu.gpr[3] = 96;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::FSClose);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert!(
+        (0..94).all(|offset| loaded.memory.read_u8(fcb + offset) == Some(0)),
+        "the closed file's FCB is cleared"
+    );
+    // A close of a reference number nothing opened leaves its FCB alone.
+    loaded.cpu.gpr[3] = 2;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::FSClose);
+    assert_eq!(loaded.memory.read_u32_be(fcb_buffer + 2), Some(1));
+
+    assert_eq!(open(&mut loaded, b"Third"), (PPC_NO_ERR, 96));
 }

@@ -14,6 +14,9 @@
 //! headless-only library and skip the `winit` / `softbuffer` / `cpal`
 //! link.
 
+#[path = "desktop/wgpu_classic_gl.rs"]
+mod wgpu_classic_gl;
+
 #[path = "desktop/wgpu_qd3d.rs"]
 mod wgpu_qd3d;
 
@@ -199,8 +202,8 @@ impl Drop for FramePhaseTimer {
 }
 
 /// Initial screen dimensions, taken from the active machine profile
-/// (800x600 8bpp by default, overridable through `SYSTEMLESS_SCREEN_WIDTH`
-/// and `SYSTEMLESS_SCREEN_HEIGHT`).
+/// (800x600 8bpp by default, overridable through `--screen-size` or
+/// `SYSTEMLESS_SCREEN_WIDTH` and `SYSTEMLESS_SCREEN_HEIGHT`).
 fn initial_screen_width() -> u32 {
     u32::from(
         systemless::systems::macintosh::machine_profile::reference_machine_profile().screen_width,
@@ -285,6 +288,15 @@ struct Cli {
     #[arg(value_name = "GAME")]
     game: PathBuf,
 
+    /// Mount a disk image or folder as an additional locked volume, like a
+    /// CD-ROM, beside GAME's own media (repeatable)
+    #[arg(long = "mount", value_name = "PATH")]
+    mounts: Vec<PathBuf>,
+
+    /// Copy this folder from the game's disk image to the guest startup disk and launch its application
+    #[arg(long, value_name = "VOLUME/FOLDER")]
+    install_folder: Option<String>,
+
     /// Use wgpu for desktop presentation, drawing, text, and supported 3D rendering
     #[arg(long, conflicts_with = "renderer")]
     gpu: bool,
@@ -308,6 +320,12 @@ struct Cli {
     /// Map arrow keys to the numeric keypad
     #[arg(long, conflicts_with = "literal_arrows")]
     arrows_as_numpad: bool,
+
+    /// Hold each frame until the game finishes redrawing (at most four ticks).
+    /// For games that redraw straight into their window and flicker when a
+    /// frame is shown part-way through.
+    #[arg(long)]
+    present_settled_frames: bool,
 
     /// Keep arrow keys mapped as literal arrow keys
     #[arg(
@@ -348,6 +366,17 @@ struct Cli {
     )]
     headless_start_time: Option<u32>,
 
+    /// Start the guest clock at this date and time, such as 1998-01-15 or
+    /// 1998-01-15T09:30. The clock runs forward from there. Applies to
+    /// windowed and headless runs
+    #[arg(
+        long,
+        value_name = "DATE",
+        value_parser = parse_guest_date,
+        conflicts_with_all = ["headless_start_time", "max_instructions", "input_script"]
+    )]
+    guest_date: Option<u32>,
+
     /// Execute a structured JSON scenario using simulated frontend ticks
     #[arg(long, requires = "headless", conflicts_with_all = ["max_ticks", "max_instructions", "input_script", "tick_input_script", "debug_socket", "reset_preferences"])]
     play_script: Option<PathBuf>,
@@ -379,6 +408,11 @@ struct Cli {
     /// Override the guest framebuffer depth (defaults to 8-bit for 68K and 16-bit for PPC)
     #[arg(long, value_name = "BITS", value_parser = parse_screen_depth)]
     screen_depth: Option<u16>,
+
+    /// Guest screen size in pixels, such as 640x480 (defaults to 800x600).
+    /// Same as setting SYSTEMLESS_SCREEN_WIDTH and SYSTEMLESS_SCREEN_HEIGHT
+    #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = parse_screen_size)]
+    screen_size: Option<ScreenSize>,
 
     /// Override automatic window sizing with an integer physical-pixel scale
     #[arg(long, value_name = "N", value_parser = parse_display_scale)]
@@ -416,6 +450,13 @@ struct Cli {
     #[arg(long)]
     fullscreen: bool,
 
+    /// Show only the game's main window (title bar included), size the host
+    /// window to it, and keep its aspect ratio when the host window is
+    /// resized. For games that draw into an ordinary document window rather
+    /// than the whole screen. Dialogs temporarily widen the view. macOS only
+    #[arg(long)]
+    fit_game_window: bool,
+
     /// Legacy diagnostic input script timestamped in retired instructions.
     /// Not a matched-time workload: wait optimizations change when inputs land.
     #[arg(long, value_name = "FILE")]
@@ -429,6 +470,77 @@ struct Cli {
     debug_socket: Option<PathBuf>,
 }
 
+/// Seconds from 1904-01-01T00:00:00, the classic Mac OS clock origin, to a
+/// `--guest-date` value: `YYYY-MM-DD`, optionally followed by `T` or a space
+/// and `HH:MM` or `HH:MM:SS`. The guest clock is an unsigned 32-bit count of
+/// seconds in local time, so the date must fall between 1904-01-01 and
+/// 2040-02-06T06:28:15 (Inside Macintosh: Operating System Utilities (1994),
+/// "Date, Time, and Measurement Utilities").
+fn parse_guest_date(value: &str) -> Result<u32, String> {
+    const MESSAGE: &str = "guest date must be YYYY-MM-DD, optionally followed by \
+                           THH:MM or THH:MM:SS, from 1904-01-01 through 2040-02-06T06:28:15";
+    let invalid = || MESSAGE.to_string();
+    let (date, time) = match value.split_once(['T', ' ']) {
+        Some((date, time)) => (date, Some(time)),
+        None => (value, None),
+    };
+    let number = |text: &str, digits: usize| -> Result<i64, String> {
+        if text.len() == digits && text.bytes().all(|byte| byte.is_ascii_digit()) {
+            text.parse::<i64>().map_err(|_| invalid())
+        } else {
+            Err(invalid())
+        }
+    };
+    let mut date_parts = date.split('-');
+    let (Some(year), Some(month), Some(day), None) = (
+        date_parts.next(),
+        date_parts.next(),
+        date_parts.next(),
+        date_parts.next(),
+    ) else {
+        return Err(invalid());
+    };
+    let (year, month, day) = (number(year, 4)?, number(month, 2)?, number(day, 2)?);
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let month_days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return Err(invalid()),
+    };
+    if !(1..=month_days).contains(&day) {
+        return Err(invalid());
+    }
+    let (hour, minute, second) = match time {
+        None => (0, 0, 0),
+        Some(time) => {
+            let parts: Vec<&str> = time.split(':').collect();
+            let (hour, minute, second) = match parts.as_slice() {
+                [hour, minute] => (number(hour, 2)?, number(minute, 2)?, 0),
+                [hour, minute, second] => {
+                    (number(hour, 2)?, number(minute, 2)?, number(second, 2)?)
+                }
+                _ => return Err(invalid()),
+            };
+            if hour > 23 || minute > 59 || second > 59 {
+                return Err(invalid());
+            }
+            (hour, minute, second)
+        }
+    };
+    // Days from 1970-01-01 to the civil date (proleptic Gregorian calendar).
+    let shifted_year = if month <= 2 { year - 1 } else { year };
+    let era = shifted_year.div_euclid(400);
+    let year_of_era = shifted_year - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let unix_days = era * 146_097 + day_of_era - 719_468;
+    const DAYS_FROM_1904_TO_1970: i64 = 24_107;
+    let seconds = (unix_days + DAYS_FROM_1904_TO_1970) * 86_400 + hour * 3_600 + minute * 60 + second;
+    u32::try_from(seconds).map_err(|_| invalid())
+}
+
 fn parse_screen_depth(value: &str) -> Result<u16, String> {
     match value {
         "1" => Ok(1),
@@ -437,6 +549,29 @@ fn parse_screen_depth(value: &str) -> Result<u16, String> {
         "8" => Ok(8),
         _ => Err("screen depth must be 1, 2, 4, or 8".to_string()),
     }
+}
+
+/// A guest screen size from `--screen-size`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScreenSize {
+    width: u16,
+    height: u16,
+}
+
+fn parse_screen_size(value: &str) -> Result<ScreenSize, String> {
+    const MESSAGE: &str = "screen size must be WIDTHxHEIGHT, such as 640x480, \
+                           with each side from 1 through 65535";
+    let (width, height) = value
+        .split_once(['x', 'X'])
+        .ok_or_else(|| MESSAGE.to_string())?;
+    let side = |text: &str| match text.parse::<u16>() {
+        Ok(0) | Err(_) => Err(MESSAGE.to_string()),
+        Ok(side) => Ok(side),
+    };
+    Ok(ScreenSize {
+        width: side(width)?,
+        height: side(height)?,
+    })
 }
 
 fn parse_display_scale(value: &str) -> Result<u32, String> {
@@ -567,6 +702,70 @@ fn guest_resize_scale(
     maximized: bool,
 ) -> Option<u32> {
     display_scale.filter(|_| !fullscreen && !maximized)
+}
+
+/// Native-menu presentation owns the launch size until the host reports a
+/// resize other than one requested by the application.
+#[cfg(any(target_os = "macos", test))]
+struct AutomaticMenuWindow {
+    requested: winit::dpi::PhysicalSize<u32>,
+    previous_request: Option<winit::dpi::PhysicalSize<u32>>,
+    screen: (u32, u32),
+    crop: ContentRect,
+    menu_height: u32,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl AutomaticMenuWindow {
+    fn accepts_resize(&mut self, size: winit::dpi::PhysicalSize<u32>) -> bool {
+        if size == self.requested {
+            self.previous_request = None;
+            true
+        } else if self.previous_request == Some(size) {
+            self.previous_request = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn observe_resize(
+        owner: &mut Option<Self>,
+        size: winit::dpi::PhysicalSize<u32>,
+        protected: bool,
+    ) {
+        if owner.as_mut().is_some_and(|sizing| protected || !sizing.accepts_resize(size)) {
+            *owner = None;
+        }
+    }
+
+    fn request_visible_size(
+        &mut self,
+        content: ContentRect,
+        monitor: Option<winit::dpi::PhysicalSize<u32>>,
+        dpi: f64,
+    ) -> winit::dpi::PhysicalSize<u32> {
+        self.previous_request = Some(self.requested);
+        self.requested = automatic_window_size(content.width, content.height, monitor, dpi);
+        self.requested
+    }
+
+    fn menu_changed(&mut self, screen: (u32, u32), crop: ContentRect, height: u32) -> bool {
+        let changed = self.screen == screen && self.crop == crop && self.menu_height != height;
+        self.screen = screen;
+        self.crop = crop;
+        self.menu_height = height;
+        changed
+    }
+}
+
+fn presentation_resize_check_needed(
+    sized_content: Option<ContentRect>,
+    desired_content: ContentRect,
+    has_pending_transition: bool,
+    has_transient_restore: bool,
+) -> bool {
+    sized_content != Some(desired_content) || has_pending_transition || has_transient_restore
 }
 
 fn window_guest_resize_scale(window: &Window, display_scale: Option<u32>) -> Option<u32> {
@@ -833,26 +1032,45 @@ fn service_pending_sound_work_budgeted(
     // application execution. Give them reserved time even when the GUI frame
     // has spent its foreground budget, but cap that reserve per host frame so
     // audio refills cannot monopolize the single-threaded event loop.
-    let remaining = slice_budget.saturating_sub(total_steps);
-    let using_reserved_slice = remaining == 0;
-    let callback_budget = if using_reserved_slice {
-        let reserved_remaining =
-            SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME.saturating_sub(*reserved_sound_steps);
-        if reserved_remaining == 0 {
-            return None;
-        }
-        reserved_remaining.min(SOUND_CALLBACK_SLICE_INSTRUCTIONS)
-    } else {
-        remaining.min(SOUND_CALLBACK_SLICE_INSTRUCTIONS)
-    };
+    let mut serviced = 0usize;
+    loop {
+        let remaining = slice_budget.saturating_sub(total_steps.saturating_add(serviced));
+        let using_reserved_slice = remaining == 0;
+        let available = if using_reserved_slice {
+            let reserved_remaining = SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME
+                .saturating_sub(*reserved_sound_steps);
+            if reserved_remaining == 0 {
+                break;
+            }
+            reserved_remaining
+        } else {
+            remaining
+        };
+        let callback_budget = available
+            .min(SOUND_CALLBACK_SLICE_INSTRUCTIONS)
+            .min(SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME - serviced);
 
-    // This slice services audio interrupts, not a presentation frame. The
-    // outer presentation pass restores native chrome once.
-    let (steps, _running) = runner.run_gui_pending_sound_work(callback_budget);
-    if using_reserved_slice {
-        *reserved_sound_steps = reserved_sound_steps.saturating_add(steps);
+        // This slice services audio interrupts, not a presentation frame. The
+        // outer presentation pass restores native chrome once.
+        let (steps, _running) = runner.run_gui_pending_sound_work(callback_budget);
+        if using_reserved_slice {
+            *reserved_sound_steps = reserved_sound_steps.saturating_add(steps);
+        }
+        serviced = serviced.saturating_add(steps);
+
+        // A refill that outlasts one slice is still the same interrupt. The
+        // caller mixes the next audio chunk as soon as this returns, and a
+        // buffer whose refill is half done plays as silence, so keep going
+        // until the callback returns or one frame's callback reserve is spent.
+        if steps < callback_budget
+            || !runner.has_active_sound_callback()
+            || runner.is_halted()
+            || serviced >= SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME
+        {
+            break;
+        }
     }
-    Some(steps)
+    (serviced > 0).then_some(serviced)
 }
 
 #[cfg(target_os = "macos")]
@@ -997,6 +1215,8 @@ struct App {
     #[cfg(not(target_os = "macos"))]
     surface_size: Option<(u32, u32)>,
     frame_argb: Vec<u32>,
+    /// The last frame converted to ARGB; see `display::ArgbFrameCache`.
+    argb_cache: display::ArgbFrameCache,
     guest_frame_argb: Vec<u32>,
     presentation_argb: Vec<u32>,
     #[cfg(target_os = "macos")]
@@ -1028,6 +1248,15 @@ struct App {
     /// gameplay crop.
     #[cfg(target_os = "macos")]
     window_sized_content_rect: Option<ContentRect>,
+    #[cfg(target_os = "macos")]
+    automatic_menu_window: Option<AutomaticMenuWindow>,
+    /// `--fit-game-window`: crop to the main document window's structure
+    /// region instead of learning or caching a gameplay crop.
+    #[cfg(target_os = "macos")]
+    fit_game_window: bool,
+    /// Owner frames in a row without a main window while a fit crop is set.
+    #[cfg(target_os = "macos")]
+    fit_anchor_missing_frames: u16,
     /// Native size and position to restore after a transient dialog closes.
     #[cfg(target_os = "macos")]
     transient_window_restore_geometry: Option<TransientWindowGeometry>,
@@ -1079,6 +1308,24 @@ struct App {
 }
 
 impl App {
+    /// Apply launch options to the serial (non-threaded) runtime driver, the
+    /// default desktop path. The threaded runtime owner receives the same
+    /// options through `RuntimeConfig`.
+    fn configure_serial_driver(
+        &mut self,
+        gpu: bool,
+        mounts: &[PathBuf],
+        settled_frame_presentation: bool,
+        guest_start_time: Option<u32>,
+    ) {
+        if let Some(driver) = self.driver.as_mut() {
+            driver.gpu = gpu;
+            driver.mounts = mounts.to_vec();
+            driver.settled_frame_presentation = settled_frame_presentation;
+            driver.guest_start_time = guest_start_time;
+        }
+    }
+
     #[cfg(test)]
     fn new(
         game_path: PathBuf,
@@ -1182,6 +1429,7 @@ impl App {
             #[cfg(not(target_os = "macos"))]
             surface_size: None,
             frame_argb: Vec::new(),
+            argb_cache: display::ArgbFrameCache::default(),
             guest_frame_argb: Vec::new(),
             presentation_argb: Vec::new(),
             #[cfg(target_os = "macos")]
@@ -1208,6 +1456,12 @@ impl App {
                 .map(|cache| (cache.screen_width, cache.screen_height, cache.pixel_size)),
             #[cfg(target_os = "macos")]
             window_sized_content_rect: cached_content.as_ref().map(|cache| cache.content),
+            #[cfg(target_os = "macos")]
+            automatic_menu_window: None,
+            #[cfg(target_os = "macos")]
+            fit_game_window: false,
+            #[cfg(target_os = "macos")]
+            fit_anchor_missing_frames: 0,
             #[cfg(target_os = "macos")]
             transient_window_restore_geometry: None,
             #[cfg(target_os = "macos")]
@@ -1475,7 +1729,11 @@ impl App {
                     width: sw,
                     height: sh,
                 }),
-                self.guest_state.dialog_bounds,
+                transient_presentation_bounds(
+                    self.fit_game_window,
+                    self.guest_state.dialog_bounds,
+                    self.guest_state.front_window_bounds,
+                ),
                 sw,
                 sh,
                 self.guest_state.hidden_menu_height,
@@ -1527,7 +1785,11 @@ impl App {
                     width: sw,
                     height: sh,
                 }),
-                self.guest_state.dialog_bounds,
+                transient_presentation_bounds(
+                    self.fit_game_window,
+                    self.guest_state.dialog_bounds,
+                    self.guest_state.front_window_bounds,
+                ),
                 sw,
                 sh,
                 self.guest_state.hidden_menu_height,
@@ -1651,6 +1913,19 @@ impl App {
         }
     }
 
+    /// Crop to the game's main window instead of a learned or cached crop.
+    #[cfg(target_os = "macos")]
+    fn enable_fit_game_window(&mut self) {
+        self.fit_game_window = true;
+        self.fit_anchor_missing_frames = 0;
+        if let Some(driver) = self.driver.as_mut() {
+            driver.fit_game_window = true;
+        }
+        self.content_rect = None;
+        self.content_rect_screen_mode = None;
+        self.window_sized_content_rect = None;
+    }
+
     fn render_frame(&mut self) {
         let _timing = FramePhaseTimer::new("render frame (main thread)");
         let render_start = std::time::Instant::now();
@@ -1740,7 +2015,64 @@ impl App {
             // A resize can present this packet repeatedly. Crop confirmation
             // counts completed owner frames, not host redraw callbacks.
             let key = (frame.generation, frame.sequence);
-            if self.content_rect_frame != Some(key) {
+            if self.fit_game_window {
+                // Follow the main window; a visible dialog widens the view
+                // below through `dialog_bounds` without moving this anchor.
+                // Count completed owner frames, not repeated presents.
+                let change = if self.content_rect_frame != Some(key) {
+                    self.content_rect_frame = Some(key);
+                    step_fit_game_window_crop(
+                        &mut self.content_rect,
+                        &mut self.fit_anchor_missing_frames,
+                        frame.crop.main_window_bounds,
+                        game_w,
+                        game_h,
+                        frame.crop.hidden_menu_height,
+                    )
+                } else {
+                    FitGameWindowChange::Unchanged
+                };
+                match change {
+                    FitGameWindowChange::Unchanged => {}
+                    FitGameWindowChange::Pan(presented) => {
+                        self.window_sized_content_rect = Some(presented);
+                    }
+                    FitGameWindowChange::Fit(presented) => {
+                        eprintln!(
+                            "[SYSTEMLESS] Game window: {}x{} at ({},{}) inside {}x{}",
+                            presented.width,
+                            presented.height,
+                            presented.left,
+                            presented.top,
+                            game_w,
+                            game_h
+                        );
+                        if let Some(window) = self.window.as_ref() {
+                            lock_macos_window_content_aspect(
+                                window,
+                                presented.width,
+                                presented.height,
+                            );
+                            if let Some(size) =
+                                fit_game_window_size(window, self.display_scale, presented)
+                            {
+                                let _ = window.request_inner_size(size);
+                            }
+                        }
+                        self.window_sized_content_rect = Some(presented);
+                    }
+                    FitGameWindowChange::Release(presented) => {
+                        eprintln!(
+                            "[SYSTEMLESS] Game window closed; showing the full {}x{} screen",
+                            game_w, game_h
+                        );
+                        if let Some(window) = self.window.as_ref() {
+                            clear_macos_window_content_aspect(window);
+                        }
+                        self.window_sized_content_rect = Some(presented);
+                    }
+                }
+            } else if self.content_rect_frame != Some(key) {
                 self.content_rect_frame = Some(key);
                 let screen_signature = (screen_mode.2, screen_mode.3, screen_mode.4);
                 if self.content_rect_screen_mode != Some(screen_signature) {
@@ -1955,6 +2287,9 @@ impl App {
                 width: game_w,
                 height: game_h,
             });
+            let menu_rows_changed = self.automatic_menu_window.as_mut().is_some_and(|sizing| {
+                sizing.menu_changed((game_w, game_h), stable_content, frame.crop.hidden_menu_height)
+            });
             let stable_content = presentation_content_rect(
                 stable_content,
                 None,
@@ -1964,15 +2299,42 @@ impl App {
             );
             let desired_content = presentation_content_rect(
                 stable_content,
-                frame.crop.dialog_bounds,
+                transient_presentation_bounds(
+                    self.fit_game_window,
+                    frame.crop.dialog_bounds,
+                    frame.crop.front_window_bounds,
+                ),
                 game_w,
                 game_h,
                 frame.crop.hidden_menu_height,
             );
-            let allow_guest_resize = self.window.as_ref().is_some_and(|window| {
-                window_guest_resize_scale(window, self.display_scale).is_some()
-            });
-            if !allow_guest_resize {
+            // Querying window fullscreen/zoom state crosses into AppKit on
+            // macOS; skip it when no content-rect change or transition is active.
+            let resize_check_needed = presentation_resize_check_needed(
+                self.window_sized_content_rect,
+                desired_content,
+                self.pending_window_transition.is_some(),
+                self.transient_window_restore_geometry.is_some(),
+            );
+            let allow_guest_resize = resize_check_needed
+                && self.window.as_ref().is_some_and(|window| {
+                    window_guest_resize_scale(window, self.display_scale).is_some()
+                });
+            if menu_rows_changed && desired_content == stable_content && resize_check_needed {
+                if let (Some(window), Some(sizing)) = (&self.window, &mut self.automatic_menu_window) {
+                    if window.fullscreen().is_some() || window.is_maximized() {
+                        self.automatic_menu_window = None;
+                    } else {
+                        let target = sizing.request_visible_size(
+                            stable_content,
+                            window_monitor_bounds(window).map(|(_, size)| size),
+                            window.scale_factor(),
+                        );
+                        let _ = window.request_inner_size(target);
+                    }
+                }
+            }
+            if resize_check_needed && !allow_guest_resize {
                 self.pending_window_transition = None;
                 self.transient_window_restore_geometry = None;
                 self.window_sized_content_rect = Some(desired_content);
@@ -2104,17 +2466,22 @@ impl App {
             presentation_rect = content;
             let palette = &frame.screen.palette;
             if let Some(surface) = self.surface.as_mut().filter(|_| frame.retained.is_none()) {
-                let presented_directly = surface
-                    .present_guest_frame(
-                        framebuffer,
-                        screen_mode,
-                        (content.left, content.top, content.width, content.height),
-                        palette,
-                        cursor.as_ref().map(|image| (image, mouse_pos)),
-                        (buf_w, buf_h),
-                        force_gpu_present,
-                    )
-                    .expect("Failed to present native guest framebuffer");
+                let presented_directly = match surface.present_guest_frame(
+                    framebuffer,
+                    screen_mode,
+                    (content.left, content.top, content.width, content.height),
+                    palette,
+                    cursor.as_ref().map(|image| (image, mouse_pos)),
+                    (buf_w, buf_h),
+                    force_gpu_present,
+                ) {
+                    Ok(presented) => presented,
+                    Err(error) => {
+                        drop(core_animation_transaction.take());
+                        self.recover_mac_presenter(error);
+                        return;
+                    }
+                };
                 if let Some(transaction) = core_animation_transaction.take() {
                     drop(transaction);
                     surface.set_transactional_presentation(false);
@@ -2135,8 +2502,9 @@ impl App {
             && retained.is_some()
             && cursor.is_none()
             && !self.debug_overlay_visible;
-        // Metal resolves retained text coverage on the GPU, like D3D11 above.
-        // Host cursors and debug text still patch a CPU image first.
+        // Metal resolves retained text coverage on the GPU, like wgpu and D3D11.
+        // Software cursors and the debug overlay patch only their changed cells
+        // in a cloned compact image so the rest of the frame keeps GPU coverage.
         #[cfg(target_os = "macos")]
         let compact_ready = (self.wgpu.is_some()
             || self
@@ -2153,7 +2521,7 @@ impl App {
             && !self.debug_overlay_visible;
         let mut frame_argb = std::mem::take(&mut self.frame_argb);
         if !compact_ready {
-            frame.screen.render_argb(&mut frame_argb);
+            self.argb_cache.render(&frame.screen, &mut frame_argb);
             let guest = retained
                 .as_ref()
                 .filter(|_| cursor.is_some() || self.debug_overlay_visible)
@@ -2210,18 +2578,20 @@ impl App {
                 return;
             }
             if compact_ready {
-                frame.screen.render_argb(&mut frame_argb);
+                self.argb_cache.render(&frame.screen, &mut frame_argb);
             }
         }
 
         #[cfg(target_os = "macos")]
-        if compact_ready && self.wgpu.is_none() {
-            let (Some(surface), Some(image)) = (self.surface.as_mut(), retained.as_ref()) else {
-                unreachable!("compact presentation requires a surface and retained image");
-            };
-            let _timing = FramePhaseTimer::new("compact presentation submission");
-            let presented = surface
-                .present_compact(
+        if self.wgpu.is_none() {
+            if let (Some(surface), Some(image)) = (
+                self.surface
+                    .as_mut()
+                    .filter(|surface| surface.supports_compact()),
+                retained.as_ref(),
+            ) {
+                let _timing = FramePhaseTimer::new("compact presentation submission");
+                let presented = match surface.present_compact(
                     image,
                     (
                         presentation_rect.left,
@@ -2231,22 +2601,32 @@ impl App {
                     ),
                     (buf_w, buf_h),
                     force_gpu_present,
-                )
-                .expect("Failed to present compact Metal frame");
-            if presented {
-                if let Some(transaction) = core_animation_transaction.take() {
-                    drop(transaction);
-                    surface.set_transactional_presentation(false);
+                ) {
+                    Ok(presented) => presented,
+                    Err(error) => {
+                        drop(core_animation_transaction.take());
+                        self.frame_argb = frame_argb;
+                        self.recover_mac_presenter(error);
+                        return;
+                    }
+                };
+                if presented {
+                    if let Some(transaction) = core_animation_transaction.take() {
+                        drop(transaction);
+                        surface.set_transactional_presentation(false);
+                    }
+                    self.frame_argb = frame_argb;
+                    self.last_presented_guest_tick = Some(presented_tick);
+                    self.force_next_render = false;
+                    self.force_gpu_present = false;
+                    self.render_headroom = GuiDriver::next_render_headroom(render_start.elapsed());
+                    return;
                 }
-                self.frame_argb = frame_argb;
-                self.last_presented_guest_tick = Some(presented_tick);
-                self.force_next_render = false;
-                self.force_gpu_present = false;
-                self.render_headroom = GuiDriver::next_render_headroom(render_start.elapsed());
-                return;
+                // Beyond the shader's exact integer range: resolve on the CPU.
+                if compact_ready {
+                    self.argb_cache.render(&frame.screen, &mut frame_argb);
+                }
             }
-            // Beyond the shader's exact integer range: resolve on the CPU.
-            frame.screen.render_argb(&mut frame_argb);
         }
 
         #[cfg(target_os = "windows")]
@@ -2311,7 +2691,7 @@ impl App {
                         // them for this same frame before entering software
                         // presentation; self.frame_argb may hold an older size
                         // or screen, including after a resize/device failure.
-                        frame.screen.render_argb(&mut frame_argb);
+                        self.argb_cache.render(&frame.screen, &mut frame_argb);
                     }
                 }
             }
@@ -2430,24 +2810,31 @@ impl App {
             };
             let _timing = FramePhaseTimer::new("raster presentation submission");
             if let Some((width, height)) = borrowed_size {
-                surface
-                    .present(
-                        self.retained_frame_cache.pixels(),
-                        width,
-                        height,
-                        buf_w,
-                        buf_h,
-                    )
-                    .expect("Failed to present framebuffer");
+                if let Err(error) = surface.present(
+                    self.retained_frame_cache.pixels(),
+                    width,
+                    height,
+                    buf_w,
+                    buf_h,
+                ) {
+                    drop(core_animation_transaction.take());
+                    self.recover_mac_presenter(error);
+                    return;
+                }
             } else {
-                frame_argb = surface
-                    .present_owned(
-                        frame_argb,
-                        presentation_layout(presentation_rect, game_w),
-                        buf_w,
-                        buf_h,
-                    )
-                    .expect("Failed to present framebuffer");
+                frame_argb = match surface.present_owned(
+                    frame_argb,
+                    presentation_layout(presentation_rect, game_w),
+                    buf_w,
+                    buf_h,
+                ) {
+                    Ok(pixels) => pixels,
+                    Err(error) => {
+                        drop(core_animation_transaction.take());
+                        self.recover_mac_presenter(error);
+                        return;
+                    }
+                };
             }
         }
 
@@ -2664,6 +3051,188 @@ fn presentation_content_rect(
     }
 }
 
+/// Bounds that temporarily widen the presented crop: a visible dialog, and
+/// with `--fit-game-window` also smaller document windows in front of the
+/// game's main window, which some games use as dialogs.
+#[cfg(target_os = "macos")]
+fn transient_presentation_bounds(
+    fit_game_window: bool,
+    dialog_bounds: Option<(i16, i16, i16, i16)>,
+    front_window_bounds: Option<(i16, i16, i16, i16)>,
+) -> Option<(i16, i16, i16, i16)> {
+    match (
+        dialog_bounds,
+        front_window_bounds.filter(|_| fit_game_window),
+    ) {
+        (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Owner frames without a main window before `--fit-game-window` gives up
+/// the crop. Games often hide one window just before showing the next, so a
+/// single frame without one is not a closed game window.
+#[cfg(target_os = "macos")]
+const FIT_ANCHOR_LOSS_FRAMES: u16 = 3;
+
+/// What one owner frame changes for `--fit-game-window`; each variant carries
+/// the presented rectangle.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FitGameWindowChange {
+    Unchanged,
+    /// The main window moved; only the view pans.
+    Pan(ContentRect),
+    /// The main window appeared or changed size: size the host window to it
+    /// and lock its aspect ratio.
+    Fit(ContentRect),
+    /// The main window is gone: show the full guest screen and release the
+    /// aspect ratio.
+    Release(ContentRect),
+}
+
+/// Advance the `--fit-game-window` crop by one owner frame.
+#[cfg(target_os = "macos")]
+fn step_fit_game_window_crop(
+    content_rect: &mut Option<ContentRect>,
+    missing_frames: &mut u16,
+    main_window_bounds: Option<(i16, i16, i16, i16)>,
+    screen_width: u32,
+    screen_height: u32,
+    hidden_menu_height: u32,
+) -> FitGameWindowChange {
+    let presented = |rect| {
+        presentation_content_rect(rect, None, screen_width, screen_height, hidden_menu_height)
+    };
+    let Some(rect) = main_window_bounds
+        .and_then(|bounds| game_window_content_rect(bounds, screen_width, screen_height))
+    else {
+        if content_rect.is_none() {
+            return FitGameWindowChange::Unchanged;
+        }
+        *missing_frames = missing_frames.saturating_add(1);
+        if *missing_frames < FIT_ANCHOR_LOSS_FRAMES {
+            return FitGameWindowChange::Unchanged;
+        }
+        *missing_frames = 0;
+        *content_rect = None;
+        return FitGameWindowChange::Release(presented(ContentRect {
+            left: 0,
+            top: 0,
+            width: screen_width,
+            height: screen_height,
+        }));
+    };
+    *missing_frames = 0;
+    if *content_rect == Some(rect) {
+        return FitGameWindowChange::Unchanged;
+    }
+    let previous = content_rect.map(presented);
+    *content_rect = Some(rect);
+    let current = presented(rect);
+    // Moving the guest window only pans the view; resize the host window and
+    // change its aspect ratio only when the presented size changes, so a
+    // user-chosen size survives.
+    if previous.map(|previous| (previous.width, previous.height))
+        == Some((current.width, current.height))
+    {
+        FitGameWindowChange::Pan(current)
+    } else {
+        FitGameWindowChange::Fit(current)
+    }
+}
+
+/// Clip a window's global structure bounds (top, left, bottom, right) to the
+/// guest screen; the `--fit-game-window` crop.
+#[cfg(target_os = "macos")]
+fn game_window_content_rect(
+    bounds: (i16, i16, i16, i16),
+    screen_width: u32,
+    screen_height: u32,
+) -> Option<ContentRect> {
+    let (top, left, bottom, right) = bounds;
+    let clamp = |value: i16, limit: u32| i32::from(value).clamp(0, limit as i32) as u32;
+    let (left, right) = (clamp(left, screen_width), clamp(right, screen_width));
+    let (top, bottom) = (clamp(top, screen_height), clamp(bottom, screen_height));
+    (right > left && bottom > top).then(|| ContentRect {
+        left,
+        top,
+        width: right - left,
+        height: bottom - top,
+    })
+}
+
+/// Host window size for a new `--fit-game-window` crop: the explicit
+/// `--display-scale`, otherwise the automatic monitor-aware size. Fullscreen
+/// and zoomed windows keep their size and letterbox the crop.
+#[cfg(target_os = "macos")]
+fn fit_game_window_size(
+    window: &Window,
+    display_scale: Option<u32>,
+    content: ContentRect,
+) -> Option<winit::dpi::PhysicalSize<u32>> {
+    if window.fullscreen().is_some() || window.is_maximized() {
+        return None;
+    }
+    Some(match display_scale {
+        Some(scale) => guest_scaled_physical_size(content.width, content.height, scale),
+        None => automatic_window_size(
+            content.width,
+            content.height,
+            window_monitor_bounds(window).map(|(_, size)| size),
+            window.scale_factor(),
+        ),
+    })
+}
+
+/// Keep the host window's content at the game window's aspect ratio while
+/// the user resizes it (`NSWindow.contentAspectRatio`). Only
+/// `--fit-game-window` sets this.
+#[cfg(target_os = "macos")]
+fn lock_macos_window_content_aspect(window: &Window, width: u32, height: u32) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: winit owns the NSView and its NSWindow for the duration of this
+    // call, which runs on AppKit's main thread. CGSize is ABI-compatible with
+    // NSSize on 64-bit macOS.
+    unsafe {
+        let view: &NSObject = handle.ns_view.cast().as_ref();
+        let native_window: *mut NSObject = msg_send![view, window];
+        if let Some(native_window) = native_window.as_ref() {
+            let ratio = objc2_foundation::CGSize::new(f64::from(width), f64::from(height));
+            let _: () = msg_send![native_window, setContentAspectRatio: ratio];
+        }
+    }
+}
+
+/// Release the aspect ratio set by `lock_macos_window_content_aspect`.
+/// AppKit clears an aspect ratio when resize increments are set again.
+#[cfg(target_os = "macos")]
+fn clear_macos_window_content_aspect(window: &Window) {
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: as in `lock_macos_window_content_aspect`.
+    unsafe {
+        let view: &NSObject = handle.ns_view.cast().as_ref();
+        let native_window: *mut NSObject = msg_send![view, window];
+        if let Some(native_window) = native_window.as_ref() {
+            let increments = objc2_foundation::CGSize::new(1.0, 1.0);
+            let _: () = msg_send![native_window, setContentResizeIncrements: increments];
+        }
+    }
+}
+
 /// Extend a stable gameplay crop just enough to include transient system UI.
 /// The learned/cached rectangle remains unchanged, so dismissing a dialog
 /// restores the normal viewport without relearning it or resizing the native
@@ -2849,6 +3418,19 @@ fn detect_centered_content_rect_8bpp(
         .rev()
         .find(|&row| row_has_content(row))?
         .saturating_add(1);
+    // Reject on the vertical margins before scanning columns. A full-screen
+    // game whose HUD reaches the top or bottom edge would otherwise walk
+    // every column of a sparse playfield on each new frame, only to fail
+    // the same test below.
+    let bottom_margin = height - bottom;
+    let vertical_tolerance = (height / 100).max(4);
+    if top < 4
+        || bottom_margin < 4
+        || top.abs_diff(bottom_margin) > vertical_tolerance
+        || bottom - top < height / 2
+    {
+        return None;
+    }
 
     let column_threshold = ((bottom - top) / 64).max(8);
     let column_has_content = |column: usize| {
@@ -2865,19 +3447,13 @@ fn detect_centered_content_rect_8bpp(
         .saturating_add(1);
 
     let right_margin = width - right;
-    let bottom_margin = height - bottom;
     let horizontal_tolerance = (width / 100).max(4);
-    let vertical_tolerance = (height / 100).max(4);
     let content_width = right - left;
     let content_height = bottom - top;
     if left < 4
         || right_margin < 4
-        || top < 4
-        || bottom_margin < 4
         || left.abs_diff(right_margin) > horizontal_tolerance
-        || top.abs_diff(bottom_margin) > vertical_tolerance
         || content_width < width / 2
-        || content_height < height / 2
     {
         return None;
     }
@@ -3018,7 +3594,11 @@ impl App {
                     width: sw,
                     height: sh,
                 }),
-                self.guest_state.dialog_bounds,
+                transient_presentation_bounds(
+                    self.fit_game_window,
+                    self.guest_state.dialog_bounds,
+                    self.guest_state.front_window_bounds,
+                ),
                 sw,
                 sh,
                 self.guest_state.hidden_menu_height,
@@ -3045,7 +3625,7 @@ impl App {
 
 impl ApplicationHandler for App {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
-        if self.check_wgpu_health() && self.frame.sequence != 0 && !self.closing {
+        if self.check_presenter_health() && self.frame.sequence != 0 && !self.closing {
             self.present_frame(std::time::Instant::now());
         }
         // Upload the latest prepared image. Do not execute the guest, change
@@ -3124,6 +3704,24 @@ impl ApplicationHandler for App {
                     bounds.map(|(_, size)| size),
                     window.scale_factor(),
                 );
+                #[cfg(target_os = "macos")]
+                if self.native_integrations && !self.fit_game_window {
+                    let screen = (initial_screen_width(), initial_screen_height());
+                    let crop = self.content_rect.unwrap_or(ContentRect {
+                        left: 0, top: 0, width: screen.0, height: screen.1,
+                    });
+                    self.automatic_menu_window = Some(AutomaticMenuWindow {
+                        requested: target,
+                        previous_request: Some(initial_window_size),
+                        screen,
+                        crop,
+                        menu_height: self.guest_state.hidden_menu_height,
+                    });
+                    self.window_sized_content_rect = Some(presentation_content_rect(
+                        crop,
+                        None, screen.0, screen.1, self.guest_state.hidden_menu_height,
+                    ));
+                }
                 let _ = window.request_inner_size(target);
                 if let Some((origin, extent)) = bounds {
                     window.set_outer_position(winit::dpi::PhysicalPosition::new(
@@ -3283,12 +3881,37 @@ impl ApplicationHandler for App {
                 {
                     self.force_gpu_present = true;
                     self.window_resize_events = self.window_resize_events.saturating_add(1);
+                    if self.automatic_menu_window.is_some() {
+                        let protected = self.window.as_ref().is_some_and(|window| {
+                            window.fullscreen().is_some() || window.is_maximized()
+                        });
+                        AutomaticMenuWindow::observe_resize(&mut self.automatic_menu_window, size, protected);
+                    }
                 }
                 // Live resizing runs independently of the guest VBL. Present
                 // the latest complete guest image at the new drawable size
                 // immediately instead of stretching a stale drawable.
                 if size.width != 0 && size.height != 0 && self.frame.sequence != 0 {
+                    // AppKit has already changed the layer bounds for a live
+                    // resize or a full-screen animation step. Present this
+                    // frame in the same Core Animation transaction, as the
+                    // window transitions Systemless makes itself do, so the
+                    // compositor never shows the old drawable inside the new
+                    // bounds with its edges uncovered.
+                    #[cfg(target_os = "macos")]
+                    let joined_transaction = self
+                        .surface
+                        .as_ref()
+                        .filter(|surface| !surface.transactional_presentation())
+                        .map(|surface| surface.set_transactional_presentation(true))
+                        .is_some();
                     self.present_frame(std::time::Instant::now());
+                    #[cfg(target_os = "macos")]
+                    if joined_transaction {
+                        if let Some(surface) = self.surface.as_ref() {
+                            surface.set_transactional_presentation(false);
+                        }
+                    }
                 }
             }
 
@@ -3307,7 +3930,7 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self.check_wgpu_health() && self.frame.sequence != 0 && !self.closing {
+        if self.check_presenter_health() && self.frame.sequence != 0 && !self.closing {
             self.present_frame(std::time::Instant::now());
         }
         if self.owner.is_none() && self.driver.is_none() {
@@ -3421,28 +4044,10 @@ impl ApplicationHandler for App {
             .expect("serial runtime")
             .guest_requested_exit()
         {
-            if !self
-                .driver
+            self.driver
                 .as_mut()
                 .expect("serial runtime")
-                .guest_exit_reported
-            {
-                self.driver
-                    .as_mut()
-                    .expect("serial runtime")
-                    .sync_save_files(true);
-                eprintln!(
-                    "[SYSTEMLESS] Guest exited. Total instructions: {}",
-                    self.driver
-                        .as_mut()
-                        .expect("serial runtime")
-                        .total_instructions
-                );
-                self.driver
-                    .as_mut()
-                    .expect("serial runtime")
-                    .guest_exit_reported = true;
-            }
+                .finish_guest_exit();
             if self
                 .driver
                 .as_mut()
@@ -3492,6 +4097,7 @@ impl ApplicationHandler for App {
 
 fn run_gui(
     game_path: PathBuf,
+    mounts: Vec<PathBuf>,
     arrows_as_numpad: bool,
     native_integrations: bool,
     addressing_24_bit: bool,
@@ -3499,10 +4105,13 @@ fn run_gui(
     display_scale: Option<u32>,
     ui_theme: UiThemeId,
     fullscreen: bool,
+    fit_game_window: bool,
     debug_socket: Option<PathBuf>,
     use_wgpu: bool,
     use_software: bool,
     gpu_fallback: renderer_selection::GpuFallback,
+    settled_frame_presentation: bool,
+    guest_start_time: Option<u32>,
 ) {
     let event_loop = EventLoop::new().expect("Failed to create event loop");
     eprintln!(
@@ -3531,6 +4140,9 @@ fn run_gui(
         #[cfg(target_os = "macos")]
         native_preflight: native_integrations && !native_bundle::already_relaunched(),
         game_path: game_path.clone(),
+        mounts,
+        settled_frame_presentation,
+        fit_game_window,
         arrows_as_numpad,
         native_integrations,
         addressing_24_bit,
@@ -3538,6 +4150,7 @@ fn run_gui(
         ui_theme,
         debug_socket: debug_socket.clone(),
         gpu: use_wgpu,
+        guest_start_time,
     };
     let mut app = App::new_with_display_scale(
         game_path,
@@ -3553,10 +4166,21 @@ fn run_gui(
     app.use_wgpu = use_wgpu;
     app.use_software = use_software;
     app.gpu_fallback = gpu_fallback;
-    app.wgpu_wake = Some(event_loop.create_proxy());
-    if let Some(driver) = app.driver.as_mut() {
-        driver.gpu = use_wgpu;
+    #[cfg(target_os = "macos")]
+    if fit_game_window {
+        app.enable_fit_game_window();
     }
+    #[cfg(not(target_os = "macos"))]
+    if fit_game_window {
+        eprintln!("[SYSTEMLESS] --fit-game-window is only supported on macOS; ignoring it");
+    }
+    app.wgpu_wake = Some(event_loop.create_proxy());
+    app.configure_serial_driver(
+        use_wgpu,
+        &config.mounts,
+        config.settled_frame_presentation,
+        config.guest_start_time,
+    );
     #[cfg(target_os = "windows")]
     {
         app.gpu_wake = Some(event_loop.create_proxy());
@@ -3712,8 +4336,28 @@ fn wait_for_debug_resume(server: &mut debug_server::DebugServer, runner: &mut Fi
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum GuestExit {
+    PowerOff,
+    Restart,
+    ExitToShell,
+}
+
+fn guest_exit(runner: &FixtureRunner) -> Option<GuestExit> {
+    use systemless::systems::macintosh::trap::ShutdownRequest;
+    match runner.shutdown_request() {
+        Some(ShutdownRequest::PowerOff) => Some(GuestExit::PowerOff),
+        Some(ShutdownRequest::Restart) => Some(GuestExit::Restart),
+        None => runner
+            .halted_by_exit_to_shell()
+            .then_some(GuestExit::ExitToShell),
+    }
+}
+
 fn run_headless(
     game_path: &std::path::Path,
+    mounts: &[PathBuf],
     max_instructions: usize,
     addressing_24_bit: bool,
     screen_depth: Option<u16>,
@@ -3733,12 +4377,22 @@ fn run_headless(
     if gpu {
         session
             .runner_mut()
+            .set_classic_gl_gpu_renderer(Box::new(wgpu_classic_gl::ClassicGlRenderer::new()));
+        session
+            .runner_mut()
             .set_q3_gpu_renderer(Box::new(wgpu_qd3d::Qd3dRenderer::new()));
         session
             .runner_mut()
             .set_quickdraw_gpu_renderer(Box::new(wgpu_quickdraw::QuickDrawRenderer::new()));
     }
-    let app = session.load_path(game_path).expect("Failed to load game");
+    let (app, mounted) = name_programs_on_panic(
+        &mut session,
+        |session| session.runner(),
+        |session| session.load_path_with_volumes(game_path, mounts),
+    )
+    .inspect_err(|_| report_failed_launch(session.runner()))
+    .expect("Failed to load game");
+    report_launch_media(session.runner(), &mounted);
     let mut save_store = DesktopSaveStore::for_loaded_archive(game_path, session.runner_mut())
         .expect("Failed to open desktop save store");
     eprintln!(
@@ -3756,6 +4410,7 @@ fn run_headless(
         );
     }
     session.initialize(&app);
+    session.runner_mut().launch_restored_application();
 
     let mut debug_server = bind_headless_debug_server(debug_socket, session.runner_mut());
 
@@ -3832,7 +4487,11 @@ fn run_headless(
         }
 
         if !advance.running {
-            eprintln!("[HEADLESS] CPU stopped after {} instructions", total);
+            if let Some(reason) = guest_exit(session.runner()) {
+                eprintln!("[HEADLESS] Guest exit {reason:?} after {total} instructions");
+            } else {
+                eprintln!("[HEADLESS] CPU stopped after {} instructions", total);
+            }
             break;
         }
     }
@@ -3866,6 +4525,89 @@ impl Cli {
             ));
         }
         Ok(self)
+    }
+}
+
+/// Load GAME with its `--mount` volumes, then report what was mounted and
+/// which executable was chosen. A load that fails after choosing one still
+/// reports it, and returns the original error.
+fn load_launch_media(
+    runner: &mut FixtureRunner,
+    game_path: &std::path::Path,
+    mounts: &[PathBuf],
+) -> Result<systemless::systems::macintosh::loader::LoadedApp, String> {
+    let (app, mounted) = name_programs_on_panic(
+        runner,
+        |runner| runner,
+        |runner| game::load_game_from_path_with_volumes(runner, game_path, mounts),
+    )
+    .inspect_err(|_| report_failed_launch(runner))?;
+    report_launch_media(runner, &mounted);
+    Ok(app)
+}
+
+fn report_launch_media(runner: &FixtureRunner, mounted: &[game::MountedVolume]) {
+    for volume in mounted {
+        eprintln!(
+            "[SYSTEMLESS] Mounted locked volume \"{}\" (vRefNum {}, {} files)",
+            volume.name, volume.ref_num, volume.file_count
+        );
+    }
+    report_launch_programs(runner);
+}
+
+/// Run LOAD. If it panics, name the programs it knew of and let the same panic
+/// continue, so its message and the exit status do not change.
+fn name_programs_on_panic<S, T>(
+    source: &mut S,
+    runner: fn(&S) -> &FixtureRunner,
+    load: impl FnOnce(&mut S) -> T,
+) -> T {
+    // After a panic the runner is only read for two names, then unwinds.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(source))).unwrap_or_else(
+        |panic| {
+            report_failed_launch(runner(source));
+            std::panic::resume_unwind(panic)
+        },
+    )
+}
+
+/// Name the selected program and the others found, if the load got as far as
+/// selecting one. The launched path alone is not enough: a file opened directly
+/// for its resource fork sets it before anything shows the file is a program.
+fn report_failed_launch(runner: &FixtureRunner) {
+    let selected = runner.dispatcher().launched_app_path();
+    if runner
+        .executable_candidates()
+        .iter()
+        .any(|candidate| Some(candidate.as_str()) == selected)
+    {
+        report_launch_programs(runner);
+    }
+}
+
+/// Print the launchable programs found on the media and the one selected.
+fn report_launch_programs(runner: &FixtureRunner) {
+    let launched = runner.dispatcher().launched_app_path();
+    let candidates = runner.executable_candidates();
+    if candidates.len() > 1 {
+        eprintln!("[SYSTEMLESS] Executable candidates:");
+        for candidate in candidates {
+            let marker = if Some(candidate.as_str()) == launched {
+                '*'
+            } else {
+                ' '
+            };
+            eprintln!("[SYSTEMLESS]  {marker} {candidate}");
+        }
+    }
+    if let Some(launched) = launched {
+        eprintln!("[SYSTEMLESS] Selected executable: {launched}");
+        if candidates.len() > 1 {
+            eprintln!(
+                "[SYSTEMLESS] Set SYSTEMLESS_LOAD_EXECUTABLE to a candidate path to launch another"
+            );
+        }
     }
 }
 
@@ -3907,6 +4649,20 @@ fn main() {
     let cli = Cli::parse()
         .validate_renderer()
         .unwrap_or_else(|error| error.exit());
+    if let Some(folder) = &cli.install_folder {
+        // Launch preferences must be set before the runtime threads start.
+        unsafe { std::env::set_var("SYSTEMLESS_INSTALL_FOLDER", folder) };
+    }
+    if let Some(size) = cli.screen_size {
+        // The machine profile reads these once, on first use, so they must be
+        // set before anything builds a session. An explicit CLI size takes
+        // precedence over one inherited from the environment.
+        // SAFETY: the runner has not started and no worker threads exist yet.
+        unsafe {
+            std::env::set_var("SYSTEMLESS_SCREEN_WIDTH", size.width.to_string());
+            std::env::set_var("SYSTEMLESS_SCREEN_HEIGHT", size.height.to_string());
+        }
+    }
     if !cli.prefer_classic_68k {
         // SAFETY: the runner has not started and no worker threads exist yet.
         unsafe { std::env::set_var("SYSTEMLESS_PREFER_POWERPC", "1") };
@@ -3951,10 +4707,13 @@ fn main() {
             .unwrap_or_else(|| std::path::Path::new("play-output"));
         if let Err(error) = play::run(
             &game_path,
+            &cli.mounts,
             script,
             output,
             cli.play_reference.as_deref(),
-            cli.headless_start_time.unwrap_or(3_871_497_600),
+            cli.headless_start_time
+                .or(cli.guest_date)
+                .unwrap_or(3_871_497_600),
             cli.addressing_24_bit,
             cli.screen_depth,
             cli.ui_theme,
@@ -3968,6 +4727,10 @@ fn main() {
 
     if !game_path.exists() {
         eprintln!("Error: Game file not found: {}", game_path.display());
+        std::process::exit(1);
+    }
+    if let Some(missing) = cli.mounts.iter().find(|path| !path.exists()) {
+        eprintln!("Error: Volume to mount not found: {}", missing.display());
         std::process::exit(1);
     }
 
@@ -4027,8 +4790,11 @@ fn main() {
         if timed {
             headless_time::run(
                 &game_path,
+                &cli.mounts,
                 cli.max_ticks.unwrap_or(600),
-                cli.headless_start_time.unwrap_or(3_871_497_600),
+                cli.headless_start_time
+                    .or(cli.guest_date)
+                    .unwrap_or(3_871_497_600),
                 cli.addressing_24_bit,
                 cli.screen_depth,
                 &script,
@@ -4039,6 +4805,7 @@ fn main() {
         } else {
             run_headless(
                 &game_path,
+                &cli.mounts,
                 cli.max_instructions.unwrap_or(5_000_000),
                 cli.addressing_24_bit,
                 cli.screen_depth,
@@ -4055,6 +4822,7 @@ fn main() {
         }
         run_gui(
             game_path,
+            cli.mounts,
             arrows_as_numpad,
             native_integrations,
             cli.addressing_24_bit,
@@ -4062,10 +4830,13 @@ fn main() {
             cli.display_scale,
             cli.ui_theme,
             cli.fullscreen,
+            cli.fit_game_window,
             cli.debug_socket,
             use_wgpu,
             cli.renderer == renderer_selection::Renderer::Software,
             cli.gpu_fallback.unwrap_or_default(),
+            cli.present_settled_frames,
+            cli.guest_date,
         );
     }
 }
@@ -4767,6 +5538,34 @@ mod tests {
     }
 
     #[test]
+    fn automatic_menu_rows_follow_guest_visibility_until_the_user_resizes() {
+        use winit::dpi::PhysicalSize;
+        let crop = ContentRect { left: 0, top: 0, width: 640, height: 480 };
+        let mut sizing = AutomaticMenuWindow {
+            requested: PhysicalSize::new(1280, 920),
+            previous_request: Some(PhysicalSize::new(640, 460)),
+            screen: (640, 480), crop, menu_height: 20,
+        };
+        assert!(sizing.accepts_resize(PhysicalSize::new(640, 460)));
+        assert!(sizing.accepts_resize(PhysicalSize::new(1280, 920)));
+        assert!(sizing.menu_changed((640, 480), crop, 0));
+        let visible = ContentRect { top: 20, height: 460, ..crop };
+        let with_menu = automatic_window_size(visible.width, visible.height, None, 2.0);
+        let without_menu = sizing.request_visible_size(crop, None, 2.0);
+        assert_eq!(without_menu.width, with_menu.width);
+        assert!(without_menu.height > with_menu.height);
+        assert!(!sizing.menu_changed((640, 480), crop, 0));
+        assert!(!sizing.menu_changed((800, 600), crop, 20));
+        assert!(!sizing.menu_changed((800, 600), ContentRect { width: 512, ..crop }, 0));
+        let mut owner = Some(sizing);
+        AutomaticMenuWindow::observe_resize(&mut owner, PhysicalSize::new(900, 700), false);
+        assert!(owner.is_none());
+        // Returning manually to the startup dimensions leaves sizing with the user.
+        AutomaticMenuWindow::observe_resize(&mut owner, PhysicalSize::new(1280, 920), false);
+        assert!(owner.is_none());
+    }
+
+    #[test]
     fn guest_layout_changes_preserve_automatic_fullscreen_and_maximized_windows() {
         for fullscreen in [false, true] {
             for maximized in [false, true] {
@@ -4783,11 +5582,148 @@ mod tests {
     }
 
     #[test]
+    fn presentation_skips_window_resize_state_query_when_steady() {
+        let full = ContentRect {
+            left: 0,
+            top: 0,
+            width: 640,
+            height: 480,
+        };
+        let dialog = ContentRect {
+            left: 0,
+            top: 20,
+            width: 640,
+            height: 460,
+        };
+        assert!(!presentation_resize_check_needed(
+            Some(full),
+            full,
+            false,
+            false
+        ));
+        assert!(presentation_resize_check_needed(None, full, false, false));
+        assert!(presentation_resize_check_needed(
+            Some(full),
+            dialog,
+            false,
+            false
+        ));
+        assert!(presentation_resize_check_needed(
+            Some(full),
+            full,
+            true,
+            false
+        ));
+        assert!(presentation_resize_check_needed(
+            Some(full),
+            full,
+            false,
+            true
+        ));
+    }
+
+    #[test]
     fn cli_accepts_one_bit_screen_depth() {
         let cli = Cli::try_parse_from(["systemless", "--screen-depth", "1", "game.sit"])
             .expect("one-bit display depth should parse");
 
         assert_eq!(cli.screen_depth, Some(1));
+    }
+
+    #[test]
+    fn guest_dates_count_seconds_from_1904() {
+        for (value, seconds) in [
+            ("1904-01-01", 0),
+            ("1970-01-01", 2_082_844_800),
+            ("1998-01-15", 2_967_667_200),
+            ("1998-01-15T09:30", 2_967_701_400),
+            ("1998-01-15 09:30:00", 2_967_701_400),
+            ("2000-02-29T23:59:59", 3_034_713_599),
+            ("2040-02-06T06:28:15", u32::MAX),
+        ] {
+            assert_eq!(parse_guest_date(value), Ok(seconds), "{value}");
+        }
+        for value in [
+            "",
+            "1998",
+            "1998-1-15",
+            "98-01-15",
+            "1998-13-01",
+            "1998-02-29",
+            "1900-02-29",
+            "1998-04-31",
+            "1998-01-15T24:00",
+            "1998-01-15T09:60",
+            "1998-01-15T09",
+            "1998-01-15T09:30:00:00",
+            "1903-12-31T23:59:59",
+            "2040-02-06T06:28:16",
+            "+998-01-15",
+        ] {
+            assert!(parse_guest_date(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn cli_guest_date_applies_to_windowed_runs_and_rejects_other_clocks() {
+        let cli = Cli::try_parse_from(["systemless", "--guest-date", "1998-01-15", "game.sit"])
+            .expect("guest date should parse");
+        assert_eq!(cli.guest_date, Some(2_967_667_200));
+        let error = Cli::try_parse_from([
+            "systemless",
+            "--headless",
+            "--headless-start-time",
+            "0",
+            "--guest-date",
+            "1998-01-15",
+            "game.sit",
+        ])
+        .expect_err("both start times should be rejected");
+        assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+        // The instruction-clocked headless runner has no start-time control.
+        let error = Cli::try_parse_from([
+            "systemless",
+            "--headless",
+            "--max-instructions",
+            "1000",
+            "--guest-date",
+            "1998-01-15",
+            "game.sit",
+        ])
+        .expect_err("the instruction-clocked runner should reject a guest date");
+        assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn cli_accepts_a_screen_size_and_rejects_malformed_ones() {
+        let cli = Cli::try_parse_from(["systemless", "game.sit"]).unwrap();
+        assert_eq!(cli.screen_size, None);
+        for value in ["640x480", "640X480"] {
+            let cli = Cli::try_parse_from(["systemless", "--screen-size", value, "game.sit"])
+                .expect("screen size should parse");
+            assert_eq!(
+                cli.screen_size,
+                Some(ScreenSize {
+                    width: 640,
+                    height: 480
+                })
+            );
+        }
+        for value in [
+            "640",
+            "640x",
+            "x480",
+            "0x480",
+            "640x0",
+            "640x480x8",
+            "-640x480",
+            "65536x480",
+        ] {
+            let arg = format!("--screen-size={value}");
+            let error = Cli::try_parse_from(["systemless", arg.as_str(), "game.sit"])
+                .expect_err("malformed screen size should be rejected");
+            assert_eq!(error.kind(), ErrorKind::ValueValidation, "{value}");
+        }
     }
 
     #[test]
@@ -4880,6 +5816,41 @@ mod tests {
             queued_stereo_bytes: queued.clone(),
         }));
         (runner, queued)
+    }
+
+    /// `--mount` reaches the default (serial) desktop runtime, not only the
+    /// threaded one: without it a windowed launch loads GAME alone.
+    #[test]
+    fn serial_desktop_driver_receives_mount_volumes_and_guest_date() {
+        let mut app = App::new(PathBuf::from("dummy"), false, true, false, 8);
+        let mounts = vec![PathBuf::from("/disc.iso"), PathBuf::from("/second disc")];
+        app.configure_serial_driver(true, &mounts, false, Some(2_967_667_200));
+        let driver = app.driver.as_ref().expect("serial runtime driver");
+        assert_eq!(driver.mounts, mounts);
+        assert!(driver.gpu);
+        assert_eq!(driver.guest_start_time, Some(2_967_667_200));
+    }
+
+    #[test]
+    fn desktop_recognizes_shutdown_selectors_but_not_faults() {
+        use systemless::systems::macintosh::{cpu::Register, memory::MemoryBus};
+        for (selector, expected) in [(1, true), (2, true), (99, false)] {
+            let mut app = App::new(PathBuf::from("dummy"), false, true, false, 8);
+            let mut driver = app.driver.take().unwrap();
+            let mut runner = FixtureRunner::new(8 * 1024 * 1024, Default::default());
+            runner.bus_mut().write_word(0x10000, 0xA895);
+            runner.bus_mut().write_word(0x100000, selector);
+            runner.cpu_mut().write_reg(Register::PC, 0x10000);
+            runner.cpu_mut().write_reg(Register::A7, 0x100000);
+            driver.runner = Some(runner);
+            assert!(!driver.guest_requested_exit());
+            assert!(!driver.runner.as_mut().unwrap().run_steps(1, None).1);
+            assert_eq!(
+                driver.guest_requested_exit(),
+                expected,
+                "selector {selector}"
+            );
+        }
     }
 
     #[test]
@@ -5265,6 +6236,15 @@ mod tests {
 
         let spent_deadline = std::time::Instant::now() - std::time::Duration::from_millis(1);
         let mut reserved_sound_steps = 0usize;
+        let foreground_steps = service_pending_sound_work_budgeted(
+            &mut runner,
+            100_000,
+            0,
+            &mut reserved_sound_steps,
+        );
+        assert_eq!(foreground_steps, Some(SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME));
+        assert_eq!(reserved_sound_steps, 0);
+
         let first_steps = service_pending_sound_work(
             &mut runner,
             spent_deadline,
@@ -5274,41 +6254,14 @@ mod tests {
         )
         .expect("first reserved sound slice should run");
 
-        assert_eq!(first_steps, SOUND_CALLBACK_SLICE_INSTRUCTIONS);
-        assert_eq!(reserved_sound_steps, SOUND_CALLBACK_SLICE_INSTRUCTIONS);
+        // A callback that never returns takes the whole per-frame reserve in
+        // one call, and nothing more in that frame.
+        assert_eq!(first_steps, SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME);
+        assert_eq!(reserved_sound_steps, SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME);
         assert!(
             runner.has_pending_sound_work(),
-            "spinning callback should remain pending after one reserved sound slice"
+            "spinning callback should remain pending after the frame's reserve"
         );
-
-        let second_steps = service_pending_sound_work(
-            &mut runner,
-            spent_deadline,
-            0,
-            SOUND_CALLBACK_SLICE_INSTRUCTIONS + first_steps,
-            &mut reserved_sound_steps,
-        );
-
-        assert_eq!(second_steps, Some(SOUND_CALLBACK_SLICE_INSTRUCTIONS));
-        assert!(runner.has_pending_sound_work());
-        assert!(!runner.is_halted());
-
-        let final_partial_steps = service_pending_sound_work(
-            &mut runner,
-            spent_deadline,
-            0,
-            SOUND_CALLBACK_SLICE_INSTRUCTIONS * 2 + first_steps,
-            &mut reserved_sound_steps,
-        );
-
-        assert_eq!(
-            final_partial_steps,
-            Some(
-                SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME
-                    - SOUND_CALLBACK_SLICE_INSTRUCTIONS * 2
-            )
-        );
-        assert!(runner.has_pending_sound_work());
         assert!(!runner.is_halted());
 
         let exhausted_steps = service_pending_sound_work(
@@ -5327,6 +6280,66 @@ mod tests {
             reserved_sound_steps,
             SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME
         );
+    }
+
+    #[test]
+    fn service_pending_sound_work_finishes_a_refill_longer_than_one_slice() {
+        use systemless::systems::macintosh::cpu::Register;
+        use systemless::systems::macintosh::memory::MemoryBus;
+        use systemless::systems::macintosh::runner::FixtureRunnerConfig;
+        use systemless::systems::macintosh::sound::{PendingSoundCallback, SndCommand};
+
+        // A callback a little longer than one slice, as a refill routine that
+        // mixes a few hundred samples in 68K code can be. The caller mixes
+        // the next audio chunk as soon as servicing returns, so the callback
+        // has to be finished by then.
+        const LOOP_COUNT: u16 = 12_000;
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        let resume_pc = runner.bus_mut().alloc(16);
+        runner.bus_mut().write_word(resume_pc, 0x4E71); // NOP
+        let callback_addr = runner.bus_mut().alloc(16);
+        for (index, word) in [0x303C, LOOP_COUNT, 0x51C8, 0xFFFE, 0x4E75]
+            .into_iter()
+            .enumerate()
+        {
+            // MOVE.W #count,D0 / DBRA D0,* / RTS
+            runner.bus_mut().write_word(callback_addr + index as u32 * 2, word);
+        }
+        runner.cpu_mut().write_reg(Register::PC, resume_pc);
+        runner.cpu_mut().write_reg(Register::A7, 0x0008_0000);
+        runner
+            .dispatcher_mut()
+            .queue_sound_callback(PendingSoundCallback::Command {
+                architecture: systemless::systems::macintosh::callback_manager::CallbackTaskArchitecture::M68k,
+                callback_addr,
+                chan_ptr: 0x0001_2340,
+                cmd: SndCommand {
+                    cmd: systemless::systems::macintosh::sound::cmd::CALLBACK,
+                    param1: 0,
+                    param2: 0,
+                },
+            });
+
+        let mut reserved_sound_steps = 0usize;
+        let steps = service_pending_sound_work_budgeted(
+            &mut runner,
+            game::MAX_INSTRUCTIONS_PER_FRAME,
+            0,
+            &mut reserved_sound_steps,
+        )
+        .expect("the pending callback should run");
+
+        assert!(
+            steps > SOUND_CALLBACK_SLICE_INSTRUCTIONS,
+            "the callback needs more than one slice ({steps} instructions)"
+        );
+        assert!(steps < SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME);
+        assert!(
+            !runner.has_pending_sound_work(),
+            "one call finishes the refill before more audio is mixed"
+        );
+        assert_eq!(runner.cpu().read_reg(Register::PC), resume_pc);
+        assert_eq!(reserved_sound_steps, 0, "foreground budget remained");
     }
 
     #[test]
@@ -5411,13 +6424,18 @@ mod tests {
         let mut app = App::new(PathBuf::from("dummy"), false, true, false, 8);
         let mut driver = app.driver.take().unwrap();
         driver.runner = Some(runner);
-        driver.start_time = Some(now - FRAME_DURATION);
+        // A one-tick target: the guest is due at tick 1 when this frame ends.
+        driver.start_time = Some(runtime_driver::GuiDriver::wall_clock_origin_for_guest_tick(
+            now + FRAME_DURATION * 4,
+            1,
+        ));
         driver.next_frame_time = Some(now + FRAME_DURATION * 4);
         driver.last_presented_guest_tick = Some(0);
         driver.force_next_render = false;
 
         // Keep the frame budget independent of emulator setup time and host
-        // scheduling. The instruction cap still bounds foreground execution.
+        // scheduling. A one-tick frame's fixed instruction cap still bounds
+        // foreground execution.
         driver.step_frame_with_clock(|| now);
 
         let runner = driver.runner.as_ref().unwrap();
@@ -5486,7 +6504,7 @@ mod tests {
         assert_eq!(driver.mouse_release_latch.release((350, 580)), None);
         assert!(driver.mouse_release_latch.requires_guest_progress());
 
-        driver.step_frame();
+        driver.step_frame_with_clock(|| now);
 
         let runner = driver.runner.as_ref().unwrap();
         assert!(driver.total_instructions > 0);
@@ -5500,7 +6518,7 @@ mod tests {
         assert!(driver.mouse_release_latch.requires_guest_progress());
 
         let instructions_after_press = driver.total_instructions;
-        driver.step_frame();
+        driver.step_frame_with_clock(|| now + FRAME_DURATION);
 
         assert!(driver.total_instructions > instructions_after_press);
         assert!(!driver.mouse_release_latch.requires_guest_progress());
@@ -5624,7 +6642,189 @@ mod tests {
         check_doubleback_between_audio_chunks(true);
     }
 
-    fn check_doubleback_between_audio_chunks(headless: bool) {
+    /// The first buffer holds one sample. The slice that plays it ends there,
+    /// so the refill callback runs before any silence is mixed and the
+    /// refilled samples follow it directly.
+    #[test]
+    fn step_frame_plays_a_doubleback_refill_at_the_hand_off() {
+        assert_eq!(check_doubleback_between_audio_chunks(false), 1);
+    }
+
+    #[test]
+    fn headless_frame_plays_a_doubleback_refill_at_the_hand_off() {
+        assert_eq!(check_doubleback_between_audio_chunks(true), 1);
+    }
+
+    /// When a double-buffer refill callback exceeds
+    /// `SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME` (25,000 instructions),
+    /// fast-forwarding an idle wait loop (including one unlocked by releasing a
+    /// stale same-tick poll anchor) must preserve the exact callback schedule,
+    /// callback count, and mixed audio bytes compared to non-accelerated
+    /// execution.
+    #[test]
+    fn headless_fast_forward_preserves_budget_limited_doubleback_refill_schedule() {
+        use systemless::systems::macintosh::cpu::Register;
+        use systemless::systems::macintosh::memory::MemoryBus;
+        use systemless::systems::macintosh::sound::{DoubleBufferState, SndChannel, OUTPUT_RATE};
+
+        const REFILL_FRAMES: usize = 64;
+        const REFILL_WORK_ITERS: u16 = 16_000; // ~32,000 instructions > 25,000 reserve
+        const TEST_FRAMES: usize = 20;
+
+        let run_case = |fast_forward_loop: bool| -> (Vec<u32>, Vec<u8>, usize) {
+            let (mut runner, queued) = gui_runner_with_recording_audio();
+            configure_realtime_execution_rate(&mut runner);
+            runner.bus_mut().write_long(0x016A, 0);
+
+            let fg_pc = runner.bus_mut().alloc(64);
+            let counter_addr = runner.bus_mut().alloc(4);
+            runner.bus_mut().write_long(counter_addr, 0);
+
+            if fast_forward_loop {
+                // One-shot pre-loop TickCount at site A, then an inner two-site
+                // TickCount wait loop (site B <-> site C) that requires
+                // releasing the stale same-tick anchor to fast-forward.
+                let mut pc = fg_pc;
+                // site A: SUBQ.L #4,A7; _TickCount; ADDQ.L #4,A7
+                runner.bus_mut().write_word(pc, 0x598F);
+                runner.bus_mut().write_word(pc + 2, 0xA975);
+                runner.bus_mut().write_word(pc + 4, 0x588F);
+                pc += 6;
+                let loop_start = pc;
+                // site B: SUBQ.L #4,A7; _TickCount; ADDQ.L #4,A7
+                runner.bus_mut().write_word(pc, 0x598F);
+                runner.bus_mut().write_word(pc + 2, 0xA975);
+                runner.bus_mut().write_word(pc + 4, 0x588F);
+                pc += 6;
+                // site C: SUBQ.L #4,A7; _TickCount; ADDQ.L #4,A7
+                runner.bus_mut().write_word(pc, 0x598F);
+                runner.bus_mut().write_word(pc + 2, 0xA975);
+                runner.bus_mut().write_word(pc + 4, 0x588F);
+                pc += 6;
+                // BRA.S loop_start
+                let disp = (loop_start as i32) - ((pc + 2) as i32);
+                runner
+                    .bus_mut()
+                    .write_word(pc, 0x6000 | ((disp as u16) & 0x00FF));
+            } else {
+                // Plain spinning wait loop with no idle-cycle fast-forward.
+                runner.bus_mut().write_word(fg_pc, 0x60FE); // BRA.S *
+            }
+            runner.cpu_mut().write_reg(Register::PC, fg_pc);
+            runner.cpu_mut().write_reg(Register::A7, 0x0008_0000);
+
+            let chan_ptr = 0x0001_2340;
+            let header_ptr = runner.bus_mut().alloc(24);
+            let buf0_ptr = runner.bus_mut().alloc(16 + REFILL_FRAMES as u32);
+            let buf1_ptr = runner.bus_mut().alloc(16 + REFILL_FRAMES as u32);
+            let callback_addr = runner
+                .bus_mut()
+                .alloc((REFILL_FRAMES as u32 / 4 + 4) * 20 + 64);
+
+            runner.bus_mut().write_word(header_ptr, 1);
+            runner.bus_mut().write_word(header_ptr + 2, 8);
+            runner
+                .bus_mut()
+                .write_long(header_ptr + 8, OUTPUT_RATE << 16);
+            runner.bus_mut().write_long(header_ptr + 12, buf0_ptr);
+            runner.bus_mut().write_long(header_ptr + 16, buf1_ptr);
+            runner.bus_mut().write_long(header_ptr + 20, callback_addr);
+            runner.bus_mut().write_long(buf0_ptr, 1);
+            runner.bus_mut().write_long(buf0_ptr + 4, 0x0000_0001);
+            runner.bus_mut().write_byte(buf0_ptr + 16, 0x90);
+            runner.bus_mut().write_long(buf1_ptr, REFILL_FRAMES as u32);
+            runner.bus_mut().write_long(buf1_ptr + 4, 0);
+
+            let mut pc = callback_addr;
+            // ADDQ.L #1,(counter_addr).L
+            runner.bus_mut().write_word(pc, 0x52B9);
+            runner.bus_mut().write_long(pc + 2, counter_addr);
+            pc += 6;
+            // MOVE.W #REFILL_WORK_ITERS,D0; NOP; DBRA D0,-4
+            runner.bus_mut().write_word(pc, 0x303C);
+            runner.bus_mut().write_word(pc + 2, REFILL_WORK_ITERS);
+            runner.bus_mut().write_word(pc + 4, 0x4E71);
+            runner.bus_mut().write_word(pc + 6, 0x51C8);
+            runner.bus_mut().write_word(pc + 8, 0xFFFC);
+            pc += 10;
+            for buf_ptr in [buf0_ptr, buf1_ptr] {
+                runner.bus_mut().write_word(pc, 0x23FC); // MOVE.L #frames,abs.L
+                runner.bus_mut().write_long(pc + 2, REFILL_FRAMES as u32);
+                runner.bus_mut().write_long(pc + 6, buf_ptr);
+                pc += 10;
+                for offset in (0..REFILL_FRAMES).step_by(4) {
+                    runner.bus_mut().write_word(pc, 0x23FC); // MOVE.L #imm,abs.L
+                    runner.bus_mut().write_long(pc + 2, 0xB0B0_B0B0);
+                    runner
+                        .bus_mut()
+                        .write_long(pc + 6, buf_ptr + 16 + offset as u32);
+                    pc += 10;
+                }
+                runner.bus_mut().write_word(pc, 0x23FC); // MOVE.L #dbBufferReady,flags
+                runner.bus_mut().write_long(pc + 2, 0x0000_0001);
+                runner.bus_mut().write_long(pc + 6, buf_ptr + 4);
+                pc += 10;
+            }
+            runner.bus_mut().write_word(pc, 0x4E75); // RTS
+
+            let mut chan = SndChannel::new(chan_ptr, false);
+            chan.double_buffer = Some(DoubleBufferState {
+                header_ptr,
+                current_buffer: 0,
+                callback_addr,
+                chan_ptr,
+                sample_rate: OUTPUT_RATE << 16,
+                num_channels: 1,
+                sample_size: 8,
+                last_buffer_seen: false,
+                waiting_for_callback: false,
+                pending_callback_buffers: [false; 2],
+            });
+            systemless::systems::macintosh::trap::TrapDispatcher::load_double_buffer_samples(
+                runner.bus_mut(),
+                &mut chan,
+                buf0_ptr,
+                OUTPUT_RATE << 16,
+                1,
+                8,
+            );
+            runner.dispatcher_mut().add_sound_channel(chan);
+
+            let mut per_frame_counts = Vec::with_capacity(TEST_FRAMES);
+            let mut total_foreground = 0usize;
+            for _ in 0..TEST_FRAMES {
+                let work = headless_time::frame(&mut runner, 366);
+                total_foreground += work.foreground;
+                per_frame_counts.push(runner.bus().read_long(counter_addr));
+            }
+            let audio = queued.borrow().clone();
+            (per_frame_counts, audio, total_foreground)
+        };
+
+        let (counts_plain, audio_plain, fg_plain) = run_case(false);
+        let (counts_accel, audio_accel, fg_accel) = run_case(true);
+
+        assert!(
+            fg_accel < fg_plain / 4,
+            "stale-anchor release must accelerate the inner wait loop (accel={fg_accel}, plain={fg_plain})"
+        );
+        assert!(
+            *counts_plain.last().unwrap() >= 100,
+            "test must exercise many budget-limited refills, got {}",
+            counts_plain.last().unwrap()
+        );
+        assert_eq!(
+            counts_accel, counts_plain,
+            "per-frame SoundDoubleBack callback counts must match across fast-forward"
+        );
+        assert_eq!(
+            audio_accel, audio_plain,
+            "mixed audio stream must be bit-for-bit identical across fast-forward"
+        );
+    }
+
+    /// Returns the output frame at which the refilled samples are first heard.
+    fn check_doubleback_between_audio_chunks(headless: bool) -> usize {
         use systemless::systems::macintosh::cpu::Register;
         use systemless::systems::macintosh::memory::MemoryBus;
         use systemless::systems::macintosh::sound::{DoubleBufferState, SndChannel, OUTPUT_RATE};
@@ -5731,6 +6931,7 @@ mod tests {
             "doubleback refill should be serviced between late-audio chunks, not after a long silence tail; first refill frame={}",
             first_refill_frame
         );
+        first_refill_frame
     }
 
     #[test]
@@ -6266,6 +7467,216 @@ mod tests {
             driver.capture_state(&mut app.guest_state, false);
             assert_eq!(app.guest_state.hidden_menu_height, 0);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fit_game_window_crop_is_the_structure_region_clipped_to_the_screen() {
+        // Fluffy's Adventure 1.2: a 512x342 noGrowDocProc window on 800x600.
+        assert_eq!(
+            game_window_content_rect((41, 143, 403, 657), 800, 600),
+            Some(ContentRect {
+                left: 143,
+                top: 41,
+                width: 514,
+                height: 362,
+            })
+        );
+        assert_eq!(
+            game_window_content_rect((-30, 700, 200, 900), 800, 600),
+            Some(ContentRect {
+                left: 700,
+                top: 0,
+                width: 100,
+                height: 200,
+            }),
+            "a window partly off screen is cropped to its visible part"
+        );
+        assert_eq!(game_window_content_rect((10, 810, 50, 900), 800, 600), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fit_game_window_reaches_an_off_centre_dialog_and_restores_the_document_crop() {
+        let mut app = App::new_with_display_scale(
+            PathBuf::from("missing-archive"),
+            false,
+            false,
+            false,
+            Some(8),
+            None,
+            UiThemeId::ClassicSystem7,
+            false,
+            true,
+        );
+        app.enable_fit_game_window();
+        app.current_screen_width = 800;
+        app.current_screen_height = 600;
+        let document = game_window_content_rect((41, 143, 403, 657), 800, 600).unwrap();
+        app.content_rect = Some(document);
+        // Without a host window the mapping uses an 800x600 host view, a
+        // scaled view of the 514x362 document crop.
+        let (host_w, host_h) = (800, 600);
+
+        // An off-centre alert that extends past the document's right and
+        // bottom edges; its Ok button is its outermost control. Fluffy's
+        // Adventure shows the same kind of message in a document window in
+        // front of its main window, so check both sources.
+        let dialog = (300, 560, 430, 780);
+        let ok_button = (405, 760);
+        for game_drawn_message in [false, true] {
+            if game_drawn_message {
+                app.guest_state.front_window_bounds = Some(dialog);
+            } else {
+                app.guest_state.dialog_bounds = Some(dialog);
+            }
+            let widened = presentation_content_rect(
+                document,
+                transient_presentation_bounds(
+                    true,
+                    app.guest_state.dialog_bounds,
+                    app.guest_state.front_window_bounds,
+                ),
+                800,
+                600,
+                0,
+            );
+            assert_eq!(
+                widened,
+                ContentRect {
+                    left: 143,
+                    top: 41,
+                    width: 637,
+                    height: 389,
+                },
+                "the dialog widens the view without moving the document anchor"
+            );
+            let (px, py) =
+                mac_to_physical_in_viewport(ok_button.0, ok_button.1, widened, host_w, host_h)
+                    .expect("the Ok button is inside the widened view");
+            assert!(px < f64::from(host_w) && py < f64::from(host_h));
+            assert_eq!(
+                app.physical_to_mac(px, py),
+                ok_button,
+                "a click on the Ok button reaches it through the scaled view"
+            );
+
+            app.guest_state.dialog_bounds = None;
+            app.guest_state.front_window_bounds = None;
+            assert_eq!(app.content_rect, Some(document));
+            for (v, h) in [(41, 143), (222, 400), (402, 656)] {
+                let (px, py) = mac_to_physical_in_viewport(v, h, document, host_w, host_h).unwrap();
+                assert_eq!(
+                    app.physical_to_mac(px, py),
+                    (v, h),
+                    "input maps through the restored document crop"
+                );
+            }
+            let (px, py) =
+                mac_to_physical_in_viewport(ok_button.0, ok_button.1, widened, host_w, host_h)
+                    .unwrap();
+            assert_ne!(
+                app.physical_to_mac(px, py),
+                ok_button,
+                "the old Ok button position no longer maps to the dismissed dialog"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fit_game_window_releases_the_crop_when_the_last_document_closes() {
+        let mut app = App::new_with_display_scale(
+            PathBuf::from("missing-archive"),
+            false,
+            false,
+            false,
+            Some(8),
+            None,
+            UiThemeId::ClassicSystem7,
+            false,
+            true,
+        );
+        app.enable_fit_game_window();
+        app.current_screen_width = 800;
+        app.current_screen_height = 600;
+        let bounds = (41, 143, 403, 657);
+        let document = game_window_content_rect(bounds, 800, 600).unwrap();
+        let step = |app: &mut App, bounds| {
+            step_fit_game_window_crop(
+                &mut app.content_rect,
+                &mut app.fit_anchor_missing_frames,
+                bounds,
+                800,
+                600,
+                0,
+            )
+        };
+        assert_eq!(
+            step(&mut app, Some(bounds)),
+            FitGameWindowChange::Fit(document)
+        );
+        assert_eq!(
+            step(&mut app, Some((51, 153, 413, 667))),
+            FitGameWindowChange::Pan(ContentRect {
+                left: 153,
+                top: 51,
+                ..document
+            }),
+            "moving the window pans without resizing the host window"
+        );
+        assert_eq!(
+            step(&mut app, Some(bounds)),
+            FitGameWindowChange::Pan(document)
+        );
+
+        // A guest point outside the document, as the full screen shows it.
+        let outside = (500, 700);
+        let full = ContentRect {
+            left: 0,
+            top: 0,
+            width: 800,
+            height: 600,
+        };
+        let (px, py) = mac_to_physical_in_viewport(outside.0, outside.1, full, 800, 600).unwrap();
+        assert_ne!(
+            app.physical_to_mac(px, py),
+            outside,
+            "while the document is the crop, that host point maps inside it"
+        );
+
+        // Hiding the last document: a brief gap between windows keeps the
+        // crop, a lasting one releases it.
+        for _ in 1..FIT_ANCHOR_LOSS_FRAMES {
+            assert_eq!(step(&mut app, None), FitGameWindowChange::Unchanged);
+            assert_eq!(app.content_rect, Some(document));
+        }
+        assert_eq!(step(&mut app, None), FitGameWindowChange::Release(full));
+        assert_eq!(app.content_rect, None);
+        assert_eq!(
+            app.physical_to_mac(px, py),
+            outside,
+            "after the release a click outside the old bounds reaches the guest point"
+        );
+        assert_eq!(step(&mut app, None), FitGameWindowChange::Unchanged);
+
+        // A new main window is fitted again, resizing the host window.
+        assert_eq!(
+            step(&mut app, Some(bounds)),
+            FitGameWindowChange::Fit(document)
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn front_document_windows_widen_the_view_only_in_fit_game_window_mode() {
+        let message = Some((147, 231, 346, 569));
+        assert_eq!(transient_presentation_bounds(false, None, message), None);
+        assert_eq!(transient_presentation_bounds(true, None, message), message);
+        assert_eq!(
+            transient_presentation_bounds(true, Some((100, 300, 200, 400)), message),
+            Some((100, 231, 346, 569))
+        );
     }
 
     #[cfg(target_os = "macos")]

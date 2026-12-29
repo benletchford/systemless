@@ -155,6 +155,14 @@ impl DesktopSaveStore {
     }
 
     pub fn sync_save_files_now(&mut self, runner: &mut FixtureRunner) {
+        self.sync_save_files_with(runner, |runner, path| runner.vfs_file_snapshot(path));
+    }
+
+    fn sync_save_files_with(
+        &mut self,
+        runner: &mut FixtureRunner,
+        mut snapshot_for: impl FnMut(&mut FixtureRunner, &str) -> Option<VfsFileSnapshot>,
+    ) {
         let stats = runner.vfs_file_stats_where(is_user_save_path);
         let mut next_fingerprints = HashMap::new();
         let mut next_persisted_paths = HashSet::new();
@@ -169,18 +177,22 @@ impl DesktopSaveStore {
                 continue;
             }
 
+            if self.persisted_save_paths.contains(&stat.path) {
+                next_persisted_paths.insert(stat.path.clone());
+            }
             let Some(summary) = runner.vfs_file_summary(&stat.path) else {
                 continue;
             };
             let fingerprint = SaveFingerprint::from(&summary);
             next_fingerprints.insert(summary.path.clone(), fingerprint.clone());
 
-            let Some(snapshot) = runner.vfs_file_snapshot(&summary.path) else {
-                continue;
-            };
             if self.last_vfs_fingerprints.get(&summary.path) != Some(&fingerprint)
                 || !self.persisted_save_paths.contains(&summary.path)
             {
+                let Some(snapshot) = snapshot_for(runner, &summary.path) else {
+                    next_fingerprints.remove(&summary.path);
+                    continue;
+                };
                 match self.persist_save_file(&snapshot) {
                     Ok(()) => {
                         eprintln!(
@@ -195,13 +207,8 @@ impl DesktopSaveStore {
                             snapshot.path, err
                         );
                         next_fingerprints.remove(&summary.path);
-                        if self.persisted_save_paths.contains(&summary.path) {
-                            next_persisted_paths.insert(summary.path.clone());
-                        }
                     }
                 }
-            } else {
-                next_persisted_paths.insert(summary.path.clone());
             }
         }
 
@@ -358,13 +365,39 @@ fn application_data_dir() -> io::Result<PathBuf> {
 }
 
 fn archive_digest(game_path: &Path) -> io::Result<String> {
+    digest_with_resource_path(game_path, &game_path.join("..namedfork/rsrc"))
+}
+
+fn digest_with_resource_path(game_path: &Path, resource: &Path) -> io::Result<String> {
     let mut file = fs::File::open(game_path)?;
+    // Native classic applications can keep all executable code in the resource
+    // fork. Preserve existing archive identities and leave ambiguous saves in
+    // the old empty-input store for explicit import.
+    let mut resource_only = false;
+    if file.metadata()?.len() == 0 {
+        match fs::File::open(resource) {
+            Ok(fork) => {
+                file = fork;
+                resource_only = true;
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(err) => return Err(err),
+        }
+    }
     let mut hash = Sha256::new();
     let mut bytes = [0; 64 * 1024];
     loop {
         let len = file.read(&mut bytes)?;
         if len == 0 {
             break;
+        }
+        if resource_only {
+            hash.update(b"Systemless/resource-fork/v1\0");
+            resource_only = false;
         }
         hash.update(&bytes[..len]);
     }
@@ -742,6 +775,8 @@ fn is_user_save_path(path: &str) -> bool {
         || lower.starts_with("system folder/temporary items/")
         || lower.starts_with("temporary items/")
         || lower.starts_with("trash/")
+        // The runner publishes an empty System file at launch for SysMap.
+        || lower == "system folder/system"
     {
         return false;
     }
@@ -814,6 +849,39 @@ fn push_percent_encoded(out: &mut String, byte: u8) {
 mod tests {
     use super::*;
     use systemless::systems::macintosh::runner::{FixtureRunner, FixtureRunnerConfig};
+
+    #[test]
+    fn resource_only_identity_tracks_fork_content_and_preserves_archive_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("Game.APPL");
+        let fork = temp.path().join("fork");
+        fs::write(&game, []).unwrap();
+        let empty = archive_digest(&game).unwrap();
+        fs::write(&fork, b"first").unwrap();
+        let first = digest_with_resource_path(&game, &fork).unwrap();
+        assert_ne!(first, empty);
+        fs::write(&fork, b"second").unwrap();
+        assert_ne!(first, digest_with_resource_path(&game, &fork).unwrap());
+        fs::write(&game, b"first").unwrap();
+        let archive = digest_with_resource_path(&game, &fork).unwrap();
+        assert_eq!(archive, format!("{:x}", Sha256::digest(b"first")));
+        assert_ne!(archive, first);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_resource_only_apps_prepare_distinct_stores() {
+        let temp = tempfile::tempdir().unwrap();
+        let prepare = |name: &str, contents: &[u8]| {
+            let game = temp.path().join(name);
+            fs::write(&game, []).unwrap();
+            fs::write(game.join("..namedfork/rsrc"), contents).unwrap();
+            prepare_store(&game, temp.path(), None).unwrap()
+        };
+        let first = prepare("First.APPL", b"alpha");
+        assert_ne!(first, prepare("Second.APPL", b"beta"));
+        assert_eq!(first, prepare("Copy.APPL", b"alpha"));
+    }
 
     fn snapshot(path: &str) -> VfsFileSnapshot {
         VfsFileSnapshot {
@@ -892,6 +960,45 @@ mod tests {
     }
 
     #[test]
+    fn sync_does_not_snapshot_unchanged_persisted_saves() {
+        let temp = tempfile::tempdir().unwrap();
+        let game_path = temp.path().join("Game.sit");
+        fs::write(&game_path, b"archive").unwrap();
+        let root = prepare_store(&game_path, &temp.path().join("data"), None).unwrap();
+
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        let mut save = snapshot("Saves/Player One");
+        runner.import_vfs_file(&save);
+
+        let mut store = DesktopSaveStore::at_root(root, HashMap::new());
+        let run_sync = |store: &mut DesktopSaveStore, runner: &mut FixtureRunner| {
+            let mut snapshot_calls = 0usize;
+            store.sync_save_files_with(runner, |runner, path| {
+                snapshot_calls += 1;
+                runner.vfs_file_snapshot(path)
+            });
+            snapshot_calls
+        };
+
+        assert_eq!(run_sync(&mut store, &mut runner), 1);
+        assert_eq!(run_sync(&mut store, &mut runner), 0);
+
+        let previous = save.clone();
+        save.data_fork.push(42);
+        runner.import_vfs_file(&save);
+        store.sync_save_files_with(&mut runner, |_, _| None);
+        assert_eq!(
+            load_saved_files_from_root(store.root()).unwrap(),
+            vec![previous]
+        );
+        assert_eq!(run_sync(&mut store, &mut runner), 1);
+        assert_eq!(run_sync(&mut store, &mut runner), 0);
+
+        let loaded = load_saved_files_from_root(store.root()).unwrap();
+        assert_eq!(loaded, vec![save]);
+    }
+
+    #[test]
     fn reset_preferences_removes_only_system_folder_preferences() {
         let base =
             std::env::temp_dir().join(format!("systemless-reset-prefs-{}", std::process::id()));
@@ -935,6 +1042,7 @@ mod tests {
         assert!(!is_user_save_path("Desktop DF"));
         assert!(!is_user_save_path("TheVolume"));
         assert!(!is_user_save_path("__rsrc__/Pilots/Rick Hardslab"));
+        assert!(!is_user_save_path("System Folder/System"));
     }
     fn write_snapshot(root: &Path, file: &VfsFileSnapshot) {
         DesktopSaveStore::at_root(root.to_path_buf(), HashMap::new())

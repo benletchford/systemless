@@ -7,6 +7,9 @@
 
 use crate::memory::MacMemoryBus;
 
+#[cfg(feature = "m68k-jit-wasm")]
+pub mod wasm_jit;
+
 pub use m68k::HleHandler;
 
 /// 68k CPU register identifiers: eight data registers (D0–D7), eight
@@ -113,6 +116,8 @@ pub struct M68kCpu {
     /// This is public for diagnostics and specialized embedding beyond the
     /// register-only [`CpuOps`] interface.
     pub core: m68k::CpuCore,
+    #[cfg(feature = "m68k-jit-wasm")]
+    wasm_jit: wasm_jit::M68kWasmJitState,
 }
 
 impl M68kCpu {
@@ -120,7 +125,11 @@ impl M68kCpu {
     pub fn new() -> Self {
         let mut core = m68k::CpuCore::new();
         core.set_cpu_type(crate::machine_profile::REFERENCE_MACHINE_PROFILE.cpu_type());
-        Self { core }
+        Self {
+            core,
+            #[cfg(feature = "m68k-jit-wasm")]
+            wasm_jit: wasm_jit::M68kWasmJitState::default(),
+        }
     }
 
     /// Read one data, address, or program-counter register.
@@ -179,7 +188,52 @@ impl M68kCpu {
 
     /// Reset the CPU from the initial stack-pointer and program-counter vectors.
     pub fn reset(&mut self, bus: &mut MacMemoryBus) {
+        #[cfg(feature = "m68k-jit-wasm")]
+        self.wasm_jit.invalidate_all();
         self.core.reset(bus);
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn set_m68k_wasm_jit_enabled(&mut self, enabled: bool) {
+        self.wasm_jit.set_enabled(enabled);
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn m68k_wasm_jit_enabled(&self) -> bool {
+        self.wasm_jit.is_enabled()
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn take_m68k_wasm_jit_compiles(&mut self) -> Vec<wasm_jit::WasmCompileJob> {
+        self.wasm_jit.take_pending_compiles()
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn complete_m68k_wasm_jit_compile(
+        &mut self,
+        job_id: u64,
+        handle: u32,
+        bus: &mut MacMemoryBus,
+    ) -> wasm_jit::WasmInstallOutcome {
+        let cpu_type = self.core.cpu_type;
+        let address_mask = self.core.address_mask;
+        self.wasm_jit
+            .complete_compile(job_id, handle, bus, cpu_type, address_mask)
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn cancel_m68k_wasm_jit_compile(&mut self, job_id: u64) -> bool {
+        self.wasm_jit.cancel_compile(job_id)
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn take_m68k_wasm_jit_retired(&mut self) -> Vec<u32> {
+        self.wasm_jit.take_retired_handles()
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn m68k_wasm_jit_stats(&self) -> wasm_jit::WasmJitStats {
+        self.wasm_jit.stats()
     }
 
     /// Execute at most `max_instructions` through m68k's throughput path.
@@ -200,6 +254,14 @@ impl M68kCpu {
         watch_pcs: &[u32],
     ) -> m68k::BatchResult {
         bus.begin_cpu_drawing();
+        #[cfg(feature = "m68k-jit-wasm")]
+        let result = if self.wasm_jit.is_enabled() {
+            self.wasm_jit
+                .run_batch(&mut self.core, bus, max_instructions, watch_pcs)
+        } else {
+            self.core.run_batch(bus, max_instructions, watch_pcs)
+        };
+        #[cfg(not(feature = "m68k-jit-wasm"))]
         let result = self.core.run_batch(bus, max_instructions, watch_pcs);
         bus.end_cpu_drawing(!matches!(
             result.exit,

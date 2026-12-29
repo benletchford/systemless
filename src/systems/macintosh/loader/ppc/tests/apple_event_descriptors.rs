@@ -286,7 +286,7 @@ fn native_ppc_apple_event_lists_are_countable_and_disposable() {
             ),
             PpcImportAction::Return(0),
         );
-        assert_eq!(memory.read_u32_be(0x1100), Some(0));
+        assert_eq!(memory.read_u32_be(0x1100), Some(PPC_TYPE_NULL));
         assert_eq!(memory.read_u32_be(0x1104), Some(0));
         assert!(handles.is_empty());
 
@@ -381,7 +381,7 @@ fn native_ppc_apple_event_descriptors_own_and_dispose_guest_data() {
         ),
         PpcImportAction::Return(0)
     );
-    assert_eq!(memory.read_u32_be(0x1100), Some(0));
+    assert_eq!(memory.read_u32_be(0x1100), Some(PPC_TYPE_NULL));
     assert_eq!(memory.read_u32_be(0x1104), Some(0));
     assert!(handles.is_empty());
 }
@@ -443,7 +443,7 @@ fn apple_event_descriptor_handles_are_immediately_process_owned_and_cross_isa_vi
     );
 
     assert_eq!(native.cpu.gpr[3] as u16 as i16, PPC_NO_ERR);
-    assert_eq!(native.memory.read_u32_be(descriptor), Some(0));
+    assert_eq!(native.memory.read_u32_be(descriptor), Some(PPC_TYPE_NULL));
     assert_eq!(native.memory.read_u32_be(descriptor + 4), Some(0));
     assert_eq!(native.memory.read_u32_be(handle), Some(0));
     let manager = context.memory_manager_mut();
@@ -1503,7 +1503,7 @@ fn native_ppc_dispose_token_falls_back_after_unhandled_callback() {
     );
 
     assert_eq!(native.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
-    assert_eq!(native.memory.read_u32_be(token), Some(0));
+    assert_eq!(native.memory.read_u32_be(token), Some(PPC_TYPE_NULL));
     assert_eq!(native.memory.read_u32_be(token + 4), Some(0));
     assert_eq!(context.memory_manager_mut().native_allocation(handle), None);
     assert!(native.apple_events.pending_token_disposals.is_empty());
@@ -2520,4 +2520,74 @@ fn apple_event_integer_coercions_preserve_values_and_reject_overflow() {
     let handle = loaded.memory.read_u32_be(scratch + 20).unwrap();
     let ptr = loaded.memory.read_u32_be(handle).unwrap();
     assert_eq!(loaded.memory.read_u16_be(ptr), Some((-123i16) as u16));
+}
+
+#[test]
+fn apple_event_coerces_to_launch_application_parameters() {
+    // Applications launch a helper with an Open Documents event by coercing
+    // the event to typeAppParameters for LaunchApplication.
+    let mut loaded =
+        load_pef_application(&synthetic_pef_with_import(b"AECreateAppleEvent")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x4000;
+    loaded.memory.add_region(scratch, vec![0; 0x100]);
+    let (address, event, parameters, text) = (scratch, scratch + 8, scratch + 16, scratch + 0x40);
+    let ae = PpcImportDispatcherTarget::AppleEventCompatibility;
+    loaded
+        .memory
+        .write_bytes(text, &[0, 0, 0, 0, 0, 0, 0, 2])
+        .unwrap();
+    loaded.cpu.gpr[3] = u32::from_be_bytes(*b"psn ");
+    loaded.cpu.gpr[4] = text;
+    loaded.cpu.gpr[5] = 8;
+    loaded.cpu.gpr[6] = address;
+    run_test_import(
+        &mut loaded,
+        ae(PpcAppleEventCompatibilityOperation::CreateDesc),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    loaded.cpu.gpr[3] = u32::from_be_bytes(*b"aevt");
+    loaded.cpu.gpr[4] = u32::from_be_bytes(*b"odoc");
+    loaded.cpu.gpr[5] = address;
+    loaded.cpu.gpr[6] = 0xffff;
+    loaded.cpu.gpr[7] = 0;
+    loaded.cpu.gpr[8] = event;
+    run_test_import(
+        &mut loaded,
+        ae(PpcAppleEventCompatibilityOperation::CreateAppleEvent),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+
+    loaded.cpu.gpr[3] = event;
+    loaded.cpu.gpr[4] = u32::from_be_bytes(*b"appa");
+    loaded.cpu.gpr[5] = parameters;
+    run_test_import(
+        &mut loaded,
+        ae(PpcAppleEventCompatibilityOperation::CoerceDesc),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(
+        loaded.memory.read_u32_be(parameters),
+        Some(u32::from_be_bytes(*b"appa"))
+    );
+    let handle = loaded.memory.read_u32_be(parameters + 4).unwrap();
+    let record = loaded.memory.read_u32_be(handle).unwrap();
+    let mut expected = vec![0, 23];
+    expected.extend_from_slice(b"aevt");
+    expected.extend_from_slice(&[0; 4]);
+    expected.extend_from_slice(b"odoc");
+    expected.extend_from_slice(&[0; 10]);
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, record, 24),
+        Some(expected)
+    );
+
+    // Other descriptors still fail to coerce to launch parameters.
+    loaded.cpu.gpr[3] = address;
+    loaded.cpu.gpr[4] = u32::from_be_bytes(*b"appa");
+    loaded.cpu.gpr[5] = parameters;
+    run_test_import(
+        &mut loaded,
+        ae(PpcAppleEventCompatibilityOperation::CoerceDesc),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_ERR_AE_COERCION_FAIL));
 }

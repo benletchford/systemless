@@ -61,9 +61,8 @@ pub use crate::event_queue::{
     EventProbeResult, EventQueueProbeSnapshot, EventRecordSnapshot, QueuedEvent,
 };
 
-pub(crate) const BOOT_VOLUME_NAME: &str = "MacintoshHD";
+pub(crate) use crate::systems::macintosh::file_manager::BOOT_VOLUME_NAME;
 pub(crate) const BOOT_VOLUME_REF_NUM: i16 = -1;
-const VFS_HFS_LITERAL_SLASH: char = '\u{F02F}';
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SelectorOperationRoute {
@@ -678,6 +677,24 @@ pub(crate) struct PendingWaitNextEventReturn {
     pub resume_sp: Option<u32>,
 }
 
+pub(crate) struct ModalEditClick {
+    pub dialog: u32,
+    pub item: i16,
+    pub caret: i16,
+    pub when: u32,
+}
+
+pub(crate) struct ModalEditDrag {
+    pub dialog: u32,
+    pub item: i16,
+    pub anchor: i16,
+    pub other_word_edge: Option<i16>,
+    pub extend: bool,
+    pub last_scroll_tick: Option<u32>,
+    pub last: (i16, i16),
+    pub release: Option<(i16, i16)>,
+}
+
 /// State for ModalDialog mouse/key tracking across frames.
 /// Mirrors MenuTrackingState; follows the same re-fire pattern.
 /// Inside Macintosh Volume I, I-415
@@ -807,6 +824,8 @@ pub(crate) struct StandardFileGetTrackingState {
     pub bounds: (i16, i16, i16, i16),
     pub saved_pixels: SavedPixels,
     pub active_button: Option<((i16, i16, i16, i16), bool)>,
+    /// Characters typed for type-select and the tick of the last one.
+    pub type_select: (Vec<u8>, u32),
 }
 
 /// Popup-menu control state owned by an active ModalDialog loop.
@@ -880,6 +899,7 @@ pub(crate) struct ControlTrackingState {
     pub scrollbar_action_proc: u32,
     pub scrollbar_part: u16,
     pub scrollbar_last_action_tick: u32,
+    pub scrollbar_repeat_stage: u8,
     pub scrollbar_idle_refires: u8,
     pub scrollbar_callback_pending: bool,
 }
@@ -907,7 +927,7 @@ pub(crate) struct CustomControlTrackingState {
 /// Retained state for TrackControl while dragging a scrollbar indicator thumb.
 #[derive(Clone, Debug)]
 pub(crate) struct ScrollbarThumbTrackingState {
-    pub _ctrl_handle: u32,
+    pub ctrl_handle: u32,
     pub ctrl_ptr: u32,
     pub stack_ptr: u32,
     pub start_mouse: (i16, i16),
@@ -932,6 +952,8 @@ pub(crate) struct ZoomBoxTrackingState {
     pub _window_ptr: u32,
     pub stack_ptr: u32,
     pub hit_rect: (i16, i16, i16, i16),
+    pub highlight_rect: (i16, i16, i16, i16),
+    pub highlighted: bool,
 }
 
 /// Retained state for DragWindow while the mouse button remains down.
@@ -962,6 +984,56 @@ pub(crate) struct GoAwayTrackingState {
     pub hit_rect: (i16, i16, i16, i16),
     pub highlight_rect: (i16, i16, i16, i16),
     pub highlighted: bool,
+    /// Set for an application window definition, which tests and highlights
+    /// its own close box through wHit and wDraw(wInGoAway).
+    pub definition: Option<DefinitionGoAway>,
+}
+
+/// TrackGoAway's close box when an application window definition draws it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DefinitionGoAway {
+    /// The point the definition last tested with wHit.
+    pub tested: (i16, i16),
+    /// Where the definition stores its wHit answer, while one is pending.
+    pub answer: Option<u32>,
+    /// TrackGoAway's result once the mouse button is up, while the
+    /// definition removes its highlighting.
+    pub finished: Option<bool>,
+    /// The caller's port and device, restored after each definition call.
+    pub port: u32,
+    pub device: u32,
+}
+
+/// SelectWindow or BringToFront waiting for application definitions to
+/// redraw frames. The definitions return to the trap, which completes the
+/// call when it runs again with the same arguments.
+#[derive(Debug, Clone)]
+pub(crate) struct FrameRedraws {
+    pub stack_ptr: u32,
+    pub window_ptr: u32,
+    /// The clip stubs, definition trampolines and lent ClipAbove regions,
+    /// reused once it completes.
+    pub stubs: Vec<u32>,
+    pub trampolines: Vec<u32>,
+    pub clips: Vec<u32>,
+    /// The caller's port and device, restored when it completes.
+    pub port: u32,
+    pub device: u32,
+}
+
+/// FindWindow after asking an application window definition about its
+/// point with wHit. The definition returns to the FindWindow trap, which
+/// reads the answer and reports the part or searches on behind the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FindWindowHit {
+    pub stack_ptr: u32,
+    pub point: (i16, i16),
+    pub window_ptr: u32,
+    /// Where the definition stored its wHit answer.
+    pub answer: u32,
+    /// The caller's port and device, restored with the answer.
+    pub port: u32,
+    pub device: u32,
 }
 
 /// Retained state for GrowWindow while the mouse button remains down.
@@ -987,6 +1059,8 @@ pub(crate) struct GrowWindowTrackingState {
 #[derive(Clone, Debug)]
 pub(crate) struct RegionTrackingState {
     pub stack_ptr: u32,
+    pub region_handle: u32,
+    pub applied_offset: (i16, i16),
     pub start_mouse: (i16, i16),
     pub port_bounds_origin: (i16, i16),
     pub limit_rect: Option<(i16, i16, i16, i16)>,
@@ -996,6 +1070,17 @@ pub(crate) struct RegionTrackingState {
     pub outline_rect: Option<(i16, i16, i16, i16)>,
     pub outline_saved_pixels: Vec<(i16, i16, i16, i16, SavedPixels)>,
     pub outline_pattern: [u8; 8],
+    /// The caller's actionProc (NIL when absent).
+    pub action_proc: u32,
+    /// Guest stub that runs actionProc and DragHook, then re-issues the
+    /// trap; allocated on first use and freed when tracking ends.
+    pub callback_stub: u32,
+    /// Ticks when the callbacks last ran.
+    pub last_callback_tick: Option<u32>,
+    /// One-pixel-high runs `(v, left, right)` of a non-rectangular
+    /// region's frame, in the region's original local coordinates; `None`
+    /// outlines `original_outline_rect`.
+    pub outline_runs: Option<Vec<(i16, i16, i16)>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1085,11 +1170,22 @@ pub use crate::callback_manager::{ProcessTimerTask as TimerTask, ProcessVblTask 
 pub(crate) const LOADSEG_GETRESOURCE_SENTINEL: u16 = 0x51F0;
 pub(crate) const RESOURCE_CHECKLOAD_SENTINEL: u16 = 0x51F2;
 
+/// What releasing a resource file's state left behind.
+struct ReleasedResourceFile {
+    name: Option<String>,
+    /// The 68K Resource Manager's current file afterwards.
+    surviving_current: u16,
+    freed_ptrs: usize,
+    freed_handles: usize,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ResourceCheckLoadState {
     pub return_pc: u32,
     pub result_sp: Option<u32>,
     pub reference: u32,
+    /// Handle of the resource map `reference` points into.
+    pub map_handle: u32,
     pub temporary_map: Option<(u32, u32)>,
     pub res_load_before: Option<u8>,
     pub d_regs: [u32; 8],
@@ -1112,6 +1208,161 @@ pub(crate) struct LoadSegGetResourceState {
     pub a_regs: [u32; 8],
 }
 
+/// Jump-table stub layout observed when a native `_LoadSeg` (`$A9F0`) patch
+/// takes over an unloaded entry. A native segment loader that handles the load
+/// itself overwrites the stub with a `JMP abs.L`, unwinds the synthetic
+/// dispatch frame, and transfers directly to the loaded routine without ever
+/// executing `return_pc` or daisy-chaining to the default HLE `_LoadSeg`
+/// gateway.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoadSegStubKind {
+    /// Standard MPW jump-table entry:
+    /// - Unloaded: `[return_pc - 6] == 0x3F3C` (`MOVE.W #seg,-(SP)`),
+    ///   `[return_pc - 4] == seg#`, `[return_pc - 2] & !0x0400 == 0xA9F0`.
+    /// - Loaded: `[return_pc - 6] == 0x4EF9` (`JMP abs.L`),
+    ///   `[return_pc - 4..return_pc] == target: u32`.
+    Standard { initial_tail: u32 },
+    /// Think C / CodeWarrior jump-table entry:
+    /// - Unloaded: `[return_pc - 2] & !0x0400 == 0xA9F0`, `[return_pc] == 0x0000`,
+    ///   `[return_pc + 2..return_pc + 6] == [offset(2), seg#(2)]`.
+    /// - Loaded: `[return_pc - 2] == 0x4EF9` + `target` at `return_pc` (entry+0),
+    ///   or `[return_pc] == 0x4EF9` + `target` at `return_pc + 2` (entry+2).
+    ThinkC {
+        initial_tail: u32,
+        initial_alt_tail: u32,
+    },
+    /// Custom unloaded stub holding `_LoadSeg` at `return_pc - 2`.
+    TrapOnly,
+}
+
+impl LoadSegStubKind {
+    fn detect(bus: &MacMemoryBus, return_pc: u32) -> Option<Self> {
+        let trap_word = bus.peek_word(return_pc.wrapping_sub(2))?;
+        if (trap_word & !0x0400) != 0xA9F0 {
+            return None;
+        }
+        if bus.peek_word(return_pc.wrapping_sub(6)) == Some(0x3F3C) {
+            let initial_tail = bus.peek_long(return_pc.wrapping_sub(4))?;
+            Some(Self::Standard { initial_tail })
+        } else if bus.peek_word(return_pc) == Some(0x0000) {
+            let initial_tail = bus.peek_long(return_pc)?;
+            let initial_alt_tail = bus.peek_long(return_pc.wrapping_add(2))?;
+            Some(Self::ThinkC {
+                initial_tail,
+                initial_alt_tail,
+            })
+        } else {
+            Some(Self::TrapOnly)
+        }
+    }
+
+    /// Expected `A7` once the native `_LoadSeg` handler pops both the synthetic
+    /// 4-byte `return_pc` and (for Standard MPW entries) the 2-byte `seg#` word.
+    fn unwound_sp(self, argument_sp: u32) -> u32 {
+        match self {
+            Self::Standard { .. } => argument_sp.wrapping_add(2),
+            Self::ThinkC { .. } | Self::TrapOnly => argument_sp,
+        }
+    }
+
+    /// If the jump-table stub has been completely rewritten into a loaded
+    /// `JMP abs.L` instruction, returns the loaded target address.
+    fn loaded_target(self, bus: &MacMemoryBus, return_pc: u32) -> Option<u32> {
+        match self {
+            Self::Standard { initial_tail } => {
+                if bus.peek_word(return_pc.wrapping_sub(6)) != Some(0x4EF9) {
+                    return None;
+                }
+                let target = bus.peek_long(return_pc.wrapping_sub(4))?;
+                (target != initial_tail && target != 0 && (target & 1) == 0).then_some(target)
+            }
+            Self::ThinkC {
+                initial_tail,
+                initial_alt_tail,
+            } => {
+                if bus.peek_word(return_pc.wrapping_sub(2)) == Some(0x4EF9) {
+                    let target = bus.peek_long(return_pc)?;
+                    if target != initial_tail && target != 0 && (target & 1) == 0 {
+                        return Some(target);
+                    }
+                }
+                if bus.peek_word(return_pc) == Some(0x4EF9) {
+                    let target = bus.peek_long(return_pc.wrapping_add(2))?;
+                    if target != initial_alt_tail && target != 0 && (target & 1) == 0 {
+                        return Some(target);
+                    }
+                }
+                None
+            }
+            Self::TrapOnly => {
+                if bus.peek_word(return_pc.wrapping_sub(2)) != Some(0x4EF9) {
+                    return None;
+                }
+                let target = bus.peek_long(return_pc)?;
+                (target != 0 && (target & 1) == 0).then_some(target)
+            }
+        }
+    }
+
+    fn is_jt_jmp_pc(self, return_pc: u32, pc: u32) -> bool {
+        match self {
+            Self::Standard { .. } => pc == return_pc.wrapping_sub(6),
+            Self::ThinkC { .. } => pc == return_pc.wrapping_sub(2) || pc == return_pc,
+            Self::TrapOnly => pc == return_pc.wrapping_sub(2),
+        }
+    }
+}
+
+/// Captured `_LoadSeg` dispatch context used to distinguish intermediate
+/// jump-table writes (or chaining through a saved trap address) from a
+/// completed self-patching transfer into the loaded segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LoadSegStubState {
+    pub kind: LoadSegStubKind,
+    pub caller_return_pc: Option<u32>,
+}
+
+impl LoadSegStubState {
+    fn detect(
+        bus: &MacMemoryBus,
+        return_pc: u32,
+        argument_sp: u32,
+    ) -> Option<Self> {
+        let kind = LoadSegStubKind::detect(bus, return_pc)?;
+        let caller_return_pc = bus.peek_long(kind.unwound_sp(argument_sp));
+        Some(Self {
+            kind,
+            caller_return_pc,
+        })
+    }
+
+    fn has_completed_transfer(
+        self,
+        bus: &MacMemoryBus,
+        return_pc: u32,
+        argument_sp: u32,
+        pc: u32,
+        sp: u32,
+        max_unwind_bytes: u32,
+    ) -> bool {
+        if bus
+            .system_trap_gateway(0xA9F0)
+            .is_some_and(|gw| pc == gw || pc == gw.wrapping_add(2))
+        {
+            return false;
+        }
+        let Some(target) = self.kind.loaded_target(bus, return_pc) else {
+            return false;
+        };
+        if self.kind.is_jt_jmp_pc(return_pc, pc) {
+            return false;
+        }
+        let unwound_sp = self.kind.unwound_sp(argument_sp);
+        let sp_unwound = sp.wrapping_sub(unwound_sp) <= max_unwind_bytes;
+        sp_unwound && (pc == target || self.caller_return_pc == Some(pc))
+    }
+}
+
 /// Trap Dispatcher state retained while a handler installed through
 /// `SetTrapAddress` runs. A handler may call the old trap address later, after
 /// changing its stack frame, so old-trap recovery cannot infer this state
@@ -1121,6 +1372,7 @@ pub(crate) struct NativeTrapCallState {
     pub return_pc: u32,
     pub argument_sp: u32,
     pub os_dispatch_frame: Option<OsTrapDispatchFrame>,
+    pub loadseg_stub: Option<LoadSegStubState>,
     pub preserved_d_regs: [u32; 5],
     pub preserved_a_regs: [u32; 5],
 }
@@ -1265,6 +1517,9 @@ pub(crate) struct RegionRecording {
     pub filled_rows: BTreeMap<i16, Vec<i16>>,
     /// Mathematical bounds of all recorded input geometry.
     pub bbox: Option<(i16, i16, i16, i16)>,
+    /// Port whose rgnSave field OpenRgn set, or 0 when the port's memory is
+    /// not mirrored. CloseRgn clears the field again.
+    pub save_port: u32,
 }
 
 /// Small LRU cache for Color Manager inverse-table payloads.
@@ -1277,6 +1532,7 @@ pub(crate) const INVERSE_TABLE_CACHE_LIMIT: usize = 8;
 #[derive(Clone)]
 pub(crate) struct InverseTableCacheEntry {
     pub res: u16,
+    pub entry_count: usize,
     pub clut: [[u16; 3]; 256],
     pub bytes: Vec<u8>,
 }
@@ -1350,7 +1606,10 @@ pub(crate) struct TrapTableProcessContext {
     raw_exception_vectors: [u32; 2],
     default_exception_vectors: [u32; 2],
     pending_native_trap_calls: HashMap<u16, Vec<NativeTrapCallState>>,
+    native_trap_return_counts: HashMap<u32, usize>,
     current_trap_caller: Option<u32>,
+    sane_environment: u16,
+    sane_halt_vector: u32,
 }
 
 /// Trap dispatcher with resource fork access and emulator state.
@@ -1391,9 +1650,12 @@ pub struct TrapDispatcher {
     standalone_memory_manager: SharedProcessMemoryManager,
     /// Movie Toolbox handles returned by NewMovieFromFile/NewMovie-style traps.
     pub(crate) movie_states: FastHashMap<u32, MovieState>,
-    /// Maps a movie-controller component instance to the Movie it drives, set
-    /// by MCNewAttachedController so MCDoAction can start the right movie.
-    pub(crate) movie_by_controller: FastHashMap<u32, u32>,
+    /// Classic movie-controller state, shared by Toolbox and component calls.
+    pub(crate) movie_controllers: FastHashMap<u32, ClassicMovieController>,
+    /// Movie-controller calls waiting on their guest action filters.
+    pub(crate) movie_controller_filter_frames: Vec<ClassicControllerFilterFrame>,
+    /// Glue the action filter returns to, re-entering the Component Manager.
+    pub(crate) movie_controller_filter_trampoline: u32,
     /// Movie Toolbox current error value for GetMoviesError.
     pub(crate) movie_error: i16,
     /// Movie Toolbox sticky error value for GetMoviesStickyError.
@@ -1435,6 +1697,13 @@ pub struct TrapDispatcher {
     /// selector still returns `gestaltUndefSelectorErr`. Operating
     /// System Utilities 1994, 1-34/1-35.
     pub(crate) gestalt_registry: FastHashMap<u32, u32>,
+    /// Values added through NewGestaltValue/ReplaceGestaltValue/SetGestaltValue
+    /// ($ABF1); they answer Gestalt in place of the built-in response.
+    pub(crate) gestalt_values: FastHashMap<u32, u32>,
+    /// Mac OS 8 menu item command IDs and modifier keys, keyed by menu
+    /// handle and item number (SetMenuItemCommandID/SetMenuItemModifiers).
+    pub(crate) menu_item_command_ids: FastHashMap<(u32, u16), u32>,
+    pub(crate) menu_item_modifiers: FastHashMap<(u32, u16), u8>,
     /// State stashed across an AE handler invocation. When a Pack8
     /// `AEProcessAppleEvent` (routine 27) call dispatches an installed
     /// handler, the trap pushes a trampoline return address onto the
@@ -1466,6 +1735,9 @@ pub struct TrapDispatcher {
     /// HLE `_LoadSeg` after that native `_GetResource` hook returns.
     pub(crate) loadseg_getresource_trampoline_addr: Option<u32>,
     pub(crate) resource_checkload_stack: Vec<ResourceCheckLoadState>,
+    /// Paths of the native process's resource files mirrored for 68K code,
+    /// by reference number.
+    mirrored_native_resource_files: HashMap<u16, String>,
     pub(crate) resource_checkload_trampoline: Option<u32>,
 
     /// One-shot flag for auto-pop traps whose HLE handler deliberately
@@ -1474,6 +1746,10 @@ pub struct TrapDispatcher {
     /// original jump-table entry and resumes at that patched entry, not
     /// at the auto-pop return address.
     pub(crate) preserve_auto_pop_pc_once: bool,
+    /// (parameter stack pointer, window) for each CloseWindow or
+    /// DisposeWindow whose application definition is receiving wDispose; the
+    /// trap runs again afterwards and then removes the window.
+    pub(crate) pending_window_disposals: Vec<(u32, u32)>,
     /// Address of the lazily-allocated trampoline used by DeviceLoop
     /// to call a guest drawing procedure for the current device.
     pub(crate) device_loop_trampoline: u32,
@@ -1483,6 +1759,16 @@ pub struct TrapDispatcher {
     /// Address of the lazily-allocated trampoline template used by the
     /// Window Manager to call a guest WDEF procedure.
     pub(crate) window_def_trampoline: u32,
+    /// wHit trampolines not in use. Each active definition call has its own,
+    /// because a definition may call FindWindow again before it returns.
+    pub(crate) window_def_hit_free: Vec<u32>,
+    /// FindWindow calls waiting for an application window definition's wHit
+    /// answer, innermost last.
+    pub(crate) find_window_hits: Vec<FindWindowHit>,
+    pub(crate) frame_redraws: Vec<FrameRedraws>,
+    pub(crate) frame_redraw_stub_free: Vec<u32>,
+    pub(crate) frame_redraw_trampoline_free: Vec<u32>,
+    pub(crate) frame_redraw_clip_free: Vec<u32>,
     /// Address of the lazily-allocated trampoline template used by the
     /// Control Manager to call a guest CDEF procedure.
     pub(crate) control_def_trampoline: u32,
@@ -1522,6 +1808,8 @@ pub struct TrapDispatcher {
     pub(crate) synthetic_component_instances: FastHashSet<u32>,
     /// Next opaque ComponentInstance value returned by OpenComponent.
     pub(crate) next_synthetic_component_instance: u32,
+    pub(crate) classic_graphics_importers:
+        FastHashMap<u32, super::toolbox::graphics_importer::ClassicGraphicsImporter>,
     /// Saved old structure/content regions keyed by window pointer.
     /// SaveOld snapshots this state and DrawNew consumes it.
     pub(crate) saved_draw_old_regions: FastHashMap<u32, DrawOldState>,
@@ -1618,10 +1906,11 @@ pub struct TrapDispatcher {
     /// Virtual filesystem: filename -> resource fork contents
     pub vfs_rsrc: SharedProcessValue<ProcessForkMap>,
     /// Finder metadata and catalog IDs for VFS file entries.
-    pub(crate) vfs_metadata: SharedProcessValue<HashMap<String, VfsMetadata>>,
+    pub(crate) vfs_metadata: SharedProcessValue<crate::process_context::ProcessVfsMetadataMap>,
     /// Canonical process directory catalogue shared with the native adapter.
     /// Files (1992), pp. 2-27--2-29 and 2-190--2-192.
-    pub(crate) vfs_directories: SharedProcessValue<Vec<VfsDirectory>>,
+    pub(crate) vfs_directories:
+        SharedProcessValue<crate::process_context::ProcessVfsDirectoryRecords>,
     /// Read-only disk-image volumes mounted alongside the synthetic boot volume.
     pub(crate) vfs_volumes: SharedProcessValue<Vec<VfsVolume>>,
     /// Open working directories keyed by working directory reference number.
@@ -1672,6 +1961,9 @@ pub struct TrapDispatcher {
     /// the raw 4-byte DefStartRec payload.
     /// Inside Macintosh Volume V, p. V-529.
     pub(crate) default_startup_rec: u32,
+    pub(crate) extended_pram: Option<[u8; 256]>,
+    pub(crate) settings_revision: std::cell::Cell<u64>,
+    pub(crate) observed_settings: std::cell::Cell<Option<(u8, [u8; 20])>>,
     /// Next synthetic catalog directory ID for VFS directories.
     pub(crate) next_vfs_dir_id: SharedProcessValue<u32>,
     /// Next stable negative volume reference for an extracted read-only volume.
@@ -1707,6 +1999,10 @@ pub struct TrapDispatcher {
     /// HLE keeps the source RGB so color fills can resolve it for the current
     /// destination depth at draw time.
     pub(crate) makergbpat_colors: FastHashMap<u32, (u16, u16, u16)>,
+    /// Requested color of the MakeRGBPat pattern a FillC* call is currently
+    /// drawing with. Like a generated pen pattern, it supplies the fill's
+    /// pixel instead of the port's resolved fgColor/bkColor fields.
+    pub(crate) generated_fill_rgb: Option<(u16, u16, u16)>,
     /// Bit-pattern PixPats allocated by PenPat and BackPat for color ports.
     pub(crate) owned_bit_pixpats: FastHashSet<u32>,
     /// Extra horizontal pixels added to each non-space character
@@ -1767,6 +2063,12 @@ pub struct TrapDispatcher {
     pub(crate) window_manager_port: u32,
     /// Pointer to the color Window Manager port returned by GetCWMgrPort.
     pub(crate) window_manager_cport: u32,
+    /// The color port's pixMap baseAddr, rowBytes and bounds that a basic
+    /// Window Manager port sharing its regions last took its geometry from.
+    pub(crate) window_manager_port_geometry: Option<(u32, u16, [u16; 4])>,
+    /// Record standing for the single window layer that LayerDispatch reports.
+    /// Allocated on first use; 0 until then.
+    pub(crate) root_layer: u32,
     /// Counter for generating periodic update events
     pub(crate) event_counter: u32,
     /// Current window title (from WIND resource)
@@ -1782,7 +2084,9 @@ pub struct TrapDispatcher {
     /// each window's actual procID instead of the globally-tracked
     /// front-window one — otherwise plainDBox (procID=2) windows get a
     /// document-style title bar. Inside Macintosh Volume I, I-274 / I-299.
-    pub(crate) window_proc_ids: FastHashMap<u32, i16>,
+    /// Windows this 68K adapter created, whose frames it draws. PowerPC
+    /// windows share the process WindowList but draw their own frames.
+    pub(crate) m68k_framed_windows: FastHashSet<u32>,
     /// Windows whose `NewWindow` bounds lay entirely outside the screen.
     ///
     /// Real hardware draws such a window's frame where the application asked
@@ -1792,6 +2096,9 @@ pub struct TrapDispatcher {
     /// position the application never requested invents pixels the Mac would
     /// not have shown.
     pub(crate) windows_placed_offscreen: FastHashSet<u32>,
+    /// Full-screen windows created invisible. Creation fills a visible
+    /// full-screen window's stage; these receive that erase when revealed.
+    pub(crate) hidden_fullscreen_windows: FastHashSet<u32>,
     /// Aux-window handles keyed by WindowPtr. BasiliskII/System 7.5.3 gives
     /// each freshly created window a non-NIL AuxWin record, and SetWinColor
     /// mutates that record in place instead of allocating the first one on
@@ -1813,6 +2120,9 @@ pub struct TrapDispatcher {
     pub(crate) control_aux_records: FastHashMap<u32, ControlAuxRecordState>,
     /// Head of the guest-visible AuxCtlRec linked list (`AuxCtlHead`).
     pub(crate) control_aux_head: u32,
+    /// Shared default control colour table (`CCTabHandle`) installed in
+    /// fresh AuxCtlRecs; allocated on first use.
+    pub(crate) default_control_ctab: u32,
     /// Whether the current front window has a close box (goAwayFlag)
     pub(crate) go_away_flag: bool,
     /// Window list in front-to-back order.
@@ -1846,6 +2156,7 @@ pub struct TrapDispatcher {
     /// Guest-controlled runners default to `false`; explicit frontend policy
     /// may set it while leaving `fullscreen_locked` to model guest state.
     pub menu_bar_hidden: bool,
+    pub(super) desktop_pattern_selected: bool,
     /// Sound Manager state (channels, playback buffers).
     pub(crate) sound_manager: SharedProcessSoundManager,
     /// Menus loaded from MENU resources, in order of insertion
@@ -1952,6 +2263,10 @@ pub struct TrapDispatcher {
     /// unchanged since, another fill would find them uniform and rewrite the
     /// same bytes.
     pub(crate) kiosk_letterbox_filled: std::cell::Cell<Option<(KioskLetterboxKey, crate::memory::presentation::ScreenMark)>>,
+    /// Light and dark pixel values of the last theme desktop fill. Desktop
+    /// pixels still holding them belong to the Window Manager even after a
+    /// palette change has moved the theme colours to other indices.
+    pub(crate) desktop_fill_indices: std::cell::Cell<Option<(u8, u8)>>,
     pub debug_scroll_rect_last_rect: (i16, i16, i16, i16),
     pub debug_scroll_rect_last_delta: (i16, i16),
     pub debug_scroll_rect_last_port: u32,
@@ -1966,6 +2281,11 @@ pub struct TrapDispatcher {
     pub(crate) input_trace_log: Vec<String>,
     /// Queued events (mouseDown, mouseUp, etc.) to deliver via GetNextEvent
     pub(crate) event_queue: SharedProcessEventQueue,
+    pub(crate) modal_edit_click: Option<ModalEditClick>,
+    /// Guest tick of the last modal edit or pointer selection. Survives
+    /// ModalDialog returning an item hit and rebuilding its tracking state.
+    pub(crate) modal_caret_start: u32,
+    pub(crate) modal_edit_drag: Option<ModalEditDrag>,
     /// A mouseDown consumed by ModalDialog can return to the application
     /// before the physical release arrives. Keep ownership of that release
     /// even if the application disposes the dialog in the meantime.
@@ -1978,11 +2298,31 @@ pub struct TrapDispatcher {
     /// One-shot update events recovered after FlushEvents drops queue entries
     /// while the Window Manager update region remains dirty.
     pub(crate) flushed_update_events: VecDeque<QueuedEvent>,
+    /// The EvQEl chain last published at low-memory `EventQueue`, with the
+    /// event each element held then. See `reconcile_os_event_queue`.
+    pub(crate) os_event_queue_nodes: Vec<(u32, QueuedEvent)>,
+    /// Exact big-endian 22-byte guest image of each published EvQEl (including
+    /// its `qLink` next pointer) for fast flat-RAM verification.
+    pub(crate) os_event_queue_raw: Vec<(u32, [u8; 22])>,
+    /// Big-endian `qHead` last published at `EventQueue + 2` (`$014C`).
+    pub(crate) os_event_queue_head_bytes: [u8; 4],
+    /// `EventQueue::events_version()` observed when `os_event_queue_nodes` was
+    /// last reconciled against the host queue.
+    pub(crate) os_event_queue_host_version: Option<u64>,
+    /// EvQEl storage this dispatcher allocated, and the subset now unused.
+    pub(crate) os_event_queue_owned_nodes: Vec<u32>,
+    pub(crate) os_event_queue_free_nodes: Vec<u32>,
+    pub(crate) os_event_queue_published: bool,
     /// Full trap word currently being dispatched. Some OS traps share the
     /// low 8-bit trap number and require bit 8 to distinguish variants.
     pub(crate) current_trap_word: u16,
     /// Whether the last event poll returned immediately with no event or host-visible work.
     pub(crate) last_null_event_poll: bool,
+    pub(crate) last_flush_events_noop: bool,
+    /// Event pushed onto the OS event queue by the last plain `PostEvent` (`$A02F`) trap.
+    pub(crate) last_posted_os_event: Option<QueuedEvent>,
+    /// Event dequeued directly from the event queue by the last Toolbox event poll.
+    pub(crate) last_dequeued_os_event: Option<QueuedEvent>,
     /// Whether the last default SoundDispatch was the bounded channel-status query.
     pub(crate) last_bounded_sound_status: bool,
     /// Whether the current event scan performed host-visible work.
@@ -2001,6 +2341,12 @@ pub struct TrapDispatcher {
     /// not the JUMP TABLE entry where the trap word lives. None for non-auto-pop
     /// traps. Cleared back to None after the trap returns.
     pub(crate) current_trap_caller: Option<u32>,
+    /// The active application's SANE Environment word; zero is the default.
+    /// Apple Numerics Manual, 2nd ed. (1988), pp. 162-163.
+    pub(crate) sane_environment: u16,
+    /// The active application's SANE halt vector; zero until it is set.
+    /// Apple Numerics Manual, 2nd ed. (1988), p. 169.
+    pub(crate) sane_halt_vector: u32,
     /// Elapsed null-event sleep requested by WaitNextEvent and waiting to be
     /// applied by the runner before guest execution resumes.
     /// Macintosh Toolbox Essentials 1992, p. 2-22
@@ -2015,6 +2361,14 @@ pub struct TrapDispatcher {
     /// stream. The two-instruction guest stub preserves native trap chaining.
     pub(crate) system_task_wne_stub: u32,
     pub(crate) system_task_wne_returns: Vec<u32>,
+    /// Guest stub `_MoveWindow; RTS` that DragWindow enters when the
+    /// application has patched MoveWindow, so the patch sees the move as
+    /// the ROM's `_MoveWindow` call would deliver it.
+    pub(crate) drag_window_move_stub: u32,
+    /// Guest loops (CalcCMask, SeedCFill) that run an application matchProc
+    /// over the source colours before the trap re-enters to finish the mask.
+    pub(crate) color_mask_stubs: [u32; 2],
+    pub(crate) pending_color_mask: Option<super::quickdraw::PendingColorMask>,
     /// Extra instruction-budget units reported by HLE traps that completed
     /// sizeable manager work inside Rust rather than through guest 68k code.
     pub(crate) pending_hle_tick_cost: i32,
@@ -2034,6 +2388,7 @@ pub struct TrapDispatcher {
     /// A-line traps dispatched from game code only (PC < 0x800000).
     /// Excludes ROM/system traps for cross-emulator deterministic sync.
     pub game_trap_count: u64,
+    pub(crate) shutdown_request: Option<super::ShutdownRequest>,
     /// Per-trap dispatch counter, populated only when
     /// `SYSTEMLESS_TRACE_TRAP_COUNTS=1` is set. Indexed by the low 12 bits of
     /// the trap word. Dump via `print_trap_histogram`.
@@ -2085,6 +2440,10 @@ pub struct TrapDispatcher {
     pub(crate) process_quickdraw_port_state_attached: bool,
     /// Per-port pen/color/text state restored by SetPort and SetGWorld.
     pub(crate) port_draw_states: FastHashMap<u32, PortDrawState>,
+    /// The pnPat bytes each classic GrafPort was last known to hold: written
+    /// there with its pen state, or read back since. A port whose bytes
+    /// differ had its pnPat stored directly by the application.
+    pub(crate) port_pen_patterns_written: FastHashMap<u32, [u8; 8]>,
     /// Bit 0/1 mark CGrafPort fgColor/bkColor fields that QuickDraw has
     /// resolved through a color-setting call. Once resolved, guest writes to
     /// those indexed pixel fields remain authoritative for drawing.
@@ -2121,6 +2480,8 @@ pub struct TrapDispatcher {
     pub(crate) recording_polygon: Option<PolygonRecording>,
     /// Region recording state. Set by OpenRgn, consumed by CloseRgn.
     pub(crate) recording_region: Option<RegionRecording>,
+    /// Handle OpenRgn stores in the port's rgnSave field, allocated on first use.
+    pub(crate) region_save_handle: u32,
     /// Screen mode: (screen_base, row_bytes, width, height, pixel_size)
     /// Defaults to 800x600 8bpp.
     pub screen_mode: (u32, u32, u16, u16, u16),
@@ -2172,6 +2533,18 @@ pub struct TrapDispatcher {
     /// transient full-table fade frame while retaining the prior logical
     /// GDevice table for inverse-table lookups.
     pub(crate) screen_palette_fade_active: bool,
+    /// Seed of the device ColorTable whose animated cells AnimateEntry or
+    /// AnimatePalette last rewrote. The ROM restores the old ctSeed after
+    /// those SetEntries calls, so a source PixMap carrying this seed still
+    /// copies its indices directly (PaletteMgr.a, AnimateEntry and
+    /// AnimatePalette).
+    pub(crate) palette_animation_device_seed: Option<u32>,
+    /// True after the application rewrote the main screen device's
+    /// ColorTable in memory and rebuilt its inverse table with
+    /// MakeITable while the hardware CLUT still shows a SetEntries fade.
+    /// Screen drawing then matches colours against that logical table, as
+    /// the ROM does, until the next screen SetEntries.
+    pub(crate) screen_logical_ctab_restored: bool,
     /// Most recent non-system GetCTable resource fetch. Some games fetch a
     /// CLUT immediately before drawing a screen-backed PICT and expect that
     /// table to drive the initial palette seed for the picture.
@@ -2223,6 +2596,9 @@ pub struct TrapDispatcher {
     pub(crate) recording_picture: Option<(u32, i16, i16, i16, i16, Vec<u8>)>,
     /// Complete bitmap PICT captured by CopyBits during OpenPicture.
     pub(crate) recording_picture_bitmap: Option<Vec<u8>>,
+    /// Bytes of `recording_picture` commands contributed by inline CopyBits
+    /// transfers; equal to the command length when nothing else was drawn.
+    pub(crate) recording_picture_bitmap_command_bytes: usize,
     /// Machine profile belonging to the currently installed process table.
     /// `None` means no application trap context is active.
     pub(crate) trap_table_profile: Option<TrapTableProfile>,
@@ -2236,13 +2612,18 @@ pub struct TrapDispatcher {
     /// the outer invocation follows its saved daisy-chain link. Inside
     /// Macintosh: Operating System Utilities (1994), pp. 8-8 and 8-23--8-24.
     pub(crate) pending_native_trap_calls: HashMap<u16, Vec<NativeTrapCallState>>,
+    // One reference per retained invocation, independent of nesting depth.
+    native_trap_return_counts: HashMap<u32, usize>,
     /// Re-entrancy guard for the CopyBits `grafProcs.bitsProc` bottleneck:
     /// `(bitsProc address, stack pointer at the tail call)`. A custom bitsProc
     /// normally reaches the real transfer by calling CopyBits again; without
     /// this guard that second call would be handed back to the same proc
-    /// forever. While the stack pointer is still at or below the recorded value
-    /// we are nested inside the proc, so CopyBits performs the blit itself.
+    /// forever. While the proc has not returned through its glue and the stack
+    /// pointer is still at or below the recorded value we are nested inside the
+    /// proc, so CopyBits performs the blit itself.
     pub(crate) bits_proc_reentry: Option<(u32, u32)>,
+    /// Glue a replacement bitsProc returns through; 0 until first needed.
+    pub(crate) bits_proc_return_glue: u32,
     pub(crate) picture_stream_stack: Vec<super::picture_stream::PictureStreamFrame>,
     pub(crate) picture_write_stack: Vec<super::picture_stream::PictureWriteFrame>,
     pub(crate) picture_callback_stack: Vec<super::picture_callbacks::PictureCallbackFrame>,
@@ -2278,6 +2659,10 @@ pub struct TrapDispatcher {
     pub(crate) external_host_overlay_rects: Vec<(i16, i16, i16, i16)>,
     /// Parsed dialog items keyed by dialog pointer, for GetDItem/ModalDialog
     pub dialog_items: FastHashMap<u32, Vec<DialogItem>>,
+    /// Desktop `--fit-game-window`: ShowWindow centres a window that would
+    /// stick out of the game's main window over that window, so it draws
+    /// over the game instead of widening the host view.
+    pub fit_game_window: bool,
     pub(crate) dialog_default_outlines: FastHashSet<u32>,
     /// Original rects for items hidden via HideDialogItem,
     /// keyed by (dialog_ptr, 1-based item_no). Restored by ShowDialogItem.
@@ -2291,6 +2676,14 @@ pub struct TrapDispatcher {
     pub(crate) dialog_control_values: HashMap<(u32, i16), i16>,
     /// Maps guest ControlHandle address → (dialog_ptr, 1-based item_no) for Get/SetControlValue
     pub(crate) dialog_control_handles: FastHashMap<u32, (u32, i16)>,
+    /// Dialogs whose 'dlgx' (or NewFeaturesDialog flags) request
+    /// kDialogFlagsUseControlHierarchy: every item is a control there, so
+    /// GetDialogItemAsControl succeeds for text items too.
+    /// Appearance Manager 1.0, "Dialog items as controls".
+    pub(crate) dialog_control_hierarchy: FastHashSet<u32>,
+    /// (dialog_ptr, 1-based item_no) → static/edit text control made for a
+    /// statText or editText item of a control-hierarchy dialog.
+    pub(crate) dialog_text_item_controls: FastHashMap<(u32, i16), u32>,
     /// Guest-resident shim returned by DialogDispatch selector $03
     /// GetStdFilterProc. Lazily allocated on first use; 0 = not yet
     /// allocated.
@@ -2307,6 +2700,14 @@ pub struct TrapDispatcher {
     pub(crate) dialog_saved_pixels: FastHashMap<u32, SavedPixels>,
     /// Areas that a behind-window picture could not draw until this dialog is exposed.
     pub(crate) dialog_clipped_background_damage: FastHashMap<u32, (i16, i16, i16, i16)>,
+    /// Scratch (view rectangle, clip ∩ view) regions that TextEdit drawing
+    /// installs as the port clip, as StdEntry does; allocated on first use.
+    pub(crate) te_view_clip_regions: Option<(u32, u32)>,
+    /// ScrollRect's reusable srcRgn, maskRgn and dstRect handles.
+    pub(crate) scroll_rect_scratch: Option<(u32, u32, u32)>,
+    /// Foreground/background RGB that CopyBits uses instead of the port's
+    /// while ScrollRect copies with black and white (BitMaps.a).
+    pub(crate) copy_bits_colors_override: Option<([u16; 3], [u16; 3])>,
     /// Rendered front-dialog pixels retained after a visible dialog draw,
     /// including first-show shells and ModalDialog returns before DisposDialog
     /// closes the window.
@@ -2322,10 +2723,14 @@ pub struct TrapDispatcher {
     /// Dialogs whose application CDEF controls have completed at least one
     /// visible whole-control draw pass.
     pub(crate) dialog_cdefs_initially_drawn: FastHashSet<u32>,
+    /// Horizontal scroll of overflowing one-line modal fields across item returns.
+    pub(crate) dialog_edit_scroll: HashMap<(u32, i16), i16>,
     /// Editable dialog items whose initial all-selected text state has already
     /// been replaced by typed input. Keyed by (dialog_ptr, 1-based item number)
     /// so ModalDialog re-entry keeps appending instead of replacing again.
     pub(crate) dialog_edit_text_modified_items: HashSet<(u32, i16)>,
+    /// Picture items changed after the dialog's last manager-owned draw.
+    pub(crate) dialog_replaced_pictures: HashMap<u32, HashSet<i16>>,
     /// Visible dialogs whose initial NewDialog/GetNewDialog draw was deferred
     /// because one or more in-bounds userItem draw procs had not yet been
     /// installed. If such a dialog is disposed before DrawDialog/ModalDialog
@@ -2340,6 +2745,8 @@ pub struct TrapDispatcher {
     pub(crate) modeless_dialog_cdef_draw_queue: VecDeque<u32>,
     /// Dialog currently executing a modeless userItem draw proc.
     pub(crate) active_modeless_dialog_draw_proc: Option<u32>,
+    /// Some while DialogSelect owns the press. The flag records the current highlight.
+    pub(crate) dialog_select_highlight: Option<bool>,
     /// Mouse click currently captured by a front modal dialog. This includes
     /// ModalDialog-retained clicks and app-owned modal button presses.
     pub(crate) retained_modal_dialog_click: Option<RetainedModalDialogClickState>,
@@ -2388,6 +2795,8 @@ pub struct TrapDispatcher {
     pub(crate) dialog_popup_candidate_items: HashSet<(u32, i16)>,
     /// Process-owned desk scrap shared by classic and native gateways.
     pub(crate) scrap: SharedProcessScrapState,
+    /// Reusable row-expansion scratch for the shared QuickDraw raster core.
+    pub(crate) raster_scratch: Vec<u8>,
     /// Most recent pack ID passed to InitPack.
     /// Kept as lightweight bookkeeping for future pack-specific heuristics.
     pub last_init_pack_id: Option<i16>,
@@ -2395,11 +2804,90 @@ pub struct TrapDispatcher {
 
 pub(crate) type ResourceFileMap = ProcessResourceFileMap;
 
-/// Synthetic Movie Toolbox state for Movie handles returned by
-/// NewMovieFromFile/NewMovie-style traps.
+/// Resource Manager traps that can add, remove or rename resources, or
+/// change resource or map attributes, in some open file.
+fn changes_resource_map(trap: u16) -> bool {
+    matches!(
+        trap & !0x0400,
+        0xA9A7 // SetResAttrs
+            | 0xA9A9 // SetResInfo
+            | 0xA9AA // ChangedResource
+            | 0xA9AB // AddResource
+            | 0xA9AC // AddReference
+            | 0xA9AD // RmveResource
+            | 0xA9AE // RmveReference
+            | 0xA9B0 // WriteResource
+            | 0xA999 // UpdateResFile
+            | 0xA9F7 // SetResFileAttrs
+    )
+}
+
+/// State owned by a classic movie-controller component instance.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ClassicMovieController {
+    pub movie: u32,
+    pub attached: bool,
+    pub bounds: (i16, i16, i16, i16),
+    pub port: u32,
+    pub creation_flags: u32,
+    pub control_flags: u32,
+    pub keys_enabled: bool,
+    pub palette: Option<ClassicMovieControllerPalette>,
+    /// Guest action filter installed with MCSetActionFilter or
+    /// MCSetActionFilterWithRefCon; zero when none is installed.
+    pub action_filter: u32,
+    /// Reference constant of a MCSetActionFilterWithRefCon filter. `None`
+    /// selects the original filter form, which receives the action by address.
+    pub action_filter_ref_con: Option<u32>,
+}
+
+/// A movie-controller call suspended while its guest action filter runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ClassicControllerFilterFrame {
+    pub instance: u32,
+    pub call_num: u16,
+    pub param_size: u32,
+    /// Stack pointer of the suspended call, at its component selector.
+    pub sp: u32,
+    pub return_pc: u32,
+    pub action: u16,
+    /// Set when the filter is being told that idle time ended playback; the
+    /// suspended call then returns this result without acting again.
+    pub stop_notice_result: Option<i32>,
+    /// Whether the filter was called in the original form, which takes the
+    /// action by address, rather than the WithRefCon form.
+    pub original_form: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ClassicMovieControllerPalette {
+    pub handle: u32,
+    pub window: u32,
+    pub movie: u32,
+    pub previous: Option<(u32, i16)>,
+}
+
+/// One track of a 68K movie. `handle` and `media` are small guest blocks that
+/// stand in for the opaque Track and Media identifiers the Movie Toolbox
+/// returns (GetMovieIndTrack, GetTrackMedia).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MovieTrack {
+    pub handle: u32,
+    pub media: u32,
+    /// Media handler subtype from the track's `hdlr` atom (`soun`, `musi`, ...).
+    pub media_type: u32,
+    pub enabled: bool,
+}
+
+/// Movie Toolbox state for NewMovieFromFile/NewMovie handles.
 #[derive(Clone, Debug)]
 pub(crate) struct MovieState {
+    /// Tracks in movie order (GetMovieIndTrack index 1 is `tracks[0]`).
+    pub tracks: Vec<MovieTrack>,
     pub box_rect: (i16, i16, i16, i16),
+    /// The movie's display bounds as created, before any controller or
+    /// application moved or scaled it (GetMovieNaturalBoundsRect).
+    pub natural_box: (i16, i16, i16, i16),
     pub gworld_port: u32,
     pub gworld_gdh: u32,
     pub volume: i16,
@@ -2430,6 +2918,7 @@ pub(crate) struct MovieState {
     /// Guest tick at which playback was last serviced, used to advance the
     /// movie clock by real elapsed time rather than jumping to the end.
     pub last_service_tick: Option<u32>,
+    pub subunit_time: i128,
 }
 
 impl MovieState {
@@ -2442,7 +2931,9 @@ impl MovieState {
         time_scale: i32,
     ) -> Self {
         Self {
+            tracks: Vec::new(),
             box_rect,
+            natural_box: box_rect,
             gworld_port: 0,
             gworld_gdh: 0,
             volume: 0x0100,
@@ -2462,6 +2953,7 @@ impl MovieState {
             smc_decoder: None,
             rendered_sample: None,
             last_service_tick: None,
+            subunit_time: 0,
         }
     }
 }
@@ -3106,6 +3598,75 @@ impl TrapDispatcher {
                         .then_some(self.window_bounds)
                 })
         })
+    }
+
+    /// Global structure bounds (top, left, bottom, right) of the visible
+    /// document windows, front to back, skipping dialogs, floating windows,
+    /// desk accessory windows, and hidden windows.
+    fn visible_document_window_structure_bounds(
+        &self,
+        bus: &MacMemoryBus,
+    ) -> Vec<(i16, i16, i16, i16)> {
+        const DIALOG_KIND: i16 = 2;
+        const FLOATING_WINDOW_CLASS: u32 = 5;
+        let ghost_window = bus.read_long(crate::memory::globals::addr::GHOST_WINDOW);
+        self.window_list
+            .windows()
+            .into_iter()
+            .filter(|&window| {
+                let kind =
+                    bus.read_word(window + crate::dialog_manager::DIALOG_WINDOW_KIND_OFFSET) as i16;
+                window != ghost_window
+                    && self.window_visible(bus, window)
+                    && kind >= 0
+                    && kind != DIALOG_KIND
+                    && !self.dialog_items.contains_key(&window)
+                    && !self.dialog_visible_snapshots.contains_key(&window)
+                    && self.window_list.window_class(window) != Some(FLOATING_WINDOW_CLASS)
+            })
+            .filter_map(|window| self.window_structure_rect(bus, window))
+            .collect()
+    }
+
+    /// Structure bounds of a windowed game's main window and of the document
+    /// windows in front of it, from one walk of the window list: the main
+    /// window is the largest visible document window (the frontmost among
+    /// equals), and the second value is the union of the visible document
+    /// windows in front of it. Games such as Fluffy's Adventure draw their
+    /// messages in smaller document windows rather than Dialog Manager
+    /// dialogs, so the main window stays the anchor while one of those is in
+    /// front of it.
+    pub fn game_document_window_structure_bounds(
+        &self,
+        bus: &MacMemoryBus,
+    ) -> Option<((i16, i16, i16, i16), Option<(i16, i16, i16, i16)>)> {
+        let windows = self.visible_document_window_structure_bounds(bus);
+        let area = |&(top, left, bottom, right): &(i16, i16, i16, i16)| {
+            (i64::from(bottom) - i64::from(top)).max(0)
+                * (i64::from(right) - i64::from(left)).max(0)
+        };
+        // `max_by_key` keeps the last maximum, so walk back to front to
+        // prefer the frontmost of equally large windows.
+        let (main_index, main) = windows
+            .iter()
+            .copied()
+            .enumerate()
+            .rev()
+            .max_by_key(|(_, bounds)| area(bounds))?;
+        let in_front = windows[..main_index]
+            .iter()
+            .copied()
+            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
+        Some((main, in_front))
+    }
+
+    /// The main window of `game_document_window_structure_bounds`.
+    pub fn main_document_window_structure_bounds(
+        &self,
+        bus: &MacMemoryBus,
+    ) -> Option<(i16, i16, i16, i16)> {
+        self.game_document_window_structure_bounds(bus)
+            .map(|(main, _)| main)
     }
 
     /// Number of windows currently tracked by the Window Manager list.
@@ -3847,7 +4408,9 @@ impl TrapDispatcher {
             process_memory_manager: None,
             standalone_memory_manager: SharedProcessMemoryManager::default(),
             movie_states: HashMap::default(),
-            movie_by_controller: HashMap::default(),
+            movie_controllers: HashMap::default(),
+            movie_controller_filter_frames: Vec::new(),
+            movie_controller_filter_trampoline: 0,
             movie_error: 0,
             movie_sticky_error: 0,
             dialogs_drawn_by_app: std::collections::HashSet::default(),
@@ -3860,6 +4423,9 @@ impl TrapDispatcher {
             ae_special_handlers: HashMap::default(),
             ae_coercion_handlers: HashMap::default(),
             gestalt_registry: HashMap::default(),
+            gestalt_values: HashMap::default(),
+            menu_item_command_ids: HashMap::default(),
+            menu_item_modifiers: HashMap::default(),
             ae_call_state: None,
             ae_call_state_stack: Vec::new(),
             ae_trampoline_addr: None,
@@ -3867,11 +4433,19 @@ impl TrapDispatcher {
             loadseg_getresource_state: None,
             loadseg_getresource_trampoline_addr: None,
             resource_checkload_stack: Vec::new(),
+            mirrored_native_resource_files: HashMap::default(),
             resource_checkload_trampoline: None,
             preserve_auto_pop_pc_once: false,
+            pending_window_disposals: Vec::new(),
             device_loop_trampoline: 0,
             list_def_trampoline: 0,
             window_def_trampoline: 0,
+            window_def_hit_free: Vec::new(),
+            find_window_hits: Vec::new(),
+            frame_redraws: Vec::new(),
+            frame_redraw_stub_free: Vec::new(),
+            frame_redraw_trampoline_free: Vec::new(),
+            frame_redraw_clip_free: Vec::new(),
             control_def_trampoline: 0,
             control_def_trampoline_chain: Vec::new(),
             control_callback_stack: Vec::new(),
@@ -3886,6 +4460,7 @@ impl TrapDispatcher {
             cooperative_thread_scheduler: 0,
             synthetic_component_instances: HashSet::default(),
             next_synthetic_component_instance: 0x00C1_0001,
+            classic_graphics_importers: HashMap::default(),
             saved_draw_old_regions: HashMap::default(),
             fired_oapp_handler: false,
             system_str_cache: HashMap::default(),
@@ -3922,6 +4497,9 @@ impl TrapDispatcher {
             mmu_mode: 1,                      // true32b — 32-bit addressing by default
             default_video_rec: 0x0000,        // no default video device selected
             default_os_rec: 0x0001,           // Macintosh Operating System
+            extended_pram: None,
+            settings_revision: Default::default(),
+            observed_settings: Default::default(),
             default_startup_rec: 0x0000_0000, // zero-filled first-device startup default
             next_vfs_dir_id: SharedProcessValue::from_value(16),
             next_vfs_volume_ref_num,
@@ -3937,6 +4515,7 @@ impl TrapDispatcher {
             pm_fg_color: None,
             pm_bg_color: None,
             makergbpat_colors: HashMap::default(),
+            generated_fill_rgb: None,
             owned_bit_pixpats: Default::default(),
             char_extra: 0,
             bk_pat: [0x00; 8],
@@ -3961,17 +4540,21 @@ impl TrapDispatcher {
             front_window: 0,
             window_manager_port: 0,
             window_manager_cport: 0,
+            window_manager_port_geometry: None,
+            root_layer: 0,
             event_counter: 0,
             window_title: String::new(),
             window_bounds: (0, 0, 342, 512),
             window_proc_id: 0,
-            window_proc_ids: HashMap::default(),
+            m68k_framed_windows: Default::default(),
             windows_placed_offscreen: std::collections::HashSet::default(),
+            hidden_fullscreen_windows: std::collections::HashSet::default(),
             window_aux_records: HashMap::default(),
             window_original_pixmaps: HashMap::default(),
             window_saved_under_pixels: HashMap::default(),
             control_aux_records: HashMap::default(),
             control_aux_head: 0,
+            default_control_ctab: 0,
             go_away_flag: false,
             window_list: Default::default(),
             process_window_list_attached: false,
@@ -3980,6 +4563,7 @@ impl TrapDispatcher {
             menu_bar_policy: crate::runner::MenuBarPolicy::GuestControlled,
             initial_kiosk_guest_hide_observed: false,
             menu_bar_hidden: false,
+            desktop_pattern_selected: false,
             sound_manager: SharedProcessSoundManager::default(),
             menus: Vec::new(),
             menu_tracking,
@@ -4030,6 +4614,7 @@ impl TrapDispatcher {
             debug_scroll_rect_changed_byte_count: 0,
             debug_scroll_rect_last_changed_bytes: 0,
             kiosk_letterbox_filled: std::cell::Cell::new(None),
+            desktop_fill_indices: std::cell::Cell::new(None),
             debug_scroll_rect_last_rect: (0, 0, 0, 0),
             debug_scroll_rect_last_delta: (0, 0),
             debug_scroll_rect_last_port: 0,
@@ -4040,28 +4625,47 @@ impl TrapDispatcher {
             input_trace_enabled: false,
             input_trace_log: Vec::new(),
             event_queue: SharedProcessEventQueue::default(),
+            modal_edit_click: None,
+            modal_caret_start: 0,
+            modal_edit_drag: None,
             pending_modal_dialog_mouse_up: false,
             pending_modal_dialog_mouse_down: None,
             flushed_update_events: VecDeque::new(),
+            os_event_queue_nodes: Vec::new(),
+            os_event_queue_raw: Vec::new(),
+            os_event_queue_head_bytes: [0; 4],
+            os_event_queue_host_version: None,
+            os_event_queue_owned_nodes: Vec::new(),
+            os_event_queue_free_nodes: Vec::new(),
+            os_event_queue_published: false,
             current_trap_word: 0,
             last_null_event_poll: false,
+            last_flush_events_noop: false,
+            last_posted_os_event: None,
+            last_dequeued_os_event: None,
             last_bounded_sound_status: false,
             event_poll_requires_yield: false,
             current_trap_operation: 0,
             current_trap_adapter: TrapAdapterId::Nonterminal,
             current_selector_operation: None,
             current_trap_caller: None,
+            sane_environment: 0,
+            sane_halt_vector: 0,
             pending_wait_sleep_ticks: 0,
             pending_sound_disposal: None,
             pending_wait_next_event_return: None,
             system_task_wne_stub: 0,
             system_task_wne_returns: Vec::new(),
+            drag_window_move_stub: 0,
+            color_mask_stubs: [0; 2],
+            pending_color_mask: None,
             pending_hle_tick_cost: 0,
             yield_for_ui: false,
             pending_delay_ticks: 0,
             cursor_state: SharedProcessCursorState::default(),
             trap_count: 0,
             game_trap_count: 0,
+            shutdown_request: None,
             trap_histogram: Box::new([0u64; 4096]),
             trap_time_ns: Box::new([0u64; 4096]),
             copybits_screen_count: 0,
@@ -4079,6 +4683,7 @@ impl TrapDispatcher {
             quickdraw_hilite_colors: SharedProcessQuickDrawHiliteColors::default(),
             process_quickdraw_port_state_attached: false,
             port_draw_states: HashMap::default(),
+            port_pen_patterns_written: HashMap::default(),
             resolved_port_color_fields: HashMap::default(),
             gworld_devices: HashMap::default(),
             disposed_gworld_portbits: HashMap::default(),
@@ -4089,6 +4694,7 @@ impl TrapDispatcher {
             manual_cport_screen_witness: Vec::new(),
             recording_polygon: None,
             recording_region: None,
+            region_save_handle: 0,
             screen_mode: {
                 let profile = reference_machine_profile();
                 (
@@ -4113,6 +4719,8 @@ impl TrapDispatcher {
             seeded_picture_palette_until_tick: 0,
             seeded_picture_palette: Self::standard_mac_8bpp_clut(),
             screen_palette_fade_active: false,
+            palette_animation_device_seed: None,
+            screen_logical_ctab_restored: false,
             recent_resource_ctable_fetch: None,
             window_palettes: HashMap::default(),
             palette_updates: HashMap::default(),
@@ -4126,14 +4734,17 @@ impl TrapDispatcher {
             explicit_palette_ctabs: HashSet::default(),
             icon_transform_override: 0,
             printing_error: 0,
-            next_ct_seed: 1,
+            next_ct_seed: Self::FIRST_DYNAMIC_CT_SEED,
             fill_black_override: None,
             recording_picture: None,
             recording_picture_bitmap: None,
+            recording_picture_bitmap_command_bytes: 0,
             trap_table_profile: None,
             trap_exception_vector_defaults: None,
             pending_native_trap_calls: HashMap::default(),
+            native_trap_return_counts: HashMap::default(),
             bits_proc_reentry: None,
+            bits_proc_return_glue: 0,
             picture_stream_stack: Vec::new(),
             picture_write_stack: Vec::new(),
             picture_callback_stack: Vec::new(),
@@ -4150,26 +4761,35 @@ impl TrapDispatcher {
             standard_file_get_tracking: None,
             external_host_overlay_rects: Vec::new(),
             dialog_items: HashMap::default(),
+            fit_game_window: false,
             dialog_default_outlines: HashSet::default(),
             hidden_dialog_item_rects: HashMap::default(),
             dialog_item_handles: HashMap::default(),
             dialog_text_state: std::cell::Cell::new(None),
             dialog_control_values: HashMap::default(),
             dialog_control_handles: HashMap::default(),
+            dialog_control_hierarchy: HashSet::default(),
+            dialog_text_item_controls: HashMap::default(),
             dialog_std_filter_proc: 0,
             dialog_cancel_items: HashMap::default(),
             dialog_filter_result_addr: 0,
             dialog_saved_pixels: HashMap::default(),
             dialog_clipped_background_damage: HashMap::default(),
+            te_view_clip_regions: None,
+            scroll_rect_scratch: None,
+            copy_bits_colors_override: None,
             dialog_visible_snapshots: HashMap::default(),
             dialog_modal_entered: std::collections::HashSet::default(),
             dialog_cdef_draw_pending_snapshot: HashSet::default(),
             dialog_cdefs_initially_drawn: HashSet::default(),
+            dialog_edit_scroll: HashMap::default(),
             dialog_edit_text_modified_items: HashSet::default(),
+            dialog_replaced_pictures: HashMap::default(),
             dialog_initial_draw_deferred: HashSet::default(),
             modeless_dialog_draw_proc_queue: VecDeque::new(),
             modeless_dialog_cdef_draw_queue: VecDeque::new(),
             active_modeless_dialog_draw_proc: None,
+            dialog_select_highlight: None,
             retained_modal_dialog_click: None,
             pending_modal_button_dispose_dialog: None,
             window_stack: Vec::new(),
@@ -4185,6 +4805,7 @@ impl TrapDispatcher {
             dialog_popup_original_rects: HashMap::default(),
             dialog_popup_candidate_items: HashSet::default(),
             scrap: SharedProcessScrapState::default(),
+            raster_scratch: Vec::new(),
             last_init_pack_id: None,
         });
         dispatcher.ensure_vfs_directory("System Folder");
@@ -4230,6 +4851,7 @@ impl TrapDispatcher {
     /// Whether TrackControl is actively tracking a control.
     pub fn is_control_tracking(&self) -> bool {
         self.control_tracking.is_some() || self.custom_control_tracking.is_some()
+            || self.dialog_select_highlight.is_some()
     }
 
     /// Whether DragWindow is actively tracking the mouse.
@@ -4250,6 +4872,14 @@ impl TrapDispatcher {
     /// Whether DragGrayRgn or DragTheRgn is actively tracking the mouse.
     pub fn is_region_tracking(&self) -> bool {
         self.region_tracking.is_some()
+    }
+
+    /// Whether retained DragGrayRgn/DragTheRgn tracking runs guest
+    /// callbacks, so guest time must keep moving while it is presented.
+    pub(crate) fn region_tracking_runs_callbacks(&self) -> bool {
+        self.region_tracking
+            .as_ref()
+            .is_some_and(|tracking| tracking.callback_stub != 0)
     }
 
     /// Whether TrackControl has redirected execution into a guest scrollbar
@@ -4296,12 +4926,15 @@ impl TrapDispatcher {
             matches!(trap_no_autopop, 0xA991 | 0xA985 | 0xA986 | 0xA987 | 0xA988);
         let is_standard_file_refire = trap_no_autopop == 0xA9EA;
         let is_control_refire = trap_no_autopop == 0xA968;
-        let is_window_refire = trap_no_autopop == 0xA925;
+        // DragAlignedWindow (ImageCompressionDispatch $AAA3) reuses the
+        // retained DragWindow tracking state.
+        let is_window_refire = matches!(trap_no_autopop, 0xA925 | 0xAAA3);
         let is_go_away_refire = trap_no_autopop == 0xA91E;
         let is_track_box_refire = trap_no_autopop == 0xA83B;
         let is_grow_window_refire = trap_no_autopop == 0xA92B;
         let is_region_refire = matches!(trap_no_autopop, 0xA905 | 0xA926);
-        (is_dialog_refire && self.is_dialog_tracking())
+        (trap_no_autopop == 0xA980 && self.dialog_select_highlight.is_some())
+            || (is_dialog_refire && self.is_dialog_tracking())
             || (is_standard_file_refire
                 && (self.is_standard_file_put_tracking() || self.is_standard_file_get_tracking()))
             || (is_control_refire
@@ -4506,9 +5139,7 @@ impl TrapDispatcher {
     }
 
     /// 4-bit-per-channel inverse table (16x16x16 = 4096 cells) for the
-    /// standard 8-bit ColorTable. Each cell holds the CLUT index whose entry
-    /// is closest (by Euclidean distance in 16-bit RGB) to the centre of that
-    /// cube cell.
+    /// standard 8-bit ColorTable.
     ///
     /// QuickDraw associates an inverse table with a GDevice ColorTable. The
     /// table remains stable across hardware-only palette animation, but a
@@ -4517,30 +5148,12 @@ impl TrapDispatcher {
     /// that still have the canonical System ColorTable.
     /// Imaging With QuickDraw 1994, p. 4-82 (MakeITable, default 4 bits)
     pub(crate) fn standard_mac_8bpp_itable() -> [u8; 4096] {
-        let clut = Self::standard_mac_8bpp_clut();
+        use crate::quickdraw::color::{build_inverse_table_bytes, indexed_colors};
         let mut table = [0u8; 4096];
-        for cell in 0u32..4096 {
-            let qr = (cell >> 8) & 0xF;
-            let qg = (cell >> 4) & 0xF;
-            let qb = cell & 0xF;
-            // Cube cell centre (top 4 bits + 0x0800 mid-cell offset).
-            let cr = ((qr << 12) | 0x0800) as i64;
-            let cg = ((qg << 12) | 0x0800) as i64;
-            let cb = ((qb << 12) | 0x0800) as i64;
-            let mut best_idx = 0u8;
-            let mut best_dist = i64::MAX;
-            for (idx, entry) in clut.iter().enumerate() {
-                let dr = cr - i64::from(entry[0]);
-                let dg = cg - i64::from(entry[1]);
-                let db = cb - i64::from(entry[2]);
-                let d = dr * dr + dg * dg + db * db;
-                if d < best_dist {
-                    best_dist = d;
-                    best_idx = idx as u8;
-                }
-            }
-            table[cell as usize] = best_idx;
-        }
+        table.copy_from_slice(&build_inverse_table_bytes(
+            &indexed_colors(&Self::standard_mac_8bpp_clut()),
+            4,
+        ));
         table
     }
 
@@ -4573,50 +5186,7 @@ impl TrapDispatcher {
     /// mirrors the `ctSeed`/`iTabSeed` relationship described by Inside
     /// Macintosh: Advanced Color Imaging, "Inverse Tables".
     pub(crate) fn screen_itable_index(clut: &[[u16; 3]; 256], rgb: [u16; 3]) -> u8 {
-        // Preserve the conventional endpoint pixels even when the ColorTable
-        // contains duplicate white or black entries.
-        if rgb == [0xFFFF; 3] && clut[0] == rgb {
-            return 0;
-        }
-        if rgb == [0; 3] && clut[255] == rgb {
-            return 255;
-        }
-
-        // Keep the exact System 7.5.3 oracle, including its propagation and
-        // tie-breaking, while the logical GDevice table is canonical.
-        static STANDARD_CLUT: OnceLock<[[u16; 3]; 256]> = OnceLock::new();
-        let standard_clut = STANDARD_CLUT.get_or_init(Self::standard_mac_8bpp_clut);
-        if clut == standard_clut {
-            return Self::standard_itable_lookup(rgb[0], rgb[1], rgb[2]);
-        }
-
-        // Color2Index returns an exact ColorTable entry before consulting
-        // the quantized inverse-table cell.
-        if let Some(index) = clut.iter().position(|entry| *entry == rgb) {
-            return index as u8;
-        }
-
-        // A custom table uses the same four-bit cell-centre rule as
-        // `build_inverse_table_bytes`, but computing the one requested cell
-        // avoids constructing a 4096-byte table for infrequent RGBForeColor
-        // and RGBBackColor calls.
-        let centre = |component: u16| i64::from((component & 0xF000) | 0x0800);
-        let cr = centre(rgb[0]);
-        let cg = centre(rgb[1]);
-        let cb = centre(rgb[2]);
-        let mut best_index = 0u8;
-        let mut best_distance = i64::MAX;
-        for (index, entry) in clut.iter().enumerate() {
-            let dr = cr - i64::from(entry[0]);
-            let dg = cg - i64::from(entry[1]);
-            let db = cb - i64::from(entry[2]);
-            let distance = dr * dr + dg * dg + db * db;
-            if distance < best_distance {
-                best_index = index as u8;
-                best_distance = distance;
-            }
-        }
-        best_index
+        crate::quickdraw::color::inverse_table_index(clut, rgb)
     }
 
     /// Register loaded segments for LoadSeg trap.
@@ -4631,6 +5201,22 @@ impl TrapDispatcher {
         &mut self,
         bus: &mut MacMemoryBus,
         resident_segments: &[i16],
+    ) {
+        self.bind_code_handles(bus, resident_segments, false);
+    }
+
+    /// Bind the CODE handle of a segment the guest's LoadSeg call is loading.
+    /// Unlike the launch-time binding, the guest may already have loaded and
+    /// locked this resource itself, so that handle is left alone.
+    pub(crate) fn bind_loaded_segment_code_handle(&mut self, bus: &mut MacMemoryBus, segment: i16) {
+        self.bind_code_handles(bus, &[segment], true);
+    }
+
+    fn bind_code_handles(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        resident_segments: &[i16],
+        keep_guest_locked_resources: bool,
     ) {
         let mut segments: Vec<_> = self
             .segment_map
@@ -4657,6 +5243,29 @@ impl TrapDispatcher {
                 .and_then(|file| file.loaded.get(&(*b"CODE", id)))
                 .copied()
                 .unwrap_or(0);
+            // The guest may already hold this CODE resource, loaded and locked
+            // through GetResource. A locked block never moves, and LoadSeg
+            // gets the segment with GetResource, which returns a resource that
+            // is already in memory unchanged (Inside Macintosh Volume I, I-119;
+            // Volume II, II-58). Code that cached the dereferenced pointer
+            // keeps calling into it, so leave that handle and its block alone
+            // and keep executing the segment from the image as before. At
+            // launch no guest code has run yet: a CODE resource that is
+            // already loaded then was preloaded through its attributes, and
+            // its handle must describe the image the application executes.
+            if keep_guest_locked_resources && old_ptr != 0 && old_ptr != ptr {
+                let guest_locked = self
+                    .resource_handles_by_key
+                    .get(&key)
+                    .copied()
+                    .is_some_and(|handle| {
+                        bus.read_long(handle) == old_ptr
+                            && self.handle_state_bits(handle).unwrap_or(0) & 0x80 != 0
+                    });
+                if guest_locked {
+                    continue;
+                }
+            }
             let handle = self.get_or_create_resource_handle_in_file(bus, *b"CODE", id, old_ptr, 0);
             bus.adopt_reserved_allocation(ptr, size);
             if old_ptr != 0 && old_ptr != ptr {
@@ -4726,87 +5335,28 @@ impl TrapDispatcher {
         }
     }
 
-    fn normalize_vfs_path_components(path: &str) -> String {
-        path.split('/')
-            .filter(|part| !part.is_empty() && *part != ".")
-            .collect::<Vec<_>>()
-            .join("/")
-    }
-
     pub(crate) fn is_unix_tmp_path(name: &str) -> bool {
-        let path = name.strip_prefix("Unix:").unwrap_or(name);
-        path == "/tmp" || path.starts_with("/tmp/")
+        crate::systems::macintosh::file_manager::is_unix_tmp_path(name)
     }
 
     pub(crate) fn normalize_vfs_path(name: &str) -> String {
-        let path = name.strip_prefix("Unix:").unwrap_or(name);
-        if Self::is_unix_tmp_path(path) {
-            let tail = path.strip_prefix("/tmp").unwrap_or("");
-            let tail = Self::normalize_vfs_path_components(&tail.replace(':', "/"));
-            return if tail.is_empty() {
-                "Temporary Items".to_string()
-            } else {
-                format!("Temporary Items/{tail}")
-            };
-        }
-
-        let path = path.replace(':', "/");
-        Self::normalize_vfs_path_components(&path)
+        crate::systems::macintosh::file_manager::normalize_vfs_path(name)
     }
 
     pub(crate) fn encode_hfs_component_for_vfs(component: &str) -> String {
-        component
-            .chars()
-            .map(|character| {
-                if character == '/' {
-                    VFS_HFS_LITERAL_SLASH
-                } else {
-                    character
-                }
-            })
-            .collect()
+        crate::systems::macintosh::file_manager::encode_hfs_component_for_vfs(component)
     }
 
     pub(crate) fn normalize_hfs_path(name: &str) -> String {
-        // MPW fixtures address the synthetic host mount as "Unix:", while
-        // the VFS stores that volume's contents directly at its root.
-        let path = name.strip_prefix("Unix:").unwrap_or(name);
-        if Self::is_unix_tmp_path(path) {
-            return Self::normalize_vfs_path(path);
-        }
-        path.split(':')
-            .filter(|component| !component.is_empty() && *component != ".")
-            .map(Self::encode_hfs_component_for_vfs)
-            .collect::<Vec<_>>()
-            .join("/")
+        crate::systems::macintosh::file_manager::normalize_hfs_path(name)
     }
 
     pub(crate) fn normalize_hfs_lookup_path(name: &str) -> String {
-        let normalized = Self::normalize_hfs_path(name);
-        if name.starts_with(':') || !name.contains(':') {
-            return normalized;
-        }
-        let Some((volume_name, remainder)) = normalized.split_once('/') else {
-            return normalized;
-        };
-        if volume_name.eq_ignore_ascii_case(Self::boot_volume_name()) {
-            remainder.to_string()
-        } else {
-            normalized
-        }
+        crate::systems::macintosh::file_manager::normalize_hfs_lookup_path(name)
     }
 
     pub(crate) fn hfs_name_from_vfs_component(component: &str) -> String {
-        component
-            .chars()
-            .map(|character| {
-                if character == VFS_HFS_LITERAL_SLASH {
-                    '/'
-                } else {
-                    character
-                }
-            })
-            .collect()
+        crate::systems::macintosh::file_manager::hfs_name_from_vfs_component(component)
     }
 
     pub(crate) fn boot_volume_name() -> &'static str {
@@ -4920,11 +5470,24 @@ impl TrapDispatcher {
             .or_else(|| path.strip_prefix(crate::loader::ppc::PPC_OPEN_RESOURCE_FORK_PREFIX))
     }
 
-    /// Return whether the path's mounted volume has its hardware-lock bit.
-    pub(crate) fn vfs_path_is_read_only(&self, path: &str) -> bool {
+    /// Return whether the path belongs to a hardware- or software-locked volume.
+    pub fn vfs_path_is_read_only(&self, path: &str) -> bool {
+        if self.vfs_volumes.is_empty() {
+            return false;
+        }
         let path = Self::resource_fork_backing_path(path).unwrap_or(path);
-        self.vfs_volume_for_path(path)
-            .is_some_and(|volume| volume.attributes & 0x0080 != 0)
+        self.vfs_volume_for_path(path).is_some_and(|volume| {
+            crate::systems::macintosh::file_manager::volume_is_locked(volume.attributes)
+        })
+    }
+
+    /// The error a mutation of `path` returns when its volume is locked:
+    /// wPrErr for a hardware lock, vLckdErr for a software lock.
+    pub(crate) fn vfs_path_lock_error(&self, path: &str) -> Option<i16> {
+        let path = Self::resource_fork_backing_path(path).unwrap_or(path);
+        self.vfs_volume_for_path(path).and_then(|volume| {
+            crate::systems::macintosh::file_manager::volume_lock_error(volume.attributes)
+        })
     }
 
     pub(crate) fn boot_volume_ref_num_u16() -> u16 {
@@ -4976,26 +5539,7 @@ impl TrapDispatcher {
     where
         I: IntoIterator<Item = &'a String>,
     {
-        let normalized_target = Self::normalize_vfs_path(target);
-        if !normalized_target.contains('/') {
-            return None;
-        }
-        // A leading colon denotes a partial HFS pathname whose directory
-        // components remain significant. Match the whole normalized suffix
-        // on a component boundary before any basename-only compatibility
-        // fallback can discard those components.
-        // Inside Macintosh: Files (1992), pp. 2-27 to 2-30.
-        let suffix = format!("/{normalized_target}").to_ascii_lowercase();
-        let mut sorted: Vec<&String> = keys.into_iter().collect();
-        sorted.sort_unstable();
-        sorted
-            .into_iter()
-            .find(|key| {
-                Self::normalize_vfs_path(key)
-                    .to_ascii_lowercase()
-                    .ends_with(&suffix)
-            })
-            .cloned()
+        crate::systems::macintosh::file_manager::find_case_insensitive_relative_key(keys, target)
     }
 
     pub(crate) fn ensure_vfs_directory(&mut self, path: &str) -> u32 {
@@ -5048,6 +5592,7 @@ impl TrapDispatcher {
         self.vfs_metadata.insert(
             normalized.clone(),
             VfsMetadata {
+                finder_location_and_folder: [0; 6],
                 file_id,
                 parent_dir_id,
                 file_type: u32::from_be_bytes(*b"????"),
@@ -5103,6 +5648,34 @@ impl TrapDispatcher {
             metadata.file_type = u32::from_be_bytes(file_type);
             metadata.creator = u32::from_be_bytes(creator);
             metadata.finder_flags = finder_flags;
+        });
+        self.process_file_system.with_mut(|file_system| {
+            file_system.publish_classic_vfs_metadata(&normalized);
+        });
+    }
+
+    /// Record the creation and modification dates an archive stored for an
+    /// installed file. The catalog reports them as ioFlCrDat and ioFlMdDat
+    /// (Inside Macintosh: Files (1992), p. 2-212), and some applications
+    /// compare them to detect edited data files. Zero means the archive did not
+    /// record a date, so the synthetic one is kept. Later writes must still
+    /// look newer, so the timestamp allocator moves past the recorded dates.
+    pub(crate) fn set_vfs_entry_dates(&mut self, name: &str, created_date: u32, modified_date: u32) {
+        let normalized = Self::normalize_vfs_path(name);
+        if !self.vfs_metadata.contains_key(&normalized) {
+            return;
+        }
+        self.vfs_metadata.update(&normalized, |metadata| {
+            if created_date != 0 {
+                metadata.created_date = created_date;
+            }
+            if modified_date != 0 {
+                metadata.modified_date = modified_date;
+            }
+        });
+        let latest = created_date.max(modified_date);
+        self.next_vfs_timestamp.with_mut(|next_timestamp| {
+            *next_timestamp = (*next_timestamp).max(latest.saturating_add(1));
         });
         self.process_file_system.with_mut(|file_system| {
             file_system.publish_classic_vfs_metadata(&normalized);
@@ -5390,7 +5963,52 @@ impl TrapDispatcher {
         Self::boot_volume_ref_num()
     }
 
+    /// The internal root directory of the mounted (non-boot) volume that a
+    /// volume or working-directory reference number names.
+    pub(crate) fn mounted_volume_root_dir_id(&self, vref: i16) -> Option<u32> {
+        let volume_ref_num = if self.vfs_volume_for_ref_num(vref).is_some() {
+            vref
+        } else {
+            self.working_directories.get(&vref)?.volume_ref_num
+        };
+        crate::process_context::process_mounted_volume_root_dir_id(
+            &self.vfs_volumes,
+            volume_ref_num,
+        )
+    }
+
+    /// The caller-visible ID, reported with `vref`, of an internal directory
+    /// ID: a mounted volume's root is fsRtDirID on that volume.
+    /// Files 1992, 1-27 and 2-85.
+    pub(crate) fn hfs_dir_id(&self, vref: i16, dir_id: u32) -> u32 {
+        crate::process_context::process_hfs_dir_id(&self.vfs_volumes, vref, dir_id)
+    }
+
+    /// The caller-visible parent ID, reported with `vref`, of a directory.
+    pub(crate) fn hfs_directory_parent_id(&self, vref: i16, directory: &VfsDirectory) -> u32 {
+        crate::process_context::process_hfs_directory_parent_id(
+            &self.vfs_volumes,
+            vref,
+            directory.dir_id,
+            directory.parent_dir_id,
+        )
+    }
+
+    /// The reference number of the volume that holds a VFS path.
+    pub(crate) fn volume_ref_num_for_vfs_path(&self, path: &str) -> i16 {
+        self.vfs_volume_for_path(path)
+            .map_or(Self::boot_volume_ref_num(), |volume| volume.ref_num)
+    }
+
     pub(crate) fn resolve_directory_id(&self, vref: i16, dir_id: u32) -> u32 {
+        // Directory IDs are scoped by volume, so fsRtDirID with a mounted
+        // volume's reference (or a working directory on it) selects that
+        // volume's root. Files 1992, 1-27 and 2-85.
+        if dir_id == 2 {
+            if let Some(root_dir_id) = self.mounted_volume_root_dir_id(vref) {
+                return root_dir_id;
+            }
+        }
         // HFS lookups treat WD refnums as an implicit directory selector when
         // ioDirID is 0 or 1, and they treat vRefNum=0 + ioDirID=0 as the
         // current default directory. Files 1992, 2-151 to 2-153.
@@ -5429,6 +6047,157 @@ impl TrapDispatcher {
             self.resolve_volume_ref_num(vref),
             self.resolve_directory_id(vref, dir_id),
         )
+    }
+
+    /// The data-fork VFS key a by-name open reaches, through the resolver
+    /// both CPU sides share (`file_manager::resolve`).
+    pub(crate) fn resolve_data_fork_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+    ) -> std::result::Result<String, i16> {
+        self.resolve_by_name(
+            vref,
+            dir_id,
+            name,
+            crate::systems::macintosh::file_manager::Lookup::DataFork,
+        )
+    }
+
+    /// The resource-fork VFS key a by-name open reaches. A quilt archive can
+    /// supply a resource file that isn't in the VFS yet; it is synthesized at
+    /// the location the name resolves to.
+    pub(crate) fn resolve_resource_fork_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+    ) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{Lookup, FNF_ERR};
+        match self.resolve_by_name(vref, dir_id, name, Lookup::ResourceFork) {
+            Err(FNF_ERR) => {
+                let location = self.resolve_location_by_name(vref, dir_id, name)?;
+                self.materialize_named_quilt_resource_file(&location)
+                    .ok_or(FNF_ERR)
+            }
+            result => result,
+        }
+    }
+
+    pub(crate) fn resolve_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+        lookup: crate::systems::macintosh::file_manager::Lookup,
+    ) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{resolve, NameRequest};
+        self.ensure_vfs_catalog();
+        let catalog = self.file_manager_catalog();
+        resolve(&catalog, &NameRequest { vref, dir_id, name }, lookup)
+    }
+
+    /// The file (either fork) a by-name call that names a file reaches.
+    pub(crate) fn resolve_file_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+    ) -> std::result::Result<String, i16> {
+        self.resolve_by_name(
+            vref,
+            dir_id,
+            name,
+            crate::systems::macintosh::file_manager::Lookup::File,
+        )
+    }
+
+    /// A catalog mutation must use the directory the caller actually supplied.
+    pub(crate) fn mutation_location_by_name(&mut self, vref: i16, dir_id: u32, name: &str) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{resolve_location_in, NameRequest};
+        self.ensure_vfs_catalog();
+        resolve_location_in(&self.file_manager_catalog(), &NameRequest { vref, dir_id, name }, false)
+    }
+
+    pub(crate) fn file_for_mutation(&mut self, vref: i16, dir_id: u32, name: &str) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{lookup_location, Lookup};
+        let path = self.mutation_location_by_name(vref, dir_id, name)?;
+        lookup_location(&self.file_manager_catalog(), path, Lookup::File)
+    }
+
+    /// The VFS key CreateResFile (`search_path`) or HCreateResFile works on.
+    pub(crate) fn create_res_file_target_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+        search_path: bool,
+    ) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{create_res_file_target, NameRequest};
+        self.ensure_vfs_catalog();
+        let catalog = self.file_manager_catalog();
+        create_res_file_target(&catalog, &NameRequest { vref, dir_id, name }, search_path)
+    }
+
+    pub(crate) fn resolve_location_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+    ) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{resolve_location, NameRequest};
+        self.ensure_vfs_catalog();
+        let catalog = self.file_manager_catalog();
+        resolve_location(&catalog, &NameRequest { vref, dir_id, name })
+    }
+
+    /// The VFS key a by-name Create makes its file at, or its error.
+    pub(crate) fn create_target_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+    ) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{create_target, NameRequest};
+        self.ensure_vfs_catalog();
+        let catalog = self.file_manager_catalog();
+        create_target(&catalog, &NameRequest { vref, dir_id, name })
+    }
+
+    /// The rename a by-name PBRename or PBHRename performs, or its error.
+    pub(crate) fn rename_target_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        old_name: &str,
+        new_name: &str,
+        basic: bool,
+    ) -> std::result::Result<crate::systems::macintosh::file_manager::RenameTarget, i16> {
+        use crate::systems::macintosh::file_manager::{rename_target, NameRequest};
+        self.ensure_vfs_catalog();
+        let catalog = self.file_manager_catalog();
+        rename_target(
+            &catalog,
+            &NameRequest {
+                vref,
+                dir_id,
+                name: old_name,
+            },
+            new_name,
+            basic,
+        )
+    }
+
+    fn file_manager_catalog(&self) -> crate::systems::macintosh::file_manager::Catalog<'_> {
+        crate::systems::macintosh::file_manager::Catalog {
+            files: self.vfs.keys().map(String::as_str).collect(),
+            resource_files: self.vfs_rsrc.keys().map(String::as_str).collect(),
+            directories: &self.vfs_directories,
+            volumes: &self.vfs_volumes,
+            working_directories: &self.working_directories,
+            default_dir_id: *self.default_dir_id,
+        }
     }
 
     pub(crate) fn hfs_lookup_directory_ids(&self, vref: i16, dir_id: u32) -> Vec<u32> {
@@ -5561,72 +6330,14 @@ impl TrapDispatcher {
     }
 
     pub(crate) fn find_vfs_file_in_directory(&mut self, dir_id: u32, name: &str) -> Option<String> {
-        self.ensure_vfs_catalog();
-        let normalized = Self::normalize_hfs_lookup_path(name);
-        if let Some(dir_path) = self.directory_path_for_id(dir_id) {
-            let candidate = if dir_path.is_empty() {
-                normalized.clone()
-            } else {
-                format!("{dir_path}/{normalized}")
-            };
-            if let Some(found) = Self::find_case_insensitive_key(self.vfs.keys(), &candidate) {
-                return Some(found);
-            }
-
-            // Fallback: search inside subdirectories whose names start with
-            // the requested filename.  StuffIt archives sometimes nest a file
-            // in a folder whose name differs only by a trailing "s" or extra
-            // suffix (e.g. "Physics Models/Standard" when the app asks for
-            // "Physics Model").  Look for the first data-fork file inside any
-            // matching subdirectory.
-            let prefix = format!("{}/", candidate);
-            let prefix_lower = prefix.to_ascii_lowercase();
-            // Sort keys for deterministic "first match" when multiple
-            // subdirectory entries share the same prefix. HashMap iteration
-            // order is randomized so the first-match would otherwise vary
-            // across runs.
-            let mut sorted_keys: Vec<&String> = self.vfs.keys().collect();
-            sorted_keys.sort_unstable();
-            let mut subdir_match: Option<String> = None;
-            for key in sorted_keys {
-                let key_lower = key.to_ascii_lowercase();
-                if key_lower.starts_with(&prefix_lower) {
-                    // Skip resource-fork "Icon" files — prefer actual data files.
-                    let basename = key.rsplit('/').next().unwrap_or(key);
-                    if basename.eq_ignore_ascii_case("Icon") {
-                        continue;
-                    }
-                    subdir_match = Some(key.clone());
-                    break;
-                }
-            }
-            if let Some(found) = subdir_match {
-                return Some(found);
-            }
-
-            // Some archives flatten companion folders while the app still
-            // asks for a partial pathname such as ":Resources:Settings".
-            // Keep that compatibility fallback scoped to the explicitly
-            // requested parent directory; do not degrade to a volume-wide
-            // basename search when a concrete parent dirID was supplied.
-            let basename = normalized.rsplit('/').next().unwrap_or(normalized.as_str());
-            if basename != normalized {
-                let sibling = if dir_path.is_empty() {
-                    basename.to_string()
-                } else {
-                    format!("{dir_path}/{basename}")
-                };
-                if let Some(found) = Self::find_case_insensitive_key(self.vfs.keys(), &sibling) {
-                    return Some(found);
-                }
-            }
-        }
-        if normalized.contains('/') {
-            if let Some(found) = Self::find_case_insensitive_key(self.vfs.keys(), &normalized) {
-                return Some(found);
-            }
-        }
-        None
+        // `dir_id` is an internal directory ID; the boot vRefNum keeps it as
+        // given.
+        self.resolve_data_fork_by_name(
+            crate::systems::macintosh::file_manager::BOOT_VOLUME_REF_NUM,
+            dir_id,
+            name,
+        )
+        .ok()
     }
 
     pub(crate) fn find_vfs_rsrc_file_in_directory(
@@ -5634,51 +6345,12 @@ impl TrapDispatcher {
         dir_id: u32,
         name: &str,
     ) -> Option<String> {
-        self.ensure_vfs_catalog();
-        let normalized = Self::normalize_hfs_lookup_path(name);
-        if let Some(dir_path) = self.directory_path_for_id(dir_id) {
-            let candidate = if dir_path.is_empty() {
-                normalized.clone()
-            } else {
-                format!("{dir_path}/{normalized}")
-            };
-            if let Some(found) = Self::find_case_insensitive_key(self.vfs_rsrc.keys(), &candidate) {
-                return Some(found);
-            }
-            if let Some(found) = self.materialize_named_quilt_resource_file(&candidate) {
-                return Some(found);
-            }
-        }
-        if normalized.contains('/') {
-            if let Some(found) = Self::find_case_insensitive_key(self.vfs_rsrc.keys(), &normalized)
-            {
-                return Some(found);
-            }
-            if let Some(found) = self.materialize_named_quilt_resource_file(&normalized) {
-                return Some(found);
-            }
-        }
-        if let Some(dir_path) = self.directory_path_for_id(dir_id) {
-            let basename = normalized.rsplit('/').next().unwrap_or(normalized.as_str());
-            if basename != normalized {
-                let sibling = if dir_path.is_empty() {
-                    basename.to_string()
-                } else {
-                    format!("{dir_path}/{basename}")
-                };
-                if let Some(found) = Self::find_case_insensitive_key(self.vfs_rsrc.keys(), &sibling)
-                {
-                    return Some(found);
-                }
-                if let Some(found) = self.materialize_named_quilt_resource_file(&sibling) {
-                    return Some(found);
-                }
-            }
-        }
-        if let Some(found) = self.materialize_named_quilt_resource_file(name) {
-            return Some(found);
-        }
-        None
+        self.resolve_resource_fork_by_name(
+            crate::systems::macintosh::file_manager::BOOT_VOLUME_REF_NUM,
+            dir_id,
+            name,
+        )
+        .ok()
     }
 
     pub(crate) fn find_vfs_directory_in_directory(
@@ -5958,6 +6630,9 @@ impl TrapDispatcher {
         // at injection time so event masks or FlushEvents cannot leave stale
         // ownership behind to swallow a later, unrelated click.
         if self.pending_modal_dialog_mouse_up {
+            if let Some(drag) = self.modal_edit_drag.as_mut() {
+                drag.release = Some((v, h));
+            }
             self.pending_modal_dialog_mouse_up = false;
             self.pending_modal_dialog_mouse_down = None;
             return;
@@ -6467,6 +7142,7 @@ impl TrapDispatcher {
             resource_manager
                 .resource_handles_by_key
                 .insert((refnum, res_type, res_id), handle);
+            resource_manager.stale_guest_resource_maps.insert(refnum);
         });
     }
 
@@ -6483,6 +7159,29 @@ impl TrapDispatcher {
             resource_manager
                 .resource_handles_by_key
                 .remove(&(refnum, res_type, res_id));
+            resource_manager.stale_guest_resource_maps.insert(refnum);
+            // System references added by AddReference in other files share
+            // this handle through its data.
+            let ptr = resource_manager
+                .loaded_handles
+                .get(&handle)
+                .map(|entry| entry.0);
+            let sharing: Vec<u16> = resource_manager
+                .resources
+                .iter()
+                .flat_map(|resources| resources.files.iter())
+                .filter(|(_, file)| {
+                    file.loaded.iter().any(|(key, &loaded_ptr)| {
+                        Some(loaded_ptr) == ptr
+                            && file
+                                .attrs
+                                .get(key)
+                                .is_some_and(|attrs| attrs & Self::RES_SYS_REF_ATTR as u8 != 0)
+                    })
+                })
+                .map(|(&file_refnum, _)| file_refnum)
+                .collect();
+            resource_manager.stale_guest_resource_maps.extend(sharing);
         });
     }
 
@@ -6562,6 +7261,17 @@ impl TrapDispatcher {
         })
     }
 
+    pub(crate) fn internal_resource_refnum(bus: &MacMemoryBus, guest: u16) -> u16 {
+        if guest == 0 {
+            return bus.read_word(crate::memory::globals::addr::SYS_MAP);
+        }
+        if guest == bus.read_word(crate::memory::globals::addr::CUR_APREF_NUM) {
+            0
+        } else {
+            guest
+        }
+    }
+
     /// Translate the internal application-map key into its guest FCB reference.
     pub(crate) fn guest_current_resource_refnum(&self, bus: &MacMemoryBus) -> u16 {
         let refnum = self.current_resource_refnum();
@@ -6580,6 +7290,7 @@ impl TrapDispatcher {
     pub(crate) fn set_current_resource_refnum(&mut self, bus: &mut MacMemoryBus, refnum: u16) {
         let selected = self.with_resource_manager_mut(|resource_manager| {
             let mut selected = 0;
+            resource_manager.system_map_selected = false;
             if let Some(resources) = resource_manager.resources.as_mut() {
                 resources.current_file = if resources.files.contains_key(&refnum) {
                     refnum
@@ -6641,7 +7352,8 @@ impl TrapDispatcher {
         writable: bool,
     ) -> std::result::Result<u16, i16> {
         use crate::memory::globals::addr;
-        const FCB_SIZE: u16 = 94;
+        use crate::systems::macintosh::file_manager::FCB_SIZE;
+        // "an absolute limit of 342 FCBs" (Files (1992), p. 2-82).
         const MAX_FCBS: u16 = 342;
         let old_buffer = bus.read_long(addr::FCB_S_PTR);
         let old_size = if old_buffer == 0 {
@@ -6684,12 +7396,38 @@ impl TrapDispatcher {
         };
         bus.write_word(addr::FS_FCB_LEN, FCB_SIZE);
 
+        let volume_ref = self.volume_ref_num_for_vfs_path(path);
+        let vcb = self.volume_control_block(bus, volume_ref)?;
+        let metadata = self.vfs_file_metadata(path);
+        let len = if resource_fork {
+            self.vfs_rsrc.get(path).map_or(0, |data| data.len() as u32)
+        } else {
+            self.vfs.get(path).map_or(0, |data| data.len() as u32)
+        };
+        // The FCB layout both CPU sides share.
+        let name = Self::hfs_name_from_vfs_component(Self::vfs_basename(path));
+        let fcb = crate::systems::macintosh::file_manager::FileControlBlock {
+            file_id: metadata.map_or(0, |file| file.file_id),
+            resource_fork,
+            writable,
+            eof: len,
+            vcb,
+            file_type: metadata.map_or(0, |file| file.file_type),
+            dir_id: metadata.map_or(2, |file| self.hfs_dir_id(volume_ref, file.parent_dir_id)),
+            name: &name,
+        };
+        bus.write_bytes(buffer + refnum as u32, &fcb.to_bytes());
+        Ok(refnum)
+    }
+
+    pub(crate) fn volume_control_block(
+        &self,
+        bus: &mut MacMemoryBus,
+        volume_ref: i16,
+    ) -> std::result::Result<u32, i16> {
+        use crate::memory::globals::addr;
         // Files 1992, pp. 2-79–2-83: fcbVPtr identifies the volume's VCB;
         // vcbVRefNum is the signed word at byte 78 of that record.
-        let volume_ref = self
-            .vfs_volume_for_path(path)
-            .map(|volume| volume.ref_num)
-            .unwrap_or(BOOT_VOLUME_REF_NUM);
         let mut vcb = bus.read_long(addr::VCB_Q_HDR + 2);
         while vcb != 0 && bus.read_word(vcb + 78) != volume_ref as u16 {
             vcb = bus.read_long(vcb);
@@ -6719,26 +7457,7 @@ impl TrapDispatcher {
             }
             bus.write_long(addr::VCB_Q_HDR + 6, vcb);
         }
-        let metadata = self.vfs_file_metadata(path);
-        let len = if resource_fork {
-            self.vfs_rsrc.get(path).map_or(0, |data| data.len() as u32)
-        } else {
-            self.vfs.get(path).map_or(0, |data| data.len() as u32)
-        };
-        let fcb = buffer + refnum as u32;
-        bus.fill_bytes(fcb, FCB_SIZE as u32, 0);
-        bus.write_long(fcb, metadata.map_or(0, |file| file.file_id));
-        let flags = (if resource_fork { 0x0200 } else { 0 })
-            | (if writable { 0x0100 } else { 0 });
-        bus.write_word(fcb + 4, flags);
-        bus.write_long(fcb + 8, len);
-        bus.write_long(fcb + 12, len);
-        bus.write_long(fcb + 20, vcb);
-        bus.write_long(fcb + 50, metadata.map_or(0, |file| file.file_type));
-        bus.write_long(fcb + 58, metadata.map_or(2, |file| file.parent_dir_id));
-        let name = Self::hfs_name_from_vfs_component(Self::vfs_basename(path));
-        Self::write_pstring(bus, fcb + 62, &name.chars().take(31).collect::<String>());
-        Ok(refnum)
+        Ok(vcb)
     }
 
     pub(crate) fn allocate_data_file_fcb(
@@ -6781,14 +7500,49 @@ impl TrapDispatcher {
         vfs_key: &str,
         wants_write: bool,
     ) -> u16 {
-        let rsrc_data = self.vfs_rsrc.get(vfs_key).unwrap().clone();
+        let rsrc_data = self.vfs_rsrc.get(vfs_key).unwrap().to_vec();
+        let fork = ResourceFork::parse(&rsrc_data);
+        let mut map = fork
+            .as_ref()
+            .map(|fork| fork.map().to_vec())
+            .unwrap_or_else(|| {
+                // Empty resource forks are supported by the archive-backed VFS.
+                let mut map = vec![0; 30];
+                map[24..26].copy_from_slice(&28u16.to_be_bytes());
+                map[26..28].copy_from_slice(&30u16.to_be_bytes());
+                map[28..30].copy_from_slice(&u16::MAX.to_be_bytes());
+                map
+            });
+        if let Some(fork) = &fork {
+            for resource in fork.resources().values() {
+                let at = resource.reference_offset as usize + 8;
+                map[at..at + 4].fill(0);
+            }
+        }
+        let map_ptr = bus.alloc(map.len() as u32);
+        if map_ptr == 0 {
+            bus.write_word(0x0A60, (-108i16) as u16);
+            return u16::MAX;
+        }
+        let map_handle = bus.alloc_master_pointer();
+        if map_handle == 0 {
+            bus.free(map_ptr);
+            bus.write_word(0x0A60, (-108i16) as u16);
+            return u16::MAX;
+        }
         let refnum = match self.allocate_resource_file_fcb(bus, vfs_key, wants_write) {
             Ok(refnum) => refnum,
             Err(error) => {
+                bus.free(map_ptr);
+                bus.free(map_handle);
                 bus.write_word(0x0A60, error as u16);
                 return u16::MAX;
             }
         };
+        bus.write_bytes(map_ptr, &map);
+        bus.write_long(map_ptr + 16, bus.read_long(0x0A50));
+        bus.write_word(map_ptr + 20, refnum);
+        bus.write_long(map_handle, map_ptr);
         // Resource Manager returns the File Manager's access-path reference.
         // Keep raw fork reads, marks and closure on the same path as PBOpenRF.
         // Inside Macintosh: More Macintosh Toolbox (1993), p. 1-58.
@@ -6798,8 +7552,8 @@ impl TrapDispatcher {
         self.vfs.insert(backing_key.clone(), rsrc_data.clone());
         self.open_files.insert(refnum, backing_key);
         self.file_positions.insert(refnum, 0);
-        if let Some(fork) = ResourceFork::parse(&rsrc_data) {
-            self.merge_resources_from_fork(&fork, bus, refnum);
+        if let Some(fork) = &fork {
+            self.merge_resources_from_fork(fork, bus, refnum);
         } else {
             self.register_empty_resource_file(refnum);
         }
@@ -6808,8 +7562,104 @@ impl TrapDispatcher {
             self.write_refnums.insert(refnum);
         }
         self.set_current_resource_refnum(bus, refnum);
+        // TN1120 uses a changed TopMapHndl to distinguish complete success
+        // (a new map) from partial success (reusing an existing map).
+        bus.write_long(0x0A50, map_handle);
+        if let Some(fork) = &fork {
+            for resource in fork.resources().values() {
+                let ptr = self
+                    .resources
+                    .as_ref()
+                    .and_then(|resources| resources.files.get(&refnum))
+                    .and_then(|file| file.loaded.get(&(resource.res_type, resource.id)))
+                    .copied()
+                    .unwrap_or(0);
+                if ptr != 0 {
+                    let handle = self.get_or_create_resource_handle_in_file(
+                        bus,
+                        resource.res_type,
+                        resource.id,
+                        ptr,
+                        refnum,
+                    );
+                    bus.write_long(map_ptr + resource.reference_offset as u32 + 8, handle);
+                }
+            }
+        }
         bus.write_word(0x0A60, 0);
         refnum
+    }
+
+    fn unlink_resource_file_map(bus: &mut MacMemoryBus, refnum: u16) {
+        let mut link = 0x0A50;
+        let mut handle = bus.read_long(link);
+        let mut seen: HashSet<u32> = HashSet::default();
+        while handle != 0 && seen.insert(handle) {
+            let map = bus.read_long(handle);
+            if map == 0 {
+                break;
+            }
+            let next = bus.read_long(map + 16);
+            if bus.read_word(map + 20) == refnum {
+                bus.write_long(link, next);
+                bus.free(map);
+                bus.free(handle);
+                break;
+            }
+            link = map + 16;
+            handle = next;
+        }
+    }
+
+    /// Apply the single-process reopen rules corrected by Apple TN1120 (1998).
+    /// Read requests create a separate map. Write requests can reuse a map,
+    /// retaining its existing permissions. Both outcomes make the map current.
+    pub(crate) fn open_resource_file_with_permission(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        vfs_key: &str,
+        permission: i16,
+    ) -> u16 {
+        // A zero-length resource fork holds no resource map: the Resource
+        // Manager's open calls fail with eofErr and return -1 (Mac OS 8.1;
+        // More Macintosh Toolbox 1993, pp. 1-112 to 1-115). CreateResFile is
+        // how a caller gives such a file a map.
+        if self.vfs_rsrc.get(vfs_key).is_some_and(|fork| fork.is_empty()) {
+            bus.write_word(0x0A60, (-39i16) as u16); // eofErr
+            return u16::MAX;
+        }
+        let existing = self.resources.as_ref().and_then(|resources| {
+            resources
+                .names
+                .iter()
+                .filter_map(|(&refnum, name)| (name == vfs_key).then_some(refnum))
+                .min_by_key(|refnum| (!self.write_refnums.contains(refnum), *refnum))
+        });
+        let requested_write = matches!(permission, 2 | 3);
+        if requested_write {
+            if let Some(refnum) = existing {
+                // Partial success must not upgrade a read-only access path.
+                self.set_current_resource_refnum(bus, refnum);
+                bus.write_word(0x0A60, 0);
+                return refnum;
+            }
+            if self.vfs_path_is_read_only(vfs_key) {
+                bus.write_word(0x0A60, (-44i16) as u16);
+                return u16::MAX;
+            }
+            if self.locked_files.contains(vfs_key) {
+                bus.write_word(0x0A60, (-45i16) as u16);
+                return u16::MAX;
+            }
+        }
+        // fsCurPerm grants read/write only on the first open when available.
+        // A subsequent fsCurPerm open has the same fresh-map behavior as fsRdPerm.
+        let writable = requested_write
+            || (permission == 0
+                && existing.is_none()
+                && !self.vfs_path_is_read_only(vfs_key)
+                && !self.locked_files.contains(vfs_key));
+        self.open_resource_file_from_vfs_key(bus, vfs_key, writable)
     }
 
     /// Keep the boot System file below the application in resource searches.
@@ -6831,6 +7681,40 @@ impl TrapDispatcher {
         });
     }
 
+    /// Return the refnum of the `index`th (1-based) open access path, in
+    /// ascending refnum order, optionally restricted to one volume. Backs
+    /// indexed `PBGetFCBInfo` (Files 1992, 2-241..2-243).
+    pub(crate) fn indexed_open_fcb_ref_num(&self, index: usize, volume: i16) -> Option<u16> {
+        let mut paths: Vec<(u16, String)> = self
+            .open_files
+            .iter()
+            .filter_map(|record| Some((u16::try_from(record.ref_num).ok()?, record.path.clone())))
+            .collect();
+        if let Some(resources) = self.resources.as_ref() {
+            for (&ref_num, name) in &resources.names {
+                if ref_num != 0 && !paths.iter().any(|(existing, _)| *existing == ref_num) {
+                    paths.push((ref_num, name.clone()));
+                }
+            }
+        }
+        paths.sort_by_key(|(ref_num, _)| *ref_num);
+        paths
+            .into_iter()
+            .filter(|(_, path)| {
+                if volume == 0 {
+                    return true;
+                }
+                let backing = Self::resource_fork_backing_path(path).unwrap_or(path);
+                let file_volume = self
+                    .vfs_volume_for_path(backing)
+                    .map(|volume| volume.ref_num)
+                    .unwrap_or(Self::boot_volume_ref_num());
+                file_volume == volume
+            })
+            .nth(index.checked_sub(1)?)
+            .map(|(ref_num, _)| ref_num)
+    }
+
     pub(crate) fn resource_file_name(&self, refnum: u16) -> Option<&str> {
         self.resources
             .as_ref()
@@ -6838,18 +7722,14 @@ impl TrapDispatcher {
             .map(|name| name.as_str())
     }
 
-    pub(crate) fn close_resource_file_refnum(
+    /// Forget the resources of the file open under `refnum`: its map entry,
+    /// backing data and the handles and data its resources were loaded into.
+    /// The file's access path and guest map are left to the caller.
+    fn release_resource_file(
         &mut self,
         bus: &mut MacMemoryBus,
         refnum: u16,
-    ) -> bool {
-        if refnum == 0 {
-            return false;
-        }
-
-        let _ = self.flush_resource_file_refnum(bus, refnum);
-
-        let closing_current = self.current_resource_refnum() == refnum;
+    ) -> Option<ReleasedResourceFile> {
         let closed = self.with_resource_manager_mut(|resource_manager| {
             let resources = resource_manager.resources.as_mut()?;
             if !resources.files.contains_key(&refnum) {
@@ -6899,19 +7779,8 @@ impl TrapDispatcher {
                 resources.current_file,
             ))
         });
-        let Some((file_ptrs, externally_referenced_ptrs, closed_name, surviving_classic_current)) =
-            closed
-        else {
-            return false;
-        };
-        if closing_current {
-            self.process_file_system
-                .resource_manager
-                .current_resource_file
-                .with_mut(|current_file| {
-                    *current_file = surviving_classic_current as i16;
-                });
-        }
+        let (file_ptrs, externally_referenced_ptrs, closed_name, surviving_current) = closed?;
+        self.mirrored_native_resource_files.remove(&refnum);
         self.clear_resource_file_backing_data(refnum);
         self.clear_resource_file_handle_index(refnum);
         self.with_resource_manager_mut(|resource_manager| {
@@ -6960,6 +7829,38 @@ impl TrapDispatcher {
             }
         });
 
+        Some(ReleasedResourceFile {
+            name: closed_name,
+            surviving_current,
+            freed_ptrs,
+            freed_handles: file_handles.len(),
+        })
+    }
+
+    pub(crate) fn close_resource_file_refnum(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        refnum: u16,
+    ) -> bool {
+        if refnum == 0 {
+            return false;
+        }
+
+        let _ = self.flush_resource_file_refnum(bus, refnum);
+
+        let closing_current = self.current_resource_refnum() == refnum;
+        let Some(released) = self.release_resource_file(bus, refnum) else {
+            return false;
+        };
+        if closing_current {
+            self.process_file_system
+                .resource_manager
+                .current_resource_file
+                .with_mut(|current_file| {
+                    *current_file = released.surviving_current as i16;
+                });
+        }
+        Self::unlink_resource_file_map(bus, refnum);
         self.open_files.remove(&refnum);
         self.file_positions.remove(&refnum);
         self.write_refnums.remove(&refnum);
@@ -6969,10 +7870,7 @@ impl TrapDispatcher {
         if trace_resfile_enabled() {
             eprintln!(
                 "[RSRC] close resource refnum={} name={:?} freed_ptrs={} freed_handles={}",
-                refnum,
-                closed_name,
-                freed_ptrs,
-                file_handles.len()
+                refnum, released.name, released.freed_ptrs, released.freed_handles
             );
         }
 
@@ -7258,6 +8156,18 @@ impl TrapDispatcher {
             return Some(ptr);
         }
 
+        let body = Self::system_wctb_default_body();
+        let ptr = bus.alloc(body.len() as u32);
+        if ptr == 0 {
+            return None;
+        }
+        bus.write_bytes(ptr, &body);
+        self.system_wctb_cache.insert(res_id, ptr);
+        Some(ptr)
+    }
+
+    /// The standard WinCTab body shared by the classic and native loaders.
+    pub(crate) fn system_wctb_default_body() -> Vec<u8> {
         const COLORS: [(u16, u16, u16, u16); 13] = [
             (0, 0xFFFF, 0xFFFF, 0xFFFF),  // wContentColor
             (1, 0x0000, 0x0000, 0x0000),  // wFrameColor
@@ -7274,19 +8184,15 @@ impl TrapDispatcher {
             (12, 0x3333, 0x3333, 0x6666), // wTingeDark
         ];
 
-        let ptr = bus.alloc(8 + COLORS.len() as u32 * 8);
-        bus.write_long(ptr, 0); // wCSeed is reserved.
-        bus.write_word(ptr + 4, 0); // wCReserved is reserved.
-        bus.write_word(ptr + 6, COLORS.len() as u16 - 1);
-        for (index, &(part, red, green, blue)) in COLORS.iter().enumerate() {
-            let entry = ptr + 8 + index as u32 * 8;
-            bus.write_word(entry, part);
-            bus.write_word(entry + 2, red);
-            bus.write_word(entry + 4, green);
-            bus.write_word(entry + 6, blue);
+        // WinCTab seed and reserved fields are both zero.
+        let mut body = vec![0; 6];
+        body.extend_from_slice(&(COLORS.len() as u16 - 1).to_be_bytes());
+        for (part, red, green, blue) in COLORS {
+            for word in [part, red, green, blue] {
+                body.extend_from_slice(&word.to_be_bytes());
+            }
         }
-        self.system_wctb_cache.insert(res_id, ptr);
-        Some(ptr)
+        body
     }
 
     /// Allocate (and cache) a callable resource shim for the standard ROM
@@ -7462,21 +8368,7 @@ impl TrapDispatcher {
         if let Some(&ptr) = self.system_icon_cache.get(&icon_id) {
             return Some(ptr);
         }
-        let body: &[u8] = match icon_id {
-            1 => &[
-                0xFF, 0xFF, 0xFF, 0xFF, 0x80, 0x7F, 0xFF, 0xFF, 0x80, 0x7F, 0xFF, 0xFF, 0x80, 0x7F,
-                0xFF, 0xFF, 0x80, 0x7F, 0xFF, 0xFF, 0x80, 0x7F, 0xC0, 0xFF, 0x88, 0x7F, 0x00, 0x3F,
-                0x88, 0x7E, 0x00, 0x1F, 0x88, 0x7C, 0x00, 0x0F, 0x80, 0x78, 0x00, 0x07, 0x80, 0x78,
-                0x00, 0x07, 0x80, 0x70, 0x00, 0x03, 0x80, 0x71, 0xDD, 0xC3, 0x80, 0x70, 0x00, 0x03,
-                0x80, 0x70, 0x00, 0x03, 0x80, 0x71, 0xDD, 0x43, 0x80, 0x70, 0x00, 0x03, 0x80, 0x70,
-                0x00, 0x03, 0x80, 0x71, 0xD7, 0x03, 0x80, 0x70, 0x00, 0x03, 0x87, 0xF0, 0x00, 0x03,
-                0x81, 0xF1, 0xEE, 0xC3, 0x81, 0xF0, 0x00, 0x07, 0x81, 0xF0, 0x00, 0x07, 0x81, 0xF0,
-                0x00, 0x0F, 0x81, 0xE0, 0x00, 0x1F, 0x8F, 0x80, 0x00, 0x7F, 0x81, 0xFF, 0xFF, 0xFF,
-                0x81, 0xFF, 0xFF, 0xFF, 0x81, 0xFF, 0xFF, 0xFF, 0x81, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-                0xFF, 0xFF,
-            ],
-            _ => return None,
-        };
+        let body = crate::dialog_manager::system_icon_bitmap(icon_id)?;
         let ptr = bus.alloc(body.len() as u32);
         bus.write_bytes(ptr, body);
         self.system_icon_cache.insert(icon_id, ptr);
@@ -7551,7 +8443,10 @@ impl TrapDispatcher {
             raw_exception_vectors: image.exception_vectors,
             default_exception_vectors: image.exception_vectors,
             pending_native_trap_calls: HashMap::default(),
+            native_trap_return_counts: HashMap::default(),
             current_trap_caller: None,
+            sane_environment: 0,
+            sane_halt_vector: 0,
         })
     }
 
@@ -7580,7 +8475,10 @@ impl TrapDispatcher {
                     .trap_exception_vector_defaults
                     .expect("active trap profile must have exception-vector defaults"),
                 pending_native_trap_calls: std::mem::take(&mut self.pending_native_trap_calls),
+                native_trap_return_counts: std::mem::take(&mut self.native_trap_return_counts),
                 current_trap_caller: self.current_trap_caller.take(),
+                sane_environment: self.sane_environment,
+                sane_halt_vector: self.sane_halt_vector,
             }
         });
 
@@ -7604,7 +8502,10 @@ impl TrapDispatcher {
         bus.write_long(0x28, incoming.raw_exception_vectors[0]);
         bus.write_long(0x2C, incoming.raw_exception_vectors[1]);
         self.pending_native_trap_calls = incoming.pending_native_trap_calls;
+        self.native_trap_return_counts = incoming.native_trap_return_counts;
         self.current_trap_caller = incoming.current_trap_caller;
+        self.sane_environment = incoming.sane_environment;
+        self.sane_halt_vector = incoming.sane_halt_vector;
         self.trap_table_profile = Some(incoming.profile);
         self.trap_exception_vector_defaults = Some(incoming.default_exception_vectors);
         outgoing
@@ -7613,7 +8514,10 @@ impl TrapDispatcher {
     /// Discard the active application's trap context during process teardown.
     pub(crate) fn teardown_trap_table_process_context(&mut self) {
         self.pending_native_trap_calls.clear();
+        self.native_trap_return_counts.clear();
         self.current_trap_caller = None;
+        self.sane_environment = 0;
+        self.sane_halt_vector = 0;
         self.trap_table_profile = None;
         self.trap_exception_vector_defaults = None;
     }
@@ -7714,15 +8618,27 @@ impl TrapDispatcher {
     }
 
     pub(crate) fn last_trap_is_bounded_query(&self, bus: &MacMemoryBus) -> bool {
-        let trap = self.current_trap_word & !0x0400;
-        // These cursor and device operations are bounded HLE work; cursor
-        // state is presented at the outer frame boundary. Patched handlers
-        // still end the batch through the default-table check below.
+        let trap = Self::canonical_trap_word(self.current_trap_word);
+        // These cursor, geometry, and device operations are bounded HLE
+        // work; cursor state is presented at the outer frame boundary. Patched
+        // handlers still end the batch through the default-table check below.
         (matches!(
             trap,
-            0xa853 | 0xa855 | 0xa858 | 0xa8a7 | 0xa8ad | 0xa972 | 0xa975 | 0xa97f | 0xa9b4 | 0xaa31 | 0xaa32
+            0xa853
+                | 0xa855
+                | 0xa858
+                | 0xa8a7
+                | 0xa8ad
+                | 0xa972
+                | 0xa975
+                | 0xa97f
+                | 0xa9b4
+                | 0xaa2a
+                | 0xaa31
+                | 0xaa32
         )
             || (matches!(trap, 0xa860 | 0xa970) && self.last_null_event_poll)
+            || (trap == 0xa032 && self.last_flush_events_noop)
             || (trap == 0xa800 && self.last_bounded_sound_status))
             && (self.trap_table_cell_is_default(bus, trap)
                 // Some profiles have a permanent come-from head. Resolve its
@@ -7781,6 +8697,10 @@ impl TrapDispatcher {
     }
 
     fn retain_native_trap_call(&mut self, trap_word: u16, call: NativeTrapCallState) {
+        *self
+            .native_trap_return_counts
+            .entry(call.return_pc)
+            .or_default() += 1;
         self.pending_native_trap_calls
             .entry(trap_word)
             .or_default()
@@ -7799,6 +8719,16 @@ impl TrapDispatcher {
         if empty {
             self.pending_native_trap_calls.remove(&trap_word);
         }
+        if let Some(call) = &call {
+            let count = self
+                .native_trap_return_counts
+                .get_mut(&call.return_pc)
+                .expect("each retained native trap call has a watch reference");
+            *count -= 1;
+            if *count == 0 {
+                self.native_trap_return_counts.remove(&call.return_pc);
+            }
+        }
         call
     }
 
@@ -7807,15 +8737,48 @@ impl TrapDispatcher {
     /// instruction executes, so the runner can validate PC and SP and retire
     /// the exact invocation without single-stepping all intervening code.
     /// Native trap patch invocations still in flight.
+    #[inline]
     pub(crate) fn pending_native_trap_call_count(&self) -> usize {
+        if self.pending_native_trap_calls.is_empty() {
+            return 0;
+        }
         self.pending_native_trap_calls.values().map(Vec::len).sum()
     }
 
+    #[inline]
     pub(crate) fn append_pending_native_trap_return_pcs(&self, pcs: &mut Vec<u32>) {
-        for call in self.pending_native_trap_calls.values().flatten() {
-            if !pcs.contains(&call.return_pc) {
-                pcs.push(call.return_pc);
+        if self.native_trap_return_counts.is_empty() {
+            return;
+        }
+        self.append_pending_native_trap_return_pcs_slow(pcs);
+    }
+
+    #[inline(never)]
+    fn append_pending_native_trap_return_pcs_slow(&self, pcs: &mut Vec<u32>) {
+        // Call stacks retain every invocation; batches need only the distinct
+        // return targets. Keys in `native_trap_return_counts` are already
+        // distinct, so check only against callers' pre-existing entries.
+        let existing_len = pcs.len();
+        pcs.reserve(self.native_trap_return_counts.len());
+        for &return_pc in self.native_trap_return_counts.keys() {
+            if !pcs[..existing_len].contains(&return_pc) {
+                pcs.push(return_pc);
             }
+        }
+    }
+
+    /// A loader can rewrite the jump target and enter its prologue in one
+    /// batch. Observe the actual transfer before the prologue changes A7.
+    #[inline]
+    pub(crate) fn native_trap_batch_limit(&self, limit: u32) -> u32 {
+        if !self.pending_native_trap_calls.is_empty()
+            && self.pending_native_trap_calls.get(&0xA9F0)
+                .and_then(|calls| calls.last())
+                .is_some_and(|call| call.loadseg_stub.is_some())
+        {
+            limit.min(1)
+        } else {
+            limit
         }
     }
 
@@ -7826,30 +8789,76 @@ impl TrapDispatcher {
         self.native_trap_handler(bus, trap_word).is_some()
     }
 
-    /// Retire a native trap invocation that returned directly instead of
-    /// following its saved daisy-chain link. Both the return PC and the
-    /// post-RTS stack pointer must match the frame synthesized at dispatch.
-    pub(crate) fn retire_returned_native_trap_call<C: CpuOps>(&mut self, cpu: &mut C) {
+    /// Retire native trap invocations that finished without following their
+    /// saved daisy-chain link.
+    ///
+    /// - OS traps pass arguments in registers, so direct return requires exact
+    ///   `pc == return_pc && sp == argument_sp` and restores the OS dispatch
+    ///   register frame and CCR.
+    /// - Toolbox traps follow Pascal callee-pop convention (`RTD #N` /
+    ///   `ADDQ #N, SP`), so direct return to `return_pc` may unwind `0..=256`
+    ///   argument bytes above `argument_sp`.
+    /// - Native `_LoadSeg` (`$A9F0`) loaders overwrite the unloaded jump-table
+    ///   stub with a loaded `JMP target`, unwind the synthetic dispatch frame
+    ///   (and Standard `seg#` word), and transfer directly to the loaded
+    ///   routine without executing `return_pc`; retire the invocation only
+    ///   once the stub rewrite, stack unwind, and transfer have all completed.
+    #[inline]
+    pub(crate) fn retire_returned_native_trap_call<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &MacMemoryBus,
+    ) {
+        if self.pending_native_trap_calls.is_empty() {
+            return;
+        }
+        self.retire_returned_native_trap_call_slow(cpu, bus);
+    }
+
+    #[inline(never)]
+    fn retire_returned_native_trap_call_slow<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &MacMemoryBus,
+    ) {
+        const MAX_TOOLBOX_PASCAL_ARG_BYTES: u32 = 256;
         let pc = cpu.read_reg(Register::PC);
         let sp = cpu.read_reg(Register::A7);
-        let returned_trap =
-            self.pending_native_trap_calls
-                .iter()
-                .find_map(|(&trap_word, calls)| {
-                    calls
-                        .last()
-                        .is_some_and(|call| call.return_pc == pc && call.argument_sp == sp)
-                        .then_some(trap_word)
-                });
-        let Some(returned_trap) = returned_trap else {
-            return;
-        };
-        let Some(call) = self.take_latest_native_trap_call(returned_trap) else {
-            return;
-        };
-        if let Some(frame) = call.os_dispatch_frame {
-            restore_os_trap_dispatch_frame(cpu, frame);
-            apply_os_trap_dispatcher_ccr(cpu);
+        loop {
+            let returned_trap =
+                self.pending_native_trap_calls
+                    .iter()
+                    .find_map(|(&trap_word, calls)| {
+                        let call = calls.last()?;
+                        let returned = if call.os_dispatch_frame.is_some() {
+                            call.return_pc == pc && call.argument_sp == sp
+                        } else {
+                            (call.return_pc == pc
+                                && sp.wrapping_sub(call.argument_sp)
+                                    <= MAX_TOOLBOX_PASCAL_ARG_BYTES)
+                                || call.loadseg_stub.is_some_and(|stub| {
+                                    stub.has_completed_transfer(
+                                        bus,
+                                        call.return_pc,
+                                        call.argument_sp,
+                                        pc,
+                                        sp,
+                                        MAX_TOOLBOX_PASCAL_ARG_BYTES,
+                                    )
+                                })
+                        };
+                        returned.then_some(trap_word)
+                    });
+            let Some(returned_trap) = returned_trap else {
+                break;
+            };
+            let Some(call) = self.take_latest_native_trap_call(returned_trap) else {
+                break;
+            };
+            if let Some(frame) = call.os_dispatch_frame {
+                restore_os_trap_dispatch_frame(cpu, frame);
+                apply_os_trap_dispatcher_ccr(cpu);
+            }
         }
     }
 
@@ -8099,7 +9108,7 @@ impl TrapDispatcher {
             bus.write_long(map_ptr + 16, 0); // no older map in this minimal chain
             bus.write_word(map_ptr + 20, 0); // application resource-map refnum
 
-            let map_handle = bus.alloc(4);
+            let map_handle = bus.alloc_master_pointer();
             bus.write_long(map_handle, map_ptr);
             bus.write_long(0x0A50, map_handle); // TopMapHndl
 
@@ -8138,6 +9147,62 @@ impl TrapDispatcher {
                 resources.search_order.push(refnum);
             }
         });
+    }
+
+    /// Mirror a native (PowerPC) process's open resource files, given in
+    /// open order and ending with `current`, so 68K code reached through
+    /// Mixed Mode searches the same chain: the current file and every file
+    /// opened before it (Inside Macintosh Volume I, I-125 to I-126). Diablo
+    /// II's 68K icon-button CDEF runs with a data file current and plots an
+    /// icon family stored in the application below it.
+    pub(crate) fn mirror_native_resource_chain(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        chain: &[(u16, String)],
+        current: u16,
+    ) {
+        for (refnum, path) in chain {
+            let refnum = *refnum;
+            if self
+                .resources
+                .as_ref()
+                .is_some_and(|resources| resources.files.contains_key(&refnum))
+            {
+                match self.mirrored_native_resource_files.get(&refnum) {
+                    // The native process closed the file mirrored under this
+                    // reference number and opened another that reuses it.
+                    Some(mirrored) if mirrored != path => {
+                        let _ = self.release_resource_file(bus, refnum);
+                    }
+                    _ => continue,
+                }
+            }
+            let Some(fork) = self.vfs_rsrc.get(path).and_then(|bytes| ResourceFork::parse(bytes))
+            else {
+                continue;
+            };
+            self.merge_resources_from_fork(&fork, bus, refnum);
+            self.set_resource_file_name(refnum, path.clone());
+            self.mirrored_native_resource_files
+                .insert(refnum, path.clone());
+            if refnum == current {
+                continue;
+            }
+            // Registration puts a new file on top of the chain; a file opened
+            // before the current one belongs below it.
+            self.with_resource_manager_mut(|resource_manager| {
+                let Some(resources) = resource_manager.resources.as_mut() else {
+                    return;
+                };
+                let order = &mut resources.search_order;
+                order.retain(|entry| *entry != refnum);
+                if let Some(at) = order.iter().position(|entry| *entry == current) {
+                    order.insert(at, refnum);
+                } else {
+                    order.push(refnum);
+                }
+            });
+        }
     }
 
     pub(crate) fn register_empty_resource_file(&mut self, refnum: u16) {
@@ -8325,7 +9390,10 @@ impl TrapDispatcher {
         cpu: &mut C,
         bus: &mut MacMemoryBus,
     ) -> Result<()> {
-        self.dispatch_inner(trap, cpu, bus, None, None)
+        self.reconcile_os_event_queue(bus);
+        let result = self.dispatch_inner(trap, cpu, bus, None, None);
+        self.reconcile_os_event_queue(bus);
+        result
     }
 
     pub(crate) fn dispatch_with_process_services<C: CpuOps>(
@@ -8336,7 +9404,10 @@ impl TrapDispatcher {
         cfm: &crate::cfm::CfmState,
         bindings: Option<&mut dyn crate::cfm::CfmSymbolBindings>,
     ) -> Result<()> {
-        self.dispatch_inner(trap, cpu, bus, Some(cfm), bindings)
+        self.reconcile_os_event_queue(bus);
+        let result = self.dispatch_inner(trap, cpu, bus, Some(cfm), bindings);
+        self.reconcile_os_event_queue(bus);
+        result
     }
 
     /// Resume the manager that owned a retired classic callback before any
@@ -8395,6 +9466,9 @@ impl TrapDispatcher {
         self.trap_count += 1;
         self.current_trap_word = trap;
         self.last_null_event_poll = false;
+        self.last_flush_events_noop = false;
+        self.last_posted_os_event = None;
+        self.last_dequeued_os_event = None;
         self.last_bounded_sound_status = false;
         self.current_selector_operation = None;
         let pc = cpu.read_reg(Register::PC);
@@ -8740,12 +9814,16 @@ impl TrapDispatcher {
                 // Macintosh: Operating System Utilities (1994), p. 8-20.
                 let return_pc = saved_return_addr.unwrap_or_else(|| cpu.read_reg(Register::PC));
                 let sp = cpu.read_reg(Register::A7);
+                let loadseg_stub = (base_trap == 0xA9F0)
+                    .then(|| LoadSegStubState::detect(bus, return_pc, sp))
+                    .flatten();
                 self.retain_native_trap_call(
                     base_trap,
                     NativeTrapCallState {
                         return_pc,
                         argument_sp: sp,
                         os_dispatch_frame,
+                        loadseg_stub,
                         preserved_d_regs: [
                             cpu.read_reg(Register::D3),
                             cpu.read_reg(Register::D4),
@@ -8910,6 +9988,10 @@ impl TrapDispatcher {
             });
         self.current_trap_operation = declared_route.operation_id;
         self.current_trap_adapter = selected_adapter;
+        if result.is_ok() && changes_resource_map(effective_trap) {
+            self.mark_all_guest_resource_maps_stale();
+        }
+        self.sync_stale_guest_resource_maps(bus);
         debug_assert!(
             declared_route.allows(selected_adapter),
             "generated adapter registry drift for ${effective_trap:04X}: {selected_adapter:?}"

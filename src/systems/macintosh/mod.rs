@@ -24,6 +24,7 @@ pub(crate) mod event_queue;
 pub(crate) mod execution_kernel;
 pub(crate) mod execution_m68k;
 pub(crate) mod execution_native;
+pub(crate) mod file_manager;
 pub mod game;
 pub(crate) mod drag_manager;
 pub(crate) mod gestalt_manager;
@@ -57,6 +58,7 @@ pub mod trace;
 pub mod trap;
 pub(crate) mod ui_art;
 pub mod ui_theme;
+pub(crate) mod window_definition;
 pub(crate) mod window_manager;
 
 pub mod session;

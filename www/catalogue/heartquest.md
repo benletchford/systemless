@@ -1,7 +1,7 @@
 ---
 id: heartquest
 kind: game
-title: HeartQuest
+title: HeartQuest 1.1
 summary: Steer a butterfly through the forest to collect hearts and avoid flypaper.
 developer: Ingemar Ragnemalm
 year: 1997

@@ -256,9 +256,9 @@ pub(crate) fn ppc_dispatch_toolbox_compat(
             PpcImportAction::Return(K_NOT_PAGED)
         }
         PpcToolboxCompatOperation::WMgrPort => {
-            // WMgrPort is the Window Manager port, the same port
-            // GetWMgrPort returns.
-            PpcImportAction::Return(PPC_MAIN_GWORLD)
+            // WMgrPort is the Window Manager port, the same basic
+            // GrafPort GetWMgrPort returns.
+            PpcImportAction::Return(PPC_WMGR_PORT)
         }
         PpcToolboxCompatOperation::OpenSlot => {
             // Inside Macintosh: Devices (OpenSlot): opens a slot device's
