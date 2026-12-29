@@ -33,6 +33,7 @@ const MAC_ROMAN_INVERTED_QUESTION: char = 0xC0u8 as char;
 const MAC_ROMAN_INVERTED_EXCLAMATION: char = 0xC1u8 as char;
 const MAC_ROMAN_LOGICAL_NOT: char = 0xC2u8 as char;
 const MAC_ROMAN_SQUARE_ROOT: char = 0xC3u8 as char;
+const MAC_ROMAN_FLORIN: char = 0xC4u8 as char;
 const MAC_ROMAN_APPROX: char = 0xC5u8 as char;
 const MAC_ROMAN_INCREMENT: char = 0xC6u8 as char;
 const MAC_ROMAN_LOWER_AE: char = 0xBEu8 as char;
@@ -61,7 +62,7 @@ pub(super) fn get_glyph(
         | MAC_ROMAN_PI | MAC_ROMAN_INTEGRAL
         | MAC_ROMAN_FEMININE_ORDINAL | MAC_ROMAN_MASCULINE_ORDINAL
         | MAC_ROMAN_LOGICAL_NOT | MAC_ROMAN_SQUARE_ROOT
-        | MAC_ROMAN_APPROX | MAC_ROMAN_INCREMENT
+        | MAC_ROMAN_FLORIN | MAC_ROMAN_APPROX | MAC_ROMAN_INCREMENT
         | MAC_ROMAN_LOWER_AE | MAC_ROMAN_LOWER_SLASHED_O
         | MAC_ROMAN_INVERTED_QUESTION | MAC_ROMAN_INVERTED_EXCLAMATION
         | MAC_ROMAN_LESS_EQUAL | MAC_ROMAN_GREATER_EQUAL
@@ -195,6 +196,20 @@ pub(super) fn get_glyph(
                 [0, 0, 255, 255, 0, 0, 0],
             ];
             return Some((&SYMBOL, INK.as_flattened()));
+        }
+        if ch == MAC_ROMAN_FLORIN {
+            const FLORIN: Glyph = Glyph {
+                width: 6, height: 11, origin_x: 0, origin_y: -9, advance: 6, data_offset: 0,
+            };
+            const STEM: [u8; 6] = [0, 0, 255, 255, 0, 0];
+            const INK: [[u8; 6]; 11] = [
+                [0, 0, 0, 255, 255, 255],
+                STEM, STEM, STEM,
+                [0, 255, 255, 255, 255, 0],
+                STEM, STEM, STEM, STEM, STEM,
+                [255, 255, 255, 0, 0, 0],
+            ];
+            return Some((&FLORIN, INK.as_flattened()));
         }
         if ch == MAC_ROMAN_APPROX {
             const SYMBOL: Glyph = Glyph {
@@ -484,6 +499,7 @@ pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char
         '¡' => MAC_ROMAN_INVERTED_EXCLAMATION,
         '¬' => MAC_ROMAN_LOGICAL_NOT,
         '√' => MAC_ROMAN_SQUARE_ROOT,
+        'ƒ' => MAC_ROMAN_FLORIN,
         '≈' => MAC_ROMAN_APPROX,
         '∆' => MAC_ROMAN_INCREMENT,
         'æ' => MAC_ROMAN_LOWER_AE,
@@ -10028,6 +10044,39 @@ mod redraw_chrome_tests {
                     _ => "..............",
                 };
                 let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 14);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_florin_matches_mac_os_edit_text() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText cells, including the following @ to check spacing.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "ƒƒ@", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 23);
+            assert_eq!(TrapDispatcher::fb_measure_string("ƒƒ@", 0, size), advance);
+            assert_eq!(super::get_glyph(0, size, char::from(0xC4)).unwrap().0.advance, 6);
+            for row in 0..15 {
+                let expected = match row {
+                    2 => "...###...###....####...",
+                    3 => "..##....##....##....##.",
+                    4 => "..##....##....#......#.",
+                    5 => "..##....##...#..##.#..#",
+                    6 => ".####..####..#.##.##..#",
+                    7 | 8 => "..##....##...#.##.##..#",
+                    9 => "..##....##...#..##.###.",
+                    10 => "..##....##....#........",
+                    11 => "..##....##....##.......",
+                    12 => "###...###.......####...",
+                    _ => ".......................",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 23);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(ink, expected, "size {size}, row {row}");
             }
