@@ -2661,6 +2661,8 @@ pub(super) fn get_glyph(
     // PPC text passes MacRoman bytes widened to char without Unicode decoding.
     const INFINITY: char = 0xB0u8 as char;
     const CAPITAL_SLASHED_O: char = 0xAFu8 as char;
+    const LOGICAL_NOT: char = 0xC2u8 as char;
+    const SQUARE_ROOT: char = 0xC3u8 as char;
     const INVERTED_QUESTION: char = 0xC0u8 as char;
     const INVERTED_EXCLAMATION: char = 0xC1u8 as char;
     const SMALL_AE: char = 0xBEu8 as char;
@@ -2685,7 +2687,7 @@ pub(super) fn get_glyph(
     const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 glyphs in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | SMALL_AE | SMALL_SLASHED_O | INVERTED_QUESTION | INVERTED_EXCLAMATION | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | SMALL_AE | SMALL_SLASHED_O | INVERTED_QUESTION | INVERTED_EXCLAMATION | LOGICAL_NOT | SQUARE_ROOT | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
@@ -2808,6 +2810,29 @@ pub(super) fn get_glyph(
                 std::array::from_fn(|i| if rows[i / 7] & (64 >> (i % 7)) != 0 { 255 } else { 0 })
             });
             return Some((&SYMBOL, &*INK));
+        }
+
+        if ch == LOGICAL_NOT {
+            const SIGN: Glyph = Glyph {
+                width: 5, height: 3, origin_x: 1, origin_y: -5, advance: 7, data_offset: 0,
+            };
+            static INK: [u8; 15] = [
+                255, 255, 255, 255, 255,
+                255, 255, 255, 255, 255,
+                0, 0, 0, 0, 255,
+            ];
+            return Some((&SIGN, &INK));
+        }
+
+        if ch == SQUARE_ROOT {
+            const SIGN: Glyph = Glyph {
+                width: 8, height: 9, origin_x: 0, origin_y: -9, advance: 7, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 72]> = LazyLock::new(|| {
+                let rows = [0x01, 0x03, 0x02, 0x06, 0x04, 0xCC, 0xE8, 0x78, 0x30];
+                std::array::from_fn(|i| if rows[i / 8] & (128 >> (i % 8)) != 0 { 255 } else { 0 })
+            });
+            return Some((&SIGN, &*INK));
         }
 
         if ch == INVERTED_QUESTION {

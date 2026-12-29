@@ -12957,6 +12957,32 @@ fn modal_chicago_pi_and_integral_match_mac_os_edit_fields() {
 }
 
 #[test]
+fn modal_chicago_math_signs_match_mac_os_edit_fields() {
+    // Mac OS 8.1 NewDialog. The radical extends one pixel beyond its advance.
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    for (byte, left, top, rows) in [
+        (0xC2, 1, -5, &["#####", "#####", "....#"][..]),
+        (0xC3, 0, -9, &[
+            ".......#", "......##", "......#.", ".....##.", ".....#..",
+            "##..##..", "###.#...", ".####...", "..##....",
+        ][..]),
+    ] {
+        for size in [0, 12] {
+            assert_eq!(ppc_text_width_bytes(font, size, 0, &[byte, byte, byte, b'@']), 32);
+            let (glyph, data) = get_glyph(font, size, char::from(byte)).unwrap();
+            assert_eq!((glyph.origin_x, glyph.origin_y), (left, top));
+            assert_eq!(glyph.width as usize, rows[0].len());
+            assert_eq!(glyph.height as usize, rows.len());
+            for (y, row) in rows.iter().enumerate() {
+                let start = glyph.data_offset + y * row.len();
+                let expected: Vec<_> = row.bytes().map(|b| if b == b'#' { 255 } else { 0 }).collect();
+                assert_eq!(&data[start..start + row.len()], expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn modal_chicago_inverted_punctuation_matches_mac_os_edit_fields() {
     // Mac OS 8.1 NewDialog, three identical marks followed by @.
     let font = PPC_QD_TEXT_FONT_DEFAULT;
