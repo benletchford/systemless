@@ -2661,6 +2661,8 @@ pub(super) fn get_glyph(
     // PPC text passes MacRoman bytes widened to char without Unicode decoding.
     const INFINITY: char = 0xB0u8 as char;
     const CAPITAL_SLASHED_O: char = 0xAFu8 as char;
+    const SMALL_AE: char = 0xBEu8 as char;
+    const SMALL_SLASHED_O: char = 0xBFu8 as char;
     const CAPITAL_AE: char = 0xAEu8 as char;
     const NOT_EQUAL: char = 0xADu8 as char;
     const ACUTE: char = 0xABu8 as char;
@@ -2681,7 +2683,7 @@ pub(super) fn get_glyph(
     const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 glyphs in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | SMALL_AE | SMALL_SLASHED_O | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
@@ -2804,6 +2806,36 @@ pub(super) fn get_glyph(
                 std::array::from_fn(|i| if rows[i / 7] & (64 >> (i % 7)) != 0 { 255 } else { 0 })
             });
             return Some((&SYMBOL, &*INK));
+        }
+
+        if ch == SMALL_AE {
+            const LETTER: Glyph = Glyph {
+                width: 10, height: 7, origin_x: 1, origin_y: -7, advance: 12, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 70]> = LazyLock::new(|| {
+                let rows = [
+                    0b0111101110, 0b0000110011, 0b0111110011,
+                    0b1100111111, 0b1100110000, 0b1101110000,
+                    0b0110001111,
+                ];
+                std::array::from_fn(|i| if rows[i / 10] & (512 >> (i % 10)) != 0 { 255 } else { 0 })
+            });
+            return Some((&LETTER, &*INK));
+        }
+
+        if ch == SMALL_SLASHED_O {
+            const LETTER: Glyph = Glyph {
+                width: 6, height: 9, origin_x: 1, origin_y: -8, advance: 8, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 54]> = LazyLock::new(|| {
+                let rows = [
+                    0b000001, 0b011110, 0b110011,
+                    0b110111, 0b111011, 0b111011,
+                    0b110011, 0b011110, 0b100000,
+                ];
+                std::array::from_fn(|i| if rows[i / 6] & (32 >> (i % 6)) != 0 { 255 } else { 0 })
+            });
+            return Some((&LETTER, &*INK));
         }
 
         if ch == CAPITAL_SLASHED_O {
