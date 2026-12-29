@@ -1128,3 +1128,70 @@ fn aesend_direct_nested_handler_calls_release_their_own_temporaries() {
     assert_eq!(loaded.handles().len(), handles + 1);
     assert_eq!(loaded.ptrs(), pointers);
 }
+
+#[test]
+fn ppc_special_handler_removal_checks_identity_scope_and_object_support() {
+    let pef = synthetic_pef_with_import(b"AERemoveSpecialHandler");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let remove = dispatcher_target_for_import("InterfaceLib", "AERemoveSpecialHandler");
+    assert_ne!(remove, PpcImportDispatcherTarget::Unsupported);
+    let class = u32::from_be_bytes(*b"cmpr");
+    let select = u32::from_be_bytes(*b"selh");
+    use PpcImportDispatcherTarget::{
+        AEInstallSpecialHandler as install, ObjectSupportInit, ObjectSupportSetCallbacks,
+    };
+    run_test_import(&mut loaded, ObjectSupportInit);
+    for (op, keyword, pointer, system, result) in [
+        (install, class, 0x1000, 0, 0),
+        (install, class, 0x2000, 1, 0),
+        (remove, class, 0x2000, 1, 0),
+        (remove, class, 0x3000, 0, 0),
+        (install, 0, 0x1000, 0, -1714),
+        (remove, 0, 0x1000, 0, -1714),
+        (remove, select, 0, 1, -1714),
+    ] {
+        loaded.cpu.gpr[3..6].copy_from_slice(&[keyword, pointer, system]);
+        run_test_import(&mut loaded, op);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(result));
+    }
+    assert!(loaded.apple_events.object_support_initialized);
+    assert!(!loaded
+        .apple_events
+        .special_handlers
+        .contains_key(&(true, class)));
+    assert_eq!(
+        loaded.apple_events.object_callbacks.get(&class),
+        Some(&0x1000)
+    );
+    loaded.cpu.gpr[3..10].fill(0);
+    loaded.cpu.gpr[3] = 0x4000;
+    run_test_import(&mut loaded, ObjectSupportSetCallbacks);
+    for pointer in [0x1000, 0x4000] {
+        loaded.cpu.gpr[3..6].copy_from_slice(&[class, pointer, 0]);
+        run_test_import(&mut loaded, remove);
+        assert_eq!(loaded.cpu.gpr[3], 0);
+        let expected = (pointer == 0x1000).then_some(0x4000);
+        assert_eq!(
+            loaded.apple_events.object_callbacks.get(&class).copied(),
+            expected
+        );
+        assert_eq!(
+            loaded
+                .apple_events
+                .special_handlers
+                .get(&(false, class))
+                .copied(),
+            expected
+        );
+    }
+    loaded.cpu.gpr[3..6].copy_from_slice(&[select, 0, 0]);
+    run_test_import(&mut loaded, remove);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    loaded.cpu.gpr[3..10].fill(0);
+    run_test_import(&mut loaded, ObjectSupportSetCallbacks);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_PARAM_ERR));
+    run_test_import(&mut loaded, ObjectSupportInit);
+    loaded.cpu.gpr[3..10].fill(0);
+    run_test_import(&mut loaded, ObjectSupportSetCallbacks);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+}

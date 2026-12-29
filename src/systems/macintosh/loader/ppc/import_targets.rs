@@ -830,6 +830,7 @@ pub enum PpcImportDispatcherTarget {
     AERemoveEventHandler,
     AEGetEventHandler,
     AEInstallSpecialHandler,
+    AERemoveSpecialHandler,
     AEProcessAppleEvent,
     LNew,
     LDispose,
@@ -2974,6 +2975,9 @@ pub(crate) fn dispatcher_target_for_import(
         ) => PpcImportDispatcherTarget::ReturnError(PPC_PARAM_ERR),
         ("InterfaceLib", "AEInstallSpecialHandler") => {
             PpcImportDispatcherTarget::AEInstallSpecialHandler
+        }
+        ("InterfaceLib", "AERemoveSpecialHandler") => {
+            PpcImportDispatcherTarget::AERemoveSpecialHandler
         }
         ("InterfaceLib", "AEInstallEventHandler") => {
             PpcImportDispatcherTarget::AEInstallEventHandler

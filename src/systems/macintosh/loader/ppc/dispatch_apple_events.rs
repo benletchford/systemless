@@ -5,6 +5,8 @@ use super::*;
 #[path = "apple_event_send.rs"]
 mod send;
 
+/// Inside Macintosh: Interapplication Communication (1993), pp. 4-101–103.
+const PPC_ERR_AE_NOT_A_SPECIAL_FUNCTION: i16 = -1714;
 /// Inside Macintosh: Interapplication Communication (1993), p. 4-112.
 const PPC_ERR_AE_HANDLER_NOT_FOUND: i16 = -1717;
 /// errAENotAEDesc: the supplied descriptor is invalid (MacErrors.h).
@@ -701,6 +703,9 @@ pub(super) fn dispatch_apple_event_import(
                 for (function_class, pointer) in callbacks {
                     if pointer != 0 {
                         apple_events
+                            .special_handlers
+                            .insert((false, function_class), pointer);
+                        apple_events
                             .object_callbacks
                             .insert(function_class, pointer);
                     }
@@ -810,18 +815,38 @@ pub(super) fn dispatch_apple_event_import(
             };
             Some(PpcImportAction::Return(ppc_i16_result(result)))
         }
-        PpcImportDispatcherTarget::AEInstallSpecialHandler => {
-            // AEInstallSpecialHandler(functionClass, handler, isSysHandler).
-            // Retain the supplied routine descriptor in process-owned state.
-            // Application object callbacks use the existing native callback table.
-            let function_class = cpu.gpr[3];
+        operation @ (PpcImportDispatcherTarget::AEInstallSpecialHandler
+        | PpcImportDispatcherTarget::AERemoveSpecialHandler) => {
+            // Inside Macintosh: Interapplication Communication, pp. 4-100–103.
+            let class = cpu.gpr[3];
             let handler = cpu.gpr[4];
-            let is_system = cpu.gpr[5] as u8 != 0;
-            apple_events.special_handlers.insert((is_system, function_class), handler);
-            if !is_system {
-                apple_events.object_callbacks.insert(function_class, handler);
-            }
-            Some(PpcImportAction::Return(ppc_i16_result(PPC_NO_ERR)))
+            let system = cpu.gpr[5] as u8 != 0;
+            let key = (system, class);
+            let remove = operation == PpcImportDispatcherTarget::AERemoveSpecialHandler;
+            let result = match &class.to_be_bytes() {
+                b"selh" if remove && !system && handler == 0 => {
+                    // Object accessors survive shutdown. AEObjectInit re-enables them.
+                    apple_events.object_support_initialized = false;
+                    PPC_NO_ERR
+                }
+                b"phac" | b"cmpr" | b"cont" | b"xtok" | b"mkid" | b"mark" | b"adjm" | b"indc" => {
+                    if !remove {
+                        apple_events.special_handlers.insert(key, handler);
+                        if !system {
+                            apple_events.object_callbacks.insert(class, handler);
+                        }
+                    } else if apple_events.special_handlers.get(&key) == Some(&handler) {
+                        // A stale pointer must not remove a newer registration.
+                        apple_events.special_handlers.remove(&key);
+                        if !system {
+                            apple_events.object_callbacks.remove(&class);
+                        }
+                    }
+                    PPC_NO_ERR
+                }
+                _ => PPC_ERR_AE_NOT_A_SPECIAL_FUNCTION,
+            };
+            Some(PpcImportAction::Return(ppc_i16_result(result)))
         }
         PpcImportDispatcherTarget::AEInstallEventHandler => {
             Some(ppc_install_apple_event_handler(cpu, memory, apple_events))
