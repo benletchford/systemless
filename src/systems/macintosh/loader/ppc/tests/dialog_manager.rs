@@ -13106,6 +13106,43 @@ fn modal_chicago_nonbreaking_space_matches_mac_os_edit_field() {
 }
 
 #[test]
+fn modal_chicago_accented_capitals_match_mac_os_edit_field() {
+    // Mac OS 8.1 NewDialog cells for ÊÁËÈ, aligned at the baseline.
+    let rows = [
+        "...##......##....#..#...##...",
+        "..#..#....##.....#..#....##..",
+        ".............................",
+        ".######...##....######.######",
+        ".##.......##....##.....##....",
+        ".##......####...##.....##....",
+        ".##......####...##.....##....",
+        ".#####...#..##..#####..#####.",
+        ".##.....##..##..##.....##....",
+        ".##.....######..##.....##....",
+        ".##....##....##.##.....##....",
+        ".########....##.######.######",
+    ];
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    let text = b"\xE6\xE7\xE8\xE9";
+    for size in [0, 12] {
+        let mut x = 0;
+        for (&byte, width) in text.iter().zip([7, 8, 7, 7]) {
+            let (glyph, data) = get_glyph(font, size, char::from(byte)).unwrap();
+            assert_eq!((glyph.width, glyph.height, glyph.advance), (width, 12, width));
+            assert_eq!((glyph.origin_x, glyph.origin_y), (0, -12));
+            let w = width as usize;
+            for (y, row) in rows.iter().enumerate() {
+                let start = glyph.data_offset + y * w;
+                let expected: Vec<u8> = row[x..x + w].bytes().map(|b| if b == b'#' { 255 } else { 0 }).collect();
+                assert_eq!(&data[start..start + w], expected, "byte {byte:#x}, row {y}");
+            }
+            x += w;
+        }
+        assert_eq!(ppc_text_width_bytes(font, size, 0, text), 29);
+    }
+}
+
+#[test]
 fn modal_chicago_capital_a_circumflex_matches_mac_os_edit_field() {
     // Mac OS 8.1 NewDialog, two Â characters followed by @.
     let font = PPC_QD_TEXT_FONT_DEFAULT;
