@@ -364,6 +364,7 @@ pub(super) fn ppc_pb_get_cat_info(
     }
 
     let Some(entry) = ppc_catalog_entry_for_lookup(
+        vfs_volumes,
         vfs_directories,
         vfs_files,
         vfs_resource_files,
@@ -389,6 +390,7 @@ pub(super) fn ppc_pb_get_cat_info(
             .find(|directory| directory.path.eq_ignore_ascii_case(&entry.path))
             .and_then(|directory| {
                 ppc_fill_directory_catalog_info(
+                    vfs_volumes,
                     memory,
                     pb,
                     directory,
@@ -538,6 +540,7 @@ pub(super) fn ppc_pb_set_cat_info(
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
     };
     let Some(entry) = ppc_catalog_entry_for_lookup(
+        vfs_volumes,
         vfs_directories,
         vfs_files,
         vfs_resource_files,
@@ -686,6 +689,7 @@ pub(super) fn ppc_pb_get_finfo(
         ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &path)
     } else {
         ppc_pb_finfo_path_for_lookup(
+            vfs_volumes,
             vfs_directories,
             vfs_files,
             vfs_resource_files,
@@ -838,6 +842,7 @@ pub(super) fn ppc_pb_set_finfo(
         ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &path)
     } else {
         ppc_pb_finfo_path_for_lookup(
+            vfs_volumes,
             vfs_directories,
             vfs_files,
             vfs_resource_files,
@@ -866,6 +871,7 @@ pub(super) fn ppc_pb_set_finfo(
 }
 
 pub(super) fn ppc_pb_finfo_path_for_lookup(
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &[PpcVfsFileRecord],
     vfs_resource_files: &[PpcVfsResourceFileRecord],
@@ -875,6 +881,7 @@ pub(super) fn ppc_pb_finfo_path_for_lookup(
 ) -> Option<String> {
     if fdir_index > 0 {
         let entry = ppc_catalog_child_by_index(
+            vfs_volumes,
             vfs_directories,
             vfs_files,
             vfs_resource_files,
@@ -1174,7 +1181,13 @@ pub(super) fn ppc_pbh_get_v_info(
     let valence = selected_dir_id
         .or((volume.ref_num == PPC_BOOT_VOLUME_REF_NUM).then_some(volume.root_dir_id))
         .and_then(|dir_id| {
-            ppc_vfs_directory_valence(vfs_directories, vfs_files, vfs_resource_files, dir_id)
+            ppc_vfs_directory_valence(
+                vfs_volumes,
+                vfs_directories,
+                vfs_files,
+                vfs_resource_files,
+                dir_id,
+            )
         })
         .unwrap_or(volume.file_count);
 
@@ -1515,6 +1528,7 @@ pub(super) fn ppc_pb_get_fcb_info(
 }
 
 pub(super) fn ppc_catalog_entry_for_lookup(
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &[PpcVfsFileRecord],
     vfs_resource_files: &[PpcVfsResourceFileRecord],
@@ -1524,6 +1538,7 @@ pub(super) fn ppc_catalog_entry_for_lookup(
 ) -> Option<PpcCatalogEntry> {
     if fdir_index > 0 {
         return ppc_catalog_child_by_index(
+            vfs_volumes,
             vfs_directories,
             vfs_files,
             vfs_resource_files,
@@ -1598,6 +1613,7 @@ pub(super) fn ppc_catalog_entry_for_lookup(
 }
 
 pub(super) fn ppc_catalog_child_by_index(
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &[PpcVfsFileRecord],
     vfs_resource_files: &[PpcVfsResourceFileRecord],
@@ -1608,7 +1624,13 @@ pub(super) fn ppc_catalog_child_by_index(
     let mut entries = Vec::new();
     for directory in vfs_directories
         .iter()
-        .filter(|directory| directory.parent_dir_id == dir_id)
+        .filter(|child| {
+            crate::process_context::process_catalog_child_directory(
+                vfs_volumes,
+                dir_id,
+                child,
+            )
+        })
     {
         entries.push(PpcCatalogEntry {
             path: directory.path.clone(),
@@ -1657,6 +1679,7 @@ pub(super) fn ppc_catalog_child_by_index(
 }
 
 pub(super) fn ppc_vfs_directory_valence(
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &[PpcVfsFileRecord],
     vfs_resource_files: &[PpcVfsResourceFileRecord],
@@ -1666,7 +1689,13 @@ pub(super) fn ppc_vfs_directory_valence(
     let mut children = HashSet::new();
     for directory in vfs_directories
         .iter()
-        .filter(|dir| dir.parent_dir_id == dir_id)
+        .filter(|child| {
+            crate::process_context::process_catalog_child_directory(
+                vfs_volumes,
+                dir_id,
+                child,
+            )
+        })
     {
         children.insert(ppc_vfs_basename_bytes(&directory.path).to_ascii_lowercase());
     }
@@ -1801,6 +1830,7 @@ pub(super) fn ppc_resource_fork_len_for_path(
 }
 
 pub(super) fn ppc_fill_directory_catalog_info(
+    vfs_volumes: &[PpcVfsVolumeRecord],
     memory: &mut PpcSectionMem,
     pb: u32,
     directory: &PpcVfsDirectory,
@@ -1818,6 +1848,7 @@ pub(super) fn ppc_fill_directory_catalog_info(
     memory.write_u32_be(pb + 48, directory.dir_id)?;
     let mut entry_count = 0usize;
     while ppc_catalog_child_by_index(
+        vfs_volumes,
         vfs_directories,
         vfs_files,
         vfs_resource_files,

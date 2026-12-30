@@ -14726,3 +14726,31 @@ fn pbhrename_renames_a_folder_with_everything_in_it() {
     assert_eq!(disp.directory_id_for_vfs_path("Saves"), None);
     assert_eq!(disp.open_files.get(&refnum), Some(&"Old Saves/Game 1".to_string()));
 }
+
+#[test]
+fn indexed_catalog_keeps_volume_roots_separate() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let (spare, _, game) = mount_spare_volume_with_titanic(&mut disp);
+    let boot = disp.ensure_vfs_directory("System Folder");
+    let pb = 0x300000;
+    for (vref, child) in [(-1, boot), (spare, game)] {
+        pbgetcatinfo_by_dir_id(&mut disp, &mut cpu, &mut bus, vref, 2);
+        assert_eq!(bus.read_word(pb + 52), 1, "root valence on {vref}");
+        for index in [1, 2] {
+            setup_param_block(&mut bus, &mut cpu, pb, b"");
+            bus.write_word(pb + 22, vref as u16);
+            bus.write_word(pb + 28, index);
+            bus.write_long(pb + 48, 2);
+            cpu.write_reg(Register::D0, 9);
+            call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+            if index == 1 {
+                assert_eq!(cpu.read_reg(Register::D0) as i16, 0);
+                assert_eq!(bus.read_word(pb + 22) as i16, vref);
+                assert_eq!(bus.read_long(pb + 48), child);
+                assert_eq!(bus.read_long(pb + 100), 2);
+            } else {
+                assert_eq!(cpu.read_reg(Register::D0) as i16, -43);
+            }
+        }
+    }
+}

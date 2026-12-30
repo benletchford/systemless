@@ -1349,6 +1349,19 @@ pub(crate) const HFS_ROOT_DIR_ID: u32 = 2;
 // parent is the boot root. These helpers convert between that internal ID
 // and the per-volume IDs that File Manager callers see.
 
+/// A mount point is a storage detail. Its root belongs to the volume list,
+/// so it must contribute neither a catalog index nor a child count.
+pub(crate) fn process_catalog_child_directory(
+    volumes: &[ProcessVfsVolumeRecord],
+    parent: u32,
+    child: &ProcessVfsDirectory,
+) -> bool {
+    child.parent_dir_id == parent
+        && child.dir_id != parent
+        && (parent != HFS_ROOT_DIR_ID
+            || !volumes.iter().any(|volume| volume.root_dir_id == child.dir_id))
+}
+
 /// The internal root directory ID of a mounted (non-boot) volume.
 pub(crate) fn process_mounted_volume_root_dir_id(
     volumes: &[ProcessVfsVolumeRecord],

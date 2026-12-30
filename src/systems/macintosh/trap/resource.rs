@@ -8833,7 +8833,11 @@ impl super::TrapDispatcher {
             .vfs_directories
             .iter()
             .filter(|child| {
-                child.dir_id != directory.dir_id && child.parent_dir_id == directory.dir_id
+                crate::process_context::process_catalog_child_directory(
+                    &self.vfs_volumes,
+                    directory.dir_id,
+                    child,
+                )
             })
             .count();
         let child_file_count = self
@@ -8891,7 +8895,11 @@ impl super::TrapDispatcher {
                 .vfs_directories
                 .iter()
                 .filter(|child| {
-                    child.dir_id != directory.dir_id && child.parent_dir_id == directory.dir_id
+                    crate::process_context::process_catalog_child_directory(
+                        &self.vfs_volumes,
+                        directory.dir_id,
+                        child,
+                    )
                 })
                 .count()
                 .saturating_add(
