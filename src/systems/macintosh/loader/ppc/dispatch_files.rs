@@ -1754,11 +1754,21 @@ pub(super) fn ppc_dispatch_file_compatibility(
         PpcFileCompatibilityOperation::PbCatSearchSync => PpcImportAction::Return(
             ppc_i16_result(ppc_complete_pb(memory, cpu.gpr[3], PPC_FNF_ERR)),
         ),
-        // A single process holds every byte range, so locks always succeed.
         PpcFileCompatibilityOperation::PbLockRangeSync
-        | PpcFileCompatibilityOperation::PbUnlockRangeSync => PpcImportAction::Return(
-            ppc_i16_result(ppc_complete_pb(memory, cpu.gpr[3], PPC_NO_ERR)),
-        ),
+        | PpcFileCompatibilityOperation::PbUnlockRangeSync => {
+            let pb = cpu.gpr[3];
+            if pb == 0 || !ppc_memory_can_write_bytes(memory, pb, 26) {
+                return PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR));
+            }
+            // Local range operations are no-ops only for open forks.
+            let ref_num = memory.read_u16_be(pb + 24).unwrap() as i16;
+            let result = if files.iter().any(|file| file.ref_num == ref_num) {
+                PPC_NO_ERR
+            } else {
+                PPC_RF_NUM_ERR
+            };
+            PpcImportAction::Return(ppc_i16_result(ppc_complete_pb(memory, pb, result)))
+        }
         // File ID references are not modelled.
         PpcFileCompatibilityOperation::PbCreateFileIdRefSync => PpcImportAction::Return(
             ppc_i16_result(ppc_complete_pb(memory, cpu.gpr[3], PPC_PARAM_ERR)),
