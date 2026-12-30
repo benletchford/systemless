@@ -34,6 +34,8 @@ const MAC_ROMAN_SINGLE_LEFT: char = 0xDCu8 as char;
 const MAC_ROMAN_SINGLE_RIGHT: char = 0xDDu8 as char;
 const MAC_ROMAN_FI: char = 0xDEu8 as char;
 const MAC_ROMAN_FL: char = 0xDFu8 as char;
+const MAC_ROMAN_DOUBLE_DAGGER: char = 0xE0u8 as char;
+const MAC_ROMAN_MIDDLE_DOT: char = 0xE1u8 as char;
 const MAC_ROMAN_OMEGA: char = 0xBDu8 as char;
 const MAC_ROMAN_INVERTED_QUESTION: char = 0xC0u8 as char;
 const MAC_ROMAN_INVERTED_EXCLAMATION: char = 0xC1u8 as char;
@@ -77,7 +79,7 @@ pub(super) fn get_glyph(
         | MAC_ROMAN_PI | MAC_ROMAN_INTEGRAL
         | MAC_ROMAN_FEMININE_ORDINAL | MAC_ROMAN_MASCULINE_ORDINAL | MAC_ROMAN_OMEGA
         | MAC_ROMAN_NBSP | MAC_ROMAN_SINGLE_LEFT | MAC_ROMAN_SINGLE_RIGHT
-        | MAC_ROMAN_FI | MAC_ROMAN_FL
+        | MAC_ROMAN_FI | MAC_ROMAN_FL | MAC_ROMAN_DOUBLE_DAGGER | MAC_ROMAN_MIDDLE_DOT
         | MAC_ROMAN_LOGICAL_NOT | MAC_ROMAN_SQUARE_ROOT
         | MAC_ROMAN_LOWER_Y_DIAERESIS | MAC_ROMAN_CAPITAL_Y_DIAERESIS
         | MAC_ROMAN_DIVISION | MAC_ROMAN_LOZENGE
@@ -272,6 +274,24 @@ pub(super) fn get_glyph(
             } else {
                 (&FL, FL_INK.as_flattened())
             });
+        }
+
+        if ch == MAC_ROMAN_DOUBLE_DAGGER {
+            const DOUBLE_DAGGER: Glyph = Glyph {
+                width: 4, height: 11, origin_x: 1, origin_y: -9, advance: 5, data_offset: 0,
+            };
+            const STEM: [u8; 4] = [0, 255, 255, 0];
+            const INK: [[u8; 4]; 11] = [
+                STEM, STEM, [255; 4], STEM, [255; 4], STEM, STEM, STEM, STEM, STEM, STEM,
+            ];
+            return Some((&DOUBLE_DAGGER, INK.as_flattened()));
+        }
+
+        if ch == MAC_ROMAN_MIDDLE_DOT {
+            const MIDDLE_DOT: Glyph = Glyph {
+                width: 2, height: 2, origin_x: 1, origin_y: -5, advance: 4, data_offset: 0,
+            };
+            return Some((&MIDDLE_DOT, &[255; 4]));
         }
 
         if ch == MAC_ROMAN_OMEGA {
@@ -691,6 +711,8 @@ pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char
         '›' => MAC_ROMAN_SINGLE_RIGHT,
         'ﬁ' => MAC_ROMAN_FI,
         'ﬂ' => MAC_ROMAN_FL,
+        '‡' => MAC_ROMAN_DOUBLE_DAGGER,
+        '·' => MAC_ROMAN_MIDDLE_DOT,
         'Ω' => MAC_ROMAN_OMEGA,
         '¿' => MAC_ROMAN_INVERTED_QUESTION,
         '¡' => MAC_ROMAN_INVERTED_EXCLAMATION,
@@ -10273,6 +10295,45 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(addr, 38);
                 assert_eq!(&pixels[..11], &pixels[27..]);
                 assert_eq!(&pixels[11..27], &[0x11; 16]);
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_double_dagger_and_middle_dot_match_mac_os_edit_text() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, starting thirteen rows above the baseline.
+        let rows = [
+            ".........",
+            ".........",
+            ".........",
+            ".........",
+            "..##.....",
+            "..##.....",
+            ".####....",
+            "..##.....",
+            ".####.##.",
+            "..##..##.",
+            "..##.....",
+            "..##.....",
+            "..##.....",
+            "..##.....",
+            "..##.....",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "‡·", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(TrapDispatcher::fb_measure_string("‡", 0, size), 5);
+            assert_eq!(TrapDispatcher::fb_measure_string("·", 0, size), 4);
+            assert_eq!(advance, 9);
+            assert_eq!(TrapDispatcher::fb_measure_string("‡·", 0, size), advance);
+            for (row, expected) in rows.iter().enumerate() {
+                let addr = base + (y as u32 - 13 + row as u32) * 800 + 100;
+                let pixels = bus.read_bytes(addr, 9);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(&ink, expected, "size {size}, row {row}");
             }
         }
     }
