@@ -29,6 +29,7 @@ const MAC_ROMAN_PI: char = 0xB9u8 as char;
 const MAC_ROMAN_INTEGRAL: char = 0xBAu8 as char;
 const MAC_ROMAN_FEMININE_ORDINAL: char = 0xBBu8 as char;
 const MAC_ROMAN_MASCULINE_ORDINAL: char = 0xBCu8 as char;
+const MAC_ROMAN_NBSP: char = 0xCAu8 as char;
 const MAC_ROMAN_SINGLE_LEFT: char = 0xDCu8 as char;
 const MAC_ROMAN_SINGLE_RIGHT: char = 0xDDu8 as char;
 const MAC_ROMAN_OMEGA: char = 0xBDu8 as char;
@@ -73,7 +74,7 @@ pub(super) fn get_glyph(
         | 'µ' | MAC_ROMAN_PARTIAL | MAC_ROMAN_SUMMATION | MAC_ROMAN_PRODUCT
         | MAC_ROMAN_PI | MAC_ROMAN_INTEGRAL
         | MAC_ROMAN_FEMININE_ORDINAL | MAC_ROMAN_MASCULINE_ORDINAL | MAC_ROMAN_OMEGA
-        | MAC_ROMAN_SINGLE_LEFT | MAC_ROMAN_SINGLE_RIGHT
+        | MAC_ROMAN_NBSP | MAC_ROMAN_SINGLE_LEFT | MAC_ROMAN_SINGLE_RIGHT
         | MAC_ROMAN_LOGICAL_NOT | MAC_ROMAN_SQUARE_ROOT
         | MAC_ROMAN_LOWER_Y_DIAERESIS | MAC_ROMAN_CAPITAL_Y_DIAERESIS
         | MAC_ROMAN_DIVISION | MAC_ROMAN_LOZENGE
@@ -89,6 +90,13 @@ pub(super) fn get_glyph(
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
+        // Mac OS 8.1 Chicago 12 advances eight pixels for a nonbreaking space.
+        if ch == MAC_ROMAN_NBSP {
+            const BLANK: Glyph = Glyph {
+                width: 0, height: 0, origin_x: 0, origin_y: 0, advance: 8, data_offset: 0,
+            };
+            return Some((&BLANK, &[]));
+        }
         // MacRoman 0xB1 and Unicode share the same value. Chicago's minus
         // occupies rows -1 and 0 relative to the baseline.
         if ch == '±' {
@@ -649,6 +657,7 @@ pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char
         '∫' => MAC_ROMAN_INTEGRAL,
         'ª' => MAC_ROMAN_FEMININE_ORDINAL,
         'º' => MAC_ROMAN_MASCULINE_ORDINAL,
+        '\u{a0}' => MAC_ROMAN_NBSP,
         '‹' => MAC_ROMAN_SINGLE_LEFT,
         '›' => MAC_ROMAN_SINGLE_RIGHT,
         'Ω' => MAC_ROMAN_OMEGA,
@@ -10212,6 +10221,27 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 14);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_nonbreaking_spaces_match_mac_os_edit_text() {
+        let (_, mut bus, base) = text_fixture();
+        for (size, y) in [(0, 100), (12, 120)] {
+            // Mac OS 8.1 NewDialog advances 27 pixels between @ markers.
+            let text = "@\u{a0}\u{a0}@";
+            assert_eq!(TrapDispatcher::fb_measure_string("\u{a0}\u{a0}", 0, size), 16);
+            assert_eq!(super::get_glyph(0, size, 0xCAu8 as char).unwrap().0.advance, 8);
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, text, 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 38);
+            for row in 0..15 {
+                let addr = base + (y as u32 - 13 + row) * 800 + 100;
+                let pixels = bus.read_bytes(addr, 38);
+                assert_eq!(&pixels[..11], &pixels[27..]);
+                assert_eq!(&pixels[11..27], &[0x11; 16]);
             }
         }
     }
