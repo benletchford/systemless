@@ -32,6 +32,8 @@ const MAC_ROMAN_MASCULINE_ORDINAL: char = 0xBCu8 as char;
 const MAC_ROMAN_NBSP: char = 0xCAu8 as char;
 const MAC_ROMAN_SINGLE_LEFT: char = 0xDCu8 as char;
 const MAC_ROMAN_SINGLE_RIGHT: char = 0xDDu8 as char;
+const MAC_ROMAN_FI: char = 0xDEu8 as char;
+const MAC_ROMAN_FL: char = 0xDFu8 as char;
 const MAC_ROMAN_OMEGA: char = 0xBDu8 as char;
 const MAC_ROMAN_INVERTED_QUESTION: char = 0xC0u8 as char;
 const MAC_ROMAN_INVERTED_EXCLAMATION: char = 0xC1u8 as char;
@@ -75,6 +77,7 @@ pub(super) fn get_glyph(
         | MAC_ROMAN_PI | MAC_ROMAN_INTEGRAL
         | MAC_ROMAN_FEMININE_ORDINAL | MAC_ROMAN_MASCULINE_ORDINAL | MAC_ROMAN_OMEGA
         | MAC_ROMAN_NBSP | MAC_ROMAN_SINGLE_LEFT | MAC_ROMAN_SINGLE_RIGHT
+        | MAC_ROMAN_FI | MAC_ROMAN_FL
         | MAC_ROMAN_LOGICAL_NOT | MAC_ROMAN_SQUARE_ROOT
         | MAC_ROMAN_LOWER_Y_DIAERESIS | MAC_ROMAN_CAPITAL_Y_DIAERESIS
         | MAC_ROMAN_DIVISION | MAC_ROMAN_LOZENGE
@@ -242,6 +245,32 @@ pub(super) fn get_glyph(
                 (&LEFT, OPEN.as_flattened())
             } else {
                 (&RIGHT, CLOSE.as_flattened())
+            });
+        }
+
+        // Mac OS 8.1 Chicago 12 shares the stems but only ﬁ has a trailing gap.
+        if matches!(ch, MAC_ROMAN_FI | MAC_ROMAN_FL) {
+            const FI: Glyph = Glyph {
+                width: 7, height: 9, origin_x: 0, origin_y: -9, advance: 8, data_offset: 0,
+            };
+            const FL: Glyph = Glyph { advance: 7, ..FI };
+            const STEMS: [u8; 7] = [0, 255, 255, 0, 0, 255, 255];
+            const FI_INK: [[u8; 7]; 9] = [
+                [0, 0, 255, 255, 255, 0, 0],
+                [0, 255, 255, 0, 0, 0, 0],
+                [255; 7],
+                STEMS, STEMS, STEMS, STEMS, STEMS, STEMS,
+            ];
+            const FL_INK: [[u8; 7]; 9] = [
+                [0, 0, 255, 255, 255, 255, 255],
+                STEMS,
+                [255, 255, 255, 255, 0, 255, 255],
+                STEMS, STEMS, STEMS, STEMS, STEMS, STEMS,
+            ];
+            return Some(if ch == MAC_ROMAN_FI {
+                (&FI, FI_INK.as_flattened())
+            } else {
+                (&FL, FL_INK.as_flattened())
             });
         }
 
@@ -660,6 +689,8 @@ pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char
         '\u{a0}' => MAC_ROMAN_NBSP,
         '‹' => MAC_ROMAN_SINGLE_LEFT,
         '›' => MAC_ROMAN_SINGLE_RIGHT,
+        'ﬁ' => MAC_ROMAN_FI,
+        'ﬂ' => MAC_ROMAN_FL,
         'Ω' => MAC_ROMAN_OMEGA,
         '¿' => MAC_ROMAN_INVERTED_QUESTION,
         '¡' => MAC_ROMAN_INVERTED_EXCLAMATION,
@@ -10242,6 +10273,45 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(addr, 38);
                 assert_eq!(&pixels[..11], &pixels[27..]);
                 assert_eq!(&pixels[11..27], &[0x11; 16]);
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_fi_fl_ligatures_match_mac_os_edit_text() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, starting thirteen rows above the baseline.
+        let rows = [
+            "...............",
+            "...............",
+            "...............",
+            "...............",
+            "..###.....#####",
+            ".##......##..##",
+            "#######.####.##",
+            ".##..##..##..##",
+            ".##..##..##..##",
+            ".##..##..##..##",
+            ".##..##..##..##",
+            ".##..##..##..##",
+            ".##..##..##..##",
+            "...............",
+            "...............",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "ﬁﬂ", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(TrapDispatcher::fb_measure_string("ﬁ", 0, size), 8);
+            assert_eq!(TrapDispatcher::fb_measure_string("ﬂ", 0, size), 7);
+            assert_eq!(advance, 15);
+            assert_eq!(TrapDispatcher::fb_measure_string("ﬁﬂ", 0, size), advance);
+            for (row, expected) in rows.iter().enumerate() {
+                let addr = base + (y as u32 - 13 + row as u32) * 800 + 100;
+                let pixels = bus.read_bytes(addr, 15);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(&ink, expected, "size {size}, row {row}");
             }
         }
     }
