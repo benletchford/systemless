@@ -851,6 +851,22 @@ fn file_and_lowmem_aliases_bind_and_behave() {
 #[test]
 fn byte_range_and_file_id_imports_complete_their_parameter_blocks() {
     let mut loaded = loaded_with(b"PBLockRangeSync");
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Notes".into(),
+        data: vec![0; 64].into(),
+        creator: 0,
+        file_type: 0,
+        finder_flags: 0,
+        dirty: false,
+    });
+    loaded.memory.write_bytes(SCRATCH + 96, b"\x05Notes").unwrap();
+    loaded.cpu.gpr[3] = SCRATCH + 96;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = SCRATCH + 24;
+    run_test_import(&mut loaded, dispatcher_target_for_import("InterfaceLib", "FSOpen"));
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    loaded.memory.write_u32_be(SCRATCH + 36, 8).unwrap();
+    loaded.memory.write_u16_be(SCRATCH + 44, 1).unwrap();
     for (symbol, result) in [
         ("PBLockRangeSync", PPC_NO_ERR),
         ("PBUnlockRangeSync", PPC_NO_ERR),
@@ -955,5 +971,22 @@ fn screen_queries_read_distinct_main_device_and_list_globals() {
         assert_eq!(app.cpu.gpr[3], expected, "{symbol}");
         assert_eq!(initial_main, Some(PPC_MAIN_GDEVICE));
         assert_eq!(initial_list, Some(PPC_MAIN_GDEVICE));
+    }
+}
+
+#[test]
+fn range_calls_reject_unknown_file_references() {
+    for symbol in ["PBLockRangeSync", "PBUnlockRangeSync"] {
+        let mut loaded = loaded_with(symbol.as_bytes());
+        let pb = SCRATCH + 128;
+        loaded.memory.write_u16_be(pb + 16, 99).unwrap();
+        loaded.memory.write_u16_be(pb + 24, 714).unwrap();
+        loaded.memory.write_u32_be(pb + 36, 37).unwrap();
+        loaded.memory.write_u16_be(pb + 44, 1).unwrap();
+        loaded.memory.write_u32_be(pb + 46, 12).unwrap();
+        loaded.cpu.gpr[3] = pb;
+        run_test_import(&mut loaded, dispatcher_target_for_import("InterfaceLib", symbol));
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_RF_NUM_ERR), "{symbol}");
+        assert_eq!(loaded.memory.read_u16_be(pb + 16), Some(PPC_RF_NUM_ERR as u16));
     }
 }
