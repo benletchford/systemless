@@ -38,6 +38,8 @@ const MAC_ROMAN_DOUBLE_DAGGER: char = 0xE0u8 as char;
 const MAC_ROMAN_MIDDLE_DOT: char = 0xE1u8 as char;
 const MAC_ROMAN_SINGLE_LOW_QUOTE: char = 0xE2u8 as char;
 const MAC_ROMAN_DOUBLE_LOW_QUOTE: char = 0xE3u8 as char;
+const MAC_ROMAN_PER_MILLE: char = 0xE4u8 as char;
+const MAC_ROMAN_CAPITAL_A_CIRCUMFLEX: char = 0xE5u8 as char;
 const MAC_ROMAN_OMEGA: char = 0xBDu8 as char;
 const MAC_ROMAN_INVERTED_QUESTION: char = 0xC0u8 as char;
 const MAC_ROMAN_INVERTED_EXCLAMATION: char = 0xC1u8 as char;
@@ -83,6 +85,7 @@ pub(super) fn get_glyph(
         | MAC_ROMAN_NBSP | MAC_ROMAN_SINGLE_LEFT | MAC_ROMAN_SINGLE_RIGHT
         | MAC_ROMAN_FI | MAC_ROMAN_FL | MAC_ROMAN_DOUBLE_DAGGER | MAC_ROMAN_MIDDLE_DOT
         | MAC_ROMAN_SINGLE_LOW_QUOTE | MAC_ROMAN_DOUBLE_LOW_QUOTE
+        | MAC_ROMAN_PER_MILLE | MAC_ROMAN_CAPITAL_A_CIRCUMFLEX
         | MAC_ROMAN_LOGICAL_NOT | MAC_ROMAN_SQUARE_ROOT
         | MAC_ROMAN_LOWER_Y_DIAERESIS | MAC_ROMAN_CAPITAL_Y_DIAERESIS
         | MAC_ROMAN_DIVISION | MAC_ROMAN_LOZENGE
@@ -316,6 +319,24 @@ pub(super) fn get_glyph(
             };
         }
 
+        if ch == MAC_ROMAN_PER_MILLE {
+            const PER_MILLE: Glyph = Glyph {
+                width: 15, height: 9, origin_x: 0, origin_y: -9, advance: 15, data_offset: 0,
+            };
+            const INK: [[u8; 15]; 9] = [
+                [0, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0],
+                [255, 255, 0, 255, 255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0],
+                [255, 255, 0, 255, 255, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0],
+                [0, 255, 255, 255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0],
+                [0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                [0, 0, 0, 0, 255, 0, 255, 255, 255, 0, 0, 255, 255, 255, 0],
+                [0, 0, 0, 0, 255, 255, 255, 0, 255, 255, 255, 255, 0, 255, 255],
+                [0, 0, 0, 255, 0, 255, 255, 0, 255, 255, 255, 255, 0, 255, 255],
+                [0, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0, 255, 255, 255, 0],
+            ];
+            return Some((&PER_MILLE, INK.as_flattened()));
+        }
+
         if ch == MAC_ROMAN_OMEGA {
             const OMEGA: Glyph = Glyph {
                 width: 8, height: 9, origin_x: 1, origin_y: -9, advance: 9, data_offset: 0,
@@ -394,7 +415,8 @@ pub(super) fn get_glyph(
             };
         }
 
-        if matches!(ch, MAC_ROMAN_CAPITAL_A_GRAVE | MAC_ROMAN_CAPITAL_A_TILDE | MAC_ROMAN_CAPITAL_O_TILDE) {
+        if matches!(ch, MAC_ROMAN_CAPITAL_A_GRAVE | MAC_ROMAN_CAPITAL_A_CIRCUMFLEX
+            | MAC_ROMAN_CAPITAL_A_TILDE | MAC_ROMAN_CAPITAL_O_TILDE) {
             const CAPITAL: Glyph = Glyph {
                 width: 8, height: 12, origin_x: 0, origin_y: -12, advance: 8, data_offset: 0,
             };
@@ -409,6 +431,12 @@ pub(super) fn get_glyph(
                 [0, 255, 255, 255, 255, 255, 255, 0],
                 LEGS, LEGS,
             ];
+            const A_CIRCUMFLEX: [[u8; 8]; 12] = {
+                let mut rows = A_GRAVE;
+                rows[0] = TIP;
+                rows[1] = [0, 0, 255, 0, 0, 255, 0, 0];
+                rows
+            };
             const A_TILDE: [[u8; 8]; 12] = {
                 let mut rows = A_GRAVE;
                 rows[0] = [0, 0, 255, 255, 0, 255, 0, 0];
@@ -424,6 +452,7 @@ pub(super) fn get_glyph(
                 [0; 8], CAP, CURVE, SIDES, SIDES, SIDES, SIDES, SIDES, CURVE, CAP,
             ];
             let ink = match ch {
+                MAC_ROMAN_CAPITAL_A_CIRCUMFLEX => &A_CIRCUMFLEX,
                 MAC_ROMAN_CAPITAL_A_TILDE => &A_TILDE,
                 MAC_ROMAN_CAPITAL_O_TILDE => &O_TILDE,
                 _ => &A_GRAVE,
@@ -737,6 +766,8 @@ pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char
         '·' => MAC_ROMAN_MIDDLE_DOT,
         '‚' => MAC_ROMAN_SINGLE_LOW_QUOTE,
         '„' => MAC_ROMAN_DOUBLE_LOW_QUOTE,
+        '‰' => MAC_ROMAN_PER_MILLE,
+        'Â' => MAC_ROMAN_CAPITAL_A_CIRCUMFLEX,
         'Ω' => MAC_ROMAN_OMEGA,
         '¿' => MAC_ROMAN_INVERTED_QUESTION,
         '¡' => MAC_ROMAN_INVERTED_EXCLAMATION,
@@ -10319,6 +10350,45 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(addr, 38);
                 assert_eq!(&pixels[..11], &pixels[27..]);
                 assert_eq!(&pixels[11..27], &[0x11; 16]);
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_per_mille_and_a_circumflex_match_mac_os_edit_text() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, starting thirteen rows above the baseline.
+        let rows = [
+            ".......................",
+            "..................##...",
+            ".................#..#..",
+            ".......................",
+            ".###...#..........##...",
+            "##.##..#..........##...",
+            "##.##.#..........####..",
+            ".###..#..........####..",
+            ".....#...........#..##.",
+            "....#.###..###..##..##.",
+            "....###.####.##.######.",
+            "...#.##.####.####....##",
+            "...#..###..###.##....##",
+            ".......................",
+            ".......................",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "‰Â", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(TrapDispatcher::fb_measure_string("‰", 0, size), 15);
+            assert_eq!(TrapDispatcher::fb_measure_string("Â", 0, size), 8);
+            assert_eq!(advance, 23);
+            assert_eq!(TrapDispatcher::fb_measure_string("‰Â", 0, size), advance);
+            for (row, expected) in rows.iter().enumerate() {
+                let addr = base + (y as u32 - 13 + row as u32) * 800 + 100;
+                let pixels = bus.read_bytes(addr, 23);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(&ink, expected, "size {size}, row {row}");
             }
         }
     }
