@@ -2682,6 +2682,10 @@ pub(super) fn get_glyph(
     const CAPITAL_A_TILDE: char = 0xCCu8 as char;
     const CAPITAL_O_TILDE: char = 0xCDu8 as char;
     const CAPITAL_A_CIRCUMFLEX: char = 0xE5u8 as char;
+    const CAPITAL_E_CIRCUMFLEX: char = 0xE6u8 as char;
+    const CAPITAL_A_ACUTE: char = 0xE7u8 as char;
+    const CAPITAL_E_DIAERESIS: char = 0xE8u8 as char;
+    const CAPITAL_E_GRAVE: char = 0xE9u8 as char;
     const CAPITAL_A_GRAVE: char = 0xCBu8 as char;
     const FLORIN: char = 0xC4u8 as char;
     const APPROX_EQUAL: char = 0xC5u8 as char;
@@ -2711,7 +2715,7 @@ pub(super) fn get_glyph(
     const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 glyphs in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | SMALL_AE | SMALL_SLASHED_O | INVERTED_QUESTION | INVERTED_EXCLAMATION | LOGICAL_NOT | SQUARE_ROOT | CAPITAL_A_GRAVE | CAPITAL_A_CIRCUMFLEX | CAPITAL_A_TILDE | CAPITAL_O_TILDE | CAPITAL_OE | SMALL_OE | DIVISION | LOZENGE | SMALL_Y_DIAERESIS | CAPITAL_Y_DIAERESIS | FLORIN | APPROX_EQUAL | INCREMENT | NONBREAKING_SPACE | SINGLE_LEFT | SINGLE_RIGHT | FI_LIGATURE | FL_LIGATURE | DOUBLE_DAGGER | MIDDLE_DOT | SINGLE_LOW_QUOTE | DOUBLE_LOW_QUOTE | PER_MILLE | OMEGA | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | SMALL_AE | SMALL_SLASHED_O | INVERTED_QUESTION | INVERTED_EXCLAMATION | LOGICAL_NOT | SQUARE_ROOT | CAPITAL_A_GRAVE | CAPITAL_A_CIRCUMFLEX | CAPITAL_E_CIRCUMFLEX | CAPITAL_A_ACUTE | CAPITAL_E_DIAERESIS | CAPITAL_E_GRAVE | CAPITAL_A_TILDE | CAPITAL_O_TILDE | CAPITAL_OE | SMALL_OE | DIVISION | LOZENGE | SMALL_Y_DIAERESIS | CAPITAL_Y_DIAERESIS | FLORIN | APPROX_EQUAL | INCREMENT | NONBREAKING_SPACE | SINGLE_LEFT | SINGLE_RIGHT | FI_LIGATURE | FL_LIGATURE | DOUBLE_DAGGER | MIDDLE_DOT | SINGLE_LOW_QUOTE | DOUBLE_LOW_QUOTE | PER_MILLE | OMEGA | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
@@ -3022,7 +3026,28 @@ pub(super) fn get_glyph(
             return Some((&SYMBOL, &*INK));
         }
 
-        if matches!(ch, CAPITAL_A_GRAVE | CAPITAL_A_CIRCUMFLEX | CAPITAL_A_TILDE | CAPITAL_O_TILDE) {
+        if matches!(ch, CAPITAL_E_CIRCUMFLEX | CAPITAL_E_DIAERESIS | CAPITAL_E_GRAVE) {
+            const LETTER: Glyph = Glyph {
+                width: 7, height: 12, origin_x: 0, origin_y: -12, advance: 7, data_offset: 0,
+            };
+            fn bitmap(accent: [u8; 2]) -> [u8; 84] {
+                let rows = [
+                    accent[0], accent[1], 0, 0x7E, 0x60, 0x60, 0x60, 0x7C, 0x60, 0x60, 0x60, 0x7E,
+                ];
+                std::array::from_fn(|i| if rows[i / 7] & (128 >> (i % 7)) != 0 { 255 } else { 0 })
+            }
+            static CIRCUMFLEX: LazyLock<[u8; 84]> = LazyLock::new(|| bitmap([0x18, 0x24]));
+            static DIAERESIS: LazyLock<[u8; 84]> = LazyLock::new(|| bitmap([0x24, 0x24]));
+            static GRAVE: LazyLock<[u8; 84]> = LazyLock::new(|| bitmap([0x30, 0x18]));
+            let ink = match ch {
+                CAPITAL_E_CIRCUMFLEX => &CIRCUMFLEX,
+                CAPITAL_E_DIAERESIS => &DIAERESIS,
+                _ => &GRAVE,
+            };
+            return Some((&LETTER, &**ink));
+        }
+
+        if matches!(ch, CAPITAL_A_GRAVE | CAPITAL_A_CIRCUMFLEX | CAPITAL_A_ACUTE | CAPITAL_A_TILDE | CAPITAL_O_TILDE) {
             const LETTER: Glyph = Glyph {
                 width: 8, height: 12, origin_x: 0, origin_y: -12, advance: 8, data_offset: 0,
             };
@@ -3036,6 +3061,9 @@ pub(super) fn get_glyph(
             static A_CIRCUMFLEX: LazyLock<[u8; 96]> = LazyLock::new(|| bitmap([
                 0x18, 0x24, 0x00, 0x18, 0x18, 0x3C, 0x3C, 0x26, 0x66, 0x7E, 0xC3, 0xC3,
             ]));
+            static A_ACUTE: LazyLock<[u8; 96]> = LazyLock::new(|| bitmap([
+                0x0C, 0x18, 0x00, 0x18, 0x18, 0x3C, 0x3C, 0x26, 0x66, 0x7E, 0xC3, 0xC3,
+            ]));
             static A_TILDE: LazyLock<[u8; 96]> = LazyLock::new(|| bitmap([
                 0x34, 0x58, 0x00, 0x18, 0x18, 0x3C, 0x3C, 0x26, 0x66, 0x7E, 0xC3, 0xC3,
             ]));
@@ -3044,6 +3072,7 @@ pub(super) fn get_glyph(
             ]));
             let ink = match ch {
                 CAPITAL_A_CIRCUMFLEX => &A_CIRCUMFLEX,
+                CAPITAL_A_ACUTE => &A_ACUTE,
                 CAPITAL_A_TILDE => &A_TILDE,
                 CAPITAL_O_TILDE => &O_TILDE,
                 _ => &A_GRAVE,
