@@ -2660,6 +2660,8 @@ pub(super) fn get_glyph(
 ) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
     // PPC text passes MacRoman bytes widened to char without Unicode decoding.
     const NONBREAKING_SPACE: char = 0xCAu8 as char;
+    const DOUBLE_DAGGER: char = 0xE0u8 as char;
+    const MIDDLE_DOT: char = 0xE1u8 as char;
     const FI_LIGATURE: char = 0xDEu8 as char;
     const FL_LIGATURE: char = 0xDFu8 as char;
     const SINGLE_LEFT: char = 0xDCu8 as char;
@@ -2705,7 +2707,7 @@ pub(super) fn get_glyph(
     const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 glyphs in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | SMALL_AE | SMALL_SLASHED_O | INVERTED_QUESTION | INVERTED_EXCLAMATION | LOGICAL_NOT | SQUARE_ROOT | CAPITAL_A_GRAVE | CAPITAL_A_TILDE | CAPITAL_O_TILDE | CAPITAL_OE | SMALL_OE | DIVISION | LOZENGE | SMALL_Y_DIAERESIS | CAPITAL_Y_DIAERESIS | FLORIN | APPROX_EQUAL | INCREMENT | NONBREAKING_SPACE | SINGLE_LEFT | SINGLE_RIGHT | FI_LIGATURE | FL_LIGATURE | OMEGA | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | SMALL_AE | SMALL_SLASHED_O | INVERTED_QUESTION | INVERTED_EXCLAMATION | LOGICAL_NOT | SQUARE_ROOT | CAPITAL_A_GRAVE | CAPITAL_A_TILDE | CAPITAL_O_TILDE | CAPITAL_OE | SMALL_OE | DIVISION | LOZENGE | SMALL_Y_DIAERESIS | CAPITAL_Y_DIAERESIS | FLORIN | APPROX_EQUAL | INCREMENT | NONBREAKING_SPACE | SINGLE_LEFT | SINGLE_RIGHT | FI_LIGATURE | FL_LIGATURE | DOUBLE_DAGGER | MIDDLE_DOT | OMEGA | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
@@ -2895,6 +2897,25 @@ pub(super) fn get_glyph(
             };
             return Some((&BLANK, &[]));
         }
+        // Chicago 12 on Mac OS 8.1 places both marks one pixel inside the cell.
+        if ch == DOUBLE_DAGGER {
+            const DAGGER: Glyph = Glyph {
+                width: 4, height: 11, origin_x: 1, origin_y: -9, advance: 5, data_offset: 0,
+            };
+            const STEM: [u8; 4] = [0, 255, 255, 0];
+            const BAR: [u8; 4] = [255; 4];
+            const INK: [[u8; 4]; 11] = [
+                STEM, STEM, BAR, STEM, BAR, STEM, STEM, STEM, STEM, STEM, STEM,
+            ];
+            return Some((&DAGGER, INK.as_flattened()));
+        }
+        if ch == MIDDLE_DOT {
+            const DOT: Glyph = Glyph {
+                width: 2, height: 2, origin_x: 1, origin_y: -5, advance: 4, data_offset: 0,
+            };
+            return Some((&DOT, &[255; 4]));
+        }
+
         if matches!(ch, FI_LIGATURE | FL_LIGATURE) {
             // Both ligatures share the stems. Only ﬁ has a trailing blank column.
             const FI: Glyph = Glyph {

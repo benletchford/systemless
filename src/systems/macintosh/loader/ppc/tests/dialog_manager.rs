@@ -13106,6 +13106,28 @@ fn modal_chicago_nonbreaking_space_matches_mac_os_edit_field() {
 }
 
 #[test]
+fn modal_chicago_double_dagger_and_middle_dot_match_mac_os_edit_field() {
+    // Mac OS 8.1 NewDialog, measured between repeated marks and a following @.
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    for size in [0, 12] {
+        let (dagger, data) = get_glyph(font, size, char::from(0xE0)).unwrap();
+        assert_eq!((dagger.width, dagger.height, dagger.advance), (4, 11, 5));
+        assert_eq!((dagger.origin_x, dagger.origin_y), (1, -9));
+        let start = dagger.data_offset;
+        for (y, row) in data[start..start + 44].chunks_exact(4).enumerate() {
+            let edge = if matches!(y, 2 | 4) { 255 } else { 0 };
+            assert_eq!(row, [edge, 255, 255, edge]);
+        }
+
+        let (dot, data) = get_glyph(font, size, char::from(0xE1)).unwrap();
+        assert_eq!((dot.width, dot.height, dot.advance), (2, 2, 4));
+        assert_eq!((dot.origin_x, dot.origin_y), (1, -5));
+        assert_eq!(&data[dot.data_offset..dot.data_offset + 4], &[255; 4]);
+        assert_eq!(ppc_text_width_bytes(font, size, 0, b"\xE0\xE1@"), 20);
+    }
+}
+
+#[test]
 fn modal_chicago_f_ligatures_match_mac_os_edit_field() {
     // Mac OS 8.1 NewDialog repeats ﬁ every eight pixels and ﬂ every seven.
     let font = PPC_QD_TEXT_FONT_DEFAULT;
