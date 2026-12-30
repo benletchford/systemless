@@ -9531,6 +9531,7 @@ fn fsdispatch_pbdircreate_creates_child_directory_and_returns_dirid() {
     // Inside Macintosh Volume IV, IV-146.
     let (mut disp, mut cpu, mut bus) = setup();
 
+    bus.write_long(addr::TIME, 0x1234_5678);
     let parent_dir_id = disp.ensure_vfs_directory("System Folder/Preferences");
     let pb = 0x300000u32;
     setup_param_block(&mut bus, &mut cpu, pb, b"Sierra");
@@ -9545,6 +9546,14 @@ fn fsdispatch_pbdircreate_creates_child_directory_and_returns_dirid() {
     assert_eq!(bus.read_word(pb + 16) as i16, 0);
     let created_dir_id = bus.read_long(pb + 48);
     assert_ne!(created_dir_id, parent_dir_id);
+    bus.write_word(pb + 28, 0xffff);
+    bus.write_long(pb + 80, u32::MAX);
+    cpu.write_reg(Register::D0, 9);
+    call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+    assert_eq!(bus.read_long(pb + 72), 0x1234_5678);
+    assert_eq!(bus.read_long(pb + 76), 0x1234_5678);
+    assert_eq!(bus.read_long(pb + 80), 0);
     assert_eq!(
         disp.directory_path_for_id(created_dir_id),
         Some("System Folder/Preferences/Sierra")
@@ -9945,6 +9954,7 @@ fn fsdispatch_pbsetcatinfo_updates_directory_finder_info() {
     bus.write_word(pb + 40, 0x0400);
     bus.write_bytes(pb + 42, &[0xff, 0xf0, 0, 11, 0, 4]);
     let extended = [0x1b; 16];
+    bus.write_bytes(pb + 72, b"abcdefghijkl");
     bus.write_bytes(pb + 84, &extended);
     cpu.write_reg(Register::D0, 10);
 
@@ -9956,6 +9966,7 @@ fn fsdispatch_pbsetcatinfo_updates_directory_finder_info() {
     assert_eq!(directory.creator, u32::from_be_bytes(*b"MACS"));
     assert_eq!(directory.finder_flags, 0x0400);
     bus.fill_zeros(pb + 32, 16);
+    bus.write_bytes(pb + 72, &[0xcc; 12]);
     bus.fill_zeros(pb + 84, 16);
     cpu.write_reg(Register::D0, 9);
     call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
@@ -9963,6 +9974,7 @@ fn fsdispatch_pbsetcatinfo_updates_directory_finder_info() {
     assert_eq!(bus.read_long(pb + 32), 0x0064_0078);
     assert_eq!(bus.read_long(pb + 36), 0x012c_01a4);
     assert_eq!(bus.read_bytes(pb + 42, 6), [0xff, 0xf0, 0, 11, 0, 4]);
+    assert_eq!(bus.read_bytes(pb + 72, 12), b"abcdefghijkl".as_slice());
     assert_eq!(bus.read_bytes(pb + 84, 16), extended);
 }
 

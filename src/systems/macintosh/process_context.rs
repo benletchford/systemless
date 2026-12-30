@@ -4224,12 +4224,18 @@ pub(crate) struct DirectoryFinderLayout {
 pub(crate) struct ProcessVfsDirectoryRecords {
     entries: Vec<ProcessVfsDirectory>,
     layouts: HashMap<u32, DirectoryFinderLayout>,
+    // Creation, modification and backup times, keyed by stable directory ID.
+    dates: HashMap<u32, [u32; 3]>,
     revision: u64,
 }
 
 impl Clone for ProcessVfsDirectoryRecords {
     fn clone(&self) -> Self {
-        Self { layouts: self.layouts.clone(), ..Self::from(self.entries.clone()) }
+        Self {
+            layouts: self.layouts.clone(),
+            dates: self.dates.clone(),
+            ..Self::from(self.entries.clone())
+        }
     }
 }
 
@@ -4240,11 +4246,20 @@ impl From<Vec<ProcessVfsDirectory>> for ProcessVfsDirectoryRecords {
         } else {
             next_vfs_directories_revision()
         };
-        Self { entries, revision, layouts: HashMap::new() }
+        Self { entries, revision, layouts: HashMap::new(), dates: HashMap::new() }
     }
 }
 
 impl ProcessVfsDirectoryRecords {
+    pub(crate) fn dates(&self, id: u32) -> [u32; 3] {
+        self.dates.get(&id).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn set_dates(&mut self, id: u32, dates: [u32; 3]) {
+        self.revision = next_vfs_directories_revision();
+        self.dates.insert(id, dates);
+    }
+
     pub(crate) fn finder_layout(&self, id: u32) -> DirectoryFinderLayout {
         self.layouts.get(&id).copied().unwrap_or_default()
     }

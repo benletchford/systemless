@@ -555,6 +555,13 @@ pub(super) fn ppc_pb_set_cat_info(
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
     }
     if entry.is_directory {
+        let (Some(created), Some(modified), Some(backup)) = (
+            memory.read_u32_be(pb + 72),
+            memory.read_u32_be(pb + 76),
+            memory.read_u32_be(pb + 80),
+        ) else {
+            return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
+        };
         let mut layout = crate::process_context::DirectoryFinderLayout {
             bounds: [0; 8],
             location_and_view: location,
@@ -575,6 +582,7 @@ pub(super) fn ppc_pb_set_cat_info(
         directory.dirty = true;
         let id = directory.dir_id;
         vfs_directories.set_finder_layout(id, layout);
+        vfs_directories.set_dates(id, [created, modified, backup]);
     } else {
         let mut found = false;
         for file in vfs_files
@@ -1860,8 +1868,10 @@ pub(super) fn ppc_fill_directory_catalog_info(
         entry_count = entry_count.saturating_add(1);
     }
     memory.write_u16_be(pb + 52, entry_count.min(u16::MAX as usize) as u16)?;
-    memory.write_u32_be(pb + 72, 0)?;
-    memory.write_u32_be(pb + 76, 0)?;
+    let [created, modified, backup] = vfs_directories.dates(directory.dir_id);
+    memory.write_u32_be(pb + 72, created)?;
+    memory.write_u32_be(pb + 76, modified)?;
+    memory.write_u32_be(pb + 80, backup)?;
     memory.write_u32_be(pb + 100, directory.parent_dir_id)?;
     Some(())
 }
@@ -6429,7 +6439,7 @@ pub(super) fn initial_ppc_vfs_directories() -> Vec<PpcVfsDirectory> {
 pub(super) fn ppc_dir_create(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
-    vfs_directories: &mut Vec<PpcVfsDirectory>,
+    vfs_directories: &mut ProcessVfsDirectoryRecords,
     next_vfs_dir_id: &mut u32,
     default_dir_id: u32,
     vfs_volumes: &[PpcVfsVolumeRecord],
@@ -6466,6 +6476,8 @@ pub(super) fn ppc_dir_create(
         return PPC_PARAM_ERR;
     }
     *next_vfs_dir_id = next_dir_id;
+    let now = ppc_current_mac_time(memory);
+    vfs_directories.set_dates(dir_id, [now, now, 0]);
     vfs_directories.push(PpcVfsDirectory {
         dir_id,
         parent_dir_id,
@@ -6481,7 +6493,7 @@ pub(super) fn ppc_dir_create(
 pub(super) fn ppc_fsp_dir_create(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
-    vfs_directories: &mut Vec<PpcVfsDirectory>,
+    vfs_directories: &mut ProcessVfsDirectoryRecords,
     next_vfs_dir_id: &mut u32,
     default_dir_id: u32,
     vfs_volumes: &[PpcVfsVolumeRecord],
@@ -6523,6 +6535,8 @@ pub(super) fn ppc_fsp_dir_create(
         return PPC_PARAM_ERR;
     }
     *next_vfs_dir_id = next_dir_id;
+    let now = ppc_current_mac_time(memory);
+    vfs_directories.set_dates(dir_id, [now, now, 0]);
     vfs_directories.push(PpcVfsDirectory {
         dir_id,
         parent_dir_id,

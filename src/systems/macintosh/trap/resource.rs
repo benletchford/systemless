@@ -7081,6 +7081,8 @@ impl super::TrapDispatcher {
                                     -48i16 // dupFNErr
                                 } else {
                                     let new_dir_id = self.ensure_vfs_directory(&child_path);
+                                    let now = bus.read_long(addr::TIME);
+                                    self.vfs_directories.with_mut(|dirs| dirs.set_dates(new_dir_id, [now, now, 0]));
                                     if created_dir_id_ptr != 0 {
                                         bus.write_long(created_dir_id_ptr, new_dir_id);
                                     }
@@ -7922,6 +7924,8 @@ impl super::TrapDispatcher {
                                 -48i16 // dupFNErr
                             } else {
                                 let new_dir_id = self.ensure_vfs_directory(&child_path);
+                                let now = bus.read_long(addr::TIME);
+                                self.vfs_directories.with_mut(|dirs| dirs.set_dates(new_dir_id, [now, now, 0]));
                                 if let Some(ref dir) = self.output_dir {
                                     let _ = std::fs::create_dir_all(dir.join(&child_path));
                                 }
@@ -8164,6 +8168,11 @@ impl super::TrapDispatcher {
                                     directory.dirty = true;
                                     let id = directory.dir_id;
                                     directories.set_finder_layout(id, layout);
+                                    directories.set_dates(id, [
+                                        bus.read_long(pb + 72),
+                                        bus.read_long(pb + 76),
+                                        bus.read_long(pb + 80),
+                                    ]);
                                 }
                             });
                             0
@@ -8816,8 +8825,10 @@ impl super::TrapDispatcher {
             .saturating_add(child_file_count)
             .min(u16::MAX as usize) as u16;
         bus.write_word(pb + 52, entry_count); // ioDrNmFls
-        bus.write_long(pb + 72, 0);
-        bus.write_long(pb + 76, 0);
+        let [created, modified, backup] = self.vfs_directories.dates(directory.dir_id);
+        bus.write_long(pb + 72, created);
+        bus.write_long(pb + 76, modified);
+        bus.write_long(pb + 80, backup);
         // ioDrParID: parent directory ID. A mounted volume's root reports
         // fsRtParID. Files 1992, 1-27, 2-85 and 2-192
         bus.write_long(pb + 100, self.hfs_directory_parent_id(vref, directory));
@@ -8892,6 +8903,7 @@ impl super::TrapDispatcher {
             finder_info[..4].copy_from_slice(&directory.file_type.to_be_bytes());
             finder_info[4..8].copy_from_slice(&directory.creator.to_be_bytes());
             finder_info[8..10].copy_from_slice(&directory.finder_flags.to_be_bytes());
+            let [created_date, modified_date, backup_date] = self.vfs_directories.dates(directory.dir_id);
             entries.push(CatSearchEntry {
                 name,
                 vref_num: volume_ref_num,
@@ -8903,9 +8915,9 @@ impl super::TrapDispatcher {
                 data_length: 0,
                 resource_length: 0,
                 child_count,
-                created_date: 0,
-                modified_date: 0,
-                backup_date: 0,
+                created_date,
+                modified_date,
+                backup_date,
             });
         }
 
