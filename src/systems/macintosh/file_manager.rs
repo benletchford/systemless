@@ -522,6 +522,59 @@ pub(crate) const SYSTEM_FOLDER_PATH: &str = "System Folder";
 /// dupFNErr: duplicate filename.
 pub(crate) const DUP_FN_ERR: i16 = -48;
 
+/// FindFolder root-level folders are independent of the System Folder.
+/// Programming for System 7, pp. 58–59. Only new folders are hidden.
+pub(crate) fn find_root_folder(
+    volumes: &[ProcessVfsVolumeRecord],
+    directories: &mut Vec<ProcessVfsDirectory>,
+    next_id: &mut u32,
+    requested: i16,
+    name: &str,
+    create: bool,
+    file_exists: impl FnOnce(&str) -> bool,
+) -> Result<(i16, u32), i16> {
+    let vref = match requested {
+        i16::MIN | 0 => BOOT_VOLUME_REF_NUM,
+        other => other,
+    };
+    let volume = volumes.iter().find(|v| v.ref_num == vref);
+    let (parent_dir_id, path) = if vref == BOOT_VOLUME_REF_NUM {
+        (ROOT_DIR_ID, name.to_owned())
+    } else {
+        let root = volume.ok_or(NSV_ERR)?.root_dir_id;
+        let dir = directories.iter().find(|d| d.dir_id == root).ok_or(NSV_ERR)?;
+        (root, format!("{}/{name}", dir.path))
+    };
+    if file_exists(&path) {
+        return Err(DUP_FN_ERR);
+    }
+    if let Some(dir) = directories.iter().find(|d| d.path.eq_ignore_ascii_case(&path)) {
+        // Never expose a mounted root, even for a volume named Trash.
+        if volumes.iter().any(|v| v.root_dir_id == dir.dir_id) {
+            return Err(if create { DUP_FN_ERR } else { FNF_ERR });
+        }
+        return Ok((vref, dir.dir_id));
+    }
+    if !create {
+        return Err(FNF_ERR);
+    }
+    if let Some(err) = volume.and_then(|v| volume_lock_error(v.attributes)) {
+        return Err(err);
+    }
+    let dir_id = *next_id;
+    *next_id = dir_id.checked_add(1).ok_or(-50i16)?;
+    directories.push(ProcessVfsDirectory {
+        dir_id,
+        parent_dir_id,
+        path,
+        creator: u32::from_be_bytes(*b"MACS"),
+        file_type: u32::from_be_bytes(*b"fold"),
+        finder_flags: 0x4000, // kIsInvisible
+        dirty: true,
+    });
+    Ok((vref, dir_id))
+}
+
 /// The catalogue a by-name lookup reads, borrowed from the process's shared
 /// file system.
 pub(crate) struct Catalog<'a> {
@@ -1078,6 +1131,58 @@ mod resolver_tests {
         assert_eq!(
             fixture.resolve(0, 0, ":Data:Levels"),
             Ok("App Folder/Data/Levels".to_string())
+        );
+    }
+
+    #[test]
+    fn trash_lookup_rejects_collisions_and_locked_creation_without_allocating() {
+        let mut fixture = Fixture::new(&[], &[(30, "CD")]);
+        fixture.volumes.push(ProcessVfsVolumeRecord {
+            ref_num: -2,
+            name: "Game CD".to_string(),
+            root_dir_id: 30,
+            attributes: 0x0080,
+            file_count: 0,
+            allocation_block_count: 0,
+            allocation_block_size: 0,
+            clump_size: 0,
+            free_blocks: 0,
+            bitmap_start: 0,
+            allocation_pointer: 0,
+            allocation_start: 0,
+            next_catalog_id: 0,
+            created_date: 0,
+            modified_date: 0,
+        });
+        let mut next = 40;
+        let mut find = |vref, file| {
+            find_root_folder(
+                &fixture.volumes,
+                &mut fixture.directories,
+                &mut next,
+                vref,
+                "Trash",
+                true,
+                |path| file && path == "Trash",
+            )
+        };
+        assert_eq!(find(-1, true), Err(DUP_FN_ERR));
+        assert_eq!(find(-2, false), Err(W_PR_ERR));
+        assert_eq!(find(-3, false), Err(NSV_ERR));
+        assert_eq!(next, 40);
+        assert_eq!(fixture.directories.len(), 1);
+        fixture.directories.push(directory(31, "CD/tRaSh"));
+        assert_eq!(
+            find_root_folder(
+                &fixture.volumes,
+                &mut fixture.directories,
+                &mut next,
+                -2,
+                "Trash",
+                true,
+                |_| false,
+            ),
+            Ok((-2, 31))
         );
     }
 

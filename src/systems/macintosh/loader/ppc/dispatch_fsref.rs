@@ -1108,15 +1108,22 @@ fn ppc_fs_rename_unicode(ctx: &mut PpcFsRefContext) -> Result<i16, i16> {
 /// FSFindFolder(short vRefNum, OSType folderType, Boolean createFolder,
 /// FSRef *foundRef): FindFolder's directory as an FSRef (Folders.h).
 fn ppc_fs_find_folder(ctx: &mut PpcFsRefContext) -> Result<i16, i16> {
-    let (folder_type, out) = (ctx.cpu.gpr[4], ctx.cpu.gpr[6]);
-    if out == 0 {
+    let out = ctx.cpu.gpr[6];
+    if out == 0 || !ppc_memory_can_write_bytes(ctx.memory, out, PPC_FSREF_SIZE) {
         return Err(PPC_PARAM_ERR);
     }
-    let dir_id = ppc_find_folder_dir_id(folder_type);
+    let (volume, dir_id) = ppc_find_folder(
+        ctx.cpu,
+        ctx.vfs_volumes,
+        ctx.vfs_directories,
+        ctx.next_vfs_dir_id,
+        ctx.vfs_files,
+        ctx.vfs_resource_files,
+    )?;
     let path = ppc_directory_path_for_id(ctx.vfs_directories, dir_id)
         .ok_or(PPC_FNF_ERR)?
         .to_string();
-    let object = ppc_fsref_object_for_path(ctx, PPC_BOOT_VOLUME_REF_NUM, &path);
+    let object = ppc_fsref_object_for_path(ctx, volume, &path);
     ppc_fsref_write_output(ctx, out, &object)?;
     Ok(PPC_NO_ERR)
 }

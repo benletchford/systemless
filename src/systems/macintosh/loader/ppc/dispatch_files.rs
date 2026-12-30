@@ -971,10 +971,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             ),
         ))),
         PpcImportDispatcherTarget::FindFolder => {
-            let folder_type = cpu.gpr[4];
             let found_vref_ptr = cpu.gpr[6];
             let found_dir_id_ptr = cpu.gpr[7];
-            let found_dir_id = ppc_find_folder_dir_id(folder_type);
             if found_vref_ptr == 0
                 || found_dir_id_ptr == 0
                 || !ppc_memory_can_write_bytes(memory, found_vref_ptr, 2)
@@ -982,7 +980,13 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             {
                 Some(PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR)))
             } else {
-                let _ = memory.write_u16_be(found_vref_ptr, PPC_BOOT_VOLUME_REF_NUM as u16);
+                let (volume, found_dir_id) = match ppc_find_folder(
+                    cpu, vfs_volumes, vfs_directories, next_vfs_dir_id, vfs_files, vfs_resource_files,
+                ) {
+                    Ok(pair) => pair,
+                    Err(err) => return Some(PpcImportAction::Return(ppc_i16_result(err))),
+                };
+                let _ = memory.write_u16_be(found_vref_ptr, volume as u16);
                 let _ = memory.write_u32_be(found_dir_id_ptr, found_dir_id);
                 Some(PpcImportAction::Return(ppc_i16_result(PPC_NO_ERR)))
             }

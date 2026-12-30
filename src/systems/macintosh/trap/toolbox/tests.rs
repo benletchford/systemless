@@ -23217,3 +23217,36 @@ fn alias_get_info_reads_names_and_new_alias_minimal_reports_missing_targets() {
     assert_eq!(bus.read_word(sp + 8) as i16, -43);
     assert_eq!(bus.read_long(alias_out), 0);
 }
+
+#[test]
+fn aliasdispatch_find_folder_trash_is_per_volume() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let spare = disp.mount_vfs_volume("Spare", 0, 0, 1, 512, 512, 1, 0, 0, 0, 100, 0, 0);
+    let mut find = |vref: i16, create: bool| {
+        cpu.write_reg(Register::A7, TEST_SP);
+        cpu.write_reg(Register::D0, 0);
+        bus.write_long(TEST_SP, 0x340000);
+        bus.write_long(TEST_SP + 4, 0x340100);
+        bus.write_word(TEST_SP + 8, u16::from(create));
+        bus.write_long(TEST_SP + 10, u32::from_be_bytes(*b"trsh"));
+        bus.write_word(TEST_SP + 14, vref as u16);
+        disp.dispatch_toolbox(true, 0x023, &mut cpu, &mut bus).unwrap().unwrap();
+        let err = bus.read_word(TEST_SP + 16) as i16;
+        if err != 0 {
+            return Err(err);
+        }
+        Ok((bus.read_word(0x340100) as i16, bus.read_long(0x340000)))
+    };
+    for (input, volume) in [(i16::MIN, -1), (spare, spare)] {
+        assert_eq!(find(input, false), Err(-43));
+        let result = find(input, true).unwrap();
+        assert_eq!(result.0, volume);
+        assert_ne!(result.1, 2);
+        assert_eq!(find(volume, false), Ok(result));
+        assert_eq!(find(volume, true), Ok(result));
+    }
+    for path in ["Trash", "Spare/Trash"] {
+        let dir = disp.vfs_directories.iter().find(|d| d.path == path).unwrap();
+        assert_ne!(dir.finder_flags & 0x4000, 0);
+    }
+}
