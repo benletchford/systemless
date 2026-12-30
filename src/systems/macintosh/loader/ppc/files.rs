@@ -4327,20 +4327,29 @@ pub(super) fn ppc_pb_flush_file(cpu: &PpcCpu, memory: &mut PpcSectionMem, files:
     ppc_complete_pb(memory, pb, result)
 }
 
-pub(super) fn ppc_pb_position(mode: u16, offset: i32, mark: u32, eof: usize) -> Option<usize> {
+fn ppc_pb_position(mode: u16, offset: i32, mark: u32, eof: usize) -> Result<usize, i16> {
     let base = match mode & 0x000f {
-        0 => i64::from(mark),
+        0 => return Ok(mark as usize),
         1 => 0,
-        2 => i64::try_from(eof).ok()?,
-        3 => i64::from(mark),
-        _ => return None,
+        2 => eof,
+        3 => mark as usize,
+        _ => return Err(PPC_PARAM_ERR),
     };
-    let delta = if mode & 0x000f == 0 {
-        0
-    } else {
-        i64::from(offset)
-    };
-    usize::try_from(base.checked_add(delta)?).ok()
+    base.checked_add_signed(offset as isize)
+        .ok_or(if offset < 0 {
+            PPC_POS_ERR
+        } else {
+            PPC_PARAM_ERR
+        })
+}
+
+fn ppc_transfer_position_error(memory: &mut PpcSectionMem, pb: u32, mark: u32, error: i16) -> i16 {
+    if error == PPC_POS_ERR {
+        // No bytes transferred. Report the unchanged mark.
+        let _ = memory.write_u32_be(pb + 40, 0);
+        let _ = memory.write_u32_be(pb + 46, mark);
+    }
+    ppc_complete_pb(memory, pb, error)
 }
 
 pub(super) fn ppc_pb_read(
@@ -4377,13 +4386,10 @@ pub(super) fn ppc_pb_read(
     else {
         return ppc_complete_pb(memory, pb, PPC_FNF_ERR);
     };
-    let Some(start) = ppc_pb_position(
-        position_mode,
-        position_offset,
-        files[file_index].position,
-        vfs_file.data.len(),
-    ) else {
-        return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
+    let mark = files[file_index].position;
+    let start = match ppc_pb_position(position_mode, position_offset, mark, vfs_file.data.len()) {
+        Ok(start) => start,
+        Err(error) => return ppc_transfer_position_error(memory, pb, mark, error),
     };
     if start > vfs_file.data.len() {
         return ppc_complete_pb(memory, pb, PPC_POS_ERR);
@@ -4468,13 +4474,15 @@ pub(super) fn ppc_pb_write(
     else {
         return ppc_complete_pb(memory, pb, PPC_FNF_ERR);
     };
-    let Some(start) = ppc_pb_position(
+    let mark = files[file_index].position;
+    let start = match ppc_pb_position(
         position_mode,
         position_offset,
-        files[file_index].position,
+        mark,
         vfs_files[vfs_file_index].data.len(),
-    ) else {
-        return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
+    ) {
+        Ok(start) => start,
+        Err(error) => return ppc_transfer_position_error(memory, pb, mark, error),
     };
     let Ok(write_len) = usize::try_from(requested_count) else {
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
@@ -4599,7 +4607,7 @@ pub(super) fn ppc_pb_set_fpos(
     else {
         return ppc_complete_pb(memory, pb, PPC_FNF_ERR);
     };
-    let Some(position) = ppc_pb_position(
+    let Ok(position) = ppc_pb_position(
         position_mode,
         position_offset,
         files[file_index].position,

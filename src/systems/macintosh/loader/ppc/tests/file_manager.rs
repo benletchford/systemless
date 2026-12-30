@@ -15469,3 +15469,30 @@ fn find_folder_trash_is_per_volume_and_never_returns_a_root() {
         assert_ne!(dir.finder_flags & 0x4000, 0);
     }
 }
+
+#[test]
+fn pb_transfers_reject_positions_before_the_start_of_the_file() {
+    for import in ["PBReadSync", "PBWriteSync"] {
+        let mut app = load_pb_read_sync_with_open_file(b"orchard");
+        app.process_file_system
+            .with_mut(|fs| fs.files.with_mut(|files| files[0].position = 4));
+        app.writable_refnums.insert(PPC_FIRST_FILE_REF_NUM as u16);
+        let pb = PPC_DATA_BASE + 0x1000;
+        let mem = &mut app.memory;
+        mem.write_u16_be(pb + 24, PPC_FIRST_FILE_REF_NUM as u16).unwrap();
+        mem.write_u32_be(pb + 32, pb + 100).unwrap();
+        mem.write_u32_be(pb + 36, 2).unwrap();
+        mem.write_u32_be(pb + 40, 99).unwrap();
+        mem.write_u16_be(pb + 44, 3).unwrap(); // fsFromMark
+        mem.write_u32_be(pb + 46, (-6_i32) as u32).unwrap();
+        app.cpu.gpr[3] = pb;
+        let target = dispatcher_target_for_import("InterfaceLib", import);
+        run_test_import(&mut app, target);
+        assert_eq!(app.cpu.gpr[3] as i16, -40, "{import}");
+        assert_eq!(app.memory.read_u16_be(pb + 16).unwrap() as i16, -40);
+        assert_eq!(app.memory.read_u32_be(pb + 40), Some(0));
+        assert_eq!(app.memory.read_u32_be(pb + 46), Some(4));
+        assert_eq!(app.files[0].position, 4);
+        assert_eq!(app.vfs_files[0].data.as_slice(), b"orchard");
+    }
+}
