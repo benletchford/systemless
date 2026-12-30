@@ -5465,8 +5465,16 @@ impl TrapDispatcher {
         self.vfs_volume_by_name(root)
     }
 
+    // Keep the host sidecar convention out of the guest namespace. Like PPC
+    // open forks, internal buffers have a NUL-prefixed key.
+    pub(crate) const RESOURCE_FORK_PREFIX: &'static str = "\0rsrc-";
+
+    pub(crate) fn resource_fork_key(path: &str) -> String {
+        format!("{}{path}", Self::RESOURCE_FORK_PREFIX)
+    }
+
     pub(crate) fn resource_fork_backing_path(path: &str) -> Option<&str> {
-        path.strip_prefix("__rsrc__")
+        path.strip_prefix(Self::RESOURCE_FORK_PREFIX)
             .or_else(|| path.strip_prefix(crate::loader::ppc::PPC_OPEN_RESOURCE_FORK_PREFIX))
     }
 
@@ -5624,9 +5632,9 @@ impl TrapDispatcher {
         for key in keys {
             let normalized = Self::normalize_vfs_path(&key);
             // Resource fork mirrors are backing files, not catalog entries.
-            // Treating their __rsrc__ prefix as a volume creates a second,
+            // Treating their internal prefix as a volume creates a second,
             // longer System Folder path that misdirects FindFolder.
-            if normalized.is_empty() || normalized.starts_with("__rsrc__") {
+            if normalized.is_empty() || Self::resource_fork_backing_path(&key).is_some() {
                 continue;
             }
             let parent = Self::vfs_parent_path(&normalized).to_string();
@@ -7550,7 +7558,7 @@ impl TrapDispatcher {
         // Resource Manager returns the File Manager's access-path reference.
         // Keep raw fork reads, marks and closure on the same path as PBOpenRF.
         // Inside Macintosh: More Macintosh Toolbox (1993), p. 1-58.
-        let backing_key = format!("__rsrc__{vfs_key}");
+        let backing_key = Self::resource_fork_key(&vfs_key);
         // Raw-fork writes are mirrored back to vfs_rsrc immediately. Refresh
         // stale backing after a file has been deleted or recreated.
         self.vfs.insert(backing_key.clone(), rsrc_data.clone());
@@ -9022,7 +9030,7 @@ impl TrapDispatcher {
         );
         if let Some(app_path) = self.launched_app_path().map(str::to_owned) {
             self.vfs
-                .insert(format!("__rsrc__{}", app_path), fork.serialized().to_vec());
+                .insert(Self::resource_fork_key(&app_path), fork.serialized().to_vec());
         }
         let file = self.allocate_resource_fork(fork, bus);
         self.remember_preloaded_resource_residency(0, &file);

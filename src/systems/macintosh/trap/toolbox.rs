@@ -8444,7 +8444,7 @@ impl super::TrapDispatcher {
                     // it, close, then re-open and expect the 81KB to still be there. If we
                     // re-seed from vfs_rsrc here, the writes are lost.
                     let refnum = self.allocate_process_file_refnum();
-                    let rsrc_key = format!("__rsrc__{}", vfs_key);
+                    let rsrc_key = Self::resource_fork_key(&vfs_key);
                     self.vfs.insert_if_absent(rsrc_key.clone(), rsrc_data);
                     self.open_files.insert(refnum, rsrc_key.clone());
                     // Files 1992, 2-8 and 2-117: fsCurPerm grants read/write

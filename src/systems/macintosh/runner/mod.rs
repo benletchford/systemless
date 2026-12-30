@@ -3912,7 +3912,7 @@ impl FixtureRunner {
 
     pub fn vfs_file_summary(&mut self, path: &str) -> Option<VfsFileSummary> {
         let normalized = TrapDispatcher::normalize_vfs_path(path);
-        if normalized.is_empty() || normalized.starts_with("__rsrc__") {
+        if normalized.is_empty() || normalized.starts_with(crate::trap::TrapDispatcher::RESOURCE_FORK_PREFIX) {
             return None;
         }
         self.vfs_file_summary_for_path(&normalized)
@@ -3921,7 +3921,7 @@ impl FixtureRunner {
     pub fn vfs_directory_snapshots(&mut self) -> Vec<VfsDirectorySnapshot> {
         self.dispatcher.ensure_vfs_catalog();
         let mut snapshots: Vec<_> = self.dispatcher.vfs_directories.iter()
-            .filter(|dir| !dir.path.is_empty() && !dir.path.starts_with("__rsrc__"))
+            .filter(|dir| !dir.path.is_empty() && !dir.path.starts_with(crate::trap::TrapDispatcher::RESOURCE_FORK_PREFIX))
             .map(VfsDirectorySnapshot::from)
             .collect();
         snapshots.sort_by(|a, b| a.path.cmp(&b.path));
@@ -3930,7 +3930,7 @@ impl FixtureRunner {
 
     pub fn vfs_directory_snapshot(&mut self, path: &str) -> Option<VfsDirectorySnapshot> {
         let normalized = TrapDispatcher::normalize_vfs_path(path);
-        if normalized.is_empty() || normalized.starts_with("__rsrc__") {
+        if normalized.is_empty() || normalized.starts_with(crate::trap::TrapDispatcher::RESOURCE_FORK_PREFIX) {
             return None;
         }
         self.dispatcher.ensure_vfs_catalog();
@@ -3942,7 +3942,7 @@ impl FixtureRunner {
     /// Restore a directory and create missing parents on a writable volume.
     pub fn import_vfs_directory(&mut self, directory: &VfsDirectorySnapshot) -> std::result::Result<(), String> {
         let path = TrapDispatcher::normalize_vfs_path(&directory.path);
-        if path.is_empty() || path.starts_with("__rsrc__") {
+        if path.is_empty() || path.starts_with(crate::trap::TrapDispatcher::RESOURCE_FORK_PREFIX) {
             return Err("invalid directory path".into());
         }
         if self.dispatcher.vfs_path_lock_error(&path).is_some() {
@@ -3969,7 +3969,7 @@ impl FixtureRunner {
 
     pub fn vfs_file_snapshot(&mut self, path: &str) -> Option<VfsFileSnapshot> {
         let normalized = TrapDispatcher::normalize_vfs_path(path);
-        if normalized.is_empty() || normalized.starts_with("__rsrc__") {
+        if normalized.is_empty() || normalized.starts_with(crate::trap::TrapDispatcher::RESOURCE_FORK_PREFIX) {
             return None;
         }
         if !self.dispatcher.vfs.contains_key(&normalized)
@@ -4017,7 +4017,7 @@ impl FixtureRunner {
 
     pub fn import_vfs_file(&mut self, file: &VfsFileSnapshot) {
         let normalized = TrapDispatcher::normalize_vfs_path(&file.path);
-        if normalized.is_empty() || normalized.starts_with("__rsrc__") {
+        if normalized.is_empty() || normalized.starts_with(crate::trap::TrapDispatcher::RESOURCE_FORK_PREFIX) {
             return;
         }
 
@@ -4112,12 +4112,12 @@ impl FixtureRunner {
         self.dispatcher.ensure_vfs_catalog();
         let mut paths = BTreeSet::new();
         for path in self.dispatcher.vfs.keys() {
-            if !path.starts_with("__rsrc__") {
+            if !path.starts_with(crate::trap::TrapDispatcher::RESOURCE_FORK_PREFIX) {
                 paths.insert(TrapDispatcher::normalize_vfs_path(path));
             }
         }
         for path in self.dispatcher.vfs_rsrc.keys() {
-            if !path.starts_with("__rsrc__") {
+            if !path.starts_with(crate::trap::TrapDispatcher::RESOURCE_FORK_PREFIX) {
                 paths.insert(TrapDispatcher::normalize_vfs_path(path));
             }
         }
@@ -4654,7 +4654,7 @@ impl FixtureRunner {
 
         self.dispatcher
             .open_files
-            .insert(APPLICATION_RESOURCE_REFNUM, format!("__rsrc__{}", app_path));
+            .insert(APPLICATION_RESOURCE_REFNUM, TrapDispatcher::resource_fork_key(&app_path));
         self.dispatcher
             .file_positions
             .insert(APPLICATION_RESOURCE_REFNUM, 0);

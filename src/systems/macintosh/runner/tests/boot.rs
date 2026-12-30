@@ -217,7 +217,7 @@ fn init_app_seeds_current_application_fcb_low_memory_state() {
             .dispatcher
             .open_files
             .get(&APPLICATION_RESOURCE_REFNUM),
-        Some(&"__rsrc__Games/Armor Alley".to_string())
+        Some(&"\0rsrc-Games/Armor Alley".to_string())
     );
 }
 

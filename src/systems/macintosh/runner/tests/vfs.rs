@@ -33,7 +33,7 @@ fn vfs_file_snapshot_round_trips_both_forks_and_metadata() {
     runner
         .dispatcher
         .vfs
-        .insert("__rsrc__Pilots/Test Pilot".to_string(), vec![0xEE]);
+        .insert("\0rsrc-Pilots/Test Pilot".to_string(), vec![0xEE]);
     runner
         .dispatcher
         .vfs
@@ -460,10 +460,10 @@ fn empty_vfs_directory_round_trips_with_its_finder_info() {
     source.bus.write_long(PB + 36, 0x012c_01a4);
     source.bus.write_word(PB + 40, folder.finder_flags);
     call(&mut source, 0xa260, 10);
-    source.dispatcher.ensure_vfs_directory("__rsrc__Pilots");
+    source.dispatcher.ensure_vfs_directory("\0rsrc-Pilots");
     let snapshots = source.vfs_directory_snapshots();
     assert!(snapshots.contains(&folder));
-    assert!(snapshots.iter().all(|dir| !dir.path.starts_with("__rsrc__")));
+    assert!(snapshots.iter().all(|dir| !dir.path.starts_with("\0rsrc-")));
     let mut restored = new();
     for dir in snapshots.iter().rev() {
         restored.import_vfs_directory(dir).unwrap();
