@@ -13106,6 +13106,25 @@ fn modal_chicago_nonbreaking_space_matches_mac_os_edit_field() {
 }
 
 #[test]
+fn modal_chicago_low_quotes_match_mac_os_edit_field() {
+    // Mac OS 8.1 NewDialog, measured from repeated quotes followed by @.
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    for size in [0, 12] {
+        for (byte, width, advance, rows) in [
+            (0xE2, 2, 4, ["##", "##", ".#", "#."]),
+            (0xE3, 5, 7, ["##.##", "##.##", ".#..#", "#..#."]),
+        ] {
+            let (glyph, data) = get_glyph(font, size, char::from(byte)).unwrap();
+            assert_eq!((glyph.width, glyph.height, glyph.advance), (width, 4, advance));
+            assert_eq!((glyph.origin_x, glyph.origin_y), (1, -2));
+            let expected: Vec<u8> = rows.concat().bytes().map(|b| if b == b'#' { 255 } else { 0 }).collect();
+            assert_eq!(&data[glyph.data_offset..][..expected.len()], expected);
+        }
+        assert_eq!(ppc_text_width_bytes(font, size, 0, b"\xE2\xE3@"), 22);
+    }
+}
+
+#[test]
 fn modal_chicago_double_dagger_and_middle_dot_match_mac_os_edit_field() {
     // Mac OS 8.1 NewDialog, measured between repeated marks and a following @.
     let font = PPC_QD_TEXT_FONT_DEFAULT;
