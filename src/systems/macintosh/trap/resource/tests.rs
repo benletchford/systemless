@@ -4474,7 +4474,7 @@ fn writeresource_persists_added_resource_to_writable_vfs_resource_fork() {
     );
 
     assert_eq!(
-        disp.vfs.get("__rsrc__Prefs"),
+        disp.vfs.get("\0rsrc-Prefs"),
         disp.vfs_rsrc.get("Prefs"),
         "raw File Manager reads must see Resource Manager writeback"
     );
@@ -6267,7 +6267,7 @@ fn hlfs_dispatch_fspopenrf_current_permission_writes_resource_fork() {
     cpu.write_reg(Register::A0, pb);
     call(&mut disp, false, 0x03, &mut cpu, &mut bus).unwrap();
     assert_eq!(cpu.read_reg(Register::D0), 0);
-    assert_eq!(disp.vfs.get("__rsrc__Prefs").unwrap()[0], 0x5A);
+    assert_eq!(disp.vfs.get("\0rsrc-Prefs").unwrap()[0], 0x5A);
 }
 
 #[test]
@@ -6302,10 +6302,10 @@ fn hlfs_dispatch_fspopenrf_opens_resource_fork_access_path() {
     assert_eq!(bus.read_word(new_sp), 0);
     assert_eq!(
         disp.open_files.get(&refnum).map(String::as_str),
-        Some("__rsrc__OpenMe.rsrc")
+        Some("\0rsrc-OpenMe.rsrc")
     );
     assert_eq!(
-        disp.vfs.get("__rsrc__OpenMe.rsrc"),
+        disp.vfs.get("\0rsrc-OpenMe.rsrc"),
         Some(&vec![0x52, 0x53, 0x52, 0x43][..])
     );
 }
@@ -6336,9 +6336,9 @@ fn hlfs_dispatch_fspopenrf_opens_the_empty_resource_fork_of_a_data_only_file() {
     let refnum = bus.read_word(ref_num_ptr);
     assert_eq!(
         disp.open_files.get(&refnum).map(String::as_str),
-        Some("__rsrc__Data Only")
+        Some("\0rsrc-Data Only")
     );
-    assert_eq!(disp.vfs.get("__rsrc__Data Only"), Some(&[][..]));
+    assert_eq!(disp.vfs.get("\0rsrc-Data Only"), Some(&[][..]));
 }
 
 #[test]
@@ -7829,7 +7829,7 @@ fn pb_open() {
 #[test]
 fn pb_open_reads_logical_data_instead_of_internal_resource_backing() {
     for prefix in [
-        "__rsrc__",
+        "\0rsrc-",
         crate::loader::ppc::PPC_OPEN_RESOURCE_FORK_PREFIX,
     ] {
         for data in [b"DATA".to_vec(), Vec::new()] {
@@ -7877,7 +7877,7 @@ fn pb_open_reads_logical_data_instead_of_internal_resource_backing() {
 #[test]
 fn pb_open_does_not_expose_internal_resource_backing_without_a_logical_file() {
     for prefix in [
-        "__rsrc__",
+        "\0rsrc-",
         crate::loader::ppc::PPC_OPEN_RESOURCE_FORK_PREFIX,
     ] {
         let (mut disp, mut cpu, mut bus) = setup();
@@ -8470,14 +8470,14 @@ fn fs_write_before_start_returns_poserr_and_keeps_file() {
 }
 
 // PBOpenRF stores the rsrc fork bytes in self.vfs under the
-// "__rsrc__<name>" key so FSRead/FSWrite share the data-fork code
+// "\0rsrc-<name>" key so FSRead/FSWrite share the data-fork code
 // path. Writes through that key must mirror back into self.vfs_rsrc —
 // otherwise a later OpenRFPerm/PBOpenRF reads the stale snapshot.
 #[test]
 fn fs_write_to_rsrc_fork_mirrors_to_vfs_rsrc() {
     let (mut disp, mut cpu, mut bus) = setup();
 
-    let rsrc_key = "__rsrc__InstallerTemp".to_string();
+    let rsrc_key = "\0rsrc-InstallerTemp".to_string();
     disp.vfs.insert(rsrc_key.clone(), Vec::new());
     disp.vfs_rsrc
         .insert("InstallerTemp".to_string(), Vec::new());
@@ -8500,7 +8500,7 @@ fn fs_write_to_rsrc_fork_mirrors_to_vfs_rsrc() {
     assert_eq!(
         disp.vfs_rsrc.get("InstallerTemp").unwrap(),
         &vec![0xDE, 0xAD, 0xBE, 0xEF],
-        "FSWrite to a __rsrc__ open key must mirror back to \
+        "FSWrite to a \0rsrc- open key must mirror back to \
              vfs_rsrc so a later OpenRFPerm sees the new bytes"
     );
 }
@@ -10094,7 +10094,7 @@ fn pb_delete_discards_the_open_resource_fork_backing() {
     disp.vfs.insert("Saved Game".to_string(), vec![1, 2, 3]);
     disp.vfs_rsrc.insert("Saved Game".to_string(), vec![0xAA; 500]);
     disp.vfs
-        .insert("__rsrc__Saved Game".to_string(), vec![0xAA; 500]);
+        .insert("\0rsrc-Saved Game".to_string(), vec![0xAA; 500]);
     let pb = 0x300000u32;
     setup_param_block(&mut bus, &mut cpu, pb, b"Saved Game");
 
@@ -10102,7 +10102,7 @@ fn pb_delete_discards_the_open_resource_fork_backing() {
 
     assert_eq!(cpu.read_reg(Register::D0), 0);
     assert!(!disp.vfs.contains_key("Saved Game"));
-    assert!(!disp.vfs.contains_key("__rsrc__Saved Game"));
+    assert!(!disp.vfs.contains_key("\0rsrc-Saved Game"));
 }
 
 #[test]
@@ -11602,7 +11602,7 @@ fn fs_dispatch_pbgetfcbinfo_resource_fork_reports_resource_size_and_flag() {
     disp.set_vfs_entry_metadata("Game/Data 1", *b"DATA", *b"TST!", 0);
     let metadata = disp.vfs_file_metadata("Game/Data 1").unwrap();
     disp.open_files
-        .insert(124, "__rsrc__Game/Data 1".to_string());
+        .insert(124, "\0rsrc-Game/Data 1".to_string());
     disp.file_positions.insert(124, 3);
 
     let pb = 0x300000u32;
@@ -14752,5 +14752,60 @@ fn indexed_catalog_keeps_volume_roots_separate() {
                 assert_eq!(cpu.read_reg(Register::D0) as i16, -43);
             }
         }
+    }
+}
+
+#[test]
+fn resource_writes_and_set_eof_keep_one_catalog_entry_per_file() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs.insert("Probe".into(), b"DATA".to_vec());
+    disp.vfs_rsrc.insert("Probe".into(), vec![0; 4]);
+    let before = disp.list_vfs_catalog_entries(2).len();
+    let spec = 0x300000;
+    let out = 0x300200;
+    write_fsspec(&mut bus, spec, (-1i16) as u16, 2, b"Probe");
+    bus.write_long(TEST_SP, out);
+    bus.write_word(TEST_SP + 4, 0);
+    bus.write_long(TEST_SP + 6, spec);
+    cpu.write_reg(Register::D0, 3);
+    call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+    assert_eq!(bus.read_word(TEST_SP + 10), 0);
+    let rf = bus.read_word(out);
+    let pb = 0x300400;
+    let buf = 0x300800;
+    cpu.write_reg(Register::A0, pb);
+    bus.write_word(pb + 24, rf);
+    bus.write_long(pb + 32, buf);
+    bus.write_long(pb + 36, 4);
+    bus.write_bytes(buf, b"RSRC");
+    call(&mut disp, false, 0x03, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+    assert_eq!(disp.list_vfs_catalog_entries(2).len(), before);
+
+    setup_param_block(&mut bus, &mut cpu, pb, b"__rsrc__Probe");
+    bus.write_long(pb + 48, 2);
+    cpu.write_reg(Register::D0, 9);
+    call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0) as i16, -43);
+
+    disp.vfs.insert("__rsrc__Probe".into(), b"REAL".to_vec());
+    bus.write_word(pb + 24, rf);
+    bus.write_long(pb + 28, 2);
+    cpu.write_reg(Register::A0, pb);
+    call(&mut disp, false, 0x12, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+    assert_eq!(disp.list_vfs_catalog_entries(2).len(), before + 1);
+    assert_eq!(disp.vfs_rsrc.get("Probe").unwrap(), b"RS");
+    assert_eq!(disp.vfs.get("Probe").unwrap(), b"DATA");
+    assert_eq!(disp.vfs.get("__rsrc__Probe").unwrap(), b"REAL");
+
+    for name in [b"Probe".as_slice(), b"__rsrc__Probe"] {
+        setup_param_block(&mut bus, &mut cpu, pb, name);
+        bus.write_long(pb + 48, 2);
+        cpu.write_reg(Register::D0, 9);
+        call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+        assert_eq!(cpu.read_reg(Register::D0), 0);
+        assert_eq!(bus.read_long(pb + 54), 4);
+        assert_eq!(bus.read_long(pb + 64), if name == b"Probe" { 2 } else { 0 });
     }
 }

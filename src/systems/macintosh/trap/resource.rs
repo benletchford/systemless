@@ -1891,7 +1891,7 @@ impl super::TrapDispatcher {
         }
 
         let len = bytes.len();
-        let backing_key = format!("__rsrc__{file_name}");
+        let backing_key = Self::resource_fork_key(&file_name);
         if self.vfs.contains_key(&backing_key) {
             self.vfs.insert(backing_key, bytes.clone());
         }
@@ -4427,32 +4427,10 @@ impl super::TrapDispatcher {
                 bus.write_long(pb + 40, request_count as u32);
                 bus.write_long(pb + 46, new_pos as u32);
 
-                if let (Some(dir), Some(bytes)) = (&self.output_dir, host_sync_bytes) {
-                    let host_path = dir.join(&filename);
-                    if let Some(parent) = host_path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if let Err(e) = std::fs::write(&host_path, bytes) {
-                        eprintln!(
-                            "[FSWrite] failed to sync {} to host ({}): {}",
-                            filename,
-                            host_path.display(),
-                            e
-                        );
-                    }
+                if let Some(bytes) = host_sync_bytes {
+                    self.sync_fork_output(&filename, &bytes);
                 }
-                self.touch_vfs_entry(&filename);
-
-                // Resource forks live in self.vfs_rsrc; PBOpenRF mirrors the
-                // bytes into self.vfs under "__rsrc__<name>" so FSRead/FSWrite
-                // share the data-fork code path. Mirror writes back so a later
-                // OpenRFPerm/PBOpenRF reads the latest data (Mars Rising's
-                // installer copies its rsrc fork to a temp file then re-opens it).
-                if let Some(real_name) = Self::resource_fork_backing_path(&filename) {
-                    if let Some(buf) = self.vfs.get(&filename).map(<[u8]>::to_vec) {
-                        self.vfs_rsrc.insert(real_name.to_string(), buf);
-                    }
-                }
+                self.finish_fork_mutation(&filename);
 
                 bus.write_word(pb + 16, 0);
                 cpu.write_reg(Register::D0, 0);
@@ -5808,7 +5786,7 @@ impl super::TrapDispatcher {
                     self.vfs_rsrc.remove(&vfs_name);
                     // Drop the open-fork backing too, or a file recreated under this
                     // name would reopen with the deleted resource fork's bytes.
-                    self.vfs.remove(&format!("__rsrc__{vfs_name}"));
+                    self.vfs.remove(&Self::resource_fork_key(&vfs_name));
                     self.remove_vfs_entry_metadata(&vfs_name);
 
                     let stale_refs: Vec<u16> = self
@@ -6211,21 +6189,10 @@ impl super::TrapDispatcher {
                     }
                 });
 
-                if let (Some(dir), Some(bytes)) = (&self.output_dir, host_sync_bytes) {
-                    let host_path = dir.join(&filename);
-                    if let Some(parent) = host_path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if let Err(e) = std::fs::write(&host_path, bytes) {
-                        eprintln!(
-                            "[PBSetEOF] failed to sync {} to host ({}): {}",
-                            filename,
-                            host_path.display(),
-                            e
-                        );
-                    }
+                if let Some(bytes) = host_sync_bytes {
+                    self.sync_fork_output(&filename, &bytes);
                 }
-                self.touch_vfs_entry(&filename);
+                self.finish_fork_mutation(&filename);
 
                 bus.write_word(pb + 16, 0); // noErr
                 cpu.write_reg(Register::D0, 0);
@@ -6947,7 +6914,7 @@ impl super::TrapDispatcher {
                         };
 
                         // Inside Macintosh: Files (1992), pp. 1-10–1-11.
-                        let rsrc_key = format!("__rsrc__{vfs_key}");
+                        let rsrc_key = Self::resource_fork_key(&vfs_key);
                         // A path can be opened for writing on a locked volume;
                         // the error waits for the write (Volume II, p. II-108).
                         let other_path_open = self
@@ -8016,7 +7983,7 @@ impl super::TrapDispatcher {
 
                     // Look up the file by reference number. refNum 0 names the
                     // current application's resource fork. PBOpenRF mirrors
-                    // resource forks into open_files as "__rsrc__<path>" so
+                    // resource forks into open_files under a private key so
                     // FSRead/FSWrite can share the data-fork code path.
                     let resolved_fcb = if ref_num == 0 {
                         self.launched_app_path()
@@ -9599,12 +9566,70 @@ impl super::TrapDispatcher {
         if let Some(file) = file {
             self.vfs.remove(&file);
             self.vfs_rsrc.remove(&file);
-            self.vfs.remove(&format!("__rsrc__{file}"));
+            self.vfs.remove(&Self::resource_fork_key(&file));
             self.remove_vfs_entry_metadata(&file);
         } else if !removed_on_host {
             return Err(-43);
         }
         Ok(())
+    }
+
+    // Both FSWrite and PBSetEOF change the logical file. Publish the new
+    // fork bytes before updating its metadata, including on truncation.
+    fn finish_fork_mutation(&mut self, key: &str) {
+        let path = Self::resource_fork_backing_path(key);
+        if let Some(name) = path {
+            if let Some(bytes) = self.vfs.get(key).map(<[u8]>::to_vec) {
+                self.vfs_rsrc.insert(name.to_string(), bytes);
+            }
+        }
+        self.touch_vfs_entry(path.unwrap_or(key));
+    }
+
+    pub(crate) fn sync_fork_output(&self, key: &str, bytes: &[u8]) {
+        // Preserve the legacy layout until a guest data file needs that
+        // name. In either write order the sibling .rsrc file wins, even
+        // when truncation leaves it empty.
+        let sibling = |name: &str| match name.rsplit_once('/') {
+            Some((parent, leaf)) => format!("{parent}/.rsrc/{leaf}"),
+            None => format!(".rsrc/{name}"),
+        };
+        if let Some(name) = Self::resource_fork_backing_path(key) {
+            let sidecar = format!("__rsrc__{name}");
+            let local = sibling(name);
+            if self.vfs.keys().any(|path| path.eq_ignore_ascii_case(&sidecar))
+                || self.output_entry_path(&local).is_some_and(|path| path.is_file())
+            {
+                self.write_output_bytes(&local, bytes);
+            } else {
+                self.write_output_bytes(&sidecar, bytes);
+            }
+        } else {
+            if let Some(name) = key.strip_prefix("__rsrc__").filter(|name| !name.is_empty()) {
+                let local = sibling(name);
+                if !self.output_entry_path(&local).is_some_and(|path| path.is_file()) {
+                    // Move the current fork before replacing the legacy sidecar.
+                    if !self.write_output_bytes(&local, self.vfs_rsrc.get(name).unwrap_or_default()) {
+                        return;
+                    }
+                }
+            }
+            self.write_output_bytes(key, bytes);
+        }
+    }
+
+    fn write_output_bytes(&self, output: &str, bytes: &[u8]) -> bool {
+        self.create_output_data_fork(output);
+        if let Some(path) = self.output_entry_path(output) {
+            if path.symlink_metadata().is_ok_and(|metadata| metadata.is_file()) {
+                if let Err(err) = std::fs::write(path, bytes) {
+                    eprintln!("[File Manager] failed to sync fork ({err})");
+                } else {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Materialize a new data fork without truncating an existing host file.

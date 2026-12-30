@@ -15554,7 +15554,7 @@ mod tests {
             finder_flags: 0,
             dirty: false,
         });
-        let backing = "__rsrc__System Folder/Finder";
+        let backing = "\0rsrc-System Folder/Finder";
         state.vfs_files.data_forks.insert(backing.into(), b"fork".to_vec());
 
         state.remove_classic_vfs_path(removed);

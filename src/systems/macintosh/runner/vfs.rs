@@ -204,7 +204,7 @@ impl super::FixtureRunner {
         snapshot: &VfsSnapshotWithLayout<VfsFileSnapshot, VfsFileLayout>,
     ) -> Result<(), String> {
         let path = crate::trap::TrapDispatcher::normalize_vfs_path(&snapshot.record.path);
-        if path.is_empty() || path.starts_with("__rsrc__") {
+        if path.is_empty() || path.starts_with(crate::trap::TrapDispatcher::RESOURCE_FORK_PREFIX) {
             return Err("invalid file path".into());
         }
         if self.dispatcher.vfs_path_lock_error(&path).is_some() {
@@ -219,7 +219,7 @@ impl super::FixtureRunner {
         path: &str,
     ) -> Option<VfsSnapshotWithLayout<VfsDirectorySnapshot, VfsDirectoryLayout>> {
         let path = crate::trap::TrapDispatcher::normalize_vfs_path(path);
-        if path.is_empty() || path.starts_with("__rsrc__") {
+        if path.is_empty() || path.starts_with(crate::trap::TrapDispatcher::RESOURCE_FORK_PREFIX) {
             return None;
         }
         self.dispatcher.ensure_vfs_catalog();
@@ -248,7 +248,7 @@ impl super::FixtureRunner {
         let dirs = &self.dispatcher.vfs_directories;
         let mut records: Vec<_> = dirs
             .iter()
-            .filter(|dir| !dir.path.is_empty() && !dir.path.starts_with("__rsrc__"))
+            .filter(|dir| !dir.path.is_empty() && !dir.path.starts_with(crate::trap::TrapDispatcher::RESOURCE_FORK_PREFIX))
             .map(|dir| VfsSnapshotWithLayout {
                 record: VfsDirectorySnapshot::from(dir),
                 layout: dirs.finder_layout(dir.dir_id).into(),

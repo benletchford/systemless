@@ -7546,9 +7546,9 @@ fn pb_open_rf_opens_the_empty_resource_fork_of_a_data_only_file() {
             let refnum = bus.read_word(pb + 24);
             assert_eq!(
                 disp.open_files.get(&refnum).map(String::as_str),
-                Some("__rsrc__Folder/Data Only")
+                Some("\0rsrc-Folder/Data Only")
             );
-            assert_eq!(disp.vfs.get("__rsrc__Folder/Data Only"), Some(&[][..]));
+            assert_eq!(disp.vfs.get("\0rsrc-Folder/Data Only"), Some(&[][..]));
             assert!(!disp.vfs_rsrc.contains_key("Folder/Data Only"));
         }
     }
@@ -7802,10 +7802,10 @@ fn test_pbh_open_rf_async_prefers_io_dir_id_resource_fork() {
     assert_eq!(cpu.read_reg(Register::D0), 0);
     assert_eq!(
         disp.open_files.get(&refnum),
-        Some(&"__rsrc__Game/Target Data/Shared".to_string())
+        Some(&"\0rsrc-Game/Target Data/Shared".to_string())
     );
     assert_eq!(
-        disp.vfs.get("__rsrc__Game/Target Data/Shared").unwrap(),
+        disp.vfs.get("\0rsrc-Game/Target Data/Shared").unwrap(),
         &vec![0xAA, 0xBB]
     );
 }
@@ -7837,13 +7837,13 @@ fn test_hcreate_res_file_existing_resource_fork_returns_dupfnerr_and_preserves_f
 
 // PBOpenRF on a freshly-PBCreate'd rsrc fork that's already had
 // FSWrite bytes appended must NOT clobber the in-memory rsrc bytes
-// (vfs[__rsrc__name]) with the snapshot from vfs_rsrc.
+// (vfs[\0rsrc-name]) with the snapshot from vfs_rsrc.
 #[test]
 fn test_pb_open_rf_preserves_in_progress_writes() {
     let (mut disp, mut cpu, mut bus) = setup();
 
     let name = "InstallerTemp";
-    let rsrc_key = "__rsrc__InstallerTemp";
+    let rsrc_key = "\0rsrc-InstallerTemp";
     // Simulate a previous open that wrote 4 bytes through the
     // open-files path. vfs has the new bytes; vfs_rsrc still has
     // the original empty snapshot.
@@ -16249,7 +16249,7 @@ fn aliasdispatch_findfolder_control_panels_uses_nested_system_folder() {
     let volume_ref = disp.mount_vfs_volume("AfterDark", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     let control_panels = disp.ensure_vfs_directory("AfterDark/System Folder/Control Panels");
     disp.vfs.insert(
-        "__rsrc__AfterDark/System Folder/Control Panels/After Dark".to_string(),
+        "\0rsrc-AfterDark/System Folder/Control Panels/After Dark".to_string(),
         vec![0],
     );
     let sp = TEST_SP;
