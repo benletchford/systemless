@@ -14809,3 +14809,50 @@ fn resource_writes_and_set_eof_keep_one_catalog_entry_per_file() {
         assert_eq!(bus.read_long(pb + 64), if name == b"Probe" { 2 } else { 0 });
     }
 }
+
+#[test]
+fn deleted_forks_stay_absent_across_process_handoffs() {
+    for fsp in [false, true] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let mut context = ProcessContext::default();
+        disp.attach_unconverted_process_services(&mut context);
+        for name in ["Gone", "Gone Too"] {
+            disp.vfs.insert(name.to_string(), vec![1, 2]);
+            disp.vfs_rsrc.insert(name.to_string(), vec![3, 4]);
+            disp.ensure_vfs_file_metadata(name);
+        }
+        let before = context.detached_vfs_snapshot();
+        assert!(before.vfs_files.iter().any(|file| file.path == "Gone"));
+        assert!(before.vfs_resource_files.iter().any(|file| file.path == "Gone"));
+
+        let pb = 0x300000;
+        if fsp {
+            write_fsspec(
+                &mut bus,
+                pb,
+                super::super::dispatch::BOOT_VOLUME_REF_NUM as u16,
+                2,
+                b"Gone",
+            );
+            let sp = cpu.read_reg(Register::A7);
+            bus.write_long(sp, pb);
+            cpu.write_reg(Register::D0, 6); // FSpDelete
+            call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+            assert_eq!(bus.read_word(sp + 4), 0);
+        } else {
+            setup_param_block(&mut bus, &mut cpu, pb, b"Gone");
+            call(&mut disp, false, 0x09, &mut cpu, &mut bus).unwrap();
+            assert_eq!(cpu.read_reg(Register::D0), 0);
+        }
+
+        for _ in 0..2 {
+            context = ProcessContext::with_file_system(context.detached_vfs_snapshot());
+            let (mut next, _, _) = setup();
+            next.attach_unconverted_process_services(&mut context);
+            assert!(!next.vfs.contains_key("Gone"));
+            assert!(!next.vfs_rsrc.contains_key("Gone"));
+            assert!(next.vfs.contains_key("Gone Too"));
+            assert!(next.vfs_rsrc.contains_key("Gone Too"));
+        }
+    }
+}
