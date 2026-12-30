@@ -2660,6 +2660,8 @@ pub(super) fn get_glyph(
 ) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
     // PPC text passes MacRoman bytes widened to char without Unicode decoding.
     const NONBREAKING_SPACE: char = 0xCAu8 as char;
+    const SINGLE_LOW_QUOTE: char = 0xE2u8 as char;
+    const DOUBLE_LOW_QUOTE: char = 0xE3u8 as char;
     const DOUBLE_DAGGER: char = 0xE0u8 as char;
     const MIDDLE_DOT: char = 0xE1u8 as char;
     const FI_LIGATURE: char = 0xDEu8 as char;
@@ -2707,7 +2709,7 @@ pub(super) fn get_glyph(
     const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 glyphs in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | SMALL_AE | SMALL_SLASHED_O | INVERTED_QUESTION | INVERTED_EXCLAMATION | LOGICAL_NOT | SQUARE_ROOT | CAPITAL_A_GRAVE | CAPITAL_A_TILDE | CAPITAL_O_TILDE | CAPITAL_OE | SMALL_OE | DIVISION | LOZENGE | SMALL_Y_DIAERESIS | CAPITAL_Y_DIAERESIS | FLORIN | APPROX_EQUAL | INCREMENT | NONBREAKING_SPACE | SINGLE_LEFT | SINGLE_RIGHT | FI_LIGATURE | FL_LIGATURE | DOUBLE_DAGGER | MIDDLE_DOT | OMEGA | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | SMALL_AE | SMALL_SLASHED_O | INVERTED_QUESTION | INVERTED_EXCLAMATION | LOGICAL_NOT | SQUARE_ROOT | CAPITAL_A_GRAVE | CAPITAL_A_TILDE | CAPITAL_O_TILDE | CAPITAL_OE | SMALL_OE | DIVISION | LOZENGE | SMALL_Y_DIAERESIS | CAPITAL_Y_DIAERESIS | FLORIN | APPROX_EQUAL | INCREMENT | NONBREAKING_SPACE | SINGLE_LEFT | SINGLE_RIGHT | FI_LIGATURE | FL_LIGATURE | DOUBLE_DAGGER | MIDDLE_DOT | SINGLE_LOW_QUOTE | DOUBLE_LOW_QUOTE | OMEGA | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
@@ -2897,6 +2899,26 @@ pub(super) fn get_glyph(
             };
             return Some((&BLANK, &[]));
         }
+        if matches!(ch, SINGLE_LOW_QUOTE | DOUBLE_LOW_QUOTE) {
+            // Chicago 12 repeats the single mark three pixels to the right.
+            const SINGLE: Glyph = Glyph {
+                width: 2, height: 4, origin_x: 1, origin_y: -2, advance: 4, data_offset: 0,
+            };
+            const DOUBLE: Glyph = Glyph { width: 5, advance: 7, ..SINGLE };
+            const SINGLE_INK: [[u8; 2]; 4] = [[255, 255], [255, 255], [0, 255], [255, 0]];
+            const DOUBLE_INK: [[u8; 5]; 4] = [
+                [255, 255, 0, 255, 255],
+                [255, 255, 0, 255, 255],
+                [0, 255, 0, 0, 255],
+                [255, 0, 0, 255, 0],
+            ];
+            return if ch == SINGLE_LOW_QUOTE {
+                Some((&SINGLE, SINGLE_INK.as_flattened()))
+            } else {
+                Some((&DOUBLE, DOUBLE_INK.as_flattened()))
+            };
+        }
+
         // Chicago 12 on Mac OS 8.1 places both marks one pixel inside the cell.
         if ch == DOUBLE_DAGGER {
             const DAGGER: Glyph = Glyph {
