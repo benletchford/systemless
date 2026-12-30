@@ -54,6 +54,8 @@ pub(super) fn dispatch_graphics_device_import(
         PpcImportDispatcherTarget::SetGDevice => {
             if cpu.gpr[3] != 0 {
                 *current_gdevice = cpu.gpr[3];
+                // Mirror the selected handle in TheGDevice, as the 68K trap does.
+                let _ = memory.write_u32_be(0x0cc8, *current_gdevice);
                 ppc_register_gdevice(toolbox_startup, cpu.gpr[3]);
             }
             Some(PpcImportAction::ReturnPreserve)
