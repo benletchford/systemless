@@ -1573,6 +1573,7 @@ fn find_exported_resource_sidecar(
                 let app_rel = file_name.to_string_lossy().to_string();
                 return Some((root, app_rel, bytes));
             }
+            return None;
         }
     }
 
@@ -1594,16 +1595,12 @@ fn read_exported_resource_sidecar_for_rel(
     root: &std::path::Path,
     rel: &std::path::Path,
 ) -> Option<Vec<u8>> {
-    let sidecar = root.join(format!("__rsrc__{}", rel.to_string_lossy()));
-    if let Ok(bytes) = std::fs::read(sidecar) {
-        if !bytes.is_empty() {
-            return Some(bytes);
-        }
-    }
     let parent = rel.parent()?;
     let file_name = rel.file_name()?;
     let sidecar = root.join(parent).join(".rsrc").join(file_name);
+    // A zero-length local fork explicitly shadows a legacy sidecar.
     std::fs::read(sidecar)
+        .or_else(|_| std::fs::read(root.join(format!("__rsrc__{}", rel.to_string_lossy()))))
         .ok()
         .filter(|bytes| !bytes.is_empty())
 }
@@ -1734,9 +1731,27 @@ fn collect_host_directory(
             .file_type()
             .map_err(|err| format!("stat host directory entry {}: {}", path.display(), err))?;
         if file_type.is_dir() {
-            payload.dirs.push(rel_name.clone());
+            let before = payload.files.len();
+            let legacy = rel_name.starts_with("__rsrc__");
+            payload.dirs.push(rel_name);
             collect_host_directory(root, &path, payload, containers)?;
+            if legacy && payload.files.len() == before {
+                payload.dirs.pop();
+            }
             continue;
+        }
+        // Legacy exports put Folder/Probe's fork in __rsrc__Folder/Probe.
+        // Only import that path as data when a separate local fork exists.
+        if let Some(name) = rel_name.strip_prefix("__rsrc__") {
+            let target = std::path::Path::new(name);
+            let (Some(parent), Some(leaf)) = (target.parent(), target.file_name()) else {
+                continue;
+            };
+            if !target.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+                || !root.join(parent).join(".rsrc").join(leaf).is_file()
+            {
+                continue;
+            }
         }
         if !file_type.is_file() || exported_host_file_is_harness_artifact(&rel_name) {
             continue;
@@ -1811,9 +1826,6 @@ fn collect_host_directory(
 /// hidden/AppleDouble files, the resource-fork sidecar namespace, and the
 /// classic Mac "Icon\r" files.
 fn host_directory_entry_is_ignored(rel: &std::path::Path, rel_name: &str) -> bool {
-    if rel_name.starts_with("__rsrc__") {
-        return true;
-    }
     if rel.components().any(|component| {
         let name = component.as_os_str().to_string_lossy();
         name.starts_with('.')
@@ -7522,6 +7534,62 @@ mod tests {
         std::fs::write(&empty, []).unwrap();
         assert!(read_host_file(&empty).expect("read empty").is_empty());
         assert!(read_host_file(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn existing_prefixed_file_survives_first_resource_write() {
+        use crate::trap::TrapDispatcher;
+        let dir = tempfile::tempdir().unwrap();
+        let mut disp = TrapDispatcher::new();
+        disp.output_dir = Some(dir.path().to_owned());
+        disp.vfs.insert("__rsrc__Probe".into(), b"REAL".to_vec());
+        disp.sync_fork_output("__rsrc__Probe", b"REAL");
+        disp.sync_fork_output("Probe", b"DATA");
+        disp.sync_fork_output(&TrapDispatcher::resource_fork_key("Probe"), b"RSRC");
+        let payload = payload_from_host_directory(dir.path()).unwrap();
+        let file = payload.files.iter().find(|f| f.name == "Probe").unwrap();
+        assert_eq!(file.rsrc, b"RSRC");
+        let real = payload.files.iter().find(|f| f.name == "__rsrc__Probe").unwrap();
+        assert_eq!(real.data, b"REAL");
+    }
+
+    #[test]
+    fn exported_forks_survive_real_sidecar_names_and_truncation() {
+        use crate::trap::TrapDispatcher;
+        for name in ["Probe", "Folder/Probe"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut disp = TrapDispatcher::new();
+            disp.output_dir = Some(dir.path().to_owned());
+            let other = format!("__rsrc__{name}");
+            let key = TrapDispatcher::resource_fork_key(name);
+            disp.vfs.insert(name.to_owned(), b"DATA".to_vec());
+            disp.sync_fork_output(name, b"DATA");
+            disp.sync_fork_output(&key, b"RSRC");
+            let legacy = payload_from_host_directory(dir.path()).unwrap();
+            assert_eq!(legacy.files.len(), 1);
+            assert_eq!(legacy.files[0].rsrc, b"RSRC");
+            assert!(!legacy.dirs.iter().any(|dir| dir.starts_with("__rsrc__")));
+            disp.vfs_rsrc.insert(name.to_owned(), b"RSRC".to_vec());
+            disp.vfs.insert(other.clone(), b"REAL".to_vec());
+            disp.sync_fork_output(&other, b"REAL");
+
+            for bytes in [b"RSRC".as_slice(), b"RS", b""] {
+                if bytes.len() < 4 {
+                    disp.sync_fork_output(&key, bytes);
+                }
+                let payload = payload_from_host_directory(dir.path()).unwrap();
+                let file = payload.files.iter().find(|f| f.name == name).unwrap();
+                assert_eq!(file.data, b"DATA");
+                assert_eq!(file.rsrc, bytes);
+                let real = payload.files.iter().find(|f| f.name == other).unwrap();
+                assert_eq!(real.data, b"REAL");
+                assert!(real.rsrc.is_empty());
+                assert_eq!(payload.files.len(), 2);
+                if bytes.is_empty() {
+                    assert!(find_exported_resource_sidecar(&dir.path().join(name)).is_none());
+                }
+            }
+        }
     }
 
     #[test]

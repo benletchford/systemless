@@ -9586,26 +9586,50 @@ impl super::TrapDispatcher {
         self.touch_vfs_entry(path.unwrap_or(key));
     }
 
-    fn sync_fork_output(&self, key: &str, bytes: &[u8]) {
-        let output = if let Some(name) = Self::resource_fork_backing_path(key) {
+    pub(crate) fn sync_fork_output(&self, key: &str, bytes: &[u8]) {
+        // Preserve the legacy layout until a guest data file needs that
+        // name. In either write order the sibling .rsrc file wins, even
+        // when truncation leaves it empty.
+        let sibling = |name: &str| match name.rsplit_once('/') {
+            Some((parent, leaf)) => format!("{parent}/.rsrc/{leaf}"),
+            None => format!(".rsrc/{name}"),
+        };
+        if let Some(name) = Self::resource_fork_backing_path(key) {
             let sidecar = format!("__rsrc__{name}");
-            if self.vfs.keys().any(|path| path.eq_ignore_ascii_case(&sidecar)) {
-                // The legacy sidecar name belongs to a real data fork.
-                format!(".rsrc/{name}")
+            let local = sibling(name);
+            if self.vfs.keys().any(|path| path.eq_ignore_ascii_case(&sidecar))
+                || self.output_entry_path(&local).is_some_and(|path| path.is_file())
+            {
+                self.write_output_bytes(&local, bytes);
             } else {
-                sidecar
+                self.write_output_bytes(&sidecar, bytes);
             }
         } else {
-            key.to_string()
-        };
-        self.create_output_data_fork(&output);
-        if let Some(path) = self.output_entry_path(&output) {
+            if let Some(name) = key.strip_prefix("__rsrc__").filter(|name| !name.is_empty()) {
+                let local = sibling(name);
+                if !self.output_entry_path(&local).is_some_and(|path| path.is_file()) {
+                    // Move the current fork before replacing the legacy sidecar.
+                    if !self.write_output_bytes(&local, self.vfs_rsrc.get(name).unwrap_or_default()) {
+                        return;
+                    }
+                }
+            }
+            self.write_output_bytes(key, bytes);
+        }
+    }
+
+    fn write_output_bytes(&self, output: &str, bytes: &[u8]) -> bool {
+        self.create_output_data_fork(output);
+        if let Some(path) = self.output_entry_path(output) {
             if path.symlink_metadata().is_ok_and(|metadata| metadata.is_file()) {
                 if let Err(err) = std::fs::write(path, bytes) {
                     eprintln!("[File Manager] failed to sync fork ({err})");
+                } else {
+                    return true;
                 }
             }
         }
+        false
     }
 
     /// Materialize a new data fork without truncating an existing host file.
