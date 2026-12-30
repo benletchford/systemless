@@ -64,6 +64,9 @@ const MAC_ROMAN_CAPITAL_A_TILDE: char = 0xCCu8 as char;
 const MAC_ROMAN_CAPITAL_O_ACUTE: char = 0xEEu8 as char;
 const MAC_ROMAN_CAPITAL_O_CIRCUMFLEX: char = 0xEFu8 as char;
 const MAC_ROMAN_CAPITAL_O_GRAVE: char = 0xF1u8 as char;
+const MAC_ROMAN_CAPITAL_U_ACUTE: char = 0xF2u8 as char;
+const MAC_ROMAN_CAPITAL_U_CIRCUMFLEX: char = 0xF3u8 as char;
+const MAC_ROMAN_CAPITAL_U_GRAVE: char = 0xF4u8 as char;
 const MAC_ROMAN_CAPITAL_O_TILDE: char = 0xCDu8 as char;
 const MAC_ROMAN_FLORIN: char = 0xC4u8 as char;
 const MAC_ROMAN_APPROX: char = 0xC5u8 as char;
@@ -107,7 +110,8 @@ pub(super) fn get_glyph(
         | MAC_ROMAN_CAPITAL_OE | MAC_ROMAN_LOWER_OE
         | MAC_ROMAN_CAPITAL_A_TILDE | MAC_ROMAN_CAPITAL_O_TILDE
         | MAC_ROMAN_CAPITAL_O_ACUTE | MAC_ROMAN_CAPITAL_O_CIRCUMFLEX
-        | MAC_ROMAN_CAPITAL_O_GRAVE
+        | MAC_ROMAN_CAPITAL_O_GRAVE | MAC_ROMAN_CAPITAL_U_ACUTE
+        | MAC_ROMAN_CAPITAL_U_CIRCUMFLEX | MAC_ROMAN_CAPITAL_U_GRAVE
         | MAC_ROMAN_CAPITAL_A_GRAVE | MAC_ROMAN_FLORIN | MAC_ROMAN_APPROX | MAC_ROMAN_INCREMENT
         | MAC_ROMAN_LOWER_AE | MAC_ROMAN_LOWER_SLASHED_O
         | MAC_ROMAN_INVERTED_QUESTION | MAC_ROMAN_INVERTED_EXCLAMATION
@@ -497,7 +501,8 @@ pub(super) fn get_glyph(
             | MAC_ROMAN_CAPITAL_A_CIRCUMFLEX
             | MAC_ROMAN_CAPITAL_A_TILDE | MAC_ROMAN_CAPITAL_O_TILDE
             | MAC_ROMAN_CAPITAL_O_ACUTE | MAC_ROMAN_CAPITAL_O_CIRCUMFLEX
-            | MAC_ROMAN_CAPITAL_O_GRAVE) {
+            | MAC_ROMAN_CAPITAL_O_GRAVE | MAC_ROMAN_CAPITAL_U_ACUTE
+            | MAC_ROMAN_CAPITAL_U_CIRCUMFLEX | MAC_ROMAN_CAPITAL_U_GRAVE) {
             const CAPITAL: Glyph = Glyph {
                 width: 8, height: 12, origin_x: 0, origin_y: -12, advance: 8, data_offset: 0,
             };
@@ -543,6 +548,14 @@ pub(super) fn get_glyph(
             const O_ACUTE: [[u8; 8]; 12] = accented_o([0, 0, 0, 0, 0, 255, 255, 0], O_CENTER);
             const O_CIRCUMFLEX: [[u8; 8]; 12] = accented_o(O_CENTER, [0, 0, 0, 255, 0, 0, 255, 0]);
             const O_GRAVE: [[u8; 8]; 12] = accented_o(TIP, O_CENTER);
+            const fn accented_u(top: [u8; 8], bottom: [u8; 8]) -> [[u8; 8]; 12] {
+                const STEMS: [u8; 8] = [0, 255, 255, 0, 0, 0, 0, 255];
+                const BEND: [u8; 8] = [0, 0, 255, 255, 0, 0, 255, 0];
+                [top, bottom, [0; 8], STEMS, STEMS, STEMS, STEMS, STEMS, STEMS, STEMS, BEND, CAP]
+            }
+            const U_ACUTE: [[u8; 8]; 12] = accented_u(O_ACUTE[0], O_ACUTE[1]);
+            const U_CIRCUMFLEX: [[u8; 8]; 12] = accented_u(O_CIRCUMFLEX[0], O_CIRCUMFLEX[1]);
+            const U_GRAVE: [[u8; 8]; 12] = accented_u(O_GRAVE[0], O_GRAVE[1]);
             let ink = match ch {
                 MAC_ROMAN_CAPITAL_A_ACUTE => &A_ACUTE,
                 MAC_ROMAN_CAPITAL_A_CIRCUMFLEX => &A_CIRCUMFLEX,
@@ -550,6 +563,9 @@ pub(super) fn get_glyph(
                 MAC_ROMAN_CAPITAL_O_ACUTE => &O_ACUTE,
                 MAC_ROMAN_CAPITAL_O_CIRCUMFLEX => &O_CIRCUMFLEX,
                 MAC_ROMAN_CAPITAL_O_GRAVE => &O_GRAVE,
+                MAC_ROMAN_CAPITAL_U_ACUTE => &U_ACUTE,
+                MAC_ROMAN_CAPITAL_U_CIRCUMFLEX => &U_CIRCUMFLEX,
+                MAC_ROMAN_CAPITAL_U_GRAVE => &U_GRAVE,
                 MAC_ROMAN_CAPITAL_O_TILDE => &O_TILDE,
                 _ => &A_GRAVE,
             };
@@ -887,6 +903,9 @@ pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char
         'Ó' => MAC_ROMAN_CAPITAL_O_ACUTE,
         'Ô' => MAC_ROMAN_CAPITAL_O_CIRCUMFLEX,
         'Ò' => MAC_ROMAN_CAPITAL_O_GRAVE,
+        'Ú' => MAC_ROMAN_CAPITAL_U_ACUTE,
+        'Û' => MAC_ROMAN_CAPITAL_U_CIRCUMFLEX,
+        'Ù' => MAC_ROMAN_CAPITAL_U_GRAVE,
         'Õ' => MAC_ROMAN_CAPITAL_O_TILDE,
         'À' => MAC_ROMAN_CAPITAL_A_GRAVE,
         'ƒ' => MAC_ROMAN_FLORIN,
@@ -10572,6 +10591,46 @@ mod redraw_chrome_tests {
             }
             assert_eq!(advance, 24);
             assert_eq!(TrapDispatcher::fb_measure_string("ÓÔÒ", 0, size), advance);
+            for (row, expected) in rows.iter().enumerate() {
+                let addr = base + (y as u32 - 13 + row as u32) * 800 + 100;
+                let pixels = bus.read_bytes(addr, 24);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_accented_u_capitals_match_mac_os_edit_text() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, starting thirteen rows above the baseline.
+        let rows = [
+            "........................",
+            ".....##.....##.....##...",
+            "....##.....#..#.....##..",
+            "........................",
+            ".##....#.##....#.##....#",
+            ".##....#.##....#.##....#",
+            ".##....#.##....#.##....#",
+            ".##....#.##....#.##....#",
+            ".##....#.##....#.##....#",
+            ".##....#.##....#.##....#",
+            ".##....#.##....#.##....#",
+            "..##..#...##..#...##..#.",
+            "...###.....###.....###..",
+            "........................",
+            "........................",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "ÚÛÙ", 0, size, (0, 0, 600, 800),
+            );
+            for (letter, width) in [("Ú", 8), ("Û", 8), ("Ù", 8)] {
+                assert_eq!(TrapDispatcher::fb_measure_string(letter, 0, size), width, "{letter}");
+            }
+            assert_eq!(advance, 24);
+            assert_eq!(TrapDispatcher::fb_measure_string("ÚÛÙ", 0, size), advance);
             for (row, expected) in rows.iter().enumerate() {
                 let addr = base + (y as u32 - 13 + row as u32) * 800 + 100;
                 let pixels = bus.read_bytes(addr, 24);
