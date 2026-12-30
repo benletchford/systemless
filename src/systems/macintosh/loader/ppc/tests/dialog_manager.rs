@@ -13094,6 +13094,18 @@ fn modal_chicago_division_and_lozenge_match_mac_os_edit_fields() {
 }
 
 #[test]
+fn modal_chicago_nonbreaking_space_matches_mac_os_edit_field() {
+    // Mac OS 8.1 NewDialog places @ 24 pixels after three MacRoman nonbreaking spaces.
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    for size in [0, 12] {
+        let (glyph, _) = get_glyph(font, size, char::from(0xCA)).unwrap();
+        assert_eq!((glyph.width, glyph.height, glyph.advance), (0, 0, 8));
+        assert_eq!(ppc_text_width_bytes(font, size, 0, b"\xCA\xCA\xCA@"), 35);
+        assert_eq!(ppc_text_width_bytes(font, size, 0, b"@\xCA@"), 30);
+    }
+}
+
+#[test]
 fn modal_chicago_omega_matches_mac_os_edit_field() {
     // Mac OS 8.1 NewDialog, MacRoman ΩΩΩ@. Each cell starts with a blank column.
     let font = PPC_QD_TEXT_FONT_DEFAULT;
