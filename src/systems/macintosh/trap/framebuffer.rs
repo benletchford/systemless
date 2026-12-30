@@ -44,6 +44,10 @@ const MAC_ROMAN_CAPITAL_E_CIRCUMFLEX: char = 0xE6u8 as char;
 const MAC_ROMAN_CAPITAL_A_ACUTE: char = 0xE7u8 as char;
 const MAC_ROMAN_CAPITAL_E_DIAERESIS: char = 0xE8u8 as char;
 const MAC_ROMAN_CAPITAL_E_GRAVE: char = 0xE9u8 as char;
+const MAC_ROMAN_CAPITAL_I_ACUTE: char = 0xEAu8 as char;
+const MAC_ROMAN_CAPITAL_I_CIRCUMFLEX: char = 0xEBu8 as char;
+const MAC_ROMAN_CAPITAL_I_DIAERESIS: char = 0xECu8 as char;
+const MAC_ROMAN_CAPITAL_I_GRAVE: char = 0xEDu8 as char;
 const MAC_ROMAN_OMEGA: char = 0xBDu8 as char;
 const MAC_ROMAN_INVERTED_QUESTION: char = 0xC0u8 as char;
 const MAC_ROMAN_INVERTED_EXCLAMATION: char = 0xC1u8 as char;
@@ -92,6 +96,8 @@ pub(super) fn get_glyph(
         | MAC_ROMAN_PER_MILLE | MAC_ROMAN_CAPITAL_A_CIRCUMFLEX
         | MAC_ROMAN_CAPITAL_E_CIRCUMFLEX | MAC_ROMAN_CAPITAL_A_ACUTE
         | MAC_ROMAN_CAPITAL_E_DIAERESIS | MAC_ROMAN_CAPITAL_E_GRAVE
+        | MAC_ROMAN_CAPITAL_I_ACUTE | MAC_ROMAN_CAPITAL_I_CIRCUMFLEX
+        | MAC_ROMAN_CAPITAL_I_DIAERESIS | MAC_ROMAN_CAPITAL_I_GRAVE
         | MAC_ROMAN_LOGICAL_NOT | MAC_ROMAN_SQUARE_ROOT
         | MAC_ROMAN_LOWER_Y_DIAERESIS | MAC_ROMAN_CAPITAL_Y_DIAERESIS
         | MAC_ROMAN_DIVISION | MAC_ROMAN_LOZENGE
@@ -453,6 +459,33 @@ pub(super) fn get_glyph(
                 _ => &E_GRAVE,
             };
             return Some((&CAPITAL_E, ink.as_flattened()));
+        }
+
+        if matches!(ch, MAC_ROMAN_CAPITAL_I_ACUTE | MAC_ROMAN_CAPITAL_I_CIRCUMFLEX
+            | MAC_ROMAN_CAPITAL_I_DIAERESIS | MAC_ROMAN_CAPITAL_I_GRAVE) {
+            const CAPITAL_I: Glyph = Glyph {
+                width: 5, height: 12, origin_x: 0, origin_y: -12, advance: 5, data_offset: 0,
+            };
+            const STEM: [u8; 5] = [0, 0, 255, 255, 0];
+            const DOTS: [u8; 5] = [0, 255, 0, 0, 255];
+            const fn accented(top: [u8; 5], bottom: [u8; 5]) -> [[u8; 5]; 12] {
+                let mut rows = [STEM; 12];
+                rows[0] = top;
+                rows[1] = bottom;
+                rows[2] = [0; 5];
+                rows
+            }
+            const ACUTE: [[u8; 5]; 12] = accented([0, 0, 0, 255, 255], STEM);
+            const CIRCUMFLEX: [[u8; 5]; 12] = accented(STEM, DOTS);
+            const DIAERESIS: [[u8; 5]; 12] = accented(DOTS, DOTS);
+            const GRAVE: [[u8; 5]; 12] = accented([0, 255, 255, 0, 0], STEM);
+            let ink = match ch {
+                MAC_ROMAN_CAPITAL_I_ACUTE => &ACUTE,
+                MAC_ROMAN_CAPITAL_I_CIRCUMFLEX => &CIRCUMFLEX,
+                MAC_ROMAN_CAPITAL_I_DIAERESIS => &DIAERESIS,
+                _ => &GRAVE,
+            };
+            return Some((&CAPITAL_I, ink.as_flattened()));
         }
 
         if matches!(ch, MAC_ROMAN_CAPITAL_A_GRAVE | MAC_ROMAN_CAPITAL_A_ACUTE
@@ -819,6 +852,10 @@ pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char
         'Á' => MAC_ROMAN_CAPITAL_A_ACUTE,
         'Ë' => MAC_ROMAN_CAPITAL_E_DIAERESIS,
         'È' => MAC_ROMAN_CAPITAL_E_GRAVE,
+        'Í' => MAC_ROMAN_CAPITAL_I_ACUTE,
+        'Î' => MAC_ROMAN_CAPITAL_I_CIRCUMFLEX,
+        'Ï' => MAC_ROMAN_CAPITAL_I_DIAERESIS,
+        'Ì' => MAC_ROMAN_CAPITAL_I_GRAVE,
         'Ω' => MAC_ROMAN_OMEGA,
         '¿' => MAC_ROMAN_INVERTED_QUESTION,
         '¡' => MAC_ROMAN_INVERTED_EXCLAMATION,
@@ -10439,6 +10476,46 @@ mod redraw_chrome_tests {
             for (row, expected) in rows.iter().enumerate() {
                 let addr = base + (y as u32 - 13 + row as u32) * 800 + 100;
                 let pixels = bus.read_bytes(addr, 29);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_accented_i_capitals_match_mac_os_edit_text() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, starting thirteen rows above the baseline.
+        let rows = [
+            "....................",
+            "...##..##..#..#.##..",
+            "..##..#..#.#..#..##.",
+            "....................",
+            "..##...##...##...##.",
+            "..##...##...##...##.",
+            "..##...##...##...##.",
+            "..##...##...##...##.",
+            "..##...##...##...##.",
+            "..##...##...##...##.",
+            "..##...##...##...##.",
+            "..##...##...##...##.",
+            "..##...##...##...##.",
+            "....................",
+            "....................",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "ÍÎÏÌ", 0, size, (0, 0, 600, 800),
+            );
+            for (letter, width) in [("Í", 5), ("Î", 5), ("Ï", 5), ("Ì", 5)] {
+                assert_eq!(TrapDispatcher::fb_measure_string(letter, 0, size), width, "{letter}");
+            }
+            assert_eq!(advance, 20);
+            assert_eq!(TrapDispatcher::fb_measure_string("ÍÎÏÌ", 0, size), advance);
+            for (row, expected) in rows.iter().enumerate() {
+                let addr = base + (y as u32 - 13 + row as u32) * 800 + 100;
+                let pixels = bus.read_bytes(addr, 20);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
             }
