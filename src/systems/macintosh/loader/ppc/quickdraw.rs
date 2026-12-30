@@ -2686,6 +2686,10 @@ pub(super) fn get_glyph(
     const CAPITAL_A_ACUTE: char = 0xE7u8 as char;
     const CAPITAL_E_DIAERESIS: char = 0xE8u8 as char;
     const CAPITAL_E_GRAVE: char = 0xE9u8 as char;
+    const CAPITAL_I_ACUTE: char = 0xEAu8 as char;
+    const CAPITAL_I_CIRCUMFLEX: char = 0xEBu8 as char;
+    const CAPITAL_I_DIAERESIS: char = 0xECu8 as char;
+    const CAPITAL_I_GRAVE: char = 0xEDu8 as char;
     const CAPITAL_A_GRAVE: char = 0xCBu8 as char;
     const FLORIN: char = 0xC4u8 as char;
     const APPROX_EQUAL: char = 0xC5u8 as char;
@@ -2715,7 +2719,9 @@ pub(super) fn get_glyph(
     const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 glyphs in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | SMALL_AE | SMALL_SLASHED_O | INVERTED_QUESTION | INVERTED_EXCLAMATION | LOGICAL_NOT | SQUARE_ROOT | CAPITAL_A_GRAVE | CAPITAL_A_CIRCUMFLEX | CAPITAL_E_CIRCUMFLEX | CAPITAL_A_ACUTE | CAPITAL_E_DIAERESIS | CAPITAL_E_GRAVE | CAPITAL_A_TILDE | CAPITAL_O_TILDE | CAPITAL_OE | SMALL_OE | DIVISION | LOZENGE | SMALL_Y_DIAERESIS | CAPITAL_Y_DIAERESIS | FLORIN | APPROX_EQUAL | INCREMENT | NONBREAKING_SPACE | SINGLE_LEFT | SINGLE_RIGHT | FI_LIGATURE | FL_LIGATURE | DOUBLE_DAGGER | MIDDLE_DOT | SINGLE_LOW_QUOTE | DOUBLE_LOW_QUOTE | PER_MILLE | OMEGA | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | SMALL_AE | SMALL_SLASHED_O | INVERTED_QUESTION | INVERTED_EXCLAMATION | LOGICAL_NOT | SQUARE_ROOT | CAPITAL_A_GRAVE | CAPITAL_A_CIRCUMFLEX | CAPITAL_E_CIRCUMFLEX | CAPITAL_A_ACUTE | CAPITAL_E_DIAERESIS | CAPITAL_E_GRAVE
+        | CAPITAL_I_ACUTE | CAPITAL_I_CIRCUMFLEX | CAPITAL_I_DIAERESIS | CAPITAL_I_GRAVE
+        | CAPITAL_A_TILDE | CAPITAL_O_TILDE | CAPITAL_OE | SMALL_OE | DIVISION | LOZENGE | SMALL_Y_DIAERESIS | CAPITAL_Y_DIAERESIS | FLORIN | APPROX_EQUAL | INCREMENT | NONBREAKING_SPACE | SINGLE_LEFT | SINGLE_RIGHT | FI_LIGATURE | FL_LIGATURE | DOUBLE_DAGGER | MIDDLE_DOT | SINGLE_LOW_QUOTE | DOUBLE_LOW_QUOTE | PER_MILLE | OMEGA | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
@@ -3024,6 +3030,32 @@ pub(super) fn get_glyph(
                 std::array::from_fn(|i| if rows[i / 7] & (64 >> (i % 7)) != 0 { 255 } else { 0 })
             });
             return Some((&SYMBOL, &*INK));
+        }
+
+        if matches!(ch, CAPITAL_I_ACUTE | CAPITAL_I_CIRCUMFLEX | CAPITAL_I_DIAERESIS | CAPITAL_I_GRAVE) {
+            const LETTER: Glyph = Glyph {
+                width: 5, height: 12, origin_x: 0, origin_y: -12, advance: 5, data_offset: 0,
+            };
+            const STEM: [u8; 5] = [0, 0, 255, 255, 0];
+            const DOTS: [u8; 5] = [0, 255, 0, 0, 255];
+            const fn bitmap(top: [u8; 5], bottom: [u8; 5]) -> [[u8; 5]; 12] {
+                let mut rows = [STEM; 12];
+                rows[0] = top;
+                rows[1] = bottom;
+                rows[2] = [0; 5];
+                rows
+            }
+            const ACUTE_I: [[u8; 5]; 12] = bitmap([0, 0, 0, 255, 255], STEM);
+            const CIRCUMFLEX_I: [[u8; 5]; 12] = bitmap(STEM, DOTS);
+            const DIAERESIS_I: [[u8; 5]; 12] = bitmap(DOTS, DOTS);
+            const GRAVE_I: [[u8; 5]; 12] = bitmap([0, 255, 255, 0, 0], STEM);
+            let ink = match ch {
+                CAPITAL_I_ACUTE => &ACUTE_I,
+                CAPITAL_I_CIRCUMFLEX => &CIRCUMFLEX_I,
+                CAPITAL_I_DIAERESIS => &DIAERESIS_I,
+                _ => &GRAVE_I,
+            };
+            return Some((&LETTER, ink.as_flattened()));
         }
 
         if matches!(ch, CAPITAL_E_CIRCUMFLEX | CAPITAL_E_DIAERESIS | CAPITAL_E_GRAVE) {
