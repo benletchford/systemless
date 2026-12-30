@@ -3155,3 +3155,21 @@ fn set_gdevice_publishes_selected_handle_in_low_memory() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(app.memory.read_u32_be(THE_GDEVICE), Some(PPC_MAIN_GDEVICE));
 }
+
+#[test]
+fn get_max_device_ignores_empty_global_rectangles() {
+    let pef = synthetic_pef_with_import(b"GetMaxDevice");
+    for (bottom, right) in [(41, 90), (70, 53), (40, 90), (70, 52)] {
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let rect = PPC_DATA_BASE + 0x1000;
+        loaded.memory.add_region(rect, vec![0; 8]);
+        ppc_write_rect(&mut loaded.memory, rect, 41, 53, bottom, right).unwrap();
+        loaded.cpu.gpr[3] = rect;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(loaded.cpu.gpr[3], 0, "bottom={bottom}, right={right}");
+    }
+}

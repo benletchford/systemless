@@ -105,7 +105,9 @@ pub(super) fn dispatch_graphics_device_import(
                     // Inside Macintosh: Imaging With QuickDraw (1994),
                     // pp. 5-27–5-28: GetMaxDevice considers only graphics
                     // devices intersecting the supplied global rectangle.
-                    bottom > 0
+                    top < bottom
+                        && left < right
+                        && bottom > 0
                         && right > 0
                         && top < ppc_main_screen_height() as i16
                         && left < ppc_main_screen_width() as i16
