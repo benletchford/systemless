@@ -13106,6 +13106,27 @@ fn modal_chicago_nonbreaking_space_matches_mac_os_edit_field() {
 }
 
 #[test]
+fn modal_chicago_f_ligatures_match_mac_os_edit_field() {
+    // Mac OS 8.1 NewDialog repeats ﬁ every eight pixels and ﬂ every seven.
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    for size in [0, 12] {
+        for (byte, advance, top) in [
+            (0xDE, 8, ["..###..", ".##....", "#######"]),
+            (0xDF, 7, ["..#####", ".##..##", "####.##"]),
+        ] {
+            let (glyph, data) = get_glyph(font, size, char::from(byte)).unwrap();
+            assert_eq!((glyph.width, glyph.height, glyph.advance), (7, 9, advance));
+            assert_eq!((glyph.origin_x, glyph.origin_y), (0, -9));
+            let expected: Vec<_> = top.into_iter().chain([".##..##"; 6])
+                .flat_map(str::bytes).map(|b| if b == b'#' { 255 } else { 0 }).collect();
+            let start = glyph.data_offset;
+            assert_eq!(&data[start..start + expected.len()], expected);
+        }
+        assert_eq!(ppc_text_width_bytes(font, size, 0, b"\xDE\xDF@"), 26);
+    }
+}
+
+#[test]
 fn modal_chicago_single_guillemets_match_mac_os_edit_field() {
     // Mac OS 8.1 NewDialog repeats ‹ every five pixels and › every four.
     let font = PPC_QD_TEXT_FONT_DEFAULT;
