@@ -29,6 +29,7 @@ const MAC_ROMAN_PI: char = 0xB9u8 as char;
 const MAC_ROMAN_INTEGRAL: char = 0xBAu8 as char;
 const MAC_ROMAN_FEMININE_ORDINAL: char = 0xBBu8 as char;
 const MAC_ROMAN_MASCULINE_ORDINAL: char = 0xBCu8 as char;
+const MAC_ROMAN_OMEGA: char = 0xBDu8 as char;
 const MAC_ROMAN_INVERTED_QUESTION: char = 0xC0u8 as char;
 const MAC_ROMAN_INVERTED_EXCLAMATION: char = 0xC1u8 as char;
 const MAC_ROMAN_LOGICAL_NOT: char = 0xC2u8 as char;
@@ -69,7 +70,7 @@ pub(super) fn get_glyph(
     if matches!(ch, MAC_ROMAN_SECTION | MAC_ROMAN_PILCROW | MAC_ROMAN_TRADEMARK
         | 'µ' | MAC_ROMAN_PARTIAL | MAC_ROMAN_SUMMATION | MAC_ROMAN_PRODUCT
         | MAC_ROMAN_PI | MAC_ROMAN_INTEGRAL
-        | MAC_ROMAN_FEMININE_ORDINAL | MAC_ROMAN_MASCULINE_ORDINAL
+        | MAC_ROMAN_FEMININE_ORDINAL | MAC_ROMAN_MASCULINE_ORDINAL | MAC_ROMAN_OMEGA
         | MAC_ROMAN_LOGICAL_NOT | MAC_ROMAN_SQUARE_ROOT
         | MAC_ROMAN_LOWER_Y_DIAERESIS | MAC_ROMAN_CAPITAL_Y_DIAERESIS
         | MAC_ROMAN_DIVISION | MAC_ROMAN_LOZENGE
@@ -210,6 +211,17 @@ pub(super) fn get_glyph(
             ];
             return Some((&SYMBOL, INK.as_flattened()));
         }
+        if ch == MAC_ROMAN_OMEGA {
+            const OMEGA: Glyph = Glyph {
+                width: 8, height: 9, origin_x: 1, origin_y: -9, advance: 9, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 72]> = LazyLock::new(|| {
+                let rows = [0x3C, 0x66, 0xC3, 0xC3, 0xC3, 0xC3, 0x66, 0x24, 0xE7];
+                std::array::from_fn(|i| if rows[i / 8] & (0x80 >> (i % 8)) != 0 { 255 } else { 0 })
+            });
+            return Some((&OMEGA, &*INK));
+        }
+
         // Chicago 12 places the capital's dots two rows higher than the lowercase dots.
         if ch == MAC_ROMAN_LOWER_Y_DIAERESIS {
             const LOWER: Glyph = Glyph {
@@ -611,6 +623,7 @@ pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char
         '∫' => MAC_ROMAN_INTEGRAL,
         'ª' => MAC_ROMAN_FEMININE_ORDINAL,
         'º' => MAC_ROMAN_MASCULINE_ORDINAL,
+        'Ω' => MAC_ROMAN_OMEGA,
         '¿' => MAC_ROMAN_INVERTED_QUESTION,
         '¡' => MAC_ROMAN_INVERTED_EXCLAMATION,
         '¬' => MAC_ROMAN_LOGICAL_NOT,
@@ -10171,6 +10184,43 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 14);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_omega_matches_mac_os_edit_text() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, starting thirteen rows above the baseline.
+        let rows = [
+            ".........",
+            ".........",
+            ".........",
+            ".........",
+            "...####..",
+            "..##..##.",
+            ".##....##",
+            ".##....##",
+            ".##....##",
+            ".##....##",
+            "..##..##.",
+            "...#..#..",
+            ".###..###",
+            ".........",
+            ".........",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "Ω", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 9);
+            assert_eq!(TrapDispatcher::fb_measure_string("Ω", 0, size), advance);
+            for (row, expected) in rows.iter().enumerate() {
+                let addr = base + (y as u32 - 13 + row as u32) * 800 + 100;
+                let pixels = bus.read_bytes(addr, 9);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(&ink, expected, "size {size}, row {row}");
             }
         }
     }
