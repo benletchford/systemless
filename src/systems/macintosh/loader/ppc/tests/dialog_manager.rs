@@ -13094,6 +13094,26 @@ fn modal_chicago_division_and_lozenge_match_mac_os_edit_fields() {
 }
 
 #[test]
+fn modal_chicago_omega_matches_mac_os_edit_field() {
+    // Mac OS 8.1 NewDialog, MacRoman ΩΩΩ@. Each cell starts with a blank column.
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    let rows = [
+        "..####..", ".##..##.", "##....##", "##....##", "##....##",
+        "##....##", ".##..##.", "..#..#..", "###..###",
+    ];
+    for size in [0, 12] {
+        let (glyph, data) = get_glyph(font, size, char::from(0xBD)).unwrap();
+        assert_eq!((glyph.width, glyph.height, glyph.advance), (8, 9, 9));
+        assert_eq!((glyph.origin_x, glyph.origin_y), (1, -9));
+        let expected: Vec<_> = rows.iter().flat_map(|row| row.bytes())
+            .map(|b| if b == b'#' { 255 } else { 0 }).collect();
+        let start = glyph.data_offset;
+        assert_eq!(&data[start..start + expected.len()], expected);
+        assert_eq!(ppc_text_width_bytes(font, size, 0, b"\xBD\xBD\xBD@"), 38);
+    }
+}
+
+#[test]
 fn modal_chicago_y_diaeresis_match_mac_os_edit_fields() {
     // Mac OS 8.1 NewDialog, MacRoman ÿÿÿ@ and ŸŸŸ@.
     let font = PPC_QD_TEXT_FONT_DEFAULT;
