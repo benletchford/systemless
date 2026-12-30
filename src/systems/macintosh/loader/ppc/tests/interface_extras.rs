@@ -1133,3 +1133,37 @@ fn resource_flag_errors_for_nil_master_pointers() {
         }
     }
 }
+
+#[test]
+fn pb_get_fpos_returns_mark_and_clears_transfer_fields() {
+    let mut app = loaded_with(b"PBGetFPosSync");
+    app.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Notes".into(),
+        data: b"Thursday".to_vec().into(),
+        creator: 0,
+        file_type: u32::from_be_bytes(*b"TEXT"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    let pb = SCRATCH + 64;
+    app.memory.write_bytes(SCRATCH, b"\x05Notes").unwrap();
+    app.cpu.gpr[3..6].copy_from_slice(&[SCRATCH, 0, pb + 24]);
+    run_test_import(&mut app, dispatcher_target_for_import("InterfaceLib", "FSOpen"));
+    assert_eq!(app.cpu.gpr[3], 0);
+    let file = app.memory.read_u16_be(pb + 24).unwrap();
+    app.cpu.gpr[3..6].copy_from_slice(&[file as i16 as u32, 1, 5]);
+    run_test_import(&mut app, dispatcher_target_for_import("InterfaceLib", "SetFPos"));
+    assert_eq!(app.cpu.gpr[3], 0);
+
+    app.memory.write_u32_be(pb + 36, 73).unwrap();
+    app.memory.write_u32_be(pb + 40, 29).unwrap();
+    app.memory.write_u16_be(pb + 44, 3).unwrap();
+    app.cpu.gpr[3] = pb;
+    run_test_import(&mut app, dispatcher_target_for_import("InterfaceLib", "PBGetFPosSync"));
+    assert_eq!(app.cpu.gpr[3], 0);
+    assert_eq!(app.memory.read_u16_be(pb + 16), Some(0));
+    assert_eq!(app.memory.read_u32_be(pb + 46), Some(5));
+    assert_eq!(app.memory.read_u32_be(pb + 36), Some(0));
+    assert_eq!(app.memory.read_u32_be(pb + 40), Some(0));
+    assert_eq!(app.memory.read_u16_be(pb + 44), Some(0));
+}

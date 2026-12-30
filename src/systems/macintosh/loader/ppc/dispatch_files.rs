@@ -1441,7 +1441,12 @@ pub(super) fn ppc_dispatch_file_compatibility(
             let result = ref_num
                 .and_then(|ref_num| files.iter().find(|file| file.ref_num == ref_num))
                 .map_or(PPC_RF_NUM_ERR, |file| {
-                    if memory.write_u32_be(pb + 46, file.position).is_some() {
+                    // PBGetFPos clears ioReqCount, ioActCount and ioPosMode.
+                    if memory.write_u32_be(pb + 46, file.position).is_some()
+                        && memory.write_u32_be(pb + 36, 0).is_some()
+                        && memory.write_u32_be(pb + 40, 0).is_some()
+                        && memory.write_u16_be(pb + 44, 0).is_some()
+                    {
                         PPC_NO_ERR
                     } else {
                         PPC_PARAM_ERR
