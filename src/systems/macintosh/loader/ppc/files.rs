@@ -6527,14 +6527,32 @@ pub(super) fn ppc_fsp_dir_create(
     PPC_NO_ERR
 }
 
-pub(super) fn ppc_find_folder_dir_id(folder_type: u32) -> u32 {
-    if folder_type == u32::from_be_bytes(*b"pref") {
-        PPC_PREFERENCES_DIR_ID
-    } else if folder_type == u32::from_be_bytes(*b"extn") {
-        PPC_EXTENSIONS_DIR_ID
-    } else {
-        PPC_ROOT_DIR_ID
-    }
+pub(super) fn ppc_find_folder(
+    cpu: &PpcCpu,
+    volumes: &[PpcVfsVolumeRecord],
+    directories: &mut Vec<PpcVfsDirectory>,
+    next_id: &mut u32,
+    files: &[PpcVfsFileRecord],
+    resources: &[PpcVfsResourceFileRecord],
+) -> Result<(i16, u32), i16> {
+    let name = match &cpu.gpr[4].to_be_bytes() {
+        b"macs" => return Ok((PPC_BOOT_VOLUME_REF_NUM, PPC_SYSTEM_FOLDER_DIR_ID)),
+        b"pref" => return Ok((PPC_BOOT_VOLUME_REF_NUM, PPC_PREFERENCES_DIR_ID)),
+        b"extn" => return Ok((PPC_BOOT_VOLUME_REF_NUM, PPC_EXTENSIONS_DIR_ID)),
+        b"trsh" => "Trash",
+        b"desk" => "Desktop Folder",
+        b"temp" => "Temporary Items",
+        _ => return Err(PPC_FNF_ERR),
+    };
+    crate::systems::macintosh::file_manager::find_root_folder(
+        volumes,
+        directories,
+        next_id,
+        cpu.gpr[3] as i16,
+        name,
+        cpu.gpr[5] as u8 != 0,
+        |path| ppc_vfs_file_or_resource_path(files, resources, path).is_some(),
+    )
 }
 
 pub(super) fn ppc_new_alias(

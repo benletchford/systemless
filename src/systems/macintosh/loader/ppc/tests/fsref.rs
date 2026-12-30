@@ -465,18 +465,17 @@ fn fs_find_folder_returns_the_preferences_folder_ref() {
     assert_eq!(result, PPC_NO_ERR);
     assert_fsref(&mut loaded, found, PPC_SYSTEM_FOLDER_DIR_ID, b"Preferences");
 
-    // The root directory names the volume inside fsRtParID.
-    let result = call(
-        &mut loaded,
-        PpcFsRefOperation::FindFolder,
-        &[
-            PPC_BOOT_VOLUME_REF_NUM as u16 as u32,
-            u32::from_be_bytes(*b"desk"),
-            0,
-            found,
-        ],
-    );
-    assert_eq!(result, PPC_NO_ERR);
-    let volume_name = crate::trap::TrapDispatcher::boot_volume_name();
-    assert_fsref(&mut loaded, found, 1, volume_name.as_bytes());
+    for (kind, name) in [(*b"desk", "Desktop Folder"), (*b"trsh", "Trash")] {
+        for (create, expected) in [(0, PPC_FNF_ERR), (1, PPC_NO_ERR), (0, PPC_NO_ERR)] {
+            let result = call(
+                &mut loaded,
+                PpcFsRefOperation::FindFolder,
+                &[0x8000, u32::from_be_bytes(kind), create, found],
+            );
+            assert_eq!(result, expected);
+            if result == PPC_NO_ERR {
+                assert_fsref(&mut loaded, found, PPC_ROOT_DIR_ID, name.as_bytes());
+            }
+        }
+    }
 }

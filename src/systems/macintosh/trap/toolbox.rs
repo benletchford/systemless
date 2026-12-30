@@ -15198,6 +15198,33 @@ impl super::TrapDispatcher {
                         // when requested. The boot volume's System Folder may
                         // be nested below a volume directory in the VFS.
                         self.ensure_vfs_catalog();
+                        if type_bytes == *b"trsh" {
+                            let mut next = *self.next_vfs_dir_id;
+                            let result = self.vfs_directories.with_mut(|dirs| {
+                                crate::systems::macintosh::file_manager::find_root_folder(
+                                    &self.vfs_volumes,
+                                    dirs,
+                                    &mut next,
+                                    v_ref_num,
+                                    "Trash",
+                                    create,
+                                    |path| self.vfs.keys().chain(self.vfs_rsrc.keys())
+                                        .any(|key| key.eq_ignore_ascii_case(path)),
+                                )
+                            });
+                            let err = match result {
+                                Ok((volume, id)) => {
+                                    self.next_vfs_dir_id.with_mut(|n| *n = next);
+                                    bus.write_word(vref_ptr, volume as u16);
+                                    bus.write_long(dirid_ptr, id);
+                                    0
+                                }
+                                Err(err) => err,
+                            };
+                            bus.write_word(sp + 16, err as u16);
+                            cpu.write_reg(Register::A7, sp + 16);
+                            return Some(Ok(()));
+                        }
                         let folder_name = match &type_bytes {
                             b"macs" => Some(""),
                             b"ctrl" => Some("Control Panels"),

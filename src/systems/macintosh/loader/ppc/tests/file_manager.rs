@@ -15432,3 +15432,40 @@ fn indexed_catalog_keeps_volume_roots_separate() {
         );
     }
 }
+
+#[test]
+fn find_folder_trash_is_per_volume_and_never_returns_a_root() {
+    let mut app = load_with_spare_volume(b"FindFolder");
+    let out = PPC_DATA_BASE + 0x1000;
+    let mut find = |vref: i16, kind: [u8; 4], create: bool| {
+        app.memory.write_u32_be(out + 4, 0xdeadbeef).unwrap();
+        app.cpu.gpr[3] = vref as u32;
+        app.cpu.gpr[4] = u32::from_be_bytes(kind);
+        app.cpu.gpr[5] = u32::from(create);
+        app.cpu.gpr[6] = out;
+        app.cpu.gpr[7] = out + 4;
+        run_test_import(&mut app, PpcImportDispatcherTarget::FindFolder);
+        let err = app.cpu.gpr[3] as i16;
+        let id = app.memory.read_u32_be(out + 4).unwrap();
+        if err != 0 {
+            assert_eq!(id, 0xdeadbeef);
+            return Err(err);
+        }
+        Ok((app.memory.read_u16_be(out).unwrap() as i16, id))
+    };
+    assert_eq!(find(-1, *b"????", true), Err(PPC_FNF_ERR));
+    assert_eq!(find(-1, *b"macs", false), Ok((-1, PPC_SYSTEM_FOLDER_DIR_ID)));
+    for (input, volume) in [(i16::MIN, -1), (SPARE_VREF, SPARE_VREF)] {
+        assert_eq!(find(input, *b"trsh", false), Err(PPC_FNF_ERR));
+        let result = find(input, *b"trsh", true).unwrap();
+        assert_eq!(result.0, volume);
+        assert_ne!(result.1, PPC_ROOT_DIR_ID);
+        assert_eq!(find(volume, *b"trsh", false), Ok(result));
+        assert_eq!(find(volume, *b"trsh", true), Ok(result));
+    }
+    for (path, parent) in [("Trash", PPC_ROOT_DIR_ID), ("Spare/Trash", SPARE_ROOT_DIR_ID)] {
+        let dir = app.vfs_directories.iter().find(|d| d.path == path).unwrap();
+        assert_eq!(dir.parent_dir_id, parent);
+        assert_ne!(dir.finder_flags & 0x4000, 0);
+    }
+}
