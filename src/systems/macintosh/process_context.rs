@@ -395,6 +395,8 @@ pub struct ProcessVfsVolumeRecord {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ProcessVfsMetadata {
     pub finder_location_and_folder: [u8; 6],
+    pub backup_date: u32,
+    pub extended_finder_info: [u8; 16],
     pub file_id: u32,
     pub parent_dir_id: u32,
     pub file_type: u32,
@@ -2052,6 +2054,8 @@ fn publish_native_vfs_metadata(
         path.to_string(),
         ProcessVfsMetadata {
             finder_location_and_folder: [0; 6],
+            backup_date: 0,
+            extended_finder_info: [0; 16],
             file_id,
             parent_dir_id,
             file_type,

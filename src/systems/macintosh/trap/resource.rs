@@ -8107,6 +8107,8 @@ impl super::TrapDispatcher {
                             }
                         } else if let Some(metadata) = self.vfs_file_metadata(&entry.path) {
                             self.fill_file_catalog_info(bus, pb, &entry.path, metadata);
+                            bus.write_long(pb + 80, metadata.backup_date);
+                            bus.write_bytes(pb + 84, &metadata.extended_finder_info);
                             bus.write_long(
                                 pb + 100,
                                 self.hfs_dir_id(entry_vref, metadata.parent_dir_id),
@@ -8177,6 +8179,8 @@ impl super::TrapDispatcher {
                             let modified_date = bus.read_long(pb + 76);
                             self.vfs_metadata.update(&entry.path, |metadata| {
                                 bus.read_bytes_into(pb + 42, &mut metadata.finder_location_and_folder);
+                                metadata.backup_date = bus.read_long(pb + 80);
+                                bus.read_bytes_into(pb + 84, &mut metadata.extended_finder_info);
                                 metadata.created_date = created_date;
                                 metadata.modified_date = modified_date;
                             });
@@ -8933,13 +8937,13 @@ impl super::TrapDispatcher {
                 is_directory: false,
                 locked: self.locked_files.contains(&path),
                 finder_info,
-                extended_finder_info: [0; 16],
+                extended_finder_info: metadata.extended_finder_info,
                 data_length: self.vfs.get(&path).map_or(0, |data| data.len() as u32),
                 resource_length: self.vfs_rsrc.get(&path).map_or(0, |data| data.len() as u32),
                 child_count: 0,
                 created_date: metadata.created_date,
                 modified_date: metadata.modified_date,
-                backup_date: 0,
+                backup_date: metadata.backup_date,
             });
         }
 

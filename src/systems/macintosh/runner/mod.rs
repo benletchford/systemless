@@ -4063,12 +4063,14 @@ impl FixtureRunner {
         let mut file = self
             .vfs_file_snapshot(&source)
             .ok_or_else(|| format!("VFS file mapping source does not exist: {source}"))?;
-        let location = self.dispatcher.vfs_file_metadata(&source)
-            .expect("snapshotted file").finder_location_and_folder;
+        let source_metadata = self.dispatcher.vfs_file_metadata(&source)
+            .expect("snapshotted file");
         file.path = destination;
         self.import_vfs_file(&file);
         self.dispatcher.vfs_metadata.update(&file.path, |meta| {
-            meta.finder_location_and_folder = location;
+            meta.finder_location_and_folder = source_metadata.finder_location_and_folder;
+            meta.backup_date = source_metadata.backup_date;
+            meta.extended_finder_info = source_metadata.extended_finder_info;
         });
         Ok(())
     }
@@ -4532,6 +4534,8 @@ impl FixtureRunner {
             .copied()
             .unwrap_or(crate::trap::dispatch::VfsMetadata {
                 finder_location_and_folder: [0; 6],
+                backup_date: 0,
+                extended_finder_info: [0; 16],
                 file_id: 0,
                 parent_dir_id: *self.dispatcher.default_dir_id,
                 file_type: u32::from_be_bytes(*b"APPL"),
