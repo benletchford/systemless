@@ -2947,24 +2947,28 @@ fn ppc_parse_table_and_portion_text_compatibility() {
 #[test]
 fn ppc_find_script_run_and_find_word_breaks_compatibility() {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"FindScriptRun")).unwrap();
+    let status_ptr = PPC_DATA_BASE + 0x2F00;
     let text_ptr = PPC_DATA_BASE + 0x3000;
     let run_len_ptr = PPC_DATA_BASE + 0x3100;
+    loaded.memory.add_region(status_ptr, vec![0xFF; 2]);
     loaded
         .memory
         .add_region(text_ptr, b"Sample Text Run".to_vec());
     loaded.memory.add_region(run_len_ptr, vec![0; 4]);
 
-    // FindScriptRun: returns 0 (smRoman), writes run length
-    loaded.cpu.gpr[3] = text_ptr;
-    loaded.cpu.gpr[4] = 15;
-    loaded.cpu.gpr[5] = run_len_ptr;
+    // FindScriptRun: writes ScriptRunStatus { script: 0 (smRoman), runVariant: 0 } and run length
+    loaded.cpu.gpr[3] = status_ptr;
+    loaded.cpu.gpr[4] = text_ptr;
+    loaded.cpu.gpr[5] = 15;
+    loaded.cpu.gpr[6] = run_len_ptr;
     run_test_import(
         &mut loaded,
         PpcImportDispatcherTarget::SystemCompatibility(
             PpcSystemCompatibilityOperation::FindScriptRun,
         ),
     );
-    assert_eq!(loaded.cpu.gpr[3], 0);
+    assert_eq!(loaded.cpu.gpr[3], status_ptr);
+    assert_eq!(loaded.memory.read_u16_be(status_ptr), Some(0));
     assert_eq!(loaded.memory.read_u32_be(run_len_ptr), Some(15));
 
     // FindWordBreaks: "Alpha   Beta" offset 6 in spaces -> [5, 8]
@@ -2991,6 +2995,55 @@ fn ppc_find_script_run_and_find_word_breaks_compatibility() {
     );
     assert_eq!(loaded.memory.read_u16_be(offsets_ptr), Some(5));
     assert_eq!(loaded.memory.read_u16_be(offsets_ptr + 2), Some(8));
+}
+
+#[test]
+fn ppc_find_script_run_writes_script_run_status_struct() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"FindScriptRun")).unwrap();
+    let status_ptr = PPC_DATA_BASE + 0x3400;
+    let text_ptr = PPC_DATA_BASE + 0x3500;
+    let len_used_ptr = PPC_DATA_BASE + 0x3600;
+    loaded
+        .memory
+        .add_region(status_ptr, vec![0xA5, 0x5A, 0xDE, 0xAD]);
+    loaded
+        .memory
+        .add_region(text_ptr, b"Hello World".to_vec());
+    loaded.memory.add_region(len_used_ptr, vec![0x5A; 4]);
+
+    // CFM PowerPC structure-return ABI passes a hidden ScriptRunStatus* in r3,
+    // shifting textPtr, textLen, and lenUsed into r4..=r6.
+    loaded.cpu.gpr[3] = status_ptr;
+    loaded.cpu.gpr[4] = text_ptr;
+    loaded.cpu.gpr[5] = 11;
+    loaded.cpu.gpr[6] = len_used_ptr;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::SystemCompatibility(
+            PpcSystemCompatibilityOperation::FindScriptRun,
+        ),
+    );
+    assert_eq!(loaded.cpu.gpr[3], status_ptr);
+    assert_eq!(loaded.memory.read_u8(status_ptr), Some(0));
+    assert_eq!(loaded.memory.read_u8(status_ptr + 1), Some(0));
+    assert_eq!(loaded.memory.read_u16_be(status_ptr + 2), Some(0xDEAD));
+    assert_eq!(loaded.memory.read_u32_be(len_used_ptr), Some(11));
+
+    // Negative textLen clamps to 0 while still writing ScriptRunStatus and lenUsed.
+    loaded.memory.write_bytes(status_ptr, &[0xA5, 0x5A]).unwrap();
+    loaded.memory.write_u32_be(len_used_ptr, 0x5A5A_5A5A).unwrap();
+    loaded.cpu.gpr[3] = status_ptr;
+    loaded.cpu.gpr[4] = text_ptr;
+    loaded.cpu.gpr[5] = (-5i32) as u32;
+    loaded.cpu.gpr[6] = len_used_ptr;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::SystemCompatibility(
+            PpcSystemCompatibilityOperation::FindScriptRun,
+        ),
+    );
+    assert_eq!(loaded.memory.read_u16_be(status_ptr), Some(0));
+    assert_eq!(loaded.memory.read_u32_be(len_used_ptr), Some(0));
 }
 
 #[test]
