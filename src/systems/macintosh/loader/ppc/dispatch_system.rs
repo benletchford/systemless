@@ -1101,16 +1101,25 @@ pub(crate) fn ppc_dispatch_system_compatibility(
             PpcImportAction::ReturnPreserve
         }
         PpcSystemCompatibilityOperation::FindScriptRun => {
-            // FUNCTION FindScriptRun(textPtr: Ptr; textLength: LongInt; VAR runLen: LongInt): ScriptCode;
-            // Inside Macintosh: Text (1993), pp. 5-71–5-73.
-            let text_len = (cpu.gpr[4] as i32).max(0) as usize;
-            let run_len_ptr = cpu.gpr[5];
+            // Universal Interfaces <TextUtils.h> / Inside Macintosh: Text (1993),
+            // pp. 5-71–5-73:
+            //   EXTERN_API(ScriptRunStatus) FindScriptRun(Ptr textPtr, long textLen, long *lenUsed);
+            // Under the CFM PowerPC structure-return ABI, the 2-byte
+            // ScriptRunStatus { SInt8 script; SInt8 runVariant; } result is
+            // written through a hidden first pointer in r3, shifting textPtr,
+            // textLen, and lenUsed into r4..=r6.
+            let status_ptr = cpu.gpr[3];
+            let text_len = (cpu.gpr[5] as i32).max(0) as usize;
+            let run_len_ptr = cpu.gpr[6];
             let (script_code, run_len) =
                 crate::text_utils::evaluate_find_script_run(text_len, crate::text_utils::SM_ROMAN);
-            if run_len_ptr != 0 {
+            if status_ptr != 0 && ppc_memory_can_write_bytes(memory, status_ptr, 2) {
+                let _ = memory.write_bytes(status_ptr, &[script_code, 0]);
+            }
+            if run_len_ptr != 0 && ppc_memory_can_write_bytes(memory, run_len_ptr, 4) {
                 let _ = memory.write_u32_be(run_len_ptr, run_len as u32);
             }
-            PpcImportAction::Return(script_code as u32)
+            PpcImportAction::ReturnPreserve
         }
         PpcSystemCompatibilityOperation::ParseTable => {
             // FUNCTION ParseTable(VAR table: CharByteTable): Boolean;
