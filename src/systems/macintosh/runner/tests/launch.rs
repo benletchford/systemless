@@ -776,3 +776,36 @@ fn relaunch_discards_inflight_resource_hook_context() {
         "relaunch must discard the old callback trampoline"
     );
 }
+
+#[test]
+fn classic_relaunch_after_exit_runs_the_new_entry_point() {
+    let code0 = minimal_code0(0, 0x2000, 0, 0);
+    let bytes = make_resource_fork_bytes(&[(*b"CODE", 0, &code0)]);
+    let fork = ResourceFork::parse(&bytes).unwrap();
+    for owned in [false, true] {
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        let app = runner.load_app(&fork).unwrap();
+        runner.init_app(&app);
+        let entry = runner.m68k.cpu.read_reg(Register::PC);
+        runner.bus.write_word(entry, 0xA9F4); // ExitToShell
+        assert!(!runner.run_steps(4, None).1);
+        assert_eq!(runner.halted_trap(), Some(0xA9F4));
+
+        runner.bus.write_word(entry, 0x702A); // MOVEQ #42,D0
+        runner.bus.write_word(entry + 2, 0xA9F4);
+        if owned {
+            runner.init_app_owned(app);
+        } else {
+            runner.init_app(&app);
+        }
+        assert!(!runner.is_halted());
+        assert_eq!(runner.halted_trap(), None);
+        assert_eq!(runner.halted_pc(), None);
+        assert_eq!(runner.halted_sp(), None);
+        assert_eq!(runner.halted_d0(), None);
+        assert!(!runner.run_steps(4, None).1);
+        assert_eq!(runner.halted_trap(), Some(0xA9F4));
+        assert_eq!(runner.halted_pc(), Some(entry + 2));
+        assert_eq!(runner.halted_d0(), Some(42));
+    }
+}
