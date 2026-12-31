@@ -52,7 +52,6 @@ pub fn ppc_main_screen_height() -> u32 {
     u32::from(crate::machine_profile::reference_machine_profile().screen_height)
 }
 
-const PPC_QT_TIME_BASE: u32 = PPC_QT_MOVIE + 0x10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PpcQuickTimeCompatibilityOperation {
@@ -296,7 +295,63 @@ pub struct PpcQuickTimeControllerRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PpcQuickTimeOpenMovieFileRecord {
+    pub ref_num: i16,
+    pub path: String,
+    pub data: Vec<u8>,
+    pub sample_fork: Option<Rc<ProcessForkBytes>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PpcQuickTimeMovieSlot {
+    pub handle: u32,
+    pub movie_data: Vec<u8>,
+    pub movie_sample_fork: Option<Rc<ProcessForkBytes>>,
+    pub movie_duration: u64,
+    pub movie_natural_bounds: Option<(i16, i16, i16, i16)>,
+    pub movie_path: String,
+    pub movie_ref_num: i16,
+    pub movie_gworld: u32,
+    pub movie_gdevice: u32,
+    pub movie_box: (i16, i16, i16, i16),
+    pub movie_set_box_count: u32,
+    pub movie_beginning_count: u32,
+    pub movie_at_beginning: bool,
+    pub movie_started: bool,
+    pub movie_active: bool,
+    pub movie_time_scale: u32,
+    pub movie_active_segment: Option<(u32, u32)>,
+    pub movie_preferred_rate: i32,
+    pub movie_playback_rate: i32,
+    pub movie_preferred_volume: i16,
+    pub movie_task_count: u32,
+    pub movie_task_fraction: u16,
+    pub movie_clock_subtick: Option<u64>,
+    pub movie_clock_remainder: i128,
+    pub movie_tasks_until_done: u32,
+    pub movie_video_track: Option<PpcQuickTimeVideoTrackRecord>,
+    pub movie_video_samples: Option<PpcQuickTimeVideoSampleTableRecord>,
+    pub movie_video_decode_cache: Option<PpcQuickTimeVideoDecodeCacheRecord>,
+    pub movie_last_idle_draw: Option<PpcQuickTimeMovieDrawKey>,
+    pub movie_audio_track: Option<PpcQuickTimeAudioTrackRecord>,
+    pub movie_tracks: Vec<PpcQuickTimeTrackRecord>,
+    pub movie_disposed: bool,
+    pub movie_volume: i16,
+    pub movie_time_base_flags: u32,
+    pub movie_creation_time_scale: u32,
+    pub movie_matrix: Option<[u32; 9]>,
+    pub movie_display_clip: Option<Vec<u8>>,
+    pub movie_drawing_complete: Option<(u32, callbacks::Registration)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PpcQuickTimeState {
+    pub(crate) open_movie_files: Vec<PpcQuickTimeOpenMovieFileRecord>,
+    pub(crate) next_movie_file_ref_num: i16,
+    pub(crate) active_movie_handle: u32,
+    pub(crate) next_movie_handle: u32,
+    pub(crate) movie_slot_occupied: bool,
+    pub(crate) other_movies: Vec<PpcQuickTimeMovieSlot>,
     pub(crate) decompression_sequences: decompression::Sequences,
     pub(crate) callbacks: callbacks::Callbacks,
     pub(crate) callback_frames: Vec<callbacks::ContinuationFrame>,
@@ -386,6 +441,12 @@ pub struct PpcQuickTimeState {
 impl Default for PpcQuickTimeState {
     fn default() -> Self {
         Self {
+            open_movie_files: Vec::new(),
+            next_movie_file_ref_num: PPC_FIRST_FILE_REF_NUM,
+            active_movie_handle: PPC_QT_MOVIE,
+            next_movie_handle: PPC_QT_MOVIE,
+            movie_slot_occupied: false,
+            other_movies: Vec::new(),
             decompression_sequences: decompression::Sequences::default(),
             callbacks: callbacks::Callbacks::default(),
             callback_frames: Vec::new(),
@@ -474,8 +535,285 @@ impl Default for PpcQuickTimeState {
     }
 }
 
-fn compatibility_valid_movie(quicktime: &PpcQuickTimeState, movie: u32) -> bool {
-    movie == PPC_QT_MOVIE && !quicktime.movie_disposed
+fn next_movie_handle_after(handle: u32) -> u32 {
+    let next = handle.wrapping_add(0x1000);
+    // Reserve 0x4001_0000..0x4002_0000 for MovieController handles.
+    if (0x4001_0000..0x4002_0000).contains(&next) {
+        0x4002_0010
+    } else {
+        next
+    }
+}
+
+fn ppc_qt_rebase_movie_tracks(tracks: &mut [PpcQuickTimeTrackRecord], movie_handle: u32) {
+    for (ordinal, track) in tracks.iter_mut().enumerate() {
+        track.handle = movie_handle + 0x100 + (ordinal as u32 + 1) * 0x10;
+    }
+}
+
+impl PpcQuickTimeState {
+    pub(crate) fn active_movie_handle(&self) -> u32 {
+        self.active_movie_handle
+    }
+
+    pub(crate) fn active_time_base(&self) -> u32 {
+        self.active_movie_handle.wrapping_add(0x10)
+    }
+
+    pub(crate) fn active_user_data(&self) -> u32 {
+        self.active_movie_handle.wrapping_add(0x20)
+    }
+
+    fn swap_with_other_movie(&mut self, index: usize) {
+        let slot = &mut self.other_movies[index];
+        std::mem::swap(&mut self.active_movie_handle, &mut slot.handle);
+        std::mem::swap(&mut self.movie_data, &mut slot.movie_data);
+        std::mem::swap(&mut self.movie_sample_fork, &mut slot.movie_sample_fork);
+        std::mem::swap(&mut self.movie_duration, &mut slot.movie_duration);
+        std::mem::swap(&mut self.movie_natural_bounds, &mut slot.movie_natural_bounds);
+        std::mem::swap(&mut self.movie_path, &mut slot.movie_path);
+        std::mem::swap(&mut self.movie_ref_num, &mut slot.movie_ref_num);
+        std::mem::swap(&mut self.movie_gworld, &mut slot.movie_gworld);
+        std::mem::swap(&mut self.movie_gdevice, &mut slot.movie_gdevice);
+        std::mem::swap(&mut self.movie_box, &mut slot.movie_box);
+        std::mem::swap(&mut self.movie_set_box_count, &mut slot.movie_set_box_count);
+        std::mem::swap(&mut self.movie_beginning_count, &mut slot.movie_beginning_count);
+        std::mem::swap(&mut self.movie_at_beginning, &mut slot.movie_at_beginning);
+        std::mem::swap(&mut self.movie_started, &mut slot.movie_started);
+        std::mem::swap(&mut self.movie_active, &mut slot.movie_active);
+        std::mem::swap(&mut self.movie_time_scale, &mut slot.movie_time_scale);
+        std::mem::swap(&mut self.movie_active_segment, &mut slot.movie_active_segment);
+        std::mem::swap(&mut self.movie_preferred_rate, &mut slot.movie_preferred_rate);
+        std::mem::swap(&mut self.movie_playback_rate, &mut slot.movie_playback_rate);
+        std::mem::swap(&mut self.movie_preferred_volume, &mut slot.movie_preferred_volume);
+        std::mem::swap(&mut self.movie_task_count, &mut slot.movie_task_count);
+        std::mem::swap(&mut self.movie_task_fraction, &mut slot.movie_task_fraction);
+        std::mem::swap(&mut self.movie_clock_subtick, &mut slot.movie_clock_subtick);
+        std::mem::swap(&mut self.movie_clock_remainder, &mut slot.movie_clock_remainder);
+        std::mem::swap(&mut self.movie_tasks_until_done, &mut slot.movie_tasks_until_done);
+        std::mem::swap(&mut self.movie_video_track, &mut slot.movie_video_track);
+        std::mem::swap(&mut self.movie_video_samples, &mut slot.movie_video_samples);
+        std::mem::swap(
+            &mut self.movie_video_decode_cache,
+            &mut slot.movie_video_decode_cache,
+        );
+        std::mem::swap(&mut self.movie_last_idle_draw, &mut slot.movie_last_idle_draw);
+        std::mem::swap(&mut self.movie_audio_track, &mut slot.movie_audio_track);
+        std::mem::swap(&mut self.movie_tracks, &mut slot.movie_tracks);
+        std::mem::swap(&mut self.movie_disposed, &mut slot.movie_disposed);
+        std::mem::swap(&mut self.movie_volume, &mut slot.movie_volume);
+        std::mem::swap(&mut self.movie_time_base_flags, &mut slot.movie_time_base_flags);
+        std::mem::swap(
+            &mut self.movie_creation_time_scale,
+            &mut slot.movie_creation_time_scale,
+        );
+        std::mem::swap(&mut self.movie_matrix, &mut slot.movie_matrix);
+        std::mem::swap(&mut self.movie_display_clip, &mut slot.movie_display_clip);
+        std::mem::swap(
+            &mut self.movie_drawing_complete,
+            &mut slot.movie_drawing_complete,
+        );
+    }
+
+    pub(crate) fn select_movie(&mut self, movie: u32) -> bool {
+        if movie == 0 {
+            return false;
+        }
+        if movie == self.active_movie_handle {
+            return !self.movie_disposed;
+        }
+        if let Some(index) = self.other_movies.iter().position(|slot| slot.handle == movie) {
+            self.swap_with_other_movie(index);
+            return !self.movie_disposed;
+        }
+        false
+    }
+
+    pub(crate) fn select_movie_for_time_base(&mut self, time_base: u32) -> bool {
+        if time_base == 0 {
+            return false;
+        }
+        if time_base == self.active_time_base() {
+            return !self.movie_disposed;
+        }
+        if let Some(index) = self
+            .other_movies
+            .iter()
+            .position(|slot| slot.handle.wrapping_add(0x10) == time_base)
+        {
+            self.swap_with_other_movie(index);
+            return !self.movie_disposed;
+        }
+        false
+    }
+
+    pub(crate) fn select_movie_for_related_handle(&mut self, handle: u32) -> bool {
+        if handle == 0 {
+            return false;
+        }
+        if self.select_movie(handle) || self.select_movie_for_time_base(handle) {
+            return true;
+        }
+        if handle == self.active_user_data() && !self.movie_disposed {
+            return true;
+        }
+        if let Some(index) = self
+            .other_movies
+            .iter()
+            .position(|slot| slot.handle.wrapping_add(0x20) == handle)
+        {
+            self.swap_with_other_movie(index);
+            return !self.movie_disposed;
+        }
+        let matches_track = |tracks: &[PpcQuickTimeTrackRecord]| {
+            tracks.iter().any(|track| {
+                handle == track.handle
+                    || handle == track.handle + 1
+                    || handle == track.handle + 2
+                    || handle == track.handle + 4
+            })
+        };
+        if !self.movie_disposed && matches_track(&self.movie_tracks) {
+            return true;
+        }
+        if let Some(index) = self
+            .other_movies
+            .iter()
+            .position(|slot| matches_track(&slot.movie_tracks))
+        {
+            self.swap_with_other_movie(index);
+            return !self.movie_disposed;
+        }
+        if let Some(movie) = self
+            .movie_controllers
+            .iter()
+            .find(|controller| controller.handle == handle)
+            .map(|controller| controller.movie)
+        {
+            return self.select_movie(movie);
+        }
+        false
+    }
+
+    pub(crate) fn live_movie_handles(&self) -> Vec<u32> {
+        let mut handles = Vec::with_capacity(self.other_movies.len() + 1);
+        if !self.movie_disposed {
+            handles.push(self.active_movie_handle);
+        }
+        for slot in &self.other_movies {
+            if !slot.movie_disposed {
+                handles.push(slot.handle);
+            }
+        }
+        handles
+    }
+
+    fn allocate_movie_slot(&mut self) -> u32 {
+        if !self.movie_disposed && self.movie_slot_occupied {
+            let stashed = PpcQuickTimeMovieSlot {
+                handle: self.active_movie_handle,
+                movie_data: std::mem::take(&mut self.movie_data),
+                movie_sample_fork: self.movie_sample_fork.take(),
+                movie_duration: self.movie_duration,
+                movie_natural_bounds: self.movie_natural_bounds.take(),
+                movie_path: std::mem::take(&mut self.movie_path),
+                movie_ref_num: self.movie_ref_num,
+                movie_gworld: self.movie_gworld,
+                movie_gdevice: self.movie_gdevice,
+                movie_box: self.movie_box,
+                movie_set_box_count: self.movie_set_box_count,
+                movie_beginning_count: self.movie_beginning_count,
+                movie_at_beginning: self.movie_at_beginning,
+                movie_started: self.movie_started,
+                movie_active: self.movie_active,
+                movie_time_scale: self.movie_time_scale,
+                movie_active_segment: self.movie_active_segment.take(),
+                movie_preferred_rate: self.movie_preferred_rate,
+                movie_playback_rate: self.movie_playback_rate,
+                movie_preferred_volume: self.movie_preferred_volume,
+                movie_task_count: self.movie_task_count,
+                movie_task_fraction: self.movie_task_fraction,
+                movie_clock_subtick: self.movie_clock_subtick,
+                movie_clock_remainder: self.movie_clock_remainder,
+                movie_tasks_until_done: self.movie_tasks_until_done,
+                movie_video_track: self.movie_video_track.take(),
+                movie_video_samples: self.movie_video_samples.take(),
+                movie_video_decode_cache: self.movie_video_decode_cache.take(),
+                movie_last_idle_draw: self.movie_last_idle_draw.take(),
+                movie_audio_track: self.movie_audio_track.take(),
+                movie_tracks: std::mem::take(&mut self.movie_tracks),
+                movie_disposed: self.movie_disposed,
+                movie_volume: self.movie_volume,
+                movie_time_base_flags: self.movie_time_base_flags,
+                movie_creation_time_scale: self.movie_creation_time_scale,
+                movie_matrix: self.movie_matrix.take(),
+                movie_display_clip: self.movie_display_clip.take(),
+                movie_drawing_complete: self.movie_drawing_complete.take(),
+            };
+            self.other_movies.push(stashed);
+            if self.next_movie_handle == self.active_movie_handle {
+                self.next_movie_handle = next_movie_handle_after(self.active_movie_handle);
+            }
+            let handle = self.next_movie_handle;
+            self.next_movie_handle = next_movie_handle_after(handle);
+            self.active_movie_handle = handle;
+        } else if self.other_movies.is_empty() && !self.movie_slot_occupied {
+            self.active_movie_handle = PPC_QT_MOVIE;
+            self.next_movie_handle = next_movie_handle_after(PPC_QT_MOVIE);
+        } else {
+            if self.next_movie_handle == self.active_movie_handle {
+                self.next_movie_handle = next_movie_handle_after(self.active_movie_handle);
+            }
+            let handle = self.next_movie_handle;
+            self.next_movie_handle = next_movie_handle_after(handle);
+            self.active_movie_handle = handle;
+        }
+        self.movie_slot_occupied = true;
+        self.movie_disposed = false;
+        self.movie_box = (
+            0,
+            0,
+            ppc_main_screen_height() as i16,
+            ppc_main_screen_width() as i16,
+        );
+        self.movie_gworld = 0;
+        self.movie_gdevice = 0;
+        self.movie_set_box_count = 0;
+        self.movie_beginning_count = 0;
+        self.movie_time_base_flags = 0;
+        self.movie_playback_rate = 0x0001_0000;
+        self.active_movie_handle
+    }
+
+    fn allocate_movie_file_ref_num(&mut self) -> i16 {
+        if self.open_movie_files.is_empty() && self.movie_file_ref_num == 0 {
+            self.next_movie_file_ref_num = PPC_FIRST_FILE_REF_NUM.saturating_add(1);
+            return PPC_FIRST_FILE_REF_NUM;
+        }
+        let mut candidate = self.next_movie_file_ref_num.max(PPC_FIRST_FILE_REF_NUM);
+        while self
+            .open_movie_files
+            .iter()
+            .any(|file| file.ref_num == candidate)
+            || self.movie_file_ref_num == candidate
+        {
+            candidate = if candidate == i16::MAX {
+                PPC_FIRST_FILE_REF_NUM
+            } else {
+                candidate + 1
+            };
+        }
+        self.next_movie_file_ref_num = if candidate == i16::MAX {
+            PPC_FIRST_FILE_REF_NUM
+        } else {
+            candidate + 1
+        };
+        candidate
+    }
+}
+
+fn compatibility_valid_movie(quicktime: &mut PpcQuickTimeState, movie: u32) -> bool {
+    quicktime.select_movie(movie)
 }
 
 fn ppc_qt_track_matches(track: &PpcQuickTimeTrackRecord, kind: u32, flags: u32) -> bool {
@@ -524,7 +862,7 @@ pub(super) fn dispatch_quicktime_compatibility(
         PpcQuickTimeCompatibilityOperation::NewCallBack => {
             let time_base = cpu.gpr[3];
             let kind = cpu.gpr[4] as u16;
-            let movie_base = time_base == PPC_QT_TIME_BASE && !quicktime.movie_disposed;
+            let movie_base = quicktime.select_movie_for_time_base(time_base);
             if !(movie_base || quicktime.time_bases.contains(time_base))
                 || !(1..=5).contains(&(kind & 0x3fff)) {
                 ppc_qt_record_error(quicktime, PPC_PARAM_ERR);
@@ -583,7 +921,7 @@ pub(super) fn dispatch_quicktime_compatibility(
         }
         PpcQuickTimeCompatibilityOperation::GetMovieTimeBase => {
             PpcImportAction::Return(if compatibility_valid_movie(quicktime, cpu.gpr[3]) {
-                PPC_QT_TIME_BASE
+                quicktime.active_time_base()
             } else {
                 0
             })
@@ -601,7 +939,7 @@ pub(super) fn dispatch_quicktime_compatibility(
             if record != 0 && ppc_memory_can_write_bytes(memory, record, 16) {
                 let _ = memory.write_u64_be(record, time);
                 let _ = memory.write_u32_be(record + 8, quicktime.movie_time_scale);
-                let _ = memory.write_u32_be(record + 12, PPC_QT_TIME_BASE);
+                let _ = memory.write_u32_be(record + 12, quicktime.active_time_base());
             }
             let _ = ppc_qt_record_error(quicktime, PPC_NO_ERR);
             PpcImportAction::Return(time.min(u64::from(u32::MAX)) as u32)
@@ -615,7 +953,10 @@ pub(super) fn dispatch_quicktime_compatibility(
                 let scale = record.checked_add(8).and_then(|p| memory.read_u32_be(p));
                 let base = record.checked_add(12).and_then(|p| memory.read_u32_be(p));
                 if let (Some(time), Some(scale), Some(base)) = (time, scale, base) {
-                    if record != 0 && scale as i32 > 0 && (base == 0 || base == PPC_QT_TIME_BASE) {
+                    if record != 0
+                        && scale as i32 > 0
+                        && (base == 0 || base == quicktime.active_time_base())
+                    {
                         let time = (i128::from(time as i64).max(0)
                             * i128::from(quicktime.movie_time_scale)
                             / i128::from(scale))
@@ -758,7 +1099,7 @@ pub(super) fn dispatch_quicktime_compatibility(
                 return PpcImportAction::Return(0);
             }
             let user_data = if ppc_qt_movie_has_user_data(&quicktime.movie_data) {
-                toolbox::PPC_QT_MOVIE_USER_DATA
+                quicktime.active_user_data()
             } else {
                 0
             };
@@ -974,7 +1315,7 @@ pub(super) fn dispatch_quicktime_compatibility(
                 }
                 8 => {
                     // mcActionPlay carries a Fixed playback rate in the params slot.
-                    if movie != PPC_QT_MOVIE || quicktime.movie_disposed {
+                    if !quicktime.select_movie(movie) {
                         return PpcImportAction::Return(ppc_i16_result(-2010)); // invalidMovie
                     }
                     let controller = cpu.gpr[3];
@@ -1001,7 +1342,7 @@ pub(super) fn dispatch_quicktime_compatibility(
                     let (Some(time), Some(scale), Some(base)) = (time, scale, base) else {
                         return PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR));
                     };
-                    if scale as i32 <= 0 || (base != 0 && base != PPC_QT_TIME_BASE) {
+                    if scale as i32 <= 0 || (base != 0 && base != quicktime.active_time_base()) {
                         return PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR));
                     }
                     let time = (i128::from(time as i64).max(0)
@@ -1174,7 +1515,7 @@ pub(super) fn dispatch_quicktime_compatibility(
                 quicktime.movie_controllers[index].movie = 0;
                 return PpcImportAction::Return(0);
             }
-            if movie != PPC_QT_MOVIE || quicktime.movie_disposed {
+            if !quicktime.select_movie(movie) {
                 return PpcImportAction::Return(ppc_i16_result(-2010)); // invalidMovie
             }
             let port = if cpu.gpr[5] == 0 {
@@ -1310,12 +1651,13 @@ pub(super) fn dispatch_quicktime_compatibility(
         }
         PpcQuickTimeCompatibilityOperation::MCGetCurrentTime => {
             // Inside Macintosh: QuickTime Components (1993), pp. 2-56–2-57.
-            let valid_movie = quicktime.movie_controllers.iter().any(|controller| {
-                controller.handle == cpu.gpr[3]
-                    && controller.movie == PPC_QT_MOVIE
-                    && !quicktime.movie_disposed
-            });
-            if !valid_movie {
+            let movie = quicktime
+                .movie_controllers
+                .iter()
+                .find(|controller| controller.handle == cpu.gpr[3])
+                .map(|controller| controller.movie)
+                .unwrap_or(0);
+            if !quicktime.select_movie(movie) {
                 return PpcImportAction::Return(0);
             }
             let scale = quicktime.movie_time_scale.max(1);
@@ -1350,7 +1692,7 @@ pub(super) fn dispatch_quicktime_compatibility(
                 if quicktime.movie_active && quicktime.movie_started {
                     let _ = ppc_qt_start_movie_audio(quicktime, sound);
                 } else if !quicktime.movie_active {
-                    ppc_qt_stop_movie_audio(sound);
+                    ppc_qt_stop_movie_audio(quicktime, sound);
                 }
                 let _ = ppc_qt_record_error(quicktime, PPC_NO_ERR);
             } else {
@@ -1363,7 +1705,7 @@ pub(super) fn dispatch_quicktime_compatibility(
             unreachable!("time base and picture file operations dispatch before compatibility state")
         }
         PpcQuickTimeCompatibilityOperation::SetTimeBaseFlags => {
-            if cpu.gpr[3] == PPC_QT_TIME_BASE {
+            if quicktime.select_movie_for_time_base(cpu.gpr[3]) {
                 quicktime.movie_time_base_flags = cpu.gpr[4];
             }
             PpcImportAction::ReturnPreserve
@@ -1392,9 +1734,16 @@ pub(super) fn dispatch_quicktime_compatibility(
             let movie_out = cpu.gpr[3];
             let changed_out = cpu.gpr[7];
             if movie_out == 0
-                || memory.write_u32_be(movie_out, PPC_QT_MOVIE).is_none()
+                || !ppc_memory_can_write_bytes(memory, movie_out, 4)
                 || (changed_out != 0 && memory.write_u8(changed_out, 0).is_none())
             {
+                return PpcImportAction::Return(ppc_i16_result(ppc_qt_record_error(
+                    quicktime,
+                    PPC_PARAM_ERR,
+                )));
+            }
+            let movie_handle = quicktime.allocate_movie_slot();
+            if memory.write_u32_be(movie_out, movie_handle).is_none() {
                 return PpcImportAction::Return(ppc_i16_result(ppc_qt_record_error(
                     quicktime,
                     PPC_PARAM_ERR,
@@ -1434,6 +1783,7 @@ pub(super) fn dispatch_quicktime_compatibility(
                 quicktime.movie_video_samples = quicktime.movie_file_video_samples.clone();
                 quicktime.movie_audio_track = quicktime.movie_file_audio_track;
                 quicktime.movie_tracks = quicktime.movie_file_tracks.clone();
+                ppc_qt_rebase_movie_tracks(&mut quicktime.movie_tracks, movie_handle);
                 quicktime.movie_time_scale = if quicktime.movie_file_time_scale == 0 {
                     600
                 } else {
@@ -1462,7 +1812,6 @@ pub(super) fn dispatch_quicktime_compatibility(
             quicktime.movie_task_fraction = 0;
             quicktime.movie_clock_remainder = 0;
             quicktime.movie_disposed = false;
-            ppc_qt_detach_movie_controllers(quicktime);
             quicktime.movie_at_beginning = true;
             ppc_qt_reset_movie_video_decode_cache(quicktime);
             ppc_qt_reset_movie_toolbox_state(quicktime);
@@ -4009,24 +4358,40 @@ pub(crate) fn ppc_qt_new_movie_from_file(
         return PPC_PARAM_ERR;
     }
     let ref_num = cpu.gpr[4] as i16;
-    if ref_num != 0 && ref_num == quicktime.movie_file_ref_num {
+    let open_file = if ref_num != 0 {
+        quicktime
+            .open_movie_files
+            .iter()
+            .find(|file| file.ref_num == ref_num)
+            .map(|file| (file.path.clone(), file.data.clone(), file.sample_fork.clone()))
+            .or_else(|| {
+                (ref_num == quicktime.movie_file_ref_num).then(|| {
+                    (
+                        quicktime.movie_file_path.clone(),
+                        quicktime.movie_file_data.clone(),
+                        quicktime.movie_file_sample_fork.clone(),
+                    )
+                })
+            })
+    } else {
+        None
+    };
+
+    let selected_file = if let Some((file_path, file_data, _sample_fork)) = open_file {
         let mut selected_data = vfs_files
             .iter()
-            .find(|file| file.path.eq_ignore_ascii_case(&quicktime.movie_file_path))
+            .find(|file| file.path.eq_ignore_ascii_case(&file_path))
             .map(|file| file.data.to_vec())
-            .unwrap_or_else(|| quicktime.movie_file_data.clone());
+            .unwrap_or(file_data);
         let Some(selected_res_id) = ppc_qt_append_movie_resource(
             &mut selected_data,
             vfs_resource_files,
             vfs_resources,
-            &quicktime.movie_file_path,
+            &file_path,
             requested_res_id,
         ) else {
             return PPC_RES_NOT_FOUND_ERR;
         };
-        quicktime.movie_file_data = selected_data;
-        quicktime.movie_file_sample_fork = None;
-        ppc_qt_refresh_open_movie_metadata(quicktime);
         if res_id_ptr != 0
             && memory
                 .write_u16_be(res_id_ptr, selected_res_id as u16)
@@ -4034,6 +4399,18 @@ pub(crate) fn ppc_qt_new_movie_from_file(
         {
             return PPC_PARAM_ERR;
         }
+        Some((file_path, selected_data))
+    } else {
+        None
+    };
+
+    let movie_handle = quicktime.allocate_movie_slot();
+    if let Some((file_path, selected_data)) = selected_file {
+        quicktime.movie_file_ref_num = ref_num;
+        quicktime.movie_file_path = file_path;
+        quicktime.movie_file_data = selected_data;
+        quicktime.movie_file_sample_fork = None;
+        ppc_qt_refresh_open_movie_metadata(quicktime);
         ppc_qt_retain_movie_source(quicktime);
         if let Some(bounds) = quicktime.movie_file_bounds {
             quicktime.movie_box = bounds;
@@ -4043,6 +4420,7 @@ pub(crate) fn ppc_qt_new_movie_from_file(
         quicktime.movie_video_samples = quicktime.movie_file_video_samples.clone();
         quicktime.movie_audio_track = quicktime.movie_file_audio_track;
         quicktime.movie_tracks = quicktime.movie_file_tracks.clone();
+        ppc_qt_rebase_movie_tracks(&mut quicktime.movie_tracks, movie_handle);
         quicktime.movie_time_scale = if quicktime.movie_file_time_scale == 0 {
             600
         } else {
@@ -4063,13 +4441,13 @@ pub(crate) fn ppc_qt_new_movie_from_file(
         quicktime.movie_preferred_volume = 0x0100;
         quicktime.movie_volume = 0x0100;
     }
-    if memory.write_u32_be(movie_out_ptr, PPC_QT_MOVIE).is_none() {
+    if memory.write_u32_be(movie_out_ptr, movie_handle).is_none() {
         return PPC_PARAM_ERR;
     }
     if data_ref_was_changed_ptr != 0 && memory.write_u8(data_ref_was_changed_ptr, 0).is_none() {
         return PPC_PARAM_ERR;
     }
-    ppc_qt_stop_movie_audio(sound);
+    ppc_qt_stop_movie_audio(quicktime, sound);
     quicktime.movie_started = false;
     // newMovieActive is bit 0 of newMovieFlags (pp. 2-88–2-89).
     quicktime.movie_active = cpu.gpr[7] & 1 != 0;
@@ -4078,7 +4456,6 @@ pub(crate) fn ppc_qt_new_movie_from_file(
     quicktime.movie_task_fraction = 0;
     quicktime.movie_clock_remainder = 0;
     quicktime.movie_disposed = false;
-    ppc_qt_detach_movie_controllers(quicktime);
     quicktime.movie_at_beginning = true;
     ppc_qt_reset_movie_video_decode_cache(quicktime);
     ppc_qt_reset_movie_toolbox_state(quicktime);
@@ -4160,17 +4537,24 @@ pub(crate) fn ppc_qt_open_movie_file(
         }
     }
 
+    let ref_num = quicktime.allocate_movie_file_ref_num();
     if memory
-        .write_u16_be(ref_num_out_ptr, PPC_FIRST_FILE_REF_NUM as u16)
+        .write_u16_be(ref_num_out_ptr, ref_num as u16)
         .is_none()
     {
         return PPC_PARAM_ERR;
     }
     quicktime.movie_file_open_count = quicktime.movie_file_open_count.saturating_add(1);
-    quicktime.movie_file_ref_num = PPC_FIRST_FILE_REF_NUM;
-    quicktime.movie_file_path = movie_file_path;
-    quicktime.movie_file_data = movie_file_data;
+    quicktime.movie_file_ref_num = ref_num;
+    quicktime.movie_file_path = movie_file_path.clone();
+    quicktime.movie_file_data = movie_file_data.clone();
     quicktime.movie_file_sample_fork = None;
+    quicktime.open_movie_files.push(PpcQuickTimeOpenMovieFileRecord {
+        ref_num,
+        path: movie_file_path,
+        data: movie_file_data,
+        sample_fork: None,
+    });
     quicktime.movie_file_bounds = movie_file_bounds;
     quicktime.movie_file_time_scale = movie_file_time_scale;
     quicktime.movie_file_duration = movie_file_duration;
@@ -4380,6 +4764,9 @@ pub(crate) fn ppc_qt_close_movie_file(cpu: &mut PpcCpu, quicktime: &mut PpcQuick
     }
     quicktime.movie_file_close_count = quicktime.movie_file_close_count.saturating_add(1);
     quicktime.movie_file_last_closed_ref_num = ref_num;
+    quicktime
+        .open_movie_files
+        .retain(|file| file.ref_num != ref_num);
     if quicktime.movie_file_ref_num == ref_num {
         quicktime.movie_file_ref_num = 0;
     }
@@ -4391,7 +4778,7 @@ pub(crate) fn ppc_qt_set_movie_gworld(
     quicktime: &mut PpcQuickTimeState,
     current_gworld: u32,
 ) -> i16 {
-    if cpu.gpr[3] != PPC_QT_MOVIE || quicktime.movie_disposed {
+    if !quicktime.select_movie(cpu.gpr[3]) {
         return PPC_PARAM_ERR;
     }
     quicktime.movie_gworld = if cpu.gpr[4] == 0 {
@@ -4408,7 +4795,7 @@ pub(crate) fn ppc_qt_set_movie_box(
     memory: &mut PpcSectionMem,
     quicktime: &mut PpcQuickTimeState,
 ) -> i16 {
-    if cpu.gpr[3] != PPC_QT_MOVIE || quicktime.movie_disposed {
+    if !quicktime.select_movie(cpu.gpr[3]) {
         return PPC_PARAM_ERR;
     }
     let box_ptr = cpu.gpr[4];
@@ -4426,9 +4813,9 @@ pub(crate) fn ppc_qt_set_movie_box(
 pub(crate) fn ppc_qt_get_movie_box(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
-    quicktime: &PpcQuickTimeState,
+    quicktime: &mut PpcQuickTimeState,
 ) -> i16 {
-    if cpu.gpr[3] != PPC_QT_MOVIE || quicktime.movie_disposed {
+    if !quicktime.select_movie(cpu.gpr[3]) {
         return PPC_PARAM_ERR;
     }
     if cpu.gpr[4] == 0 || !ppc_memory_can_write_bytes(memory, cpu.gpr[4], 8) {
@@ -4446,7 +4833,7 @@ pub(crate) fn ppc_qt_go_to_beginning_of_movie(
     quicktime: &mut PpcQuickTimeState,
     sound: &mut PpcSoundState,
 ) -> i16 {
-    if cpu.gpr[3] != PPC_QT_MOVIE || quicktime.movie_disposed {
+    if !quicktime.select_movie(cpu.gpr[3]) {
         return PPC_PARAM_ERR;
     }
     quicktime.movie_beginning_count = quicktime.movie_beginning_count.saturating_add(1);
@@ -4464,7 +4851,7 @@ pub(crate) fn ppc_qt_go_to_end_of_movie(
     quicktime: &mut PpcQuickTimeState,
     sound: &mut PpcSoundState,
 ) -> i16 {
-    if cpu.gpr[3] != PPC_QT_MOVIE || quicktime.movie_disposed {
+    if !quicktime.select_movie(cpu.gpr[3]) {
         return PPC_PARAM_ERR;
     }
     quicktime.movie_started = false;
@@ -4479,17 +4866,20 @@ pub(crate) fn ppc_qt_go_to_end_of_movie(
 
 pub(crate) fn ppc_qt_get_movie_duration(
     cpu: &mut PpcCpu,
-    quicktime: &PpcQuickTimeState,
+    quicktime: &mut PpcQuickTimeState,
 ) -> (i16, u32) {
-    if cpu.gpr[3] != PPC_QT_MOVIE || quicktime.movie_disposed {
+    if !quicktime.select_movie(cpu.gpr[3]) {
         return (PPC_PARAM_ERR, 0);
     }
     let duration = ppc_qt_movie_duration_value(quicktime).min(u64::from(u32::MAX)) as u32;
     (PPC_NO_ERR, duration)
 }
 
-pub(crate) fn ppc_qt_load_movie_into_ram(cpu: &mut PpcCpu, quicktime: &PpcQuickTimeState) -> i16 {
-    if cpu.gpr[3] != PPC_QT_MOVIE || quicktime.movie_disposed {
+pub(crate) fn ppc_qt_load_movie_into_ram(
+    cpu: &mut PpcCpu,
+    quicktime: &mut PpcQuickTimeState,
+) -> i16 {
+    if !quicktime.select_movie(cpu.gpr[3]) {
         return PPC_PARAM_ERR;
     }
     PPC_NO_ERR
@@ -4503,6 +4893,9 @@ pub(crate) fn ppc_qt_start_movie(
     quicktime: &mut PpcQuickTimeState,
     sound: &mut PpcSoundState,
 ) -> i16 {
+    if !quicktime.select_movie(cpu.gpr[3]) {
+        return PPC_PARAM_ERR;
+    }
     let rate = quicktime.movie_preferred_rate;
     ppc_qt_set_movie_rate(cpu, memory, gworlds, current_gworld, quicktime, sound, rate)
 }
@@ -4521,14 +4914,15 @@ fn ppc_qt_seek_movie(quicktime: &mut PpcQuickTimeState, sound: &mut PpcSoundStat
     quicktime.movie_clock_remainder = 0;
     quicktime.movie_at_beginning = time == 0;
     ppc_qt_reset_movie_video_decode_cache(quicktime);
-    ppc_qt_stop_movie_audio(sound);
+    ppc_qt_stop_movie_audio(quicktime, sound);
     if quicktime.movie_started && quicktime.movie_active {
         let _ = ppc_qt_start_movie_audio(quicktime, sound);
     }
     if before != super::dispatch_quicktime::quicktime_callback_time(quicktime) {
+        let time_base = quicktime.active_time_base();
         quicktime
             .callbacks
-            .mark_event(PPC_QT_TIME_BASE, callbacks::Event::Jump);
+            .mark_event(time_base, callbacks::Event::Jump);
     }
 }
 
@@ -4542,7 +4936,7 @@ pub(crate) fn ppc_qt_set_movie_rate(
     sound: &mut PpcSoundState,
     rate: i32,
 ) -> i16 {
-    if cpu.gpr[3] != PPC_QT_MOVIE || quicktime.movie_disposed {
+    if !quicktime.select_movie(cpu.gpr[3]) {
         return PPC_PARAM_ERR;
     }
     quicktime.movie_playback_rate = rate;
@@ -4592,17 +4986,15 @@ pub(crate) fn ppc_qt_stop_movie(
     quicktime: &mut PpcQuickTimeState,
     sound: &mut PpcSoundState,
 ) -> i16 {
-    if cpu.gpr[3] != PPC_QT_MOVIE || quicktime.movie_disposed {
+    if !quicktime.select_movie(cpu.gpr[3]) {
         return PPC_PARAM_ERR;
     }
     quicktime.movie_started = false;
-    ppc_qt_stop_movie_audio(sound);
+    ppc_qt_stop_movie_audio(quicktime, sound);
     PPC_NO_ERR
 }
 
-/// Advance the movie from the canonical guest clock, not the number of calls
-/// to MoviesTask. Retain division remainders across frequent clock reads.
-pub(crate) fn ppc_qt_service_clock(
+fn ppc_qt_service_active_movie_clock(
     quicktime: &mut PpcQuickTimeState,
     sound: &mut PpcSoundState,
     now: u64,
@@ -4646,28 +5038,50 @@ pub(crate) fn ppc_qt_service_clock(
     quicktime.movie_task_fraction = position as u16;
     quicktime.movie_at_beginning = position == start;
     let after = super::dispatch_quicktime::quicktime_callback_time(quicktime);
+    let time_base = quicktime.active_time_base();
     quicktime
         .callbacks
-        .mark_time_due(PPC_QT_TIME_BASE, before, after, quicktime.movie_time_scale);
+        .mark_time_due(time_base, before, after, quicktime.movie_time_scale);
     if (rate > 0 && position == stop) || (rate < 0 && position == start) {
         quicktime.movie_started = false;
         quicktime.movie_clock_remainder = 0;
-        ppc_qt_stop_movie_audio(sound);
+        ppc_qt_stop_movie_audio(quicktime, sound);
         quicktime.callbacks.mark_event(
-            PPC_QT_TIME_BASE,
+            time_base,
             callbacks::Event::Rate {
                 before: rate,
                 after: 0,
             },
         );
         quicktime.callbacks.mark_event(
-            PPC_QT_TIME_BASE,
+            time_base,
             callbacks::Event::Extremes {
                 start: position == start,
                 stop: position == stop,
             },
         );
     }
+}
+
+/// Advance all live movies from the canonical guest clock, not the number of
+/// calls to MoviesTask. Retain division remainders across frequent clock reads.
+pub(crate) fn ppc_qt_service_clock(
+    quicktime: &mut PpcQuickTimeState,
+    sound: &mut PpcSoundState,
+    now: u64,
+) {
+    if quicktime.other_movies.is_empty() {
+        ppc_qt_service_active_movie_clock(quicktime, sound, now);
+        return;
+    }
+    let original = quicktime.active_movie_handle;
+    let handles = quicktime.live_movie_handles();
+    for handle in handles {
+        if quicktime.select_movie(handle) {
+            ppc_qt_service_active_movie_clock(quicktime, sound, now);
+        }
+    }
+    let _ = quicktime.select_movie(original);
 }
 
 pub(crate) fn ppc_qt_movie_position_in_scale(quicktime: &PpcQuickTimeState, duration: u64) -> u64 {
@@ -4686,7 +5100,7 @@ pub(crate) fn ppc_qt_movies_task(
     quicktime: &mut PpcQuickTimeState,
     _sound: &mut PpcSoundState,
 ) -> (i16, bool) {
-    if cpu.gpr[3] != PPC_QT_MOVIE || quicktime.movie_disposed {
+    if !quicktime.select_movie(cpu.gpr[3]) {
         return (PPC_PARAM_ERR, false);
     }
     if !quicktime.movie_active {
@@ -4732,8 +5146,11 @@ pub(crate) fn ppc_qt_movies_task(
     (PPC_NO_ERR, drawn)
 }
 
-pub(crate) fn ppc_qt_is_movie_done(cpu: &mut PpcCpu, quicktime: &PpcQuickTimeState) -> (i16, bool) {
-    if cpu.gpr[3] != PPC_QT_MOVIE || quicktime.movie_disposed {
+pub(crate) fn ppc_qt_is_movie_done(
+    cpu: &mut PpcCpu,
+    quicktime: &mut PpcQuickTimeState,
+) -> (i16, bool) {
+    if !quicktime.select_movie(cpu.gpr[3]) {
         return (PPC_PARAM_ERR, true);
     }
     (
@@ -4745,16 +5162,14 @@ pub(crate) fn ppc_qt_is_movie_done(cpu: &mut PpcCpu, quicktime: &PpcQuickTimeSta
 
 /// A movie controller belongs to the application until DisposeMovieController
 /// (Inside Macintosh: QuickTime Components (1993), p. 2-32), whatever happens
-/// to the movie it was attached to. When the single modelled movie is
-/// replaced or disposed, earlier controllers stay valid but no longer drive
-/// any movie: `mcActionIdle` on them has nothing to do. Star Trek: Judgment
-/// Rites keeps polling its "Logo" controller after a movie that played
-/// nested inside Logo's loop has finished. Discarding the controller made
-/// that poll fail with invalidComponentID, and the game showed its
-/// movie-error alert instead of reaching the menu.
-fn ppc_qt_detach_movie_controllers(quicktime: &mut PpcQuickTimeState) {
+/// to the movie it was attached to. When a movie is disposed, controllers
+/// attached to that movie stay valid but no longer drive any movie:
+/// `mcActionIdle` on them has nothing to do.
+fn ppc_qt_detach_movie_controllers(quicktime: &mut PpcQuickTimeState, movie: u32) {
     for controller in &mut quicktime.movie_controllers {
-        controller.movie = 0;
+        if controller.movie == movie {
+            controller.movie = 0;
+        }
     }
 }
 
@@ -4763,20 +5178,31 @@ pub(crate) fn ppc_qt_dispose_movie(
     quicktime: &mut PpcQuickTimeState,
     sound: &mut PpcSoundState,
 ) -> i16 {
-    if cpu.gpr[3] != PPC_QT_MOVIE {
+    let movie = cpu.gpr[3];
+    if !quicktime.select_movie(movie) {
+        if movie == quicktime.active_movie_handle {
+            return PPC_NO_ERR;
+        }
         return PPC_PARAM_ERR;
     }
     quicktime.movie_started = false;
     quicktime.movie_disposed = true;
+    quicktime.movie_slot_occupied = false;
     ppc_qt_clear_movie_source(quicktime);
-    ppc_qt_detach_movie_controllers(quicktime);
+    ppc_qt_detach_movie_controllers(quicktime, movie);
     quicktime.movie_active = false;
     quicktime.movie_video_track = None;
     quicktime.movie_video_samples = None;
     quicktime.movie_video_decode_cache = None;
     quicktime.movie_audio_track = None;
     quicktime.movie_tracks.clear();
-    ppc_qt_stop_movie_audio(sound);
+    ppc_qt_stop_movie_audio(quicktime, sound);
+    if !quicktime.other_movies.is_empty() {
+        let last = quicktime.other_movies.len() - 1;
+        quicktime.swap_with_other_movie(last);
+        quicktime.other_movies.pop();
+        quicktime.movie_slot_occupied = !quicktime.movie_disposed;
+    }
     PPC_NO_ERR
 }
 
@@ -4789,7 +5215,7 @@ pub(crate) fn ppc_qt_start_movie_audio(
     quicktime: &PpcQuickTimeState,
     sound: &mut PpcSoundState,
 ) -> bool {
-    ppc_qt_stop_movie_audio(sound);
+    ppc_qt_stop_movie_audio(quicktime, sound);
     let Some(decoded_sound) = ppc_qt_decode_movie_audio_samples(quicktime) else {
         return false;
     };
@@ -4833,8 +5259,9 @@ pub(crate) fn ppc_qt_start_movie_audio(
             summary.sample_rate_fixed
         );
     }
+    let channel_id = quicktime.active_movie_handle();
     sound.manager.play_file_buffer(
-        PPC_QT_MOVIE,
+        channel_id,
         samples.clone(),
         summary.sample_rate_fixed,
         None,
@@ -4844,12 +5271,12 @@ pub(crate) fn ppc_qt_start_movie_audio(
         .decoded_file_playbacks
         .push(PpcDecodedAiffPlaybackRecord {
             file_playback_index,
-            channel: PPC_QT_MOVIE,
+            channel: channel_id,
             sample_rate_fixed: summary.sample_rate_fixed,
             samples,
         });
     sound.file_playbacks.push(PpcSoundFilePlaybackRecord {
-        channel: PPC_QT_MOVIE,
+        channel: channel_id,
         ref_num: quicktime.movie_ref_num,
         resource_id: 0,
         buffer_size: 0,
@@ -4868,13 +5295,15 @@ fn ppc_qt_apply_movie_volume(quicktime: &PpcQuickTimeState, sound: &mut PpcSound
     // Signed 8.8 movie volume: negative values retain the setting but mute.
     // Sound Manager uses unsigned 8.8 gains packed for the two channels.
     let gain = u32::from(quicktime.movie_volume.max(0) as u16);
-    let _ = sound.manager.with_channel_mut(PPC_QT_MOVIE, |channel| {
-        channel.set_volume((gain << 16) | gain)
-    });
+    let _ = sound
+        .manager
+        .with_channel_mut(quicktime.active_movie_handle(), |channel| {
+            channel.set_volume((gain << 16) | gain)
+        });
 }
 
-fn ppc_qt_stop_movie_audio(sound: &mut PpcSoundState) {
-    sound.manager.quiet_channel(PPC_QT_MOVIE);
+fn ppc_qt_stop_movie_audio(quicktime: &PpcQuickTimeState, sound: &mut PpcSoundState) {
+    sound.manager.quiet_channel(quicktime.active_movie_handle());
 }
 
 pub(crate) fn ppc_qt_decode_movie_audio_samples(
@@ -6027,12 +6456,13 @@ fn ppc_qt_movie_draw_target(
         current_gworld
     };
     let surface = ppc_live_quickdraw_surface(memory, gworlds, gworld)?;
+    let active_movie = quicktime.active_movie_handle();
     let rect = quicktime
         .movie_controllers
         .iter()
         .rev()
         .find(|controller| {
-            controller.movie == PPC_QT_MOVIE
+            controller.movie == active_movie
                 && controller.window == gworld
                 && !quicktime
                     .detached_movie_controllers

@@ -27,7 +27,7 @@ fn quicktime_controller_creation_places_movie_and_survives_movie_changed() {
     loaded.cpu.gpr[3] = PPC_QT_MOVIE;
     loaded.cpu.gpr[4] = rect + 8;
     assert_eq!(
-        ppc_qt_get_movie_box(&mut loaded.cpu, &mut loaded.memory, &loaded.quicktime),
+        ppc_qt_get_movie_box(&mut loaded.cpu, &mut loaded.memory, &mut loaded.quicktime),
         0
     );
     assert_eq!(

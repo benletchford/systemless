@@ -2913,6 +2913,7 @@ pub(crate) fn dispatch_supported_import(
             {
                 return Some(PpcImportAction::ReturnPreserve);
             }
+            let _ = quicktime.select_movie_for_related_handle(cpu.gpr[3]);
             let before = dispatch_quicktime::quicktime_callback_progress(quicktime);
             let action = dispatch_quicktime_compatibility(
                 operation,

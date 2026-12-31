@@ -303,87 +303,136 @@ pub(super) fn dispatch_quicktime_import(
             )))
         }
         PpcImportDispatcherTarget::QtStartMovie => {
-            let before = quicktime_callback_rate(quicktime);
+            let valid = quicktime.select_movie(cpu.gpr[3]);
+            let before = if valid {
+                quicktime_callback_rate(quicktime)
+            } else {
+                0
+            };
             let error = ppc_qt_start_movie(cpu, memory, gworlds, current_gworld, quicktime, sound);
             if error == PPC_NO_ERR {
                 let after = quicktime_callback_rate(quicktime);
+                let time_base = quicktime.active_time_base();
                 quicktime.callbacks.mark_event(
-                    PPC_QT_MOVIE + 0x10,
+                    time_base,
                     quicktime::callbacks::Event::Rate { before, after },
                 );
             }
             Some(finish_quicktime_callbacks(
-                cpu, memory, quicktime, sound, error, false, false,
+                cpu, memory, quicktime, sound, error, false, None,
             ))
         }
         PpcImportDispatcherTarget::QtStopMovie => {
-            let before = quicktime_callback_rate(quicktime);
+            let valid = quicktime.select_movie(cpu.gpr[3]);
+            let before = if valid {
+                quicktime_callback_rate(quicktime)
+            } else {
+                0
+            };
             let error = ppc_qt_stop_movie(cpu, quicktime, sound);
             if error == PPC_NO_ERR {
+                let time_base = quicktime.active_time_base();
                 quicktime.callbacks.mark_event(
-                    PPC_QT_MOVIE + 0x10,
+                    time_base,
                     quicktime::callbacks::Event::Rate { before, after: 0 },
                 );
             }
             Some(finish_quicktime_callbacks(
-                cpu, memory, quicktime, sound, error, false, false,
+                cpu, memory, quicktime, sound, error, false, None,
             ))
         }
         PpcImportDispatcherTarget::QtMoviesTask => {
-            let before = quicktime_callback_time(quicktime);
-            let playing = quicktime.movie_started;
-            let rate_before = quicktime_callback_rate(quicktime);
-            let (error, drew) =
-                ppc_qt_movies_task(cpu, memory, gworlds, current_gworld, quicktime, sound);
-            if error == PPC_NO_ERR {
+            let handles = if cpu.gpr[3] == 0 {
+                quicktime.live_movie_handles()
+            } else {
+                vec![cpu.gpr[3]]
+            };
+            let mut any_drew = false;
+            let mut result_error = PPC_NO_ERR;
+            let saved_r3 = cpu.gpr[3];
+            for handle in handles {
+                cpu.gpr[3] = handle;
+                let valid = quicktime.select_movie(handle);
+                let before = if valid {
+                    quicktime_callback_time(quicktime)
+                } else {
+                    0
+                };
+                let playing = valid && quicktime.movie_started;
+                let rate_before = if valid {
+                    quicktime_callback_rate(quicktime)
+                } else {
+                    0
+                };
+                let (error, drew) =
+                    ppc_qt_movies_task(cpu, memory, gworlds, current_gworld, quicktime, sound);
+                if error != PPC_NO_ERR {
+                    if saved_r3 != 0 {
+                        result_error = error;
+                    }
+                    continue;
+                }
+                any_drew |= drew;
                 ppc_qt_mark_drawing_complete(quicktime, drew);
-            }
-            if error == PPC_NO_ERR && playing {
-                let after = quicktime_callback_time(quicktime);
-                quicktime.callbacks.mark_time_due(
-                    PPC_QT_MOVIE + 0x10,
-                    before,
-                    after,
-                    quicktime.movie_time_scale,
-                );
-            }
-            if error == PPC_NO_ERR && playing {
-                let rate_after = quicktime_callback_rate(quicktime);
-                quicktime.callbacks.mark_event(
-                    PPC_QT_MOVIE + 0x10,
-                    quicktime::callbacks::Event::Rate {
-                        before: rate_before,
-                        after: rate_after,
-                    },
-                );
-                if !quicktime.movie_started {
+                if playing {
+                    let time_base = quicktime.active_time_base();
+                    let after = quicktime_callback_time(quicktime);
+                    quicktime.callbacks.mark_time_due(
+                        time_base,
+                        before,
+                        after,
+                        quicktime.movie_time_scale,
+                    );
+                    let rate_after = quicktime_callback_rate(quicktime);
                     quicktime.callbacks.mark_event(
-                        PPC_QT_MOVIE + 0x10,
-                        quicktime::callbacks::Event::Extremes {
-                            start: false,
-                            stop: true,
+                        time_base,
+                        quicktime::callbacks::Event::Rate {
+                            before: rate_before,
+                            after: rate_after,
                         },
                     );
+                    if !quicktime.movie_started {
+                        quicktime.callbacks.mark_event(
+                            time_base,
+                            quicktime::callbacks::Event::Extremes {
+                                start: false,
+                                stop: true,
+                            },
+                        );
+                    }
                 }
             }
-            let action =
-                finish_quicktime_callbacks(cpu, memory, quicktime, sound, error, false, false);
-            if drew || !matches!(action, PpcImportAction::Return(_)) {
+            cpu.gpr[3] = saved_r3;
+            let action = finish_quicktime_callbacks(
+                cpu,
+                memory,
+                quicktime,
+                sound,
+                result_error,
+                false,
+                None,
+            );
+            if any_drew || !matches!(action, PpcImportAction::Return(_)) {
                 quicktime.movies_task_work_epoch =
                     quicktime.movies_task_work_epoch.wrapping_add(1);
             }
             Some(action)
         }
         PpcImportDispatcherTarget::QtDisposeMovie => {
-            let error = if cpu.gpr[3] == PPC_QT_MOVIE {
+            let movie = cpu.gpr[3];
+            let valid = quicktime.select_movie(movie);
+            let error = if valid {
+                PPC_NO_ERR
+            } else if movie == quicktime.active_movie_handle() {
                 PPC_NO_ERR
             } else {
                 PPC_PARAM_ERR
             };
-            if error == PPC_NO_ERR && !quicktime.movie_disposed {
+            if valid {
+                let time_base = quicktime.active_time_base();
                 quicktime
                     .callbacks
-                    .mark_event(PPC_QT_MOVIE + 0x10, quicktime::callbacks::Event::Disposed);
+                    .mark_event(time_base, quicktime::callbacks::Event::Disposed);
             }
             Some(finish_quicktime_callbacks(
                 cpu,
@@ -392,7 +441,7 @@ pub(super) fn dispatch_quicktime_import(
                 sound,
                 error,
                 false,
-                error == PPC_NO_ERR,
+                (error == PPC_NO_ERR).then_some(movie),
             ))
         }
         PpcImportDispatcherTarget::QtIsMovieDone => {
@@ -401,14 +450,20 @@ pub(super) fn dispatch_quicktime_import(
             Some(PpcImportAction::Return(u32::from(done)))
         }
         PpcImportDispatcherTarget::QtGoToBeginningOfMovie => {
-            let before = quicktime_callback_time(quicktime);
+            let valid = quicktime.select_movie(cpu.gpr[3]);
+            let before = if valid {
+                quicktime_callback_time(quicktime)
+            } else {
+                0
+            };
             let error = ppc_qt_go_to_beginning_of_movie(cpu, quicktime, sound);
             if error == PPC_NO_ERR && before != quicktime_callback_time(quicktime) {
+                let time_base = quicktime.active_time_base();
                 quicktime
                     .callbacks
-                    .mark_event(PPC_QT_MOVIE + 0x10, quicktime::callbacks::Event::Jump);
+                    .mark_event(time_base, quicktime::callbacks::Event::Jump);
                 quicktime.callbacks.mark_event(
-                    PPC_QT_MOVIE + 0x10,
+                    time_base,
                     quicktime::callbacks::Event::Extremes {
                         start: true,
                         stop: false,
@@ -416,18 +471,24 @@ pub(super) fn dispatch_quicktime_import(
                 );
             }
             Some(finish_quicktime_callbacks(
-                cpu, memory, quicktime, sound, error, true, false,
+                cpu, memory, quicktime, sound, error, true, None,
             ))
         }
         PpcImportDispatcherTarget::QtGoToEndOfMovie => {
-            let before = quicktime_callback_time(quicktime);
+            let valid = quicktime.select_movie(cpu.gpr[3]);
+            let before = if valid {
+                quicktime_callback_time(quicktime)
+            } else {
+                0
+            };
             let error = ppc_qt_go_to_end_of_movie(cpu, quicktime, sound);
             if error == PPC_NO_ERR && before != quicktime_callback_time(quicktime) {
+                let time_base = quicktime.active_time_base();
                 quicktime
                     .callbacks
-                    .mark_event(PPC_QT_MOVIE + 0x10, quicktime::callbacks::Event::Jump);
+                    .mark_event(time_base, quicktime::callbacks::Event::Jump);
                 quicktime.callbacks.mark_event(
-                    PPC_QT_MOVIE + 0x10,
+                    time_base,
                     quicktime::callbacks::Event::Extremes {
                         start: false,
                         stop: true,
@@ -435,7 +496,7 @@ pub(super) fn dispatch_quicktime_import(
                 );
             }
             Some(finish_quicktime_callbacks(
-                cpu, memory, quicktime, sound, error, true, false,
+                cpu, memory, quicktime, sound, error, true, None,
             ))
         }
         PpcImportDispatcherTarget::QtGetMovieDuration => {
@@ -497,16 +558,17 @@ pub(super) fn finish_controller_callbacks(
     if service_drawing {
         ppc_qt_mark_drawing_complete(quicktime, was_playing && quicktime.movie_active);
     }
+    let time_base = quicktime.active_time_base();
     if was_playing {
         quicktime.callbacks.mark_time_due(
-            PPC_QT_MOVIE + 0x10,
+            time_base,
             before_time,
             after_time,
             quicktime.movie_time_scale,
         );
         if !is_playing {
             quicktime.callbacks.mark_event(
-                PPC_QT_MOVIE + 0x10,
+                time_base,
                 quicktime::callbacks::Event::Extremes {
                     start: false,
                     stop: true,
@@ -515,13 +577,13 @@ pub(super) fn finish_controller_callbacks(
         }
     }
     quicktime.callbacks.mark_event(
-        PPC_QT_MOVIE + 0x10,
+        time_base,
         quicktime::callbacks::Event::Rate {
             before: before_rate,
             after: after_rate,
         },
     );
-    finish_quicktime_callbacks(cpu, memory, quicktime, sound, PPC_NO_ERR, false, false)
+    finish_quicktime_callbacks(cpu, memory, quicktime, sound, PPC_NO_ERR, false, None)
 }
 
 fn finish_quicktime_callbacks(
@@ -531,7 +593,7 @@ fn finish_quicktime_callbacks(
     sound: &mut PpcSoundState,
     error: i16,
     preserve: bool,
-    dispose_movie: bool,
+    dispose_movie: Option<u32>,
 ) -> PpcImportAction {
     ppc_qt_record_error(quicktime, error);
     let result = if preserve {
@@ -566,7 +628,7 @@ pub(super) fn deliver_ready_callbacks(
         final_pc: cpu.lr,
         restore_rtoc: cpu.gpr[2],
         result,
-        dispose_movie: false,
+        dispose_movie: None,
     };
     deliver_quicktime_callbacks(cpu, memory, quicktime, sound, frame)
 }
@@ -608,10 +670,10 @@ fn deliver_quicktime_callbacks(
     }
     cpu.lr = frame.final_pc;
     cpu.gpr[2] = frame.restore_rtoc;
-    if frame.dispose_movie {
-        quicktime.callbacks.retire_time_base(PPC_QT_MOVIE + 0x10);
+    if let Some(movie) = frame.dispose_movie {
+        quicktime.callbacks.retire_time_base(movie.wrapping_add(0x10));
         let saved = cpu.gpr[3];
-        cpu.gpr[3] = PPC_QT_MOVIE;
+        cpu.gpr[3] = movie;
         ppc_qt_dispose_movie(cpu, quicktime, sound);
         cpu.gpr[3] = saved;
     }
