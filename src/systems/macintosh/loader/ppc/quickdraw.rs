@@ -2683,6 +2683,9 @@ pub(super) fn get_glyph(
     const CAPITAL_O_ACUTE: char = 0xEEu8 as char;
     const CAPITAL_O_CIRCUMFLEX: char = 0xEFu8 as char;
     const CAPITAL_O_GRAVE: char = 0xF1u8 as char;
+    const CAPITAL_U_ACUTE: char = 0xF2u8 as char;
+    const CAPITAL_U_CIRCUMFLEX: char = 0xF3u8 as char;
+    const CAPITAL_U_GRAVE: char = 0xF4u8 as char;
     const CAPITAL_O_TILDE: char = 0xCDu8 as char;
     const CAPITAL_A_CIRCUMFLEX: char = 0xE5u8 as char;
     const CAPITAL_E_CIRCUMFLEX: char = 0xE6u8 as char;
@@ -2725,7 +2728,8 @@ pub(super) fn get_glyph(
     if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | SMALL_AE | SMALL_SLASHED_O | INVERTED_QUESTION | INVERTED_EXCLAMATION | LOGICAL_NOT | SQUARE_ROOT | CAPITAL_A_GRAVE | CAPITAL_A_CIRCUMFLEX | CAPITAL_E_CIRCUMFLEX | CAPITAL_A_ACUTE | CAPITAL_E_DIAERESIS | CAPITAL_E_GRAVE
         | CAPITAL_I_ACUTE | CAPITAL_I_CIRCUMFLEX | CAPITAL_I_DIAERESIS | CAPITAL_I_GRAVE
         | CAPITAL_A_TILDE | CAPITAL_O_TILDE
-        | CAPITAL_O_ACUTE | CAPITAL_O_CIRCUMFLEX | CAPITAL_O_GRAVE | CAPITAL_OE | SMALL_OE | DIVISION | LOZENGE | SMALL_Y_DIAERESIS | CAPITAL_Y_DIAERESIS | FLORIN | APPROX_EQUAL | INCREMENT | NONBREAKING_SPACE | SINGLE_LEFT | SINGLE_RIGHT | FI_LIGATURE | FL_LIGATURE | DOUBLE_DAGGER | MIDDLE_DOT | SINGLE_LOW_QUOTE | DOUBLE_LOW_QUOTE | PER_MILLE | OMEGA | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
+        | CAPITAL_O_ACUTE | CAPITAL_O_CIRCUMFLEX | CAPITAL_O_GRAVE
+        | CAPITAL_U_ACUTE | CAPITAL_U_CIRCUMFLEX | CAPITAL_U_GRAVE | CAPITAL_OE | SMALL_OE | DIVISION | LOZENGE | SMALL_Y_DIAERESIS | CAPITAL_Y_DIAERESIS | FLORIN | APPROX_EQUAL | INCREMENT | NONBREAKING_SPACE | SINGLE_LEFT | SINGLE_RIGHT | FI_LIGATURE | FL_LIGATURE | DOUBLE_DAGGER | MIDDLE_DOT | SINGLE_LOW_QUOTE | DOUBLE_LOW_QUOTE | PER_MILLE | OMEGA | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
@@ -3084,7 +3088,8 @@ pub(super) fn get_glyph(
         }
 
         if matches!(ch, CAPITAL_A_GRAVE | CAPITAL_A_CIRCUMFLEX | CAPITAL_A_ACUTE | CAPITAL_A_TILDE | CAPITAL_O_TILDE
-            | CAPITAL_O_ACUTE | CAPITAL_O_CIRCUMFLEX | CAPITAL_O_GRAVE) {
+            | CAPITAL_O_ACUTE | CAPITAL_O_CIRCUMFLEX | CAPITAL_O_GRAVE
+            | CAPITAL_U_ACUTE | CAPITAL_U_CIRCUMFLEX | CAPITAL_U_GRAVE) {
             const LETTER: Glyph = Glyph {
                 width: 8, height: 12, origin_x: 0, origin_y: -12, advance: 8, data_offset: 0,
             };
@@ -3111,6 +3116,12 @@ pub(super) fn get_glyph(
             static O_ACUTE: LazyLock<[u8; 96]> = LazyLock::new(|| accented_o(0x06, 0x0C));
             static O_CIRCUMFLEX: LazyLock<[u8; 96]> = LazyLock::new(|| accented_o(0x0C, 0x12));
             static O_GRAVE: LazyLock<[u8; 96]> = LazyLock::new(|| accented_o(0x18, 0x0C));
+            fn accented_u(top: u8, bottom: u8) -> [u8; 96] {
+                bitmap([top, bottom, 0, 0x61, 0x61, 0x61, 0x61, 0x61, 0x61, 0x61, 0x32, 0x1C])
+            }
+            static U_ACUTE: LazyLock<[u8; 96]> = LazyLock::new(|| accented_u(0x06, 0x0C));
+            static U_CIRCUMFLEX: LazyLock<[u8; 96]> = LazyLock::new(|| accented_u(0x0C, 0x12));
+            static U_GRAVE: LazyLock<[u8; 96]> = LazyLock::new(|| accented_u(0x18, 0x0C));
             let ink = match ch {
                 CAPITAL_A_CIRCUMFLEX => &A_CIRCUMFLEX,
                 CAPITAL_A_ACUTE => &A_ACUTE,
@@ -3118,6 +3129,9 @@ pub(super) fn get_glyph(
                 CAPITAL_O_ACUTE => &O_ACUTE,
                 CAPITAL_O_CIRCUMFLEX => &O_CIRCUMFLEX,
                 CAPITAL_O_GRAVE => &O_GRAVE,
+                CAPITAL_U_ACUTE => &U_ACUTE,
+                CAPITAL_U_CIRCUMFLEX => &U_CIRCUMFLEX,
+                CAPITAL_U_GRAVE => &U_GRAVE,
                 CAPITAL_O_TILDE => &O_TILDE,
                 _ => &A_GRAVE,
             };

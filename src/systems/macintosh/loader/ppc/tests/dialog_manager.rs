@@ -13133,6 +13133,33 @@ fn modal_chicago_accented_capital_o_matches_mac_os_edit_field() {
 }
 
 #[test]
+fn modal_chicago_accented_capital_u_matches_mac_os_edit_field() {
+    // Mac OS 8.1 NewDialog, ÚÛÙ.
+    let text = b"\xF2\xF3\xF4";
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    let accents = [(".....##.", "....##.."), ("....##..", "...#..#."), ("...##...", "....##..")];
+    for size in [0, 12] {
+        for (&byte, (top, bottom)) in text.iter().zip(accents) {
+            let (glyph, data) = get_glyph(font, size, char::from(byte)).unwrap();
+            assert_eq!((glyph.width, glyph.height, glyph.advance), (8, 12, 8));
+            assert_eq!((glyph.origin_x, glyph.origin_y), (0, -12));
+            let rows = [
+                top, bottom, "........", ".##....#", ".##....#", ".##....#",
+                ".##....#", ".##....#", ".##....#", ".##....#", "..##..#.", "...###..",
+            ];
+            for (y, row) in rows.iter().enumerate() {
+                let start = glyph.data_offset + y * 8;
+                for (x, pixel) in row.bytes().enumerate() {
+                    let expected = if pixel == b'#' { 255 } else { 0 };
+                    assert_eq!(data[start + x], expected, "byte {byte:#x} at ({x},{y})");
+                }
+            }
+        }
+        assert_eq!(ppc_text_width_bytes(font, size, 0, text), 24);
+    }
+}
+
+#[test]
 fn modal_chicago_accented_capital_i_matches_mac_os_edit_field() {
     // Mac OS 8.1 NewDialog, ÍÎÏÌ. Each five-pixel cell has nine stem rows.
     let text = b"\xEA\xEB\xEC\xED";
