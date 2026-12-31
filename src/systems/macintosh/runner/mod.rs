@@ -5160,6 +5160,16 @@ impl FixtureRunner {
         self.m68k
             .cpu
             .write_reg(Register::PC, app.entry_point(app.a5_base));
+        self.reset_halt_state_for_launch();
+    }
+
+    fn reset_halt_state_for_launch(&mut self) {
+        self.halted = false;
+        self.dispatcher.shutdown_request = None;
+        self.halted_trap = None;
+        self.halted_pc = None;
+        self.halted_sp = None;
+        self.halted_d0 = None;
     }
 
     /// Execute startup extension resources before the selected application.
@@ -5743,12 +5753,7 @@ impl FixtureRunner {
         self.bus
             .write_long(0x09DE, crate::loader::ppc::PPC_WMGR_PORT); // WMgrPort
 
-        self.halted = false;
-        self.dispatcher.shutdown_request = None;
-        self.halted_trap = None;
-        self.halted_pc = None;
-        self.halted_sp = None;
-        self.halted_d0 = None;
+        self.reset_halt_state_for_launch();
         self.m68k.cpu.write_reg(Register::PC, 0);
         self.bus
             .attach_guest_address_space(ppc_app.memory.shared_view());
