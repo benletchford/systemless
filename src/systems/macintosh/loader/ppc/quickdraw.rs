@@ -2694,6 +2694,8 @@ pub(super) fn get_glyph(
     const SPACING_RING_ABOVE: char = 0xFBu8 as char;
     const SPACING_CEDILLA: char = 0xFCu8 as char;
     const SPACING_DOUBLE_ACUTE: char = 0xFDu8 as char;
+    const SPACING_OGONEK: char = 0xFEu8 as char;
+    const SPACING_CARON: char = 0xFFu8 as char;
     const CAPITAL_U_GRAVE: char = 0xF4u8 as char;
     const CAPITAL_O_TILDE: char = 0xCDu8 as char;
     const CAPITAL_A_CIRCUMFLEX: char = 0xE5u8 as char;
@@ -2742,6 +2744,7 @@ pub(super) fn get_glyph(
         | DOTLESS_I | SPACING_CIRCUMFLEX | SPACING_TILDE
         | SPACING_MACRON | SPACING_BREVE | SPACING_DOT_ABOVE
         | SPACING_RING_ABOVE | SPACING_CEDILLA | SPACING_DOUBLE_ACUTE
+        | SPACING_OGONEK | SPACING_CARON
         | CAPITAL_OE | SMALL_OE | DIVISION | LOZENGE | SMALL_Y_DIAERESIS | CAPITAL_Y_DIAERESIS | FLORIN | APPROX_EQUAL | INCREMENT | NONBREAKING_SPACE | SINGLE_LEFT | SINGLE_RIGHT | FI_LIGATURE | FL_LIGATURE | DOUBLE_DAGGER | MIDDLE_DOT | SINGLE_LOW_QUOTE | DOUBLE_LOW_QUOTE | PER_MILLE | OMEGA | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
@@ -2766,6 +2769,7 @@ pub(super) fn get_glyph(
         const DOT_ABOVE: Glyph = Glyph { width: 2, origin_x: 2, ..BREVE };
         const RING_ABOVE: Glyph = Glyph { height: 3, origin_y: -12, ..CIRCUMFLEX };
         const CEDILLA: Glyph = Glyph { width: 3, origin_x: 2, origin_y: 0, ..RING_ABOVE };
+        const OGONEK: Glyph = Glyph { width: 2, ..CEDILLA };
         // The last column of the double acute overhangs its six-pixel advance.
         const DOUBLE_ACUTE: Glyph = Glyph { width: 6, ..CIRCUMFLEX };
         match ch {
@@ -2784,6 +2788,8 @@ pub(super) fn get_glyph(
                 0, 255, 255, 0, 255, 255,
                 255, 255, 0, 255, 255, 0,
             ])),
+            SPACING_OGONEK => return Some((&OGONEK, &[0, 255, 255, 0, 255, 255])),
+            SPACING_CARON => return Some((&CIRCUMFLEX, &[255, 0, 0, 255, 0, 255, 255, 0])),
             _ => {}
         }
 
