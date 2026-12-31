@@ -5,6 +5,7 @@
 //! HFS/HFS+ images into entries that can be seeded into that existing VFS.
 
 use std::{
+    collections::HashMap,
     io::{Read, Seek, SeekFrom},
     path::{Component, Path},
 };
@@ -31,6 +32,7 @@ const APPLE_HFS_PARTITION_TYPE: &[u8] = b"Apple_HFS";
 const APPLE_HFSX_PARTITION_TYPE: &[u8] = b"Apple_HFSX";
 const HFSPLUS_FORK_DATA: u8 = 0x00;
 const HFSPLUS_FORK_RESOURCE: u8 = 0xFF;
+const HFSPLUS_CATALOG_FOLDER_RECORD: u16 = 0x0001;
 const HFSPLUS_CATALOG_FILE_RECORD: u16 = 0x0002;
 const HFSPLUS_FILE_USER_INFO_OFFSET: usize = 48;
 const HFS_MDB_VOLUME_NAME_OFFSET: usize = 1024 + 36;
@@ -41,6 +43,9 @@ pub struct DiskImageContents {
     pub volume_name: String,
     pub volume_info: DiskImageVolumeInfo,
     pub dirs: Vec<String>,
+    /// Catalog creation, modification, and backup dates (seconds since 1904)
+    /// for imported directories that recorded at least one non-zero timestamp.
+    pub dir_dates: HashMap<String, [u32; 3]>,
     pub files: Vec<DiskImageFile>,
 }
 
@@ -154,10 +159,19 @@ fn extract_uncompressed(
         .unwrap_or_else(|| "Disk Image".into());
     let volume_info = hfs_volume_info(filesystem, volume.files.len());
     let mut dirs = vec![volume_name.clone()];
+    let mut dir_dates = HashMap::new();
+    if volume.root_dir_dates != [0; 3] {
+        dir_dates.insert(volume_name.clone(), volume.root_dir_dates);
+    }
 
     for dir in &volume.dirs {
         if let Some(rel_path) = path_to_vfs_path(&dir.rel_path) {
-            dirs.push(prefixed_path(&volume_name, &rel_path));
+            let path = prefixed_path(&volume_name, &rel_path);
+            let dates = [dir.created_date, dir.modified_date, dir.backup_date];
+            if dates != [0; 3] {
+                dir_dates.insert(path.clone(), dates);
+            }
+            dirs.push(path);
         }
     }
 
@@ -207,6 +221,7 @@ fn extract_uncompressed(
             volume_name,
             volume_info,
             dirs,
+            dir_dates,
             files,
         },
         ranges,
@@ -420,6 +435,11 @@ fn extract_hfsplus(bytes: &[u8]) -> Result<DiskImageContents, String> {
     // disk-image payloads instead of guessing from optional catalog metadata.
     let volume_name = "HFS+ Disk Image".to_string();
     let mut dirs = vec![volume_name.clone()];
+    let mut dir_dates = HashMap::new();
+    let root_dates = [volume.create_date, volume.modify_date, volume.backup_date];
+    if root_dates != [0; 3] {
+        dir_dates.insert(volume_name.clone(), root_dates);
+    }
     let mut files = Vec::new();
     collect_hfsplus_directory(
         &mut reader,
@@ -430,6 +450,7 @@ fn extract_hfsplus(bytes: &[u8]) -> Result<DiskImageContents, String> {
         hfsplus::catalog::CNID_ROOT_FOLDER,
         "",
         &mut dirs,
+        &mut dir_dates,
         &mut files,
     )?;
 
@@ -452,6 +473,7 @@ fn extract_hfsplus(bytes: &[u8]) -> Result<DiskImageContents, String> {
             modified_date: volume.modify_date,
         },
         dirs,
+        dir_dates,
         files,
     })
 }
@@ -466,6 +488,7 @@ fn collect_hfsplus_directory<R: Read + Seek>(
     parent_cnid: u32,
     vfs_dir: &str,
     dirs: &mut Vec<String>,
+    dir_dates: &mut HashMap<String, [u32; 3]>,
     files: &mut Vec<DiskImageFile>,
 ) -> Result<(), String> {
     let entries = hfsplus::catalog::list_directory(reader, volume, catalog, parent_cnid)
@@ -479,7 +502,18 @@ fn collect_hfsplus_directory<R: Read + Seek>(
 
         match entry.kind {
             hfsplus::EntryKind::Directory => {
-                dirs.push(prefixed_path(volume_name, &vfs_path));
+                let path = prefixed_path(volume_name, &vfs_path);
+                let dates = hfsplus_folder_dates(
+                    reader,
+                    catalog,
+                    parent_cnid,
+                    &entry.name,
+                    &vfs_path,
+                )?;
+                if dates != [0; 3] {
+                    dir_dates.insert(path.clone(), dates);
+                }
+                dirs.push(path);
                 collect_hfsplus_directory(
                     reader,
                     volume,
@@ -489,6 +523,7 @@ fn collect_hfsplus_directory<R: Read + Seek>(
                     entry.cnid,
                     &vfs_path,
                     dirs,
+                    dir_dates,
                     files,
                 )?;
             }
@@ -570,6 +605,50 @@ impl Default for HfsPlusFinderMetadata {
             modified_date: 0,
         }
     }
+}
+
+fn hfsplus_folder_dates<R: Read + Seek>(
+    reader: &mut R,
+    catalog: &hfsplus::btree::BTreeHeaderRecord,
+    parent_cnid: u32,
+    name: &str,
+    vfs_path: &str,
+) -> Result<[u32; 3], String> {
+    let name_utf16: Vec<u16> = name.encode_utf16().collect();
+    let records = hfsplus::btree::scan_leaves(
+        reader,
+        catalog,
+        catalog.first_leaf_node,
+        &|record_data| {
+            let Some((key_parent, key_name, _)) = hfsplus_catalog_key(record_data) else {
+                return Some(false);
+            };
+            Some(key_parent == parent_cnid && key_name == name_utf16)
+        },
+        &|record_data| Ok(hfsplus_folder_dates_from_record(record_data)),
+    )
+    .map_err(|e| format!("failed to read HFS+ directory dates for {vfs_path}: {e}"))?;
+
+    Ok(records.into_iter().next().flatten().unwrap_or_default())
+}
+
+fn hfsplus_folder_dates_from_record(record_data: &[u8]) -> Option<[u32; 3]> {
+    let (_, _, record_offset) = hfsplus_catalog_key(record_data)?;
+    let record = record_data.get(record_offset..)?;
+    if record.len() < 32 {
+        return None;
+    }
+    let record_type = u16::from_be_bytes([record[0], record[1]]);
+    if record_type != HFSPLUS_CATALOG_FOLDER_RECORD {
+        return None;
+    }
+    // HFSPlusCatalogFolder createDate, contentModDate, and backupDate
+    // (Technical Note TN1150).
+    Some([
+        u32::from_be_bytes(record[12..16].try_into().ok()?),
+        u32::from_be_bytes(record[16..20].try_into().ok()?),
+        u32::from_be_bytes(record[28..32].try_into().ok()?),
+    ])
 }
 
 fn hfsplus_file_finder_metadata<R: Read + Seek>(
@@ -1161,6 +1240,30 @@ mod tests {
         let file = image.files.iter().find(|file| file.path == path);
         assert_eq!(file.expect("the name should stay whole").data, b"slash");
         assert_eq!(image.dirs, vec!["HFS+ Disk Image".to_string()]);
+    }
+
+    #[test]
+    fn parses_hfsplus_catalog_folder_dates() {
+        let name_utf16: Vec<u16> = "DateProbe".encode_utf16().collect();
+        let key_len = 6 + name_utf16.len() * 2;
+        let record_offset = (2 + key_len + 1) & !1;
+        let mut record = vec![0u8; record_offset + 88];
+        record[0..2].copy_from_slice(&(key_len as u16).to_be_bytes());
+        record[2..6].copy_from_slice(&2u32.to_be_bytes());
+        record[6..8].copy_from_slice(&(name_utf16.len() as u16).to_be_bytes());
+        for (index, unit) in name_utf16.iter().enumerate() {
+            record[8 + index * 2..10 + index * 2].copy_from_slice(&unit.to_be_bytes());
+        }
+        record[record_offset..record_offset + 2]
+            .copy_from_slice(&HFSPLUS_CATALOG_FOLDER_RECORD.to_be_bytes());
+        record[record_offset + 12..record_offset + 16].copy_from_slice(&0x1122_3344u32.to_be_bytes());
+        record[record_offset + 16..record_offset + 20].copy_from_slice(&0x2233_4455u32.to_be_bytes());
+        record[record_offset + 28..record_offset + 32].copy_from_slice(&0x3344_5566u32.to_be_bytes());
+
+        assert_eq!(
+            hfsplus_folder_dates_from_record(&record),
+            Some([0x1122_3344, 0x2233_4455, 0x3344_5566])
+        );
     }
 
     #[test]

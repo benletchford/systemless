@@ -147,6 +147,7 @@ pub fn pack_game_sources_for_web(
 ) -> Result<Vec<u8>, String> {
     let mut payload = Payload {
         dirs: Vec::new(),
+        dir_dates: std::collections::HashMap::new(),
         files: Vec::new(),
         volumes: Vec::new(),
         installer_roots: Vec::new(),
@@ -510,6 +511,7 @@ pub fn mount_locked_volume_from_path(
         })?;
     let mut payload = Payload {
         dirs: Vec::new(),
+        dir_dates: std::collections::HashMap::new(),
         files: Vec::new(),
         volumes: Vec::new(),
         installer_roots: Vec::new(),
@@ -563,6 +565,7 @@ pub fn mount_locked_volume_from_path(
             volume_name: name,
             volume_info: info,
             dirs,
+            dir_dates: std::collections::HashMap::new(),
             files,
         },
     )
@@ -622,6 +625,7 @@ fn mount_locked_volume_contents_with_shared_data(
         volume_name,
         volume_info: info,
         dirs,
+        dir_dates,
         files,
     } = image;
     let name = TrapDispatcher::normalize_vfs_path(&volume_name);
@@ -644,7 +648,11 @@ fn mount_locked_volume_contents_with_shared_data(
 
     let dispatcher = runner.dispatcher_mut();
     for dir in &dirs {
-        dispatcher.ensure_vfs_directory(&TrapDispatcher::normalize_vfs_path(dir));
+        let normalized = TrapDispatcher::normalize_vfs_path(dir);
+        dispatcher.ensure_vfs_directory(&normalized);
+        if let Some(&dates) = dir_dates.get(dir) {
+            dispatcher.set_vfs_directory_dates(&normalized, dates);
+        }
     }
     let ref_num = dispatcher.mount_vfs_volume(
         &name,
@@ -806,6 +814,7 @@ fn load_stuffit(runner: &mut FixtureRunner, file_data: &[u8]) -> Result<LoadedAp
     let mut skipped_disk_image_errors = Vec::new();
     let mut payload = Payload {
         dirs: Vec::new(),
+        dir_dates: std::collections::HashMap::new(),
         files: Vec::new(),
         volumes: Vec::new(),
         installer_roots: Vec::new(),
@@ -1027,6 +1036,11 @@ fn launch_installed_disc_folder(
         .iter()
         .filter_map(|dir| installed_path(dir))
         .collect();
+    let dir_dates = image
+        .dir_dates
+        .iter()
+        .filter_map(|(dir, &dates)| installed_path(dir).map(|installed| (installed, dates)))
+        .collect();
     let files = image
         .files
         .iter()
@@ -1051,6 +1065,7 @@ fn launch_installed_disc_folder(
         .collect();
     let payload = Payload {
         dirs,
+        dir_dates,
         files,
         volumes: Vec::new(),
         installer_roots: Vec::new(),
@@ -1676,6 +1691,7 @@ fn load_host_payload(
 fn payload_from_host_directory(root: &std::path::Path) -> Result<Payload, String> {
     let mut payload = Payload {
         dirs: Vec::new(),
+        dir_dates: std::collections::HashMap::new(),
         files: Vec::new(),
         volumes: Vec::new(),
         installer_roots: Vec::new(),
@@ -1903,9 +1919,10 @@ extern "C" {
     ) -> isize;
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct Payload {
     dirs: Vec<String>,
+    dir_dates: std::collections::HashMap<String, [u32; 3]>,
     files: Vec<PayloadFile>,
     volumes: Vec<(String, crate::disk_image::DiskImageVolumeInfo)>,
     /// Directories produced by expanding installers, rather than source media.
@@ -1919,6 +1936,7 @@ struct Payload {
 fn merge_payload(target: &mut Payload, source: Payload) {
     target.installer_roots.extend(source.installer_roots);
     target.dirs.extend(source.dirs);
+    target.dir_dates.extend(source.dir_dates);
     target.files.extend(source.files);
     for (name, info) in source.volumes {
         let normalized = crate::trap::dispatch::TrapDispatcher::normalize_vfs_path(&name);
@@ -2231,6 +2249,7 @@ fn collect_zip_payload(file_data: &[u8]) -> Result<Payload, String> {
     }
     let mut payload = Payload {
         dirs: Vec::new(),
+        dir_dates: std::collections::HashMap::new(),
         files: Vec::new(),
         volumes: Vec::new(),
         installer_roots: Vec::new(),
@@ -2391,6 +2410,7 @@ fn payload_from_stuffit_archive(
 ) -> Result<Payload, String> {
     let mut payload = Payload {
         dirs: Vec::new(),
+        dir_dates: std::collections::HashMap::new(),
         files: Vec::new(),
         volumes: Vec::new(),
         installer_roots: Vec::new(),
@@ -2791,6 +2811,7 @@ fn payload_from_forks(
     if let Some(files) = compact_pro {
         let mut payload = Payload {
             dirs: vec![name.to_string()],
+            dir_dates: std::collections::HashMap::new(),
             files: Vec::new(),
             volumes: Vec::new(),
             installer_roots: Vec::new(),
@@ -2825,6 +2846,7 @@ fn payload_from_forks(
         if let Some(files) = smaller_installer {
             let mut payload = Payload {
                 dirs: vec![name.to_string()],
+                dir_dates: std::collections::HashMap::new(),
                 files: Vec::new(),
                 volumes: Vec::new(),
                 installer_roots: vec![name.to_string()],
@@ -2883,6 +2905,7 @@ fn payload_from_forks(
     )? {
         return Ok(Payload {
             dirs: Vec::new(),
+            dir_dates: std::collections::HashMap::new(),
             files: vec![file],
             volumes: Vec::new(),
             installer_roots: Vec::new(),
@@ -2947,6 +2970,7 @@ fn payload_from_forks(
 
     Ok(Payload {
         dirs: Vec::new(),
+        dir_dates: std::collections::HashMap::new(),
         files: vec![PayloadFile {
             name: name.to_string(),
             data,
@@ -2984,6 +3008,7 @@ fn expand_installer_maker_payload(
 
     let mut payload = Payload {
         dirs: vec![name.to_string()],
+        dir_dates: std::collections::HashMap::new(),
         files: Vec::new(),
         volumes: Vec::new(),
         installer_roots: vec![name.to_string()],
@@ -3076,6 +3101,7 @@ fn expand_installer_maker_payload(
                 let (data, rsrc) = vise_fallback.unwrap();
                 Payload {
                     dirs: Vec::new(),
+                    dir_dates: std::collections::HashMap::new(),
                     files: vec![PayloadFile {
                         name: embedded_name,
                         data: data.into(),
@@ -3214,6 +3240,7 @@ fn expand_vise_payload(
                     .map(|directory| format!("{name}/{directory}")),
             )
             .collect(),
+        dir_dates: std::collections::HashMap::new(),
         files: Vec::new(),
         volumes: Vec::new(),
         installer_roots: vec![name.to_string()],
@@ -3477,10 +3504,12 @@ fn payload_from_disk_image_with_shared_data(
         volume_name,
         volume_info,
         dirs,
+        dir_dates,
         files,
     } = image;
     let mut payload = Payload {
         dirs,
+        dir_dates,
         files: Vec::new(),
         volumes: vec![(volume_name, volume_info)],
         installer_roots: Vec::new(),
@@ -3811,6 +3840,11 @@ fn insert_payload_into_vfs(
     for dir in payload.dirs {
         let normalized = crate::trap::dispatch::TrapDispatcher::normalize_vfs_path(&dir);
         runner.dispatcher_mut().ensure_vfs_directory(&normalized);
+        if let Some(&dates) = payload.dir_dates.get(&dir) {
+            runner
+                .dispatcher_mut()
+                .set_vfs_directory_dates(&normalized, dates);
+        }
     }
 
     for (volume, info) in payload.volumes {
@@ -5627,6 +5661,7 @@ mod tests {
         // Archive decoding is independent of the File Manager policy tested here.
         Payload {
             dirs: vec!["Disk 1".into(), "Disk 1/Install".into()],
+            dir_dates: std::collections::HashMap::new(),
             files: vec![file("Disk 1/Readme"), file("Disk 1/Install/Readme")],
             volumes: vec![(
                 "Disk 1".into(),
@@ -5681,6 +5716,7 @@ mod tests {
         }
         Payload {
             dirs: Vec::new(),
+            dir_dates: std::collections::HashMap::new(),
             files,
             volumes: ["Install Disk", "Disk 1", "Disk 2"]
                 .into_iter()
@@ -6421,6 +6457,7 @@ mod tests {
         };
         let pack = pack_payload_for_web(Payload {
             dirs: Vec::new(),
+            dir_dates: std::collections::HashMap::new(),
             files: vec![PayloadFile {
                 name: "Bolo™ CD/Data".to_string(),
                 data: b"disc data".to_vec().into(),
@@ -6642,6 +6679,7 @@ mod tests {
         let mut runner = new_runner();
         let mut payload = Payload {
             dirs: Vec::new(),
+            dir_dates: std::collections::HashMap::new(),
             files: Vec::new(),
             volumes: Vec::new(),
             installer_roots: Vec::new(),
@@ -9515,6 +9553,10 @@ mod tests {
             ]
             .map(String::from)
             .to_vec(),
+            dir_dates: std::collections::HashMap::from([(
+                "Disc/Install/Empty".to_string(),
+                [0x1111_2222, 0x3333_4444, 0x5555_6666],
+            )]),
             files: vec![
                 file("Disc/Install/Game"),
                 file("Disc/Install Extras/Preview"),
@@ -9545,6 +9587,21 @@ mod tests {
             .vfs_directories
             .iter()
             .any(|dir| dir.path == "Installed Applications/Install/Empty"));
+        for dir_path in [
+            "Disc/Install/Empty",
+            "Installed Applications/Install/Empty",
+        ] {
+            let dir = dispatcher
+                .vfs_directories
+                .iter()
+                .find(|dir| dir.path == dir_path)
+                .unwrap_or_else(|| panic!("missing {dir_path}"));
+            assert_eq!(
+                dispatcher.vfs_directories.dates(dir.dir_id),
+                [0x1111_2222, 0x3333_4444, 0x5555_6666],
+                "{dir_path}"
+            );
+        }
         runner
             .dispatcher_mut()
             .vfs
@@ -9587,6 +9644,7 @@ mod tests {
             volume_name: "Disc".into(),
             volume_info: DiskImageVolumeInfo::default(),
             dirs: vec!["Disc".into(), "Disc/Pieces".into()],
+            dir_dates: std::collections::HashMap::new(),
             files: vec![
                 file("Disc/Pieces/Part", b"part".to_vec(), *b"DATA", *b"TEST"),
                 file("Disc/Pieces/Packed", squz, *b"SQUZ", *b"BrSq"),
