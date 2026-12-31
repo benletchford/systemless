@@ -29,7 +29,6 @@ const BAD_COMPONENT_INSTANCE: u32 = 0x8000_8001;
 const BAD_COMPONENT_SELECTOR: u32 = 0x8000_8002;
 
 /// The user data reference GetMovieUserData hands out for the movie's udta.
-pub(crate) const PPC_QT_MOVIE_USER_DATA: u32 = PPC_QT_MOVIE + 0x20;
 /// Offset from a track reference to its track user data reference.
 const TRACK_USER_DATA_OFFSET: u32 = 2;
 /// Offset from a track reference to its media handler instance.
@@ -279,7 +278,9 @@ pub(crate) fn ppc_qt_reset_movie_toolbox_state(quicktime: &mut PpcQuickTimeState
 pub(crate) fn ppc_qt_mark_drawing_complete(quicktime: &mut PpcQuickTimeState, drew: bool) {
     if let Some((flags, registration)) = quicktime.movie_drawing_complete {
         if drew || flags & 1 != 0 {
-            quicktime.callbacks.queue(PPC_QT_MOVIE, registration);
+            quicktime
+                .callbacks
+                .queue(quicktime.active_movie_handle(), registration);
         }
     }
 }
@@ -293,7 +294,7 @@ pub(crate) fn ppc_qt_user_data_range(
         return None;
     }
     let data = &quicktime.movie_data;
-    if user_data == PPC_QT_MOVIE_USER_DATA {
+    if user_data == quicktime.active_user_data() {
         let (moov_start, moov_end) = ppc_qt_child_atom_range(data, 0, data.len(), b"moov")?;
         return ppc_qt_child_atom_range(data, moov_start, moov_end, b"udta");
     }
@@ -862,6 +863,7 @@ pub(super) fn dispatch_movie_toolbox(
         handles,
     };
     let gpr = context.cpu.gpr;
+    let _ = quicktime.select_movie_for_related_handle(gpr[3]);
     let movie_valid = compatibility_valid_movie(quicktime, gpr[3]);
     match operation {
         Op::GetMovieTrackCount => {
@@ -1520,7 +1522,7 @@ fn dispatch_movie_controller(
         });
     };
     let controller = quicktime.movie_controllers[index];
-    let movie_valid = controller.movie == PPC_QT_MOVIE && !quicktime.movie_disposed;
+    let movie_valid = quicktime.select_movie(controller.movie);
     let visible = controller.flags & MC_NOT_VISIBLE == 0;
     let attached = !quicktime
         .detached_movie_controllers

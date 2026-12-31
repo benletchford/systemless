@@ -40,7 +40,7 @@ pub(crate) struct DeliveryFrame {
     pub final_pc: u32,
     pub restore_rtoc: u32,
     pub result: u32,
-    pub dispose_movie: bool,
+    pub dispose_movie: Option<u32>,
 }
 
 #[derive(Clone, Copy)]

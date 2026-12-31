@@ -497,6 +497,7 @@ fn carbon_multimedia_movie_imports_bind_existing_quicktime_handlers() {
         b"MoviesTask",
     ))
     .unwrap();
+    loaded.cpu.gpr[3] = 0x1234_5678;
     let probe = loaded.run_with_hle_imports(64);
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
@@ -7721,28 +7722,154 @@ fn quicktime_open_file_and_failed_creation_preserve_the_playing_movie() {
     let frame = ppc_qt_decode_current_movie_video_frame(&mut loaded.quicktime).unwrap();
     assert_eq!(described_frame_rgb(&frame, 4, 0), [0, 0, 255]);
 
-    // Successful creation adopts the selected source and resets playback normally.
+    // Successful creation allocates a distinct movie handle for the second file
+    // while keeping the first movie intact.
     assert_eq!(call(&mut loaded, "OpenMovieFile", &[spec, ref_out]), 0);
+    let second_file_ref = u32::from(loaded.memory.read_u16_be(ref_out).unwrap());
     loaded.memory.write_u16_be(res_id, 0xffff).unwrap();
     assert_eq!(
         call(
             &mut loaded,
             "NewMovieFromFile",
-            &[movie_out, file_ref, res_id, 0, 1, 0]
+            &[movie_out, second_file_ref, res_id, 0, 1, 0]
         ),
         0
     );
+    let second_movie = loaded.memory.read_u32_be(movie_out).unwrap();
+    assert_ne!(second_movie, 0);
+    assert_ne!(second_movie, PPC_QT_MOVIE);
     assert_eq!(loaded.quicktime.movie_data, second.movie_data);
-    assert_eq!(call(&mut loaded, "GetMovieDuration", &[PPC_QT_MOVIE]), 1);
+    assert_eq!(call(&mut loaded, "GetMovieDuration", &[second_movie]), 1);
     assert!(!loaded.quicktime.movie_started);
     assert_eq!(loaded.quicktime.movie_task_count, 0);
     let frame = ppc_qt_decode_current_movie_video_frame(&mut loaded.quicktime).unwrap();
     assert_eq!(described_frame_rgb(&frame, 0, 0), [0, 255, 0]);
     assert_eq!(described_frame_rgb(&frame, 4, 0), [0, 255, 0]);
+    // The first movie remains alive, playing, and keeps its own duration and audio.
+    assert_eq!(call(&mut loaded, "GetMovieDuration", &[PPC_QT_MOVIE]), 2);
+    assert!(loaded.quicktime.movie_started);
     assert_eq!(
         loaded.sound.manager.file_playback_paused(PPC_QT_MOVIE),
-        None
+        Some(false)
     );
+}
+
+#[test]
+fn quicktime_multiple_concurrent_movies_preserve_independent_video_time_bases_and_disposal() {
+    fn call(loaded: &mut PpcLoadedApp, symbol: &str, args: &[u32]) -> u32 {
+        loaded.cpu.gpr[3..11].fill(0);
+        loaded.cpu.gpr[3..3 + args.len()].copy_from_slice(args);
+        run_test_import(loaded, dispatcher_target_for_import("QuickTimeLib", symbol));
+        loaded.cpu.gpr[3]
+    }
+
+    let pef = synthetic_pef_with_library_import(b"QuickTimeLib", b"OpenMovieFile");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let spec1 = scratch;
+    let spec2 = scratch + 80;
+    let ref_out = scratch + 160;
+    let movie_out = scratch + 164;
+    let res_id = scratch + 168;
+    loaded.memory.add_region(scratch, vec![0; 256]);
+    let first = described_movie_fixture(
+        b"smc ",
+        true,
+        &[
+            vec![0, 0, 0, 8, 0x60, 1, 0x60, 2],
+            vec![0, 0, 0, 7, 0x00, 0x60, 3],
+        ],
+    );
+    let second = described_movie_fixture(b"smc ", true, &[vec![0, 0, 0, 6, 0x61, 2]]);
+    for (path, data) in [
+        ("World.mov", &first.movie_data),
+        ("Spots.mov", &second.movie_data),
+    ] {
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: path.to_string(),
+            data: data.clone().into(),
+            creator: 0,
+            file_type: u32::from_be_bytes(*b"MooV"),
+            finder_flags: 0,
+            dirty: false,
+        });
+    }
+    write_ppc_fsspec(
+        &mut loaded.memory,
+        spec1,
+        PPC_BOOT_VOLUME_REF_NUM,
+        PPC_ROOT_DIR_ID,
+        b"World.mov",
+    );
+    write_ppc_fsspec(
+        &mut loaded.memory,
+        spec2,
+        PPC_BOOT_VOLUME_REF_NUM,
+        PPC_ROOT_DIR_ID,
+        b"Spots.mov",
+    );
+
+    // Open both files concurrently; each gets a distinct refNum.
+    assert_eq!(call(&mut loaded, "OpenMovieFile", &[spec1, ref_out]), 0);
+    let ref1 = u32::from(loaded.memory.read_u16_be(ref_out).unwrap());
+    assert_eq!(call(&mut loaded, "OpenMovieFile", &[spec2, ref_out]), 0);
+    let ref2 = u32::from(loaded.memory.read_u16_be(ref_out).unwrap());
+    assert_ne!(ref1, ref2);
+
+    // Create both movies concurrently; each gets a distinct handle and time base.
+    loaded.memory.write_u16_be(res_id, 0xffff).unwrap();
+    assert_eq!(
+        call(
+            &mut loaded,
+            "NewMovieFromFile",
+            &[movie_out, ref1, res_id, 0, 1, 0]
+        ),
+        0
+    );
+    let movie1 = loaded.memory.read_u32_be(movie_out).unwrap();
+    loaded.memory.write_u16_be(res_id, 0xffff).unwrap();
+    assert_eq!(
+        call(
+            &mut loaded,
+            "NewMovieFromFile",
+            &[movie_out, ref2, res_id, 0, 1, 0]
+        ),
+        0
+    );
+    let movie2 = loaded.memory.read_u32_be(movie_out).unwrap();
+    assert_ne!(movie1, 0);
+    assert_ne!(movie2, 0);
+    assert_ne!(movie1, movie2);
+    assert_ne!(
+        call(&mut loaded, "GetMovieTimeBase", &[movie1]),
+        call(&mut loaded, "GetMovieTimeBase", &[movie2])
+    );
+
+    // Each movie retains its own duration and video frames even after the other is created.
+    assert_eq!(call(&mut loaded, "GetMovieDuration", &[movie1]), 2);
+    assert_eq!(call(&mut loaded, "GetMovieDuration", &[movie2]), 1);
+
+    // Seeking and decoding movie1 still produces movie1's frames, not movie2's.
+    call(&mut loaded, "SetMovieTimeValue", &[movie1, 1]);
+    let frame1 = ppc_qt_decode_current_movie_video_frame(&mut loaded.quicktime).unwrap();
+    assert_eq!(described_frame_rgb(&frame1, 0, 0), [255, 0, 0]);
+    assert_eq!(described_frame_rgb(&frame1, 4, 0), [0, 0, 255]);
+
+    // Switching back to movie2 produces movie2's green frame.
+    assert_eq!(call(&mut loaded, "GetMovieDuration", &[movie2]), 1);
+    let frame2 = ppc_qt_decode_current_movie_video_frame(&mut loaded.quicktime).unwrap();
+    assert_eq!(described_frame_rgb(&frame2, 0, 0), [0, 255, 0]);
+    assert_eq!(described_frame_rgb(&frame2, 4, 0), [0, 255, 0]);
+
+    // MoviesTask(0, 0) services all active movies cleanly.
+    assert_eq!(call(&mut loaded, "MoviesTask", &[0, 0]), 0);
+
+    // Disposing movie2 leaves movie1 valid and intact.
+    assert_eq!(call(&mut loaded, "DisposeMovie", &[movie2]), 0);
+    assert_eq!(call(&mut loaded, "GetMovieDuration", &[movie2]), 0);
+    assert_eq!(call(&mut loaded, "GetMovieDuration", &[movie1]), 2);
+    assert_eq!(call(&mut loaded, "CloseMovieFile", &[ref1]), 0);
+    assert_eq!(call(&mut loaded, "CloseMovieFile", &[ref2]), 0);
 }
 #[path = "quicktime_controller_placement.rs"]
 mod controller_placement_tests;
