@@ -4455,7 +4455,7 @@ impl super::TrapDispatcher {
         self.activate_palette_for_window(bus, window_ptr);
     }
 
-    fn activate_frontmost_created_window_if_needed(
+    pub(super) fn activate_frontmost_created_window_if_needed(
         &mut self,
         bus: &mut MacMemoryBus,
         window_ptr: u32,
@@ -4490,7 +4490,8 @@ impl super::TrapDispatcher {
         if old_front != 0 && old_front != the_window {
             bus.write_byte(old_front + Self::WINDOW_HILITED_OFFSET, 0x00);
             self.queue_window_activation_event(bus, old_front, false);
-            if Self::window_is_document_proc(self.window_proc_id(old_front)) {
+            let old_proc_id = self.window_proc_id(old_front);
+            if Self::window_is_document_proc(old_proc_id) || old_proc_id == 5 {
                 self.draw_single_window_chrome_inline(bus, old_front, false);
             }
         }
@@ -5210,10 +5211,13 @@ impl super::TrapDispatcher {
         // traps restore the caller's port afterwards, as NewWindowCommon does.
         self.set_current_port_state(bus, cpu, window_ptr, Some(gd_handle));
 
-        // If the previous front window was a document-style window,
-        // redraw its title bar as inactive (no close box, no stripes).
-        // On a real Mac, only the front window shows active chrome.
-        if self.front_window != 0 && Self::window_is_document_proc(self.window_proc_id) && visible {
+        // If the previous front window had a striped title bar (document or
+        // movable modal), redraw its title bar as inactive (no close box, no
+        // stripes). On a real Mac, only the front window shows active chrome.
+        if self.front_window != 0
+            && (Self::window_is_document_proc(self.window_proc_id) || self.window_proc_id == 5)
+            && visible
+        {
             self.draw_window_chrome(bus, false);
         }
 

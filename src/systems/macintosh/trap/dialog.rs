@@ -4373,6 +4373,7 @@ impl super::TrapDispatcher {
             bus.write_long(handle, ditl_data);
             Self::duplicate_handle_data(bus, handle)
         };
+        let old_front = self.front_window;
         let bounds = self.positioned_window_bounds(bus, bounds, position, 1);
         let dialog_ptr = self.finish_dialog_creation(
             bus,
@@ -4394,6 +4395,13 @@ impl super::TrapDispatcher {
         if dialog_ptr == 0 {
             return false;
         }
+        self.activate_frontmost_created_window_if_needed(
+            bus,
+            dialog_ptr,
+            true,
+            0xFFFF_FFFF,
+            old_front,
+        );
         let cancel_item = crate::dialog_manager::evaluate_dialog_cancel_item(
             None,
             items.iter().map(|item| (item.item_type, &item.text)),
@@ -12591,6 +12599,7 @@ impl super::TrapDispatcher {
                         .then(|| self.copy_dialog_item_color_table_resource(bus, items_id))
                         .flatten();
                     // Honor the DLOG resource's visible flag per IM:I I-424.
+                    let old_front = self.front_window;
                     let dlg_ptr = self.finish_dialog_creation(
                         bus,
                         cpu,
@@ -12632,6 +12641,15 @@ impl super::TrapDispatcher {
                             }
                         }
                         self.apply_behind_parameter(bus, dlg_ptr, params.behind());
+                        if visible {
+                            self.activate_frontmost_created_window_if_needed(
+                                bus,
+                                dlg_ptr,
+                                true,
+                                params.behind(),
+                                old_front,
+                            );
+                        }
                     }
                     bus.write_long(sp + 10, dlg_ptr);
                 } else {
@@ -18005,6 +18023,7 @@ impl super::TrapDispatcher {
                     Vec::new()
                 };
 
+                let old_front = self.front_window;
                 let dlg_ptr = self.finish_dialog_creation(
                     bus,
                     cpu,
@@ -18024,6 +18043,15 @@ impl super::TrapDispatcher {
                 );
                 // Honor Pascal `behind` param at SP+10 per IM:I I-412.
                 self.apply_behind_parameter(bus, dlg_ptr, params.behind());
+                if params.is_visible() {
+                    self.activate_frontmost_created_window_if_needed(
+                        bus,
+                        dlg_ptr,
+                        true,
+                        params.behind(),
+                        old_front,
+                    );
+                }
                 bus.write_long(sp + 30, dlg_ptr);
                 cpu.write_reg(Register::A7, sp + 30);
                 Ok(())
@@ -18530,6 +18558,7 @@ impl super::TrapDispatcher {
                             Vec::new()
                         };
 
+                        let old_front = self.front_window;
                         let dlg_ptr = self.finish_dialog_creation(
                             bus,
                             cpu,
@@ -18553,6 +18582,15 @@ impl super::TrapDispatcher {
                             self.dialog_control_hierarchy.insert(dlg_ptr);
                         }
                         self.apply_behind_parameter(bus, dlg_ptr, params.behind());
+                        if params.is_visible() {
+                            self.activate_frontmost_created_window_if_needed(
+                                bus,
+                                dlg_ptr,
+                                true,
+                                params.behind(),
+                                old_front,
+                            );
+                        }
                         bus.write_long(sp + param_bytes, dlg_ptr);
                         cpu.write_reg(Register::A7, sp + param_bytes);
                     }
