@@ -2691,6 +2691,9 @@ pub(super) fn get_glyph(
     const SPACING_MACRON: char = 0xF8u8 as char;
     const SPACING_BREVE: char = 0xF9u8 as char;
     const SPACING_DOT_ABOVE: char = 0xFAu8 as char;
+    const SPACING_RING_ABOVE: char = 0xFBu8 as char;
+    const SPACING_CEDILLA: char = 0xFCu8 as char;
+    const SPACING_DOUBLE_ACUTE: char = 0xFDu8 as char;
     const CAPITAL_U_GRAVE: char = 0xF4u8 as char;
     const CAPITAL_O_TILDE: char = 0xCDu8 as char;
     const CAPITAL_A_CIRCUMFLEX: char = 0xE5u8 as char;
@@ -2738,6 +2741,7 @@ pub(super) fn get_glyph(
         | CAPITAL_U_ACUTE | CAPITAL_U_CIRCUMFLEX | CAPITAL_U_GRAVE
         | DOTLESS_I | SPACING_CIRCUMFLEX | SPACING_TILDE
         | SPACING_MACRON | SPACING_BREVE | SPACING_DOT_ABOVE
+        | SPACING_RING_ABOVE | SPACING_CEDILLA | SPACING_DOUBLE_ACUTE
         | CAPITAL_OE | SMALL_OE | DIVISION | LOZENGE | SMALL_Y_DIAERESIS | CAPITAL_Y_DIAERESIS | FLORIN | APPROX_EQUAL | INCREMENT | NONBREAKING_SPACE | SINGLE_LEFT | SINGLE_RIGHT | FI_LIGATURE | FL_LIGATURE | DOUBLE_DAGGER | MIDDLE_DOT | SINGLE_LOW_QUOTE | DOUBLE_LOW_QUOTE | PER_MILLE | OMEGA | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
@@ -2760,12 +2764,26 @@ pub(super) fn get_glyph(
         const MACRON: Glyph = Glyph { height: 1, origin_y: -9, ..CIRCUMFLEX };
         const BREVE: Glyph = Glyph { origin_y: -11, ..CIRCUMFLEX };
         const DOT_ABOVE: Glyph = Glyph { width: 2, origin_x: 2, ..BREVE };
+        const RING_ABOVE: Glyph = Glyph { height: 3, origin_y: -12, ..CIRCUMFLEX };
+        const CEDILLA: Glyph = Glyph { width: 3, origin_x: 2, origin_y: 0, ..RING_ABOVE };
+        // The last column of the double acute overhangs its six-pixel advance.
+        const DOUBLE_ACUTE: Glyph = Glyph { width: 6, ..CIRCUMFLEX };
         match ch {
             SPACING_CIRCUMFLEX => return Some((&CIRCUMFLEX, &[0, 255, 255, 0, 255, 0, 0, 255])),
             SPACING_TILDE => return Some((&TILDE, &[0, 255, 255, 0, 255, 255, 0, 255, 255, 0])),
             SPACING_MACRON => return Some((&MACRON, &[255; 4])),
             SPACING_BREVE => return Some((&BREVE, &[255, 0, 0, 255, 0, 255, 255, 0])),
             SPACING_DOT_ABOVE => return Some((&DOT_ABOVE, &[255; 4])),
+            SPACING_RING_ABOVE => return Some((&RING_ABOVE, &[
+                0, 255, 255, 0,
+                255, 0, 0, 255,
+                0, 255, 255, 0,
+            ])),
+            SPACING_CEDILLA => return Some((&CEDILLA, &[0, 255, 0, 0, 0, 255, 255, 255, 0])),
+            SPACING_DOUBLE_ACUTE => return Some((&DOUBLE_ACUTE, &[
+                0, 255, 255, 0, 255, 255,
+                255, 255, 0, 255, 255, 0,
+            ])),
             _ => {}
         }
 
