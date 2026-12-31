@@ -1229,7 +1229,9 @@ fn quickdraw_compatibility_menu_item_icon_and_style_accessors_round_trip() {
         let address =
             ppc_menu_item_attribute_address(&mut loaded.memory, menu, 1, attribute_offset)
                 .unwrap();
-        if symbol.starts_with(b"Get") {
+        if symbol == b"GetItemIcon" {
+            assert_eq!(loaded.memory.read_u16_be(output), Some(u16::from(initial)));
+        } else if symbol.starts_with(b"Get") {
             assert_eq!(loaded.memory.read_u8(output), Some(initial));
         } else {
             assert_eq!(loaded.memory.read_u8(address), Some(replacement));
@@ -1238,13 +1240,18 @@ fn quickdraw_compatibility_menu_item_icon_and_style_accessors_round_trip() {
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
         loaded.cpu.gpr[4] = 99;
-        if symbol.starts_with(b"Get") {
+        if symbol == b"GetItemIcon" {
+            loaded.memory.write_u16_be(output, 0xa5a5).unwrap();
+            loaded.cpu.gpr[5] = output;
+        } else if symbol.starts_with(b"Get") {
             loaded.memory.write_u8(output, 0xa5).unwrap();
             loaded.cpu.gpr[5] = output;
         }
         let probe = loaded.run_with_hle_imports(64);
         assert_eq!(probe.handled_import_count, 1);
-        if symbol.starts_with(b"Get") {
+        if symbol == b"GetItemIcon" {
+            assert_eq!(loaded.memory.read_u16_be(output), Some(0));
+        } else if symbol.starts_with(b"Get") {
             assert_eq!(loaded.memory.read_u8(output), Some(0));
         } else {
             assert_eq!(loaded.memory.read_u8(address), Some(replacement));
@@ -9693,7 +9700,7 @@ fn menu_item_attributes_commands_dispatch_with_canonical_evaluation() {
             let probe = loaded.run_with_hle_imports(64);
             assert_eq!(probe.handled_import_count, 1);
             assert_eq!(probe.unsupported_import_index, None);
-            assert_eq!(loaded.memory.read_u8(out_ptr), Some(17));
+            assert_eq!(loaded.memory.read_u16_be(out_ptr), Some(17));
 
             let pef = synthetic_pef_with_library_import(lib, b"SetMenuItemIcon");
             let mut loaded = load_pef_application(&pef).unwrap();
@@ -9723,7 +9730,7 @@ fn menu_item_attributes_commands_dispatch_with_canonical_evaluation() {
             let probe = loaded.run_with_hle_imports(64);
             assert_eq!(probe.handled_import_count, 1);
             assert_eq!(probe.unsupported_import_index, None);
-            assert_eq!(loaded.memory.read_u8(out_ptr), Some(42));
+            assert_eq!(loaded.memory.read_u16_be(out_ptr), Some(42));
         }
 
         // 8. GetItemStyle, SetItemStyle, GetMenuItemStyle, SetMenuItemStyle
@@ -10710,4 +10717,56 @@ fn native_menuselect_uses_release_before_subsequent_motion() {
         assert_eq!(loaded.cpu.gpr[3], expected);
         assert!(!loaded.event_queue().iter().any(|event| event.what == 2));
     }
+}
+
+#[test]
+fn ppc_get_item_icon_writes_big_endian_short_word() {
+    let pef = synthetic_pef_with_import(b"GetItemIcon");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let menu = install_test_menu(&mut loaded, scratch, 230, b"Edit", b"Plain;Icon^5");
+    let out_ptr = scratch + 0x300;
+    loaded.memory.add_region(out_ptr, vec![0xa5, 0xa5, 0x5a, 0x5a]);
+
+    // Item 2 has icon 5 -> big-endian 16-bit short 0x0005, trailing bytes preserved.
+    loaded.cpu.gpr[3] = menu;
+    loaded.cpu.gpr[4] = 2;
+    loaded.cpu.gpr[5] = out_ptr;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.memory.read_u16_be(out_ptr), Some(5));
+    assert_eq!(loaded.memory.read_u16_be(out_ptr + 2), Some(0x5a5a));
+
+    // Item 1 has no icon -> big-endian 16-bit short 0x0000.
+    loaded.memory.write_u16_be(out_ptr, 0xa5a5).unwrap();
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = menu;
+    loaded.cpu.gpr[4] = 1;
+    loaded.cpu.gpr[5] = out_ptr;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(loaded.memory.read_u16_be(out_ptr), Some(0));
+    assert_eq!(loaded.memory.read_u16_be(out_ptr + 2), Some(0x5a5a));
+
+    // Out-of-range item -> big-endian 16-bit short 0x0000.
+    loaded.memory.write_u16_be(out_ptr, 0xa5a5).unwrap();
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = menu;
+    loaded.cpu.gpr[4] = 99;
+    loaded.cpu.gpr[5] = out_ptr;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(loaded.memory.read_u16_be(out_ptr), Some(0));
+
+    // Null output pointer is a safe no-op.
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = menu;
+    loaded.cpu.gpr[4] = 2;
+    loaded.cpu.gpr[5] = 0;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.handled_import_count, 1);
 }

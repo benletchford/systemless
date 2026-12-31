@@ -2347,13 +2347,21 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
         }
         PpcQuickDrawCompatibilityOperation::GetItemIcon => {
             // GetItemIcon reads the one-byte icon number stored after the
-            // item's Pascal text. Macintosh Toolbox Essentials (1992),
-            // pp. 3-132--3-133.
-            let icon =
-                ppc_menu_item_attribute_address(memory, cpu.gpr[3], cpu.gpr[4] as u16 as i16, 0)
-                    .and_then(|address| memory.read_u8(address))
-                    .unwrap_or(0);
-            let _ = memory.write_u8(cpu.gpr[5], icon);
+            // item's Pascal text and writes it zero-extended into the caller's
+            // big-endian 16-bit `short *iconIndex` output.
+            // Macintosh Toolbox Essentials (1992), pp. 3-132--3-133; <Menus.h>.
+            let icon_ptr = cpu.gpr[5];
+            if icon_ptr != 0 && ppc_memory_can_write_bytes(memory, icon_ptr, 2) {
+                let icon = ppc_menu_item_attribute_address(
+                    memory,
+                    cpu.gpr[3],
+                    cpu.gpr[4] as u16 as i16,
+                    0,
+                )
+                .and_then(|address| memory.read_u8(address))
+                .unwrap_or(0);
+                let _ = memory.write_u16_be(icon_ptr, u16::from(icon));
+            }
             PpcImportAction::ReturnPreserve
         }
         PpcQuickDrawCompatibilityOperation::SetItemIcon => {
