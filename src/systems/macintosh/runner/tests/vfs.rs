@@ -501,7 +501,12 @@ fn finder_layout_restores_from_disk_and_legacy_imports_preserve_guest_coordinate
         modified_date: Some(0x2233_4455),
         backup_date: Some(0x3344_5566),
     };
-    let file = VfsFileLayout { icon_location: Some([-55, 66]), folder: Some(77) };
+    let file = VfsFileLayout {
+        icon_location: Some([-55, 66]),
+        folder: Some(77),
+        backup_date: Some(0x4455_6677),
+        extended_finder_info: Some(*b"abcdefghijklmnop"),
+    };
     let pb = 0x30_0000;
     let prepare = |runner: &mut FixtureRunner, name: &[u8]| {
         runner.bus.fill_zeros(pb, 128);
@@ -531,6 +536,8 @@ fn finder_layout_restores_from_disk_and_legacy_imports_preserve_guest_coordinate
     prepare(&mut source, b"A");
     source.bus.write_long(pb + 42, 0xffc9_0042);
     source.bus.write_word(pb + 46, 77);
+    source.bus.write_long(pb + 80, 0x4455_6677);
+    source.bus.write_bytes(pb + 84, b"abcdefghijklmnop");
     catalog(&mut source, 10);
 
     let dir_record = source.vfs_directory_snapshot_with_layout("Pilots").unwrap();
@@ -558,9 +565,15 @@ fn finder_layout_restores_from_disk_and_legacy_imports_preserve_guest_coordinate
     assert_eq!(restored.bus.read_long(pb + 80), 0x3344_5566);
     assert_eq!(restored.bus.read_long(pb + 84), 0xffdf_002c);
     prepare(&mut restored, b"A");
+    restored.bus.write_bytes(pb + 80, &[0xcc; 20]);
     catalog(&mut restored, 9);
     assert_eq!(restored.bus.read_long(pb + 42), 0xffc9_0042);
     assert_eq!(restored.bus.read_word(pb + 46), 77);
+    assert_eq!(restored.bus.read_long(pb + 80), 0x4455_6677);
+    assert_eq!(
+        restored.bus.read_bytes(pb + 84, 16),
+        b"abcdefghijklmnop".as_slice()
+    );
     let legacy = serde_json::to_value(&file_record.record).unwrap();
     restored.import_vfs_file_with_layout(&serde_json::from_value(legacy).unwrap()).unwrap();
     let legacy = serde_json::to_value(&dir_record.record).unwrap();
@@ -571,13 +584,18 @@ fn finder_layout_restores_from_disk_and_legacy_imports_preserve_guest_coordinate
     assert_eq!(restored.vfs_file_layout("Pilots/B"), Some(file));
     let before = restored.vfs_file_stats_with_layout_where(|path| path == "Pilots/A").pop().unwrap();
     restored.import_vfs_file_layout("Pilots/A", VfsFileLayout {
-        icon_location: Some([0, 0]), folder: None,
+        icon_location: Some([0, 0]), folder: None, backup_date: None, extended_finder_info: None,
     }).unwrap();
     let after = restored.vfs_file_stats_with_layout_where(|path| path == "Pilots/A").pop().unwrap();
     assert_eq!(before.record, after.record);
     assert_ne!(before.layout, after.layout);
     assert_eq!(restored.vfs_file_layout("Pilots/A").unwrap().folder, Some(77));
     assert_eq!(restored.vfs_file_layout("Pilots/A").unwrap().icon_location, Some([0, 0]));
+    assert_eq!(restored.vfs_file_layout("Pilots/A").unwrap().backup_date, Some(0x4455_6677));
+    assert_eq!(
+        restored.vfs_file_layout("Pilots/A").unwrap().extended_finder_info,
+        Some(*b"abcdefghijklmnop")
+    );
 }
 
 #[test]

@@ -557,6 +557,8 @@ pub fn mount_locked_volume_from_path(
             finder_flags: file.finder_flags,
             created_date: 0,
             modified_date: 0,
+            backup_date: 0,
+            extended_finder_info: [0; 16],
         })
         .collect();
     mount_locked_volume_contents(
@@ -686,6 +688,13 @@ fn mount_locked_volume_contents_with_shared_data(
         dispatcher.set_vfs_entry_metadata(&path, file.file_type, file.creator, file.finder_flags);
         if file.created_date != 0 || file.modified_date != 0 {
             dispatcher.set_vfs_entry_dates(&path, file.created_date, file.modified_date);
+        }
+        if file.backup_date != 0 || file.extended_finder_info != [0; 16] {
+            dispatcher.set_vfs_entry_extended_catalog_info(
+                &path,
+                file.backup_date,
+                file.extended_finder_info,
+            );
         }
     }
     Ok(MountedVolume {
@@ -1060,6 +1069,8 @@ fn launch_installed_disc_folder(
                 executable_priority: 1,
                 created_date: file.created_date,
                 modified_date: file.modified_date,
+                backup_date: file.backup_date,
+                extended_finder_info: file.extended_finder_info,
             })
         })
         .collect();
@@ -1667,6 +1678,8 @@ fn load_exported_host_tree(
             executable_priority: 2,
             created_date: 0,
             modified_date: 0,
+            backup_date: 0,
+            extended_finder_info: [0; 16],
         }),
     }
     load_host_payload(runner, payload, "exported host tree")
@@ -1828,6 +1841,8 @@ fn collect_host_directory(
                 executable_priority: 0,
                 created_date: 0,
                 modified_date: 0,
+                backup_date: 0,
+                extended_finder_info: [0; 16],
             });
             continue;
         }
@@ -1964,10 +1979,13 @@ struct PayloadFile {
     creator: [u8; 4],
     finder_flags: u16,
     executable_priority: u8,
-    /// Catalog creation and modification dates (seconds since 1904), or 0
-    /// when the source does not record them.
+    /// Catalog creation, modification, and backup dates (seconds since 1904),
+    /// or 0 when the source does not record them.
     created_date: u32,
     modified_date: u32,
+    backup_date: u32,
+    /// 16-byte extended Finder information record (`FXInfo`).
+    extended_finder_info: [u8; 16],
 }
 
 /// A filter suite can also contain registration tools, previewers, and sample
@@ -2401,6 +2419,8 @@ fn parse_macbinary_payload(
         executable_priority,
         created_date: 0,
         modified_date: 0,
+        backup_date: 0,
+        extended_finder_info: [0; 16],
     })
 }
 
@@ -2560,6 +2580,8 @@ fn expand_squz_payload_file(
                     executable_priority,
                     created_date: 0,
                     modified_date: 0,
+                    backup_date: 0,
+                    extended_finder_info: [0; 16],
                 }));
             }
             if crate::runner::trace_load_enabled() {
@@ -2613,6 +2635,8 @@ fn expand_squz_payload_file(
         executable_priority,
         created_date: 0,
         modified_date: 0,
+        backup_date: 0,
+        extended_finder_info: [0; 16],
     }))
 }
 
@@ -2920,6 +2944,8 @@ fn payload_from_forks(
                 executable_priority,
                 created_date: 0,
                 modified_date: 0,
+                backup_date: 0,
+                extended_finder_info: [0; 16],
             }],
         });
     }
@@ -2981,6 +3007,8 @@ fn payload_from_forks(
             executable_priority,
             created_date: 0,
             modified_date: 0,
+            backup_date: 0,
+            extended_finder_info: [0; 16],
         }],
         volumes: Vec::new(),
         installer_roots: Vec::new(),
@@ -3112,6 +3140,8 @@ fn expand_installer_maker_payload(
                         executable_priority,
                         created_date: 0,
                         modified_date: 0,
+                        backup_date: 0,
+                        extended_finder_info: [0; 16],
                     }],
                     volumes: Vec::new(),
                     installer_roots: Vec::new(),
@@ -3541,6 +3571,8 @@ fn payload_from_disk_image_with_shared_data(
         {
             entry.created_date = file.created_date;
             entry.modified_date = file.modified_date;
+            entry.backup_date = file.backup_date;
+            entry.extended_finder_info = file.extended_finder_info;
         }
         payload.installer_roots.extend(file_payload.installer_roots);
         payload.dirs.extend(file_payload.dirs);
@@ -3898,6 +3930,15 @@ fn insert_payload_into_vfs(
                 file.created_date,
                 file.modified_date,
             );
+        }
+        if file.backup_date != 0 || file.extended_finder_info != [0; 16] {
+            runner
+                .dispatcher_mut()
+                .set_vfs_entry_extended_catalog_info(
+                    &file.name,
+                    file.backup_date,
+                    file.extended_finder_info,
+                );
         }
     }
 }
@@ -5467,6 +5508,8 @@ mod tests {
             executable_priority: 0,
             created_date: 0,
             modified_date: 0,
+            backup_date: 0,
+            extended_finder_info: [0; 16],
         }
     }
 
@@ -5656,6 +5699,8 @@ mod tests {
             executable_priority: 0,
             created_date: 0,
             modified_date: 0,
+            backup_date: 0,
+            extended_finder_info: [0; 16],
         };
         // Model the loader's expanded output and its immutable source sibling.
         // Archive decoding is independent of the File Manager policy tested here.
@@ -5691,6 +5736,8 @@ mod tests {
             executable_priority: 1,
             created_date: 0,
             modified_date: 0,
+            backup_date: 0,
+            extended_finder_info: [0; 16],
         };
         let mut script = file("Install Disk/Copy Script", *b"bbkr");
         script.rsrc.clear();
@@ -5747,6 +5794,8 @@ mod tests {
             executable_priority: 1,
             created_date: 0,
             modified_date: 0,
+            backup_date: 0,
+            extended_finder_info: [0; 16],
         }
     }
 
@@ -6468,6 +6517,8 @@ mod tests {
                 executable_priority: 1,
                 created_date: 0,
                 modified_date: 0,
+                backup_date: 0,
+                extended_finder_info: [0; 16],
             }],
             volumes: vec![("Bolo™ CD".to_string(), info)],
             installer_roots: Vec::new(),
@@ -6697,6 +6748,8 @@ mod tests {
                 executable_priority: 1,
                 created_date: 0,
                 modified_date: 0,
+                backup_date: 0,
+                extended_finder_info: [0; 16],
             });
         }
         payload.files.push(PayloadFile {
@@ -6709,6 +6762,8 @@ mod tests {
             executable_priority: 1,
             created_date: 0,
             modified_date: 0,
+            backup_date: 0,
+            extended_finder_info: [0; 16],
         });
 
         assert!(reject_filter_suite_without_host(&payload, &runner)
@@ -9541,6 +9596,8 @@ mod tests {
             finder_flags: 0x0400,
             created_date: 2_967_667_200,
             modified_date: 2_967_753_600,
+            backup_date: 2_967_840_000,
+            extended_finder_info: *b"0123456789abcdef",
         };
         let image = DiskImageContents {
             volume_name: "Disc".into(),
@@ -9579,9 +9636,11 @@ mod tests {
             let metadata = dispatcher.vfs_metadata.get(path).unwrap();
             assert_eq!(metadata.creator, u32::from_be_bytes(*b"TEST"));
             assert_eq!(metadata.finder_flags, 0x0400);
-            // The installed copy keeps the catalog dates of the original.
+            // The installed copy keeps the catalog dates and FXInfo of the original.
             assert_eq!(metadata.created_date, 2_967_667_200, "{path}");
             assert_eq!(metadata.modified_date, 2_967_753_600, "{path}");
+            assert_eq!(metadata.backup_date, 2_967_840_000, "{path}");
+            assert_eq!(metadata.extended_finder_info, *b"0123456789abcdef", "{path}");
         }
         assert!(dispatcher
             .vfs_directories
@@ -9639,6 +9698,8 @@ mod tests {
                 finder_flags: 0,
                 created_date: CREATED,
                 modified_date: MODIFIED,
+                backup_date: 2_967_840_000,
+                extended_finder_info: *b"fedcba9876543210",
             };
         let image = DiskImageContents {
             volume_name: "Disc".into(),
