@@ -5787,7 +5787,7 @@ impl super::TrapDispatcher {
                     // Drop the open-fork backing too, or a file recreated under this
                     // name would reopen with the deleted resource fork's bytes.
                     self.vfs.remove(&Self::resource_fork_key(&vfs_name));
-                    self.remove_vfs_entry_metadata(&vfs_name);
+                    self.remove_vfs_file_records(&vfs_name);
 
                     let stale_refs: Vec<u16> = self
                         .open_files
@@ -9567,7 +9567,7 @@ impl super::TrapDispatcher {
             self.vfs.remove(&file);
             self.vfs_rsrc.remove(&file);
             self.vfs.remove(&Self::resource_fork_key(&file));
-            self.remove_vfs_entry_metadata(&file);
+            self.remove_vfs_file_records(&file);
         } else if !removed_on_host {
             return Err(-43);
         }

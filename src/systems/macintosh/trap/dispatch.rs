@@ -5848,9 +5848,17 @@ impl TrapDispatcher {
         });
     }
 
-    pub(crate) fn remove_vfs_entry_metadata(&mut self, name: &str) {
+    pub(crate) fn remove_vfs_file_records(&mut self, name: &str) {
         let normalized = Self::normalize_vfs_path(name);
         self.vfs_metadata.remove(&normalized);
+        // Handoffs rebuild the fork maps from these records. Remove only the
+        // named file, never a directory tree with the same prefix.
+        self.process_file_system.with_mut(|fs| {
+            fs.vfs_files.retain(|file| !file.path.eq_ignore_ascii_case(&normalized));
+            fs.with_resource_manager_mut(|manager| {
+                manager.vfs_resource_files.retain(|file| !file.path.eq_ignore_ascii_case(&normalized));
+            });
+        });
     }
 
     pub(crate) fn publish_vfs_entry_to_process(&mut self, name: &str) {
