@@ -1267,6 +1267,8 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::GetQDGlobalsBlack
         | PpcImportDispatcherTarget::GetQDGlobalsWhite
         | PpcImportDispatcherTarget::GetQDGlobalsGray
+        | PpcImportDispatcherTarget::GetQDGlobalsLightGray
+        | PpcImportDispatcherTarget::GetQDGlobalsDarkGray
         | PpcImportDispatcherTarget::ApplyThemeBackground
         | PpcImportDispatcherTarget::DrawThemeEditTextFrame
         | PpcImportDispatcherTarget::DrawThemeFocusRect

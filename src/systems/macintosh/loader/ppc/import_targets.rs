@@ -168,6 +168,8 @@ pub enum PpcImportDispatcherTarget {
     GetQDGlobalsBlack,
     GetQDGlobalsWhite,
     GetQDGlobalsGray,
+    GetQDGlobalsLightGray,
+    GetQDGlobalsDarkGray,
     ApplyThemeBackground,
     DrawThemeEditTextFrame,
     DrawThemeFocusRect,
@@ -3395,7 +3397,15 @@ pub(crate) fn dispatcher_target_for_import(
         ("InterfaceLib" | "CarbonLib", "GetQDGlobalsWhite" | "getqdglobalswhite") => {
             PpcImportDispatcherTarget::GetQDGlobalsWhite
         }
-        ("InterfaceLib", "GetQDGlobalsGray") => PpcImportDispatcherTarget::GetQDGlobalsGray,
+        ("InterfaceLib" | "CarbonLib", "GetQDGlobalsGray" | "getqdglobalsgray") => {
+            PpcImportDispatcherTarget::GetQDGlobalsGray
+        }
+        ("InterfaceLib" | "CarbonLib", "GetQDGlobalsLightGray" | "getqdglobalslightgray") => {
+            PpcImportDispatcherTarget::GetQDGlobalsLightGray
+        }
+        ("InterfaceLib" | "CarbonLib", "GetQDGlobalsDarkGray" | "getqdglobalsdarkgray") => {
+            PpcImportDispatcherTarget::GetQDGlobalsDarkGray
+        }
         ("InterfaceLib" | "AppearanceLib", "ApplyThemeBackground") => {
             PpcImportDispatcherTarget::ApplyThemeBackground
         }
@@ -4089,7 +4099,7 @@ pub(crate) fn dispatcher_target_for_import(
         ("InterfaceLib", "OpenCPort") => PpcImportDispatcherTarget::OpenCPort,
         ("InterfaceLib", "CreateNewPort") => PpcImportDispatcherTarget::CreateNewPort,
         ("InterfaceLib", "InitCPort") => PpcImportDispatcherTarget::InitCPort,
-        ("InterfaceLib", "ClosePort") | ("InterfaceLib", "CloseCPort") => {
+        ("InterfaceLib", "ClosePort" | "CloseCPort" | "DisposePort") => {
             PpcImportDispatcherTarget::CloseCPort
         }
         ("InterfaceLib", "SetPortBits") => PpcImportDispatcherTarget::SetPortBits { color: false },

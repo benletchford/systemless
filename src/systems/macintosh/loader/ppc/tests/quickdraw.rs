@@ -7428,6 +7428,62 @@ fn qd_global_white_weak_import_copies_live_pattern_and_guards_destination() {
 }
 
 #[test]
+fn qd_global_light_and_dark_gray_imports_copy_live_patterns() {
+    let cases = [
+        (
+            "GetQDGlobalsLightGray",
+            "getqdglobalslightgray",
+            PpcImportDispatcherTarget::GetQDGlobalsLightGray,
+            32u32,
+            [0x88u8, 0x22].repeat(4),
+        ),
+        (
+            "GetQDGlobalsDarkGray",
+            "getqdglobalsdarkgray",
+            PpcImportDispatcherTarget::GetQDGlobalsDarkGray,
+            40u32,
+            [0x77u8, 0xdd].repeat(4),
+        ),
+    ];
+    for (upper, lower, target, offset, default_pattern) in cases {
+        for library in ["InterfaceLib", "CarbonLib"] {
+            for symbol in [upper, lower] {
+                let loader = synthetic_loader_with_symbol_class(
+                    library.as_bytes(),
+                    symbol.as_bytes(),
+                    0x82,
+                    &[run_reloc(0x23, 1)],
+                );
+                let mut loaded = load_pef_application(&synthetic_pef_with_loader(loader)).unwrap();
+                assert_eq!(loaded.imports[0].dispatcher_target, target);
+                let destination = PPC_DATA_BASE + 0x2400;
+                loaded.memory.add_region(destination - 1, vec![0xA5; 10]);
+                loaded.cpu.gpr[3] = destination;
+                run_test_import(&mut loaded, target.clone());
+                assert_eq!(loaded.cpu.gpr[3], destination);
+                assert_eq!(
+                    ppc_memory_read_bytes(&mut loaded.memory, destination, 8),
+                    Some(default_pattern.clone())
+                );
+                let globals = PPC_DATA_BASE + 0x2800;
+                loaded.memory.add_region(globals - 126, vec![0; 130]);
+                loaded.cpu.gpr[3] = globals;
+                run_test_import(&mut loaded, PpcImportDispatcherTarget::InitGraf);
+                let custom = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+                loaded.memory.write_bytes(globals - offset, &custom).unwrap();
+                loaded.cpu.gpr[3] = destination;
+                run_test_import(&mut loaded, target.clone());
+                assert_eq!(loaded.cpu.gpr[3], destination);
+                assert_eq!(
+                    ppc_memory_read_bytes(&mut loaded.memory, destination, 8),
+                    Some(custom.to_vec())
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn port_visible_region_weak_import_copies_complete_live_shape_into_caller_handle() {
     for library in ["InterfaceLib", "CarbonLib"] {
         for symbol in ["GetPortVisibleRegion", "getportvisibleregion"] {
