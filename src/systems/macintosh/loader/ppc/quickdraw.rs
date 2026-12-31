@@ -2685,6 +2685,9 @@ pub(super) fn get_glyph(
     const CAPITAL_O_GRAVE: char = 0xF1u8 as char;
     const CAPITAL_U_ACUTE: char = 0xF2u8 as char;
     const CAPITAL_U_CIRCUMFLEX: char = 0xF3u8 as char;
+    const DOTLESS_I: char = 0xF5u8 as char;
+    const SPACING_CIRCUMFLEX: char = 0xF6u8 as char;
+    const SPACING_TILDE: char = 0xF7u8 as char;
     const CAPITAL_U_GRAVE: char = 0xF4u8 as char;
     const CAPITAL_O_TILDE: char = 0xCDu8 as char;
     const CAPITAL_A_CIRCUMFLEX: char = 0xE5u8 as char;
@@ -2729,13 +2732,33 @@ pub(super) fn get_glyph(
         | CAPITAL_I_ACUTE | CAPITAL_I_CIRCUMFLEX | CAPITAL_I_DIAERESIS | CAPITAL_I_GRAVE
         | CAPITAL_A_TILDE | CAPITAL_O_TILDE
         | CAPITAL_O_ACUTE | CAPITAL_O_CIRCUMFLEX | CAPITAL_O_GRAVE
-        | CAPITAL_U_ACUTE | CAPITAL_U_CIRCUMFLEX | CAPITAL_U_GRAVE | CAPITAL_OE | SMALL_OE | DIVISION | LOZENGE | SMALL_Y_DIAERESIS | CAPITAL_Y_DIAERESIS | FLORIN | APPROX_EQUAL | INCREMENT | NONBREAKING_SPACE | SINGLE_LEFT | SINGLE_RIGHT | FI_LIGATURE | FL_LIGATURE | DOUBLE_DAGGER | MIDDLE_DOT | SINGLE_LOW_QUOTE | DOUBLE_LOW_QUOTE | PER_MILLE | OMEGA | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
+        | CAPITAL_U_ACUTE | CAPITAL_U_CIRCUMFLEX | CAPITAL_U_GRAVE
+        | DOTLESS_I | SPACING_CIRCUMFLEX | SPACING_TILDE | CAPITAL_OE | SMALL_OE | DIVISION | LOZENGE | SMALL_Y_DIAERESIS | CAPITAL_Y_DIAERESIS | FLORIN | APPROX_EQUAL | INCREMENT | NONBREAKING_SPACE | SINGLE_LEFT | SINGLE_RIGHT | FI_LIGATURE | FL_LIGATURE | DOUBLE_DAGGER | MIDDLE_DOT | SINGLE_LOW_QUOTE | DOUBLE_LOW_QUOTE | PER_MILLE | OMEGA | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
         use crate::quickdraw::fonts::Glyph;
         use std::sync::LazyLock;
+
+        if ch == DOTLESS_I {
+            const STEM: Glyph = Glyph {
+                width: 2, height: 7, origin_x: 1, origin_y: -7, advance: 4, data_offset: 0,
+            };
+            return Some((&STEM, &[255; 14]));
+        }
+        // These are spacing accents with their own advance, distinct from ASCII ^ and ~.
+        if matches!(ch, SPACING_CIRCUMFLEX | SPACING_TILDE) {
+            const CIRCUMFLEX: Glyph = Glyph {
+                width: 4, height: 2, origin_x: 1, origin_y: -10, advance: 6, data_offset: 0,
+            };
+            const TILDE: Glyph = Glyph { width: 5, origin_y: -11, ..CIRCUMFLEX };
+            return Some(if ch == SPACING_CIRCUMFLEX {
+                (&CIRCUMFLEX, &[0, 255, 255, 0, 255, 0, 0, 255])
+            } else {
+                (&TILDE, &[0, 255, 255, 0, 255, 255, 0, 255, 255, 0])
+            });
+        }
 
         if ch == PER_MILLE {
             // Chicago 12 uses all 15 columns, including the last circle.
