@@ -13134,16 +13134,19 @@ fn modal_chicago_accented_capital_o_matches_mac_os_edit_field() {
 
 #[test]
 fn modal_chicago_dotless_i_and_spacing_accents_match_mac_os_edit_field() {
-    // Mac OS 8.1 NewDialog editText, MacRoman ıˆ˜.
+    // Mac OS 8.1 NewDialog editText, MacRoman ıˆ˜¯˘˙.
     let font = PPC_QD_TEXT_FONT_DEFAULT;
     for size in [0, 12] {
-        for (byte, top, advance, rows) in [
-            (0xF5u8, -7, 4, &["##"; 7][..]),
-            (0xF6, -10, 6, &[".##.", "#..#"][..]),
-            (0xF7, -11, 6, &[".##.#", "#.##."][..]),
+        for (byte, left, top, advance, rows) in [
+            (0xF5u8, 1, -7, 4, &["##"; 7][..]),
+            (0xF6, 1, -10, 6, &[".##.", "#..#"][..]),
+            (0xF7, 1, -11, 6, &[".##.#", "#.##."][..]),
+            (0xF8, 1, -9, 6, &["####"][..]),
+            (0xF9, 1, -11, 6, &["#..#", ".##."][..]),
+            (0xFA, 2, -11, 6, &["##", "##"][..]),
         ] {
             let (glyph, data) = get_glyph(font, size, char::from(byte)).unwrap();
-            assert_eq!((glyph.origin_x, glyph.origin_y, glyph.advance), (1, top, advance));
+            assert_eq!((glyph.origin_x, glyph.origin_y, glyph.advance), (left, top, advance));
             assert_eq!(glyph.width as usize, rows[0].len());
             assert_eq!(glyph.height as usize, rows.len());
             for (i, pixel) in rows.concat().bytes().enumerate() {
@@ -13151,7 +13154,7 @@ fn modal_chicago_dotless_i_and_spacing_accents_match_mac_os_edit_field() {
                 assert_eq!(data[glyph.data_offset + i], expected, "byte {byte:#x}, pixel {i}");
             }
         }
-        assert_eq!(ppc_text_width_bytes(font, size, 0, b"\xF5\xF6\xF7"), 16);
+        assert_eq!(ppc_text_width_bytes(font, size, 0, b"\xF5\xF6\xF7\xF8\xF9\xFA"), 34);
     }
 }
 
