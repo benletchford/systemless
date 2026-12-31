@@ -45,9 +45,12 @@ pub(crate) struct HfsFileEntry {
     pub(crate) file_type: [u8; 4],
     pub(crate) creator: [u8; 4],
     pub(crate) finder_flags: u16,
-    /// filCrDat and filMdDat: seconds since 1904, 0 when not recorded.
+    /// filCrDat, filMdDat, and filBkDat: seconds since 1904, 0 when not recorded.
     pub(crate) created_date: u32,
     pub(crate) modified_date: u32,
+    pub(crate) backup_date: u32,
+    /// filFndrInfo (FXInfo): 16-byte extended Finder information record.
+    pub(crate) extended_finder_info: [u8; 16],
     cnid: u32,
     data_fork: Fork,
     resource_fork: Fork,
@@ -101,6 +104,8 @@ struct RawFile {
     finder_flags: u16,
     created_date: u32,
     modified_date: u32,
+    backup_date: u32,
+    extended_finder_info: [u8; 16],
     data_fork: Fork,
     resource_fork: Fork,
 }
@@ -208,6 +213,8 @@ impl<'a> HfsVolume<'a> {
                     finder_flags: file.finder_flags,
                     created_date: file.created_date,
                     modified_date: file.modified_date,
+                    backup_date: file.backup_date,
+                    extended_finder_info: file.extended_finder_info,
                     cnid: file.cnid,
                     data_fork: file.data_fork,
                     resource_fork: file.resource_fork,
@@ -534,10 +541,12 @@ fn parse_catalog_btree(bytes: &[u8]) -> Result<(HashMap<u32, RawDir>, Vec<RawFil
                     // Essentials, pp. 7-32 and 7-47: fdFlags follows the
                     // four-byte type and creator fields in FInfo.
                     finder_flags: be_u16(data, 12)?,
-                    // filCrDat and filMdDat of the catalog file record
-                    // (cdrFilRec in MPW HFSVolumes.h).
+                    // filCrDat, filMdDat, filBkDat, and filFndrInfo (FXInfo)
+                    // of the catalog file record (cdrFilRec in MPW HFSVolumes.h).
                     created_date: be_u32(data, 44)?,
                     modified_date: be_u32(data, 48)?,
+                    backup_date: be_u32(data, 52)?,
+                    extended_finder_info: array_16(data, 56)?,
                     data_fork: Fork {
                         logical_size: be_u32(data, 26)?,
                         extents: parse_extent_record(data, 74)?,
@@ -760,6 +769,13 @@ fn array_4(bytes: &[u8], offset: usize) -> Result<[u8; 4], String> {
         .ok_or_else(|| format!("truncated HFS structure at byte {offset}"))
 }
 
+fn array_16(bytes: &[u8], offset: usize) -> Result<[u8; 16], String> {
+    bytes
+        .get(offset..offset + 16)
+        .and_then(|value| value.try_into().ok())
+        .ok_or_else(|| format!("truncated HFS structure at byte {offset}"))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -812,6 +828,8 @@ pub(crate) mod tests {
         assert_eq!(file.finder_flags, 0x4000);
         assert_eq!(file.created_date, FIXTURE_CREATED_DATE);
         assert_eq!(file.modified_date, FIXTURE_MODIFIED_DATE);
+        assert_eq!(file.backup_date, FIXTURE_BACKUP_DATE);
+        assert_eq!(file.extended_finder_info, FIXTURE_EXTENDED_FINDER_INFO);
         assert_eq!(volume.read_data_fork(file).unwrap(), b"hello");
         assert_eq!(volume.read_rsrc_fork(file).unwrap(), b"rsrc");
 
@@ -1282,9 +1300,12 @@ pub(crate) mod tests {
         );
     }
 
-    /// Catalog dates every fixture file carries: 1998-01-15 and 1998-01-16.
+    /// Catalog dates every fixture file carries: 1998-01-15, 1998-01-16, and
+    /// 1998-01-17, plus a sentinel FXInfo record.
     const FIXTURE_CREATED_DATE: u32 = 2_967_667_200;
     const FIXTURE_MODIFIED_DATE: u32 = 2_967_753_600;
+    const FIXTURE_BACKUP_DATE: u32 = 2_967_840_000;
+    const FIXTURE_EXTENDED_FINDER_INFO: [u8; 16] = *b"0123456789abcdef";
 
     #[allow(clippy::too_many_arguments)]
     fn file_record(
@@ -1310,6 +1331,8 @@ pub(crate) mod tests {
         put_u32(data, 36, resource_size);
         put_u32(data, 44, FIXTURE_CREATED_DATE);
         put_u32(data, 48, FIXTURE_MODIFIED_DATE);
+        put_u32(data, 52, FIXTURE_BACKUP_DATE);
+        data[56..72].copy_from_slice(&FIXTURE_EXTENDED_FINDER_INFO);
         put_extent_record(data, 74, data_extents);
         put_extent_record(data, 86, resource_extents);
         record

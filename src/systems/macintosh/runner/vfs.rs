@@ -76,6 +76,8 @@ pub(crate) fn vfs_fork_hash(bytes: &[u8]) -> u64 {
 pub struct VfsFileLayout {
     pub icon_location: Option<[i16; 2]>,
     pub folder: Option<i16>,
+    pub backup_date: Option<u32>,
+    pub extended_finder_info: Option<[u8; 16]>,
 }
 
 /// Directory bounds are in top, left, bottom, right order. Scroll and icon
@@ -147,6 +149,8 @@ impl super::FixtureRunner {
         Some(VfsFileLayout {
             icon_location: Some(words(&bytes)),
             folder: Some(words::<1>(&bytes[4..])[0]),
+            backup_date: Some(meta.backup_date),
+            extended_finder_info: Some(meta.extended_finder_info),
         })
     }
 
@@ -167,6 +171,12 @@ impl super::FixtureRunner {
             let bytes = &mut meta.finder_location_and_folder;
             restore_words(bytes, layout.icon_location);
             restore_words(&mut bytes[4..], layout.folder.map(|v| [v]));
+            if let Some(backup_date) = layout.backup_date {
+                meta.backup_date = backup_date;
+            }
+            if let Some(extended_finder_info) = layout.extended_finder_info {
+                meta.extended_finder_info = extended_finder_info;
+            }
         });
         Ok(())
     }

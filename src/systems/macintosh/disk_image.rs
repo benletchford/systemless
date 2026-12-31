@@ -35,6 +35,7 @@ const HFSPLUS_FORK_RESOURCE: u8 = 0xFF;
 const HFSPLUS_CATALOG_FOLDER_RECORD: u16 = 0x0001;
 const HFSPLUS_CATALOG_FILE_RECORD: u16 = 0x0002;
 const HFSPLUS_FILE_USER_INFO_OFFSET: usize = 48;
+const HFSPLUS_FILE_FINDER_INFO_OFFSET: usize = 64;
 const HFS_MDB_VOLUME_NAME_OFFSET: usize = 1024 + 36;
 const HFS_MAX_VOLUME_NAME_LEN: usize = 27;
 
@@ -73,10 +74,13 @@ pub struct DiskImageFile {
     pub file_type: [u8; 4],
     pub creator: [u8; 4],
     pub finder_flags: u16,
-    /// Catalog creation and modification dates, seconds since 1904; 0 when
-    /// the source did not record one.
+    /// Catalog creation, modification, and backup dates, seconds since 1904;
+    /// 0 when the source did not record one.
     pub created_date: u32,
     pub modified_date: u32,
+    pub backup_date: u32,
+    /// 16-byte extended Finder information record (`FXInfo`).
+    pub extended_finder_info: [u8; 16],
 }
 
 pub fn looks_like_dc42_or_hfs(bytes: &[u8]) -> bool {
@@ -211,6 +215,8 @@ fn extract_uncompressed(
             finder_flags: file.finder_flags,
             created_date: file.created_date,
             modified_date: file.modified_date,
+            backup_date: file.backup_date,
+            extended_finder_info: file.extended_finder_info,
         });
     }
 
@@ -578,6 +584,8 @@ fn collect_hfsplus_directory<R: Read + Seek>(
                     finder_flags: metadata.finder_flags,
                     created_date: metadata.created_date,
                     modified_date: metadata.modified_date,
+                    backup_date: metadata.backup_date,
+                    extended_finder_info: metadata.extended_finder_info,
                 });
             }
         }
@@ -593,6 +601,8 @@ struct HfsPlusFinderMetadata {
     finder_flags: u16,
     created_date: u32,
     modified_date: u32,
+    backup_date: u32,
+    extended_finder_info: [u8; 16],
 }
 
 impl Default for HfsPlusFinderMetadata {
@@ -603,6 +613,8 @@ impl Default for HfsPlusFinderMetadata {
             finder_flags: 0,
             created_date: 0,
             modified_date: 0,
+            backup_date: 0,
+            extended_finder_info: [0; 16],
         }
     }
 }
@@ -694,14 +706,20 @@ fn hfsplus_file_finder_metadata_from_record(record_data: &[u8]) -> Option<HfsPlu
     } else {
         (file_type, creator)
     };
+    let extended_finder_info = record
+        .get(HFSPLUS_FILE_FINDER_INFO_OFFSET..HFSPLUS_FILE_FINDER_INFO_OFFSET + 16)
+        .and_then(|bytes| bytes.try_into().ok())
+        .unwrap_or([0; 16]);
     Some(HfsPlusFinderMetadata {
         file_type,
         creator,
         finder_flags: u16::from_be_bytes([finder[8], finder[9]]),
-        // HFSPlusCatalogFile createDate and contentModDate (Technical Note
-        // TN1150).
+        // HFSPlusCatalogFile createDate, contentModDate, backupDate, and
+        // finderInfo (ExtendedFileInfo / FXInfo) (Technical Note TN1150).
         created_date: u32::from_be_bytes(record[12..16].try_into().ok()?),
         modified_date: u32::from_be_bytes(record[16..20].try_into().ok()?),
+        backup_date: u32::from_be_bytes(record[28..32].try_into().ok()?),
+        extended_finder_info,
     })
 }
 
@@ -1275,6 +1293,11 @@ mod tests {
         record[finder..finder + 4].copy_from_slice(b"APPL");
         record[finder + 4..finder + 8].copy_from_slice(b"MPLY");
         record[finder + 8..finder + 10].copy_from_slice(&0x0400u16.to_be_bytes());
+        record[record_offset + 28..record_offset + 32]
+            .copy_from_slice(&0x3456_789au32.to_be_bytes());
+        record[record_offset + HFSPLUS_FILE_FINDER_INFO_OFFSET
+            ..record_offset + HFSPLUS_FILE_FINDER_INFO_OFFSET + 16]
+            .copy_from_slice(b"abcdefghijklmnop");
 
         let metadata = hfsplus_file_finder_metadata_from_record(&record)
             .expect("file record metadata should parse");
@@ -1288,6 +1311,8 @@ mod tests {
         assert_eq!(metadata.file_type, *b"APPL");
         assert_eq!(metadata.creator, *b"MPLY");
         assert_eq!(metadata.finder_flags, 0x0400);
+        assert_eq!(metadata.backup_date, 0x3456_789a);
+        assert_eq!(metadata.extended_finder_info, *b"abcdefghijklmnop");
     }
 
     #[test]

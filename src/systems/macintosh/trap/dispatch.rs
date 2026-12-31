@@ -5705,6 +5705,27 @@ impl TrapDispatcher {
         });
     }
 
+    /// Record the backup date (`ioFlBkDat`) and 16-byte extended Finder
+    /// information (`ioFlXFndrInfo` / `FXInfo`) imported for a file.
+    pub(crate) fn set_vfs_entry_extended_catalog_info(
+        &mut self,
+        name: &str,
+        backup_date: u32,
+        extended_finder_info: [u8; 16],
+    ) {
+        let normalized = Self::normalize_vfs_path(name);
+        if !self.vfs_metadata.contains_key(&normalized) {
+            return;
+        }
+        self.vfs_metadata.update(&normalized, |metadata| {
+            metadata.backup_date = backup_date;
+            metadata.extended_finder_info = extended_finder_info;
+        });
+        self.process_file_system.with_mut(|file_system| {
+            file_system.publish_classic_vfs_metadata(&normalized);
+        });
+    }
+
     pub(crate) fn set_vfs_entry_finfo(
         &mut self,
         name: &str,
