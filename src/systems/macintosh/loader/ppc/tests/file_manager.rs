@@ -15496,3 +15496,29 @@ fn pb_transfers_reject_positions_before_the_start_of_the_file() {
         assert_eq!(app.vfs_files[0].data.as_slice(), b"orchard");
     }
 }
+
+#[test]
+fn pb_read_past_eof_reports_eof_and_zero_bytes() {
+    let mut app = load_pb_read_sync_with_open_file(b"apricot");
+    let pb = PPC_DATA_BASE + 0x1000;
+    let mem = &mut app.memory;
+    mem.write_u16_be(pb + 24, PPC_FIRST_FILE_REF_NUM as u16)
+        .unwrap();
+    mem.write_u32_be(pb + 32, pb + 80).unwrap();
+    mem.write_u32_be(pb + 80, 0x1234_5678).unwrap();
+    mem.write_u32_be(pb + 36, 4).unwrap();
+    mem.write_u32_be(pb + 40, 77).unwrap();
+    mem.write_u16_be(pb + 44, 1).unwrap(); // fsFromStart
+    mem.write_u32_be(pb + 46, 11).unwrap();
+    app.cpu.gpr[3] = pb;
+    run_test_import(
+        &mut app,
+        dispatcher_target_for_import("InterfaceLib", "PBReadSync"),
+    );
+    assert_eq!(app.cpu.gpr[3] as i16, -39);
+    assert_eq!(app.memory.read_u32_be(pb + 40), Some(0));
+    assert_eq!(app.memory.read_u16_be(pb + 16).unwrap() as i16, -39);
+    assert_eq!(app.memory.read_u32_be(pb + 46), Some(7));
+    assert_eq!(app.files[0].position, 7);
+    assert_eq!(app.memory.read_u32_be(pb + 80), Some(0x1234_5678));
+}
