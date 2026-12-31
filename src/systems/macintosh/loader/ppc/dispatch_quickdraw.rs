@@ -133,6 +133,38 @@ pub(super) fn dispatch_quickdraw_import(
             let _ = memory.write_bytes(destination, &gray);
             Some(PpcImportAction::Return(destination))
         }
+        PpcImportDispatcherTarget::GetQDGlobalsLightGray => {
+            // Quickdraw.h: Pattern *GetQDGlobalsLightGray(Pattern *ltGray).
+            // QDGlobals.ltGray precedes gray, 32 bytes before thePort.
+            let destination = cpu.gpr[3];
+            if destination == 0 || !ppc_memory_can_write_bytes(memory, destination, 8) {
+                return Some(PpcImportAction::Return(0));
+            }
+            let lt_gray = toolbox_startup
+                .init_graf_global_ptr
+                .checked_sub(32)
+                .and_then(|address| ppc_memory_read_bytes(memory, address, 8))
+                // Before InitGraf, use its standard 25% light gray pattern.
+                .unwrap_or_else(|| [0x88, 0x22].repeat(4));
+            let _ = memory.write_bytes(destination, &lt_gray);
+            Some(PpcImportAction::Return(destination))
+        }
+        PpcImportDispatcherTarget::GetQDGlobalsDarkGray => {
+            // Quickdraw.h: Pattern *GetQDGlobalsDarkGray(Pattern *dkGray).
+            // QDGlobals.dkGray precedes ltGray, 40 bytes before thePort.
+            let destination = cpu.gpr[3];
+            if destination == 0 || !ppc_memory_can_write_bytes(memory, destination, 8) {
+                return Some(PpcImportAction::Return(0));
+            }
+            let dk_gray = toolbox_startup
+                .init_graf_global_ptr
+                .checked_sub(40)
+                .and_then(|address| ppc_memory_read_bytes(memory, address, 8))
+                // Before InitGraf, use its standard 75% dark gray pattern.
+                .unwrap_or_else(|| [0x77, 0xdd].repeat(4));
+            let _ = memory.write_bytes(destination, &dk_gray);
+            Some(PpcImportAction::Return(destination))
+        }
         PpcImportDispatcherTarget::ApplyThemeBackground => {
             // ApplyThemeBackground(inKind, inBounds, inState, inDepth,
             // inColorDev) sets the current port's background for a theme
