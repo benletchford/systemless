@@ -16174,6 +16174,85 @@
     }
 
     #[test]
+    fn delete_and_dispose_menu_clear_stale_popup_menu_associations() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let dialog_ptr = bus.alloc(170);
+        let box_ptr = bus.alloc(8);
+        let item_ptr = bus.alloc(4);
+        let type_ptr = bus.alloc(2);
+        let title_ptr = bus.alloc(4);
+        bus.write_byte(title_ptr, 0);
+
+        disp.dialog_items.insert(
+            dialog_ptr,
+            vec![DialogItem {
+                item_type: 0,
+                rect: (116, 152, 132, 245),
+                text: String::new(),
+                resource_id: 0,
+                proc_ptr: 0x0043_A000,
+                sel_start: 0,
+                sel_end: 0,
+            }],
+        );
+
+        // NewMenu(200, "") -> InsertMenu(h, -1) -> DeleteMenu(200) -> DisposeMenu(h)
+        let sp = TEST_SP;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, title_ptr);
+        bus.write_word(sp + 4, 200);
+        bus.write_long(sp + 6, 0);
+        disp.dispatch_menu(true, 0x131, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let menu_handle = bus.read_long(cpu.read_reg(Register::A7));
+        assert_ne!(menu_handle, 0);
+
+        cpu.write_reg(Register::A7, sp);
+        bus.write_word(sp, (-1i16) as u16);
+        bus.write_long(sp + 2, menu_handle);
+        disp.dispatch_menu(true, 0x135, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(disp.last_inserted_menu_id, Some(200));
+
+        // DeleteMenu(200) must clear last_inserted_menu_id so a later GetDItem
+        // on an unrelated userItem does not adopt the deleted temporary menu.
+        cpu.write_reg(Register::A7, sp);
+        bus.write_word(sp, 200);
+        disp.dispatch_menu(true, 0x136, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(disp.last_inserted_menu_id, None);
+
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, box_ptr);
+        bus.write_long(sp + 4, item_ptr);
+        bus.write_long(sp + 8, type_ptr);
+        bus.write_word(sp + 12, 1);
+        bus.write_long(sp + 14, dialog_ptr);
+        disp.dispatch_dialog(true, 0x18D, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert!(
+            !disp.dialog_item_popup_menus.contains_key(&(dialog_ptr, 1)),
+            "GetDItem must not associate a userItem with a deleted temporary menu"
+        );
+
+        // Even if an association existed, DisposeMenu must purge it so modal
+        // redraws never overwrite the userItem with a blank synthetic popup.
+        disp.dialog_item_popup_menus.insert((dialog_ptr, 1), 200);
+        disp.last_inserted_menu_id = Some(200);
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, menu_handle);
+        disp.dispatch_menu(true, 0x132, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(disp.last_inserted_menu_id, None);
+        assert!(!disp.dialog_item_popup_menus.contains_key(&(dialog_ptr, 1)));
+    }
+
+    #[test]
     fn set_ditem_confirms_pending_popup_user_item_when_proc_installed() {
         let (mut disp, mut cpu, mut bus) = setup();
         let dialog_ptr = bus.alloc(170);

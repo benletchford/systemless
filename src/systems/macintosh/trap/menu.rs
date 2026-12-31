@@ -2220,6 +2220,8 @@ impl super::TrapDispatcher {
                 if self.replace_current_menu_list(bus, &menu_list) {
                     self.apply_menu_list_membership(bus, &menu_list);
                 }
+                self.last_inserted_menu_id = None;
+                self.pending_dialog_popup_menu = None;
                 self.clear_menu_color_table_entries(bus);
                 Ok(())
             }
@@ -3350,7 +3352,33 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let menu_handle = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
+                let disposed_menu_id = self
+                    .menus
+                    .iter()
+                    .find(|m| m.handle == menu_handle)
+                    .map(|m| m.id)
+                    .or_else(|| {
+                        let menu_ptr = (menu_handle != 0)
+                            .then(|| bus.read_long(menu_handle))
+                            .unwrap_or(0);
+                        (menu_ptr != 0).then(|| bus.read_word(menu_ptr) as i16)
+                    });
                 self.menus.retain(|m| m.handle != menu_handle);
+                if let Some(menu_id) = disposed_menu_id {
+                    if !self.menus.iter().any(|m| m.id == menu_id) {
+                        if self.last_inserted_menu_id == Some(menu_id) {
+                            self.last_inserted_menu_id = None;
+                        }
+                        if self
+                            .pending_dialog_popup_menu
+                            .is_some_and(|pending| pending.menu_id == menu_id)
+                        {
+                            self.pending_dialog_popup_menu = None;
+                        }
+                        self.dialog_item_popup_menus
+                            .retain(|_, &mut mapped_id| mapped_id != menu_id);
+                    }
+                }
                 if menu_handle != 0 {
                     let menu_ptr = bus.read_long(menu_handle);
                     if menu_ptr != 0 {
@@ -3394,6 +3422,15 @@ impl super::TrapDispatcher {
                 // IM:V 1986 p. V-244: DeleteMenu removes all color
                 // entries for the deleted menu ID from MenuCInfo.
                 self.filter_menu_color_table_entries(bus, |id, _item| id != menu_id);
+                if self.last_inserted_menu_id == Some(menu_id) {
+                    self.last_inserted_menu_id = None;
+                }
+                if self
+                    .pending_dialog_popup_menu
+                    .is_some_and(|pending| pending.menu_id == menu_id)
+                {
+                    self.pending_dialog_popup_menu = None;
+                }
                 Ok(())
             }
 
