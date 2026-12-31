@@ -26516,6 +26516,220 @@
         }
     }
 
+    #[test]
+    fn get_new_dialog_visible_front_activates_dialog_and_deactivates_previous_window() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let screen_base = install_new_dialog_test_screen(&mut disp, &mut bus, 20);
+        let row_bytes = 640u32;
+
+        // Create a visible frontmost document window with a goAway box.
+        let title_ptr = bus.alloc(16);
+        bus.write_pstring(title_ptr, b"Main");
+        let rect_ptr = bus.alloc(8);
+        bus.write_word(rect_ptr, 96);
+        bus.write_word(rect_ptr + 2, 100);
+        bus.write_word(rect_ptr + 4, 300);
+        bus.write_word(rect_ptr + 6, 420);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0); // refCon
+        bus.write_word(TEST_SP + 4, 0x0100); // goAwayFlag = true
+        bus.write_long(TEST_SP + 6, 0xFFFF_FFFF); // behind = front
+        bus.write_word(TEST_SP + 10, 0); // procID = documentProc
+        bus.write_word(TEST_SP + 12, 0x0100); // visible = true
+        bus.write_long(TEST_SP + 14, title_ptr);
+        bus.write_long(TEST_SP + 18, rect_ptr);
+        bus.write_long(TEST_SP + 22, 0); // wStorage
+        disp.dispatch_window(true, 0x113, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let main_win = bus.read_long(TEST_SP + 26);
+        assert_ne!(main_win, 0);
+        assert_eq!(
+            bus.read_byte(main_win + TrapDispatcher::WINDOW_HILITED_OFFSET),
+            0xFF,
+            "new visible front document window starts hilited"
+        );
+
+        // Open a visible movableDBoxProc dialog in front (like Boka Battleships' New Game).
+        let mut dlog = build_test_dlog((105, 220, 260, 400), 1531, 0);
+        dlog[8..10].copy_from_slice(&5i16.to_be_bytes()); // movableDBoxProc
+        dlog[10] = 1; // visible = true
+        let ditl = build_test_ditl_item(4, (120, 100, 140, 160), b"Okay");
+        disp.install_test_resource(&mut bus, *b"DLOG", 1530, &dlog);
+        disp.install_test_resource(&mut bus, *b"DITL", 1531, &ditl);
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0xFFFF_FFFF);
+        bus.write_long(TEST_SP + 4, 0);
+        bus.write_word(TEST_SP + 8, 1530);
+        disp.dispatch_dialog(true, 0x17C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let dlg_ptr = bus.read_long(TEST_SP + 10);
+        assert_ne!(dlg_ptr, 0);
+        assert_eq!(
+            bus.read_byte(dlg_ptr + TrapDispatcher::WINDOW_HILITED_OFFSET),
+            0xFF,
+            "visible front GetNewDialog must highlight the dialog window"
+        );
+        assert_eq!(
+            bus.read_byte(main_win + TrapDispatcher::WINDOW_HILITED_OFFSET),
+            0x00,
+            "visible front GetNewDialog must unhighlight the previously active window"
+        );
+
+        // Recomposite chrome: the movable modal dialog keeps active stripes while
+        // the covered document window's exposed title bar stays plain and inactive.
+        disp.redraw_chrome(&mut bus);
+        let dlg_stripe_pixel = bus.read_byte(screen_base + 88 * row_bytes + 225);
+        assert_eq!(
+            dlg_stripe_pixel, 0xFF,
+            "active movableDBoxProc title bar must retain pinstripes after redraw_chrome"
+        );
+        let main_exposed_stripe_pixel = bus.read_byte(screen_base + 79 * row_bytes + 130);
+        assert_eq!(
+            main_exposed_stripe_pixel, 0x00,
+            "deactivated background document window must not repaint pinstripes behind modal dialog"
+        );
+
+        // Disposing the dialog re-highlights the underlying document window.
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, dlg_ptr);
+        disp.dispatch_dialog(true, 0x183, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bus.read_byte(main_win + TrapDispatcher::WINDOW_HILITED_OFFSET),
+            0xFF,
+            "disposing the front dialog must re-highlight the underlying window"
+        );
+    }
+
+    #[test]
+    fn new_dialog_visible_front_and_behind_activation_semantics() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let _screen_base = install_new_dialog_test_screen(&mut disp, &mut bus, 20);
+
+        // Create an active frontmost document window.
+        let title_ptr = bus.alloc(16);
+        bus.write_pstring(title_ptr, b"Main");
+        let rect_ptr = bus.alloc(8);
+        bus.write_word(rect_ptr, 80);
+        bus.write_word(rect_ptr + 2, 80);
+        bus.write_word(rect_ptr + 4, 240);
+        bus.write_word(rect_ptr + 6, 360);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0);
+        bus.write_word(TEST_SP + 4, 0x0100);
+        bus.write_long(TEST_SP + 6, 0xFFFF_FFFF);
+        bus.write_word(TEST_SP + 10, 0);
+        bus.write_word(TEST_SP + 12, 0x0100);
+        bus.write_long(TEST_SP + 14, title_ptr);
+        bus.write_long(TEST_SP + 18, rect_ptr);
+        bus.write_long(TEST_SP + 22, 0);
+        disp.dispatch_window(true, 0x113, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let main_win = bus.read_long(TEST_SP + 26);
+
+        // A visible dialog created behind the active window must not steal activation.
+        let ditl = build_test_ditl_item(4, (20, 20, 40, 80), b"OK");
+        let (items_behind, _) = install_ditl_handle_for_test(&mut bus, &ditl);
+        let (_, dlg_behind) = call_new_dialog_for_test(
+            &mut disp,
+            &mut cpu,
+            &mut bus,
+            0,
+            (90, 90, 180, 260),
+            true,
+            5,
+            main_win,
+            items_behind,
+        );
+        assert_eq!(
+            bus.read_byte(main_win + TrapDispatcher::WINDOW_HILITED_OFFSET),
+            0xFF
+        );
+        assert_eq!(
+            bus.read_byte(dlg_behind + TrapDispatcher::WINDOW_HILITED_OFFSET),
+            0x00
+        );
+
+        // A visible dialog created in front (behind = -1) activates itself and deactivates main_win.
+        let (items_front, _) = install_ditl_handle_for_test(&mut bus, &ditl);
+        let (_, dlg_front) = call_new_dialog_for_test(
+            &mut disp,
+            &mut cpu,
+            &mut bus,
+            0,
+            (100, 100, 200, 300),
+            true,
+            5,
+            0xFFFF_FFFF,
+            items_front,
+        );
+        assert_eq!(
+            bus.read_byte(main_win + TrapDispatcher::WINDOW_HILITED_OFFSET),
+            0x00
+        );
+        assert_eq!(
+            bus.read_byte(dlg_front + TrapDispatcher::WINDOW_HILITED_OFFSET),
+            0xFF
+        );
+    }
+
+    #[test]
+    fn get_new_dialog_hidden_front_preserves_previous_window_activation() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let _screen_base = install_new_dialog_test_screen(&mut disp, &mut bus, 20);
+
+        let title_ptr = bus.alloc(16);
+        bus.write_pstring(title_ptr, b"Main");
+        let rect_ptr = bus.alloc(8);
+        bus.write_word(rect_ptr, 80);
+        bus.write_word(rect_ptr + 2, 80);
+        bus.write_word(rect_ptr + 4, 240);
+        bus.write_word(rect_ptr + 6, 360);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0);
+        bus.write_word(TEST_SP + 4, 0x0100);
+        bus.write_long(TEST_SP + 6, 0xFFFF_FFFF);
+        bus.write_word(TEST_SP + 10, 0);
+        bus.write_word(TEST_SP + 12, 0x0100);
+        bus.write_long(TEST_SP + 14, title_ptr);
+        bus.write_long(TEST_SP + 18, rect_ptr);
+        bus.write_long(TEST_SP + 22, 0);
+        disp.dispatch_window(true, 0x113, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let main_win = bus.read_long(TEST_SP + 26);
+
+        // Hidden DLOG (visible = 0): activation stays with main_win until ShowWindow.
+        let mut dlog = build_test_dlog((100, 120, 220, 320), 1533, 0);
+        dlog[8..10].copy_from_slice(&5i16.to_be_bytes());
+        let ditl = build_test_ditl_item(4, (20, 20, 40, 80), b"OK");
+        disp.install_test_resource(&mut bus, *b"DLOG", 1532, &dlog);
+        disp.install_test_resource(&mut bus, *b"DITL", 1533, &ditl);
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0xFFFF_FFFF);
+        bus.write_long(TEST_SP + 4, 0);
+        bus.write_word(TEST_SP + 8, 1532);
+        disp.dispatch_dialog(true, 0x17C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let dlg_ptr = bus.read_long(TEST_SP + 10);
+        assert_ne!(dlg_ptr, 0);
+        assert_eq!(
+            bus.read_byte(main_win + TrapDispatcher::WINDOW_HILITED_OFFSET),
+            0xFF
+        );
+        assert_eq!(
+            bus.read_byte(dlg_ptr + TrapDispatcher::WINDOW_HILITED_OFFSET),
+            0x00
+        );
+    }
+
 #[test]
 fn te_hilite_region_bands_produce_inversion_points() {
     // A two-line TextEdit selection highlights the first line from the
