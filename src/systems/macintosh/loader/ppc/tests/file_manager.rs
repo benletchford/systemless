@@ -5697,6 +5697,7 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
             .memory
             .write_u32_be(pb + 48, PPC_SYSTEM_FOLDER_DIR_ID)
             .unwrap();
+        loaded.memory.write_bytes(pb + 72, b"abcdefghijkl").unwrap();
         loaded.cpu.gpr[3] = pb;
 
         let probe = loaded.run_with_hle_imports(64);
@@ -5721,6 +5722,7 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         loaded.memory.write_u32_be(pb + 32, 0).unwrap();
         loaded.memory.write_u32_be(pb + 36, 0).unwrap();
         loaded.memory.write_bytes(pb + 40, &[0; 8]).unwrap();
+        loaded.memory.write_bytes(pb + 72, &[0xcc; 12]).unwrap();
         loaded.memory.write_bytes(pb + 84, &[0; 16]).unwrap();
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
@@ -5745,6 +5747,9 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         assert_eq!(loaded.memory.read_u16_be(pb + 40), Some(0x0010));
         let mut extended = [0; 16];
         loaded.memory.read_bytes_into(pb + 84, &mut extended).unwrap();
+        let mut dates = [0; 12];
+        loaded.memory.read_bytes_into(pb + 72, &mut dates).unwrap();
+        assert_eq!(&dates, b"abcdefghijkl");
         assert_eq!(extended, [0xa5; 16]);
         assert_eq!(loaded.memory.read_u32_be(pb + 42), Some(0x002a_004b));
         assert_eq!(loaded.memory.read_u16_be(pb + 46), Some(3));
