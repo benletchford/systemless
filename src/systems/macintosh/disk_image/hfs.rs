@@ -56,6 +56,10 @@ pub(crate) struct HfsFileEntry {
 #[derive(Debug)]
 pub(crate) struct HfsDirEntry {
     pub(crate) rel_path: PathBuf,
+    /// dirCrDat, dirMdDat, and dirBkDat: seconds since 1904, 0 when not recorded.
+    pub(crate) created_date: u32,
+    pub(crate) modified_date: u32,
+    pub(crate) backup_date: u32,
 }
 
 #[derive(Debug)]
@@ -66,6 +70,7 @@ pub(crate) struct HfsVolume<'a> {
     allocation_start: u16,
     overflow: HashMap<ExtentKey, ExtentRecord>,
     pub(crate) volume_name: String,
+    pub(crate) root_dir_dates: [u32; 3],
     pub(crate) files: Vec<HfsFileEntry>,
     pub(crate) dirs: Vec<HfsDirEntry>,
 }
@@ -81,6 +86,9 @@ struct ExtentKey {
 struct RawDir {
     parent_cnid: u32,
     name: String,
+    created_date: u32,
+    modified_date: u32,
+    backup_date: u32,
 }
 
 #[derive(Debug)]
@@ -164,14 +172,21 @@ impl<'a> HfsVolume<'a> {
         let (raw_dirs, raw_files) = parse_catalog_btree(&catalog_bytes)?;
         let dir_paths = reconstruct_dir_paths(&raw_dirs)?;
 
+        let root_dir_dates = raw_dirs
+            .get(&ROOT_CNID)
+            .map(|root| [root.created_date, root.modified_date, root.backup_date])
+            .unwrap_or_default();
         let mut dirs = raw_dirs
-            .keys()
-            .filter(|&&cnid| cnid != ROOT_CNID)
-            .map(|cnid| {
+            .iter()
+            .filter(|(&cnid, _)| cnid != ROOT_CNID)
+            .map(|(cnid, dir)| {
                 Ok(HfsDirEntry {
                     rel_path: dir_paths.get(cnid).cloned().ok_or_else(|| {
                         format!("missing reconstructed path for directory {cnid}")
                     })?,
+                    created_date: dir.created_date,
+                    modified_date: dir.modified_date,
+                    backup_date: dir.backup_date,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -209,6 +224,7 @@ impl<'a> HfsVolume<'a> {
             allocation_start,
             overflow,
             volume_name,
+            root_dir_dates,
             files,
             dirs,
         })
@@ -482,7 +498,24 @@ fn parse_catalog_btree(bytes: &[u8]) -> Result<(HashMap<u32, RawDir>, Vec<RawFil
         match record_type {
             1 => {
                 let cnid = be_u32(data, 6)?;
-                if dirs.insert(cnid, RawDir { parent_cnid, name }).is_some() {
+                // dirCrDat, dirMdDat, and dirBkDat of the catalog directory
+                // record (cdrDirRec, Inside Macintosh: Files, p. 2-69).
+                let created_date = be_u32(data, 10)?;
+                let modified_date = be_u32(data, 14)?;
+                let backup_date = be_u32(data, 18)?;
+                if dirs
+                    .insert(
+                        cnid,
+                        RawDir {
+                            parent_cnid,
+                            name,
+                            created_date,
+                            modified_date,
+                            backup_date,
+                        },
+                    )
+                    .is_some()
+                {
                     return Err(format!("duplicate HFS directory CNID {cnid}"));
                 }
             }
@@ -1211,11 +1244,42 @@ pub(crate) mod tests {
     }
 
     fn dir_record(parent_cnid: u32, name: &[u8], cnid: u32) -> Vec<u8> {
+        dir_record_with_dates(parent_cnid, name, cnid, [0; 3])
+    }
+
+    fn dir_record_with_dates(
+        parent_cnid: u32,
+        name: &[u8],
+        cnid: u32,
+        dates: [u32; 3],
+    ) -> Vec<u8> {
         let mut record = catalog_key(parent_cnid, name, 70);
         let data = catalog_data_mut(&mut record, name);
         data[0] = 1;
         put_u32(data, 6, cnid);
+        put_u32(data, 10, dates[0]);
+        put_u32(data, 14, dates[1]);
+        put_u32(data, 18, dates[2]);
         record
+    }
+
+    #[test]
+    fn extracts_directory_catalog_dates() {
+        let root_dates = [0xA1A2_A3A4, 0xB1B2_B3B4, 0xC1C2_C3C4];
+        let folder_dates = [0xD1D2_D3D4, 0xE1E2_E3E4, 0xF1F2_F3F4];
+        let catalog = vec![
+            dir_record_with_dates(ROOT_PARENT_CNID, b"Test", ROOT_CNID, root_dates),
+            dir_record_with_dates(ROOT_CNID, b"DateProbe", 10, folder_dates),
+        ];
+        let image_bytes = volume_fixture(catalog, Vec::new(), 8);
+        let extracted = crate::disk_image::extract_dc42_or_hfs(&image_bytes)
+            .unwrap()
+            .unwrap();
+        assert_eq!(extracted.dir_dates.get("Test"), Some(&root_dates));
+        assert_eq!(
+            extracted.dir_dates.get("Test/DateProbe"),
+            Some(&folder_dates)
+        );
     }
 
     /// Catalog dates every fixture file carries: 1998-01-15 and 1998-01-16.

@@ -497,6 +497,9 @@ fn finder_layout_restores_from_disk_and_legacy_imports_preserve_guest_coordinate
         view: Some(0x1234),
         scroll: Some([-33, 44]),
         icon_location: Some([11, 22]),
+        created_date: Some(0x1122_3344),
+        modified_date: Some(0x2233_4455),
+        backup_date: Some(0x3344_5566),
     };
     let file = VfsFileLayout { icon_location: Some([-55, 66]), folder: Some(77) };
     let pb = 0x30_0000;
@@ -520,6 +523,9 @@ fn finder_layout_restores_from_disk_and_legacy_imports_preserve_guest_coordinate
     source.bus.write_long(pb + 36, 0x012c_01a4);
     source.bus.write_long(pb + 42, 0x000b_0016);
     source.bus.write_word(pb + 46, 0x1234);
+    source.bus.write_long(pb + 72, 0x1122_3344);
+    source.bus.write_long(pb + 76, 0x2233_4455);
+    source.bus.write_long(pb + 80, 0x3344_5566);
     source.bus.write_long(pb + 84, 0xffdf_002c);
     catalog(&mut source, 10);
     prepare(&mut source, b"A");
@@ -541,11 +547,15 @@ fn finder_layout_restores_from_disk_and_legacy_imports_preserve_guest_coordinate
     assert_eq!(restored.vfs_directory_layout("Pilots"), Some(directory));
     assert_eq!(restored.vfs_file_layout("Pilots/A"), Some(file));
     prepare(&mut restored, b"");
+    restored.bus.write_bytes(pb + 72, &[0xcc; 12]);
     catalog(&mut restored, 9);
     assert_eq!(restored.bus.read_long(pb + 32), 0xff9c_0078);
     assert_eq!(restored.bus.read_long(pb + 36), 0x012c_01a4);
     assert_eq!(restored.bus.read_long(pb + 42), 0x000b_0016);
     assert_eq!(restored.bus.read_word(pb + 46), 0x1234);
+    assert_eq!(restored.bus.read_long(pb + 72), 0x1122_3344);
+    assert_eq!(restored.bus.read_long(pb + 76), 0x2233_4455);
+    assert_eq!(restored.bus.read_long(pb + 80), 0x3344_5566);
     assert_eq!(restored.bus.read_long(pb + 84), 0xffdf_002c);
     prepare(&mut restored, b"A");
     catalog(&mut restored, 9);

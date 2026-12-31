@@ -5692,6 +5692,19 @@ impl TrapDispatcher {
         });
     }
 
+    /// Record catalog creation, modification, and backup dates imported for a
+    /// directory. Zero entries are ignored only when all three dates are zero.
+    pub(crate) fn set_vfs_directory_dates(&mut self, path: &str, dates: [u32; 3]) {
+        let normalized = Self::normalize_vfs_path(path);
+        if normalized.is_empty() || dates == [0; 3] {
+            return;
+        }
+        let dir_id = self.ensure_vfs_directory(&normalized);
+        self.vfs_directories.with_mut(|dirs| {
+            dirs.set_dates(dir_id, dates);
+        });
+    }
+
     pub(crate) fn set_vfs_entry_finfo(
         &mut self,
         name: &str,

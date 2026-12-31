@@ -80,6 +80,8 @@ pub struct VfsFileLayout {
 
 /// Directory bounds are in top, left, bottom, right order. Scroll and icon
 /// location are vertical, horizontal pairs in the folder's coordinate system.
+/// Catalog dates are seconds since 1904; missing fields preserve the guest
+/// value when restoring an older snapshot.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct VfsDirectoryLayout {
@@ -87,6 +89,9 @@ pub struct VfsDirectoryLayout {
     pub view: Option<i16>,
     pub scroll: Option<[i16; 2]>,
     pub icon_location: Option<[i16; 2]>,
+    pub created_date: Option<u32>,
+    pub modified_date: Option<u32>,
+    pub backup_date: Option<u32>,
 }
 
 /// Serializable companion to the original snapshot records. Older records
@@ -106,7 +111,19 @@ impl From<crate::process_context::DirectoryFinderLayout> for VfsDirectoryLayout 
             view: Some(words::<1>(&layout.location_and_view[4..])[0]),
             scroll: Some(words(&layout.extended)),
             icon_location: Some(words(&layout.location_and_view)),
+            created_date: None,
+            modified_date: None,
+            backup_date: None,
         }
+    }
+}
+
+impl VfsDirectoryLayout {
+    fn with_dates(mut self, dates: [u32; 3]) -> Self {
+        self.created_date = Some(dates[0]);
+        self.modified_date = Some(dates[1]);
+        self.backup_date = Some(dates[2]);
+        self
     }
 }
 
@@ -185,6 +202,22 @@ impl super::FixtureRunner {
             restore_words(&mut layout.location_and_view[4..], saved.view.map(|v| [v]));
             restore_words(&mut layout.extended, saved.scroll);
             dirs.set_finder_layout(id, layout);
+            if saved.created_date.is_some()
+                || saved.modified_date.is_some()
+                || saved.backup_date.is_some()
+            {
+                let mut dates = dirs.dates(id);
+                if let Some(created) = saved.created_date {
+                    dates[0] = created;
+                }
+                if let Some(modified) = saved.modified_date {
+                    dates[1] = modified;
+                }
+                if let Some(backup) = saved.backup_date {
+                    dates[2] = backup;
+                }
+                dirs.set_dates(id, dates);
+            }
         });
         Ok(())
     }
@@ -227,7 +260,8 @@ impl super::FixtureRunner {
         let directory = dirs.iter().find(|d| d.path.eq_ignore_ascii_case(&path))?;
         Some(VfsSnapshotWithLayout {
             record: directory.into(),
-            layout: dirs.finder_layout(directory.dir_id).into(),
+            layout: VfsDirectoryLayout::from(dirs.finder_layout(directory.dir_id))
+                .with_dates(dirs.dates(directory.dir_id)),
         })
     }
 
@@ -251,7 +285,8 @@ impl super::FixtureRunner {
             .filter(|dir| !dir.path.is_empty() && !dir.path.starts_with(crate::trap::TrapDispatcher::RESOURCE_FORK_PREFIX))
             .map(|dir| VfsSnapshotWithLayout {
                 record: VfsDirectorySnapshot::from(dir),
-                layout: dirs.finder_layout(dir.dir_id).into(),
+                layout: VfsDirectoryLayout::from(dirs.finder_layout(dir.dir_id))
+                    .with_dates(dirs.dates(dir.dir_id)),
             })
             .collect();
         records.sort_by(|a, b| a.record.path.cmp(&b.record.path));
