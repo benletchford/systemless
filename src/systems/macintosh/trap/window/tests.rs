@@ -12692,3 +12692,95 @@ fn menu_clips_title_text_and_stripes_without_repositioning_them() {
         }
     }
 }
+
+#[test]
+fn select_window_already_frontmost_does_not_invalidate_or_queue_update() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = disp.screen_mode.0;
+    let back = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        back,
+        screen_base,
+        0,
+        0,
+        600,
+        800,
+        "Background",
+        0,
+        false,
+        true,
+        false,
+        0,
+    );
+    let front = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        front,
+        screen_base,
+        127,
+        147,
+        474,
+        654,
+        "ENIGMA",
+        0,
+        false,
+        true,
+        false,
+        0,
+    );
+    disp.window_list.replace(vec![front, back]);
+    disp.front_window = front;
+    disp.begin_update_window(&mut bus, front);
+    disp.end_update_window(&mut bus, front);
+    disp.event_queue.clear();
+    assert_eq!(disp.front_window, front);
+    assert_eq!(disp.window_list.first(), Some(front));
+    assert_eq!(disp.window_update_rect(&bus, front), None);
+
+    // Calling SelectWindow on a window that is already active and at the head
+    // of WindowList must be a no-op (IM:I I-286): no updateRgn invalidation
+    // and no updateEvt queued.
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, front);
+    dispatch(&mut disp, 0x11F, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(disp.window_list.first(), Some(front));
+    assert_eq!(
+        disp.window_update_rect(&bus, front),
+        None,
+        "SelectWindow on already-frontmost window must not invalidate updateRgn"
+    );
+    assert!(
+        !disp
+            .event_queue
+            .iter()
+            .any(|event| event.what == 6 && event.message == front),
+        "SelectWindow on already-frontmost window must not queue an updateEvt"
+    );
+
+    // If BringToFront placed another window visually ahead without changing
+    // front_window, SelectWindow must still restore `front` to the head and
+    // invalidate its exposed content.
+    disp.window_list.replace(vec![back, front]);
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, front);
+    dispatch(&mut disp, 0x11F, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(disp.window_list.first(), Some(front));
+    assert_eq!(
+        disp.window_update_rect(&bus, front),
+        Some((127, 147, 474, 654)),
+        "SelectWindow must still invalidate when restoring a window moved behind another"
+    );
+    assert!(
+        disp.event_queue
+            .iter()
+            .any(|event| event.what == 6 && event.message == front),
+        "SelectWindow must queue an updateEvt when restoring a window moved behind another"
+    );
+}
