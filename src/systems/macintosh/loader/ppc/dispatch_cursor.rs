@@ -787,10 +787,31 @@ fn ppc_plot_cicon_with_options(
         memory.read_u16_be(icon_ptr + 60).unwrap_or(0) as i16,
         memory.read_u16_be(icon_ptr + 62).unwrap_or(0) as i16,
     );
+    let bmap_base = memory.read_u32_be(icon_ptr + 64).unwrap_or(0);
+    let bmap_row_bytes = u32::from(memory.read_u16_be(icon_ptr + 68).unwrap_or(0) & 0x3fff);
+    let bmap_bounds = (
+        memory.read_u16_be(icon_ptr + 70).unwrap_or(0) as i16,
+        memory.read_u16_be(icon_ptr + 72).unwrap_or(0) as i16,
+        memory.read_u16_be(icon_ptr + 74).unwrap_or(0) as i16,
+        memory.read_u16_be(icon_ptr + 76).unwrap_or(0) as i16,
+    );
+    // Inside Macintosh Volume V (1986), p. V-76; More Macintosh Toolbox (1993),
+    // p. 5-25: on 1-bit and 2-bit destinations PlotCIcon draws the 1-bit
+    // iconBMap (masked by iconMask) instead of iconPMap when iconBMap is present.
+    let use_bmap = front_buffer.depth <= 2
+        && bmap_base != 0
+        && bmap_row_bytes != 0
+        && bmap_bounds.2 > bmap_bounds.0
+        && bmap_bounds.3 > bmap_bounds.1;
+    let (src_base, src_row_bytes, src_pixel_size, src_bounds) = if use_bmap {
+        (bmap_base, bmap_row_bytes, 1u16, bmap_bounds)
+    } else {
+        (pixel_base, pixel_row_bytes, pixel_size, pixel_bounds)
+    };
     if dst_bottom <= dst_top
         || dst_right <= dst_left
-        || pixel_bounds.2 <= pixel_bounds.0
-        || pixel_bounds.3 <= pixel_bounds.1
+        || src_bounds.2 <= src_bounds.0
+        || src_bounds.3 <= src_bounds.1
         || mask_bounds.2 <= mask_bounds.0
         || mask_bounds.3 <= mask_bounds.1
     {
@@ -858,11 +879,12 @@ fn ppc_plot_cicon_with_options(
         }
     }
     // More Macintosh Toolbox (1993), pp. 5-25--5-26: PlotCIcon scales the
-    // color PixMap into the destination rectangle and applies the icon mask.
+    // color PixMap (or 1-bit iconBMap on 1-/2-bit destinations) into the
+    // destination rectangle and applies the icon mask.
     let mut drew = false;
     for dst_v in dst_top.max(0)..dst_bottom.min(front_buffer.height.min(i16::MAX as u32) as i16) {
         let Some(src_v) =
-            ppc_scale_icon_coordinate(dst_v, dst_top, dst_bottom, pixel_bounds.0, pixel_bounds.2)
+            ppc_scale_icon_coordinate(dst_v, dst_top, dst_bottom, src_bounds.0, src_bounds.2)
         else {
             continue;
         };
@@ -904,24 +926,33 @@ fn ppc_plot_cicon_with_options(
                 dst_h,
                 dst_left,
                 dst_right,
-                pixel_bounds.1,
-                pixel_bounds.3,
+                src_bounds.1,
+                src_bounds.3,
             ) else {
                 continue;
             };
             let Some(index) = ppc_read_packed_bitmap_index(
                 memory,
-                pixel_base,
-                pixel_row_bytes,
-                pixel_size,
-                pixel_bounds,
+                src_base,
+                src_row_bytes,
+                src_pixel_size,
+                src_bounds,
                 src_v,
                 src_h,
             ) else {
                 continue;
             };
-            let Some(mut color) = ppc_cicon_color(memory, color_table_handle, index) else {
-                continue;
+            let mut color = if use_bmap {
+                if index != 0 {
+                    PPC_RGB_BLACK
+                } else {
+                    PPC_RGB_WHITE
+                }
+            } else {
+                let Some(color) = ppc_cicon_color(memory, color_table_handle, index) else {
+                    continue;
+                };
+                color
             };
             // Icon Toolkit states are visual transforms, not changes to source data.
             // Apple TN QD18 permits system-dependent state appearance.
