@@ -9913,6 +9913,8 @@ fn fsdispatch_pbsetcatinfo_updates_file_finder_info_and_dates() {
     bus.write_word(pb + 40, 0x0040);
     bus.write_long(pb + 72, 0x12345678);
     bus.write_long(pb + 76, 0x23456789);
+    bus.write_long(pb + 80, 0x3456789a);
+    bus.write_bytes(pb + 84, b"abcdefghijklmnop");
     cpu.write_reg(Register::D0, 10);
 
     call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
@@ -9925,11 +9927,14 @@ fn fsdispatch_pbsetcatinfo_updates_file_finder_info_and_dates() {
     assert_eq!(metadata.finder_flags, 0x0040);
     assert_eq!(metadata.created_date, 0x12345678);
     assert_eq!(metadata.modified_date, 0x23456789);
+    bus.write_bytes(pb + 80, &[0xcc; 20]);
     bus.fill_zeros(pb + 42, 6);
     cpu.write_reg(Register::D0, 9);
     call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
     assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
     assert_eq!(bus.read_bytes(pb + 42, 6), [0xff, 0xf0, 0, 11, 0, 4]);
+    assert_eq!(bus.read_long(pb + 80), 0x3456789a);
+    assert_eq!(bus.read_bytes(pb + 84, 16), b"abcdefghijklmnop".as_slice());
 }
 
 #[test]

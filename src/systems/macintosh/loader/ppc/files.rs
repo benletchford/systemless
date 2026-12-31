@@ -576,6 +576,13 @@ pub(super) fn ppc_pb_set_cat_info(
         let id = directory.dir_id;
         vfs_directories.set_finder_layout(id, layout);
     } else {
+        let Some(backup_date) = memory.read_u32_be(pb + 80) else {
+            return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
+        };
+        let mut extended = [0; 16];
+        if memory.read_bytes_into(pb + 84, &mut extended).is_none() {
+            return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
+        }
         let mut found = false;
         for file in vfs_files
             .iter_mut()
@@ -604,6 +611,10 @@ pub(super) fn ppc_pb_set_cat_info(
             &entry.path, ppc_parent_dir_id_for_path(vfs_directories, &entry.path),
             file_type, creator, finder_flags, location,
         );
+        vfs_metadata.entries.update(&entry.path, |metadata| {
+            metadata.backup_date = backup_date;
+            metadata.extended_finder_info = extended;
+        });
     }
     let resolved_vref = ppc_resolve_volume_ref_num(vref);
     if memory.write_u16_be(pb + 22, resolved_vref as u16).is_none() {
@@ -1759,6 +1770,10 @@ pub(super) fn ppc_fill_file_catalog_info(
     ppc_write_finfo(memory, pb + 32, file_type, creator, finder_flags)?;
     if let Some(metadata) = vfs_metadata.get(path) {
         memory.write_bytes(pb + 42, &metadata.finder_location_and_folder)?;
+        memory.write_u32_be(pb + 80, metadata.backup_date)?;
+        memory.write_bytes(pb + 84, &metadata.extended_finder_info)?;
+    } else {
+        memory.write_bytes(pb + 80, &[0; 20])?;
     }
     memory.write_u32_be(pb + 48, ppc_synthetic_file_id(path))?;
     memory.write_u32_be(pb + 54, data_len)?;

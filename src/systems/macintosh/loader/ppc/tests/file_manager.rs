@@ -4870,6 +4870,8 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
                         path.to_string(),
                         crate::process_context::ProcessVfsMetadata {
                             finder_location_and_folder: [0; 6],
+                            backup_date: 0,
+                            extended_finder_info: [0; 16],
                             file_id: 40,
                             parent_dir_id: PPC_PREFERENCES_DIR_ID,
                             file_type: u32::from_be_bytes(*b"wRlD"),
@@ -5603,6 +5605,8 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
             .memory
             .write_u32_be(pb + 48, PPC_PREFERENCES_DIR_ID)
             .unwrap();
+        loaded.memory.write_u32_be(pb + 80, 0x3456789a).unwrap();
+        loaded.memory.write_bytes(pb + 84, b"abcdefghijklmnop").unwrap();
         loaded.push_test_vfs_file(PpcVfsFileRecord {
             path: "System Folder/Preferences/Test App Prefs".to_string(),
             data: (b"prefs".to_vec()).into(),
@@ -5647,6 +5651,7 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         );
         assert_eq!(loaded.vfs_resource_files[0].finder_flags, 0x4000);
         assert!(loaded.vfs_resource_files[0].dirty);
+        loaded.memory.write_bytes(pb + 80, &[0xcc; 20]).unwrap();
         loaded.memory.write_bytes(pb + 42, &[0; 6]).unwrap();
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
@@ -5656,6 +5661,10 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
         assert_eq!(loaded.memory.read_u32_be(pb + 42), Some(0x002a_004b));
         assert_eq!(loaded.memory.read_u16_be(pb + 46), Some(3));
+        assert_eq!(loaded.memory.read_u32_be(pb + 80), Some(0x3456789a));
+        let mut extended = [0; 16];
+        loaded.memory.read_bytes_into(pb + 84, &mut extended).unwrap();
+        assert_eq!(&extended, b"abcdefghijklmnop");
     }
 
     #[test]

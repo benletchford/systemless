@@ -5601,6 +5601,8 @@ impl TrapDispatcher {
             normalized.clone(),
             VfsMetadata {
                 finder_location_and_folder: [0; 6],
+                backup_date: 0,
+                extended_finder_info: [0; 16],
                 file_id,
                 parent_dir_id,
                 file_type: u32::from_be_bytes(*b"????"),
