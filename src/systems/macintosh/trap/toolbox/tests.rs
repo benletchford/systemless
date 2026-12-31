@@ -19389,9 +19389,9 @@ fn scriptutil_parsetable_fills_table_and_returns_boolean() {
     let result = disp.dispatch_toolbox(true, 0x0B5, &mut cpu, &mut bus);
     assert!(result.expect("ParseTable").is_ok());
 
-    // Single-byte Roman: returns false (0), table filled with 0
-    assert_eq!(bus.read_word(sp + 8), 0);
-    assert_eq!(cpu.read_reg(Register::D0), 0);
+    // Single-byte Roman: returns true (0x0100 in Pascal Boolean slot), table filled with 0
+    assert_eq!(bus.read_word(sp + 8), 0x0100);
+    assert_eq!(cpu.read_reg(Register::D0), 1);
     assert_eq!(cpu.read_reg(Register::A7), sp + 8);
     assert!(bus.read_bytes(table_ptr, 256).iter().all(|&b| b == 0));
 }

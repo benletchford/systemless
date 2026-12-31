@@ -2919,13 +2919,13 @@ fn ppc_parse_table_and_portion_text_compatibility() {
     let table_ptr = PPC_DATA_BASE + 0x1000;
     loaded.memory.add_region(table_ptr, vec![0xFF; 256]);
 
-    // ParseTable (Roman): fills table with 0, returns 0 (false)
+    // ParseTable (Roman): fills table with 0, returns 1 (true)
     loaded.cpu.gpr[3] = table_ptr;
     run_test_import(
         &mut loaded,
         PpcImportDispatcherTarget::SystemCompatibility(PpcSystemCompatibilityOperation::ParseTable),
     );
-    assert_eq!(loaded.cpu.gpr[3], 0);
+    assert_eq!(loaded.cpu.gpr[3], 1);
     assert!((0..256).all(|i| loaded.memory.read_u8(table_ptr + i).unwrap() == 0));
 
     // PortionText: "Hello world from PPC" (3 spaces) -> 3.0 Fixed ($00030000)
@@ -3686,4 +3686,20 @@ fn iul_c_time_uses_signed_seconds_and_a_nul_terminator() {
     for (i, &byte) in b"\xee10:59:58 PM\0\xee".iter().enumerate() {
         assert_eq!(app.memory.read_u8(base + 16 + i as u32), Some(byte));
     }
+}
+
+#[test]
+fn ppc_fill_parse_table_returns_true_for_roman_script() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"FillParseTable")).unwrap();
+    let table_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(table_ptr, vec![0xA5; 256]);
+
+    loaded.cpu.gpr[3] = table_ptr;
+    loaded.cpu.gpr[4] = crate::text_utils::SM_ROMAN as u32;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::SystemCompatibility(PpcSystemCompatibilityOperation::ParseTable),
+    );
+    assert_eq!(loaded.cpu.gpr[3], 1);
+    assert!((0..256).all(|i| loaded.memory.read_u8(table_ptr + i).unwrap() == 0));
 }
