@@ -804,7 +804,7 @@ pub fn apply_pef_relocations_detailed(
                 for _ in 0..run_length {
                     let addr = try_reloc!(import_addr(ctx, import_index), import_index);
                     try_reloc!(
-                        write_slot_u32(section_bytes, position, addr, section_len),
+                        add_import_address(section_bytes, position, addr, section_len),
                         import_index
                     );
                     position =
@@ -816,7 +816,7 @@ pub fn apply_pef_relocations_detailed(
                 let index = u32::from(index);
                 let addr = try_reloc!(import_addr(ctx, index), index);
                 try_reloc!(
-                    write_slot_u32(section_bytes, position, addr, section_len),
+                    add_import_address(section_bytes, position, addr, section_len),
                     index
                 );
                 position = try_reloc!(checked_position_add(position, 4, section_len), index);
@@ -839,7 +839,7 @@ pub fn apply_pef_relocations_detailed(
             PefRelocOp::LgByImport { index } => {
                 let addr = try_reloc!(import_addr(ctx, index), index);
                 try_reloc!(
-                    write_slot_u32(section_bytes, position, addr, section_len),
+                    add_import_address(section_bytes, position, addr, section_len),
                     index
                 );
                 position = try_reloc!(checked_position_add(position, 4, section_len), index);
@@ -1376,6 +1376,18 @@ fn read_slot_u32(bytes: &[u8], position: u32, section_len: u32) -> Result<u32, P
     ]))
 }
 
+// Mac OS Runtime Architectures (1997), pp. 8-30, 8-31 and 8-34.
+// All three import forms relocate an existing 32-bit addend.
+fn add_import_address(
+    bytes: &mut [u8],
+    position: u32,
+    address: u32,
+    section_len: u32,
+) -> Result<(), PefRelocApplyError> {
+    let addend = read_slot_u32(bytes, position, section_len)?;
+    write_slot_u32(bytes, position, addend.wrapping_add(address), section_len)
+}
+
 fn write_slot_u32(
     bytes: &mut [u8],
     position: u32,
@@ -1769,6 +1781,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn import_relocations_add_to_each_slot_and_advance_the_import_index() {
+        let (hi, lo) = lg_by_import(0);
+        let chunks = [
+            sm_index_reloc(0x30, 1),
+            run_reloc(0x25, 1),
+            rpt(1, 1),
+            hi,
+            lo,
+            run_reloc(0x25, 2),
+        ];
+        let ctx = PefRelocContext {
+            code_base: 0,
+            data_base: 0,
+            section_bases: &[],
+            import_addrs: &[0x10, u32::MAX, 0x30, 0x40],
+        };
+        let mut section = word_section(7);
+        apply_pef_relocations(&mut section, &reloc_stream(&chunks), &ctx).unwrap();
+        assert_eq!(read_words(&section), [0, 0x32, 0x43, 0x14, 4, 0x36, 7]);
+
+        let mut short = word_section(1);
+        let failure = apply_pef_relocations_detailed(&mut short, &reloc_stream(&chunks), &ctx)
+            .unwrap_err();
+        assert_eq!(failure.import_index, Some(2));
+        assert_eq!(failure.section_position, 4);
+        assert_eq!(failure.reloc_offset, 2);
+        assert_eq!(read_words(&short), [0]);
+    }
+
+    #[test]
     fn apply_pef_relocations_handles_first_seven_opcode_family() {
         let chunks = [
             ddat(1, 1),
@@ -1797,7 +1839,7 @@ pub(crate) mod tests {
         assert_eq!(words[3], 4 + 0x2000);
         assert_eq!(words[4], 5 + 0x1000);
         assert_eq!(words[5], 6 + 0x2000);
-        assert_eq!(words[6], 0xbbbb_0000);
+        assert_eq!(words[6], 7 + 0xbbbb_0000);
         assert_eq!(words[7], 8);
         assert_eq!(words[8], 9 + 0x2000);
         assert_eq!(words[9], 10 + 0x2000);
@@ -1884,8 +1926,8 @@ pub(crate) mod tests {
         apply_pef_relocations(&mut section, &reloc_stream(&chunks), &ctx).unwrap();
         let words = read_words(&section);
 
-        assert_eq!(words[0], 0xbbbb_0000);
-        assert_eq!(words[1], 0xcccc_0000);
+        assert_eq!(words[0], 1 + 0xbbbb_0000);
+        assert_eq!(words[1], 2 + 0xcccc_0000);
         assert_eq!(words[2], 3 + 0x1000);
         assert_eq!(words[3], 4 + 0x1000);
         assert_eq!(words[4], 5 + 0x1000);
@@ -1907,9 +1949,9 @@ pub(crate) mod tests {
         apply_pef_relocations(&mut section, &reloc_stream(&chunks), &ctx).unwrap();
         let words = read_words(&section);
 
-        assert_eq!(words[0], 0xbbbb_0000);
-        assert_eq!(words[1], 0xbbbb_0000);
-        assert_eq!(words[2], 0xbbbb_0000);
+        assert_eq!(words[0], 1 + 0xbbbb_0000);
+        assert_eq!(words[1], 2 + 0xbbbb_0000);
+        assert_eq!(words[2], 3 + 0xbbbb_0000);
         assert_eq!(words[3], 4);
     }
 
