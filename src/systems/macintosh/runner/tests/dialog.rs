@@ -1247,3 +1247,159 @@ fn modaldialog_filter_waits_for_released_button_hit_to_finish() {
         .flash_remaining = 0;
     assert!(runner.should_fire_dialog_filter_proc());
 }
+
+#[test]
+fn dialog_filter_proc_popup_menu_select_tracks_until_mouse_release() {
+    // Classic 68K dialogs (e.g. Castles: Siege & Conquest) call PopUpMenuSelect
+    // from inside ModalDialog's foreground filterProc. Because DialogFilterProc
+    // is a foreground callback rather than an interrupt, the runner must step
+    // retained menu tracking until mouse release instead of letting guest code
+    // fall through past PopUpMenuSelect with the dropdown still open.
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let foreground = 0x0001_0000u32;
+    let proc_addr = 0x0004_2000u32;
+    let result_addr = 0x0005_0000u32;
+    let post_count_addr = 0x0005_0004u32;
+    let title_addr = 0x0005_1000u32;
+    let items_addr = 0x0005_1010u32;
+    let sp = 0x007F_FFC0u32;
+    let menu_id: i16 = 200;
+
+    runner.bus.write_word(foreground, 0x60FE); // BRA.S *
+    runner.m68k.cpu.write_reg(Register::PC, foreground);
+    runner.m68k.cpu.write_reg(Register::A7, sp);
+    runner.bus.write_word(crate::memory::globals::addr::MENU_FLASH, 0);
+
+    // Create and register a hierarchical popup menu (id 200: Easy / Average / Hard).
+    runner.bus.write_byte(title_addr, 0);
+    runner.bus.write_pstring(items_addr, b"Easy;Average;Hard");
+    let mut setup_sp = sp - 10;
+    runner.bus.write_long(setup_sp, title_addr);
+    runner.bus.write_word(setup_sp + 4, menu_id as u16);
+    runner.bus.write_long(setup_sp + 6, 0);
+    runner.m68k.cpu.write_reg(Register::A7, setup_sp);
+    runner
+        .dispatcher
+        .dispatch(0xA931, &mut runner.m68k.cpu, &mut runner.bus)
+        .expect("NewMenu should succeed");
+    let menu_handle = runner.bus.read_long(runner.m68k.cpu.read_reg(Register::A7));
+    assert_ne!(menu_handle, 0);
+
+    setup_sp = sp - 8;
+    runner.bus.write_long(setup_sp, items_addr);
+    runner.bus.write_long(setup_sp + 4, menu_handle);
+    runner.m68k.cpu.write_reg(Register::A7, setup_sp);
+    runner
+        .dispatcher
+        .dispatch(0xA933, &mut runner.m68k.cpu, &mut runner.bus)
+        .expect("AppendMenu should succeed");
+
+    setup_sp = sp - 6;
+    runner.bus.write_word(setup_sp, (-1i16) as u16);
+    runner.bus.write_long(setup_sp + 2, menu_handle);
+    runner.m68k.cpu.write_reg(Register::A7, setup_sp);
+    runner
+        .dispatcher
+        .dispatch(0xA935, &mut runner.m68k.cpu, &mut runner.bus)
+        .expect("InsertMenu(-1) should succeed");
+
+    runner.m68k.cpu.write_reg(Register::PC, foreground);
+    runner.m68k.cpu.write_reg(Register::A7, sp);
+
+    // FilterProc: call PopUpMenuSelect(menu_handle, 100, 100, 1), store result,
+    // increment post_count_addr, and return cleanly via RTD #12.
+    let code: [u16; 19] = [
+        0x4E56,
+        0x0000, // LINK A6,#0
+        0x42A7, // CLR.L -(A7)
+        0x2F3C,
+        (menu_handle >> 16) as u16,
+        menu_handle as u16, // MOVE.L #menu_handle,-(A7)
+        0x3F3C,
+        100, // MOVE.W #100,-(A7)
+        0x3F3C,
+        100, // MOVE.W #100,-(A7)
+        0x3F3C,
+        1,      // MOVE.W #1,-(A7)
+        0xA80B, // _PopUpMenuSelect
+        0x23DF,
+        (result_addr >> 16) as u16,
+        result_addr as u16, // MOVE.L (A7)+,result_addr
+        0x52B9,
+        (post_count_addr >> 16) as u16,
+        post_count_addr as u16, // ADDQ.L #1,post_count_addr
+    ];
+    let epilogue: [u16; 3] = [
+        0x4E5E, // UNLK A6
+        0x4E74, 12, // RTD #12
+    ];
+    for (i, word) in code.into_iter().chain(epilogue).enumerate() {
+        runner.bus.write_word(proc_addr + i as u32 * 2, word);
+    }
+
+    let mut tracking = dialog_tracking_for_test(0, 0);
+    tracking.dialog_ptr = 0x0020_0000;
+    tracking.filter_proc = proc_addr;
+    runner.dispatcher.dialog_tracking = Some(tracking);
+    runner.push_canonical_mouse_down(108, 120);
+    assert!(runner.fire_dialog_filter_proc());
+
+    // While the mouse button stays held, PopUpMenuSelect must remain active
+    // and the instructions after it must not execute.
+    for _ in 0..4 {
+        let tick = runner.guest_tick();
+        assert!(runner.run_gui_cpu_slice(500, tick + 1).1);
+    }
+    assert!(
+        runner.process_context.menu_tracking().is_some(),
+        "PopUpMenuSelect inside DialogFilterProc must remain in menu tracking while mouse is held"
+    );
+    assert_eq!(
+        runner.bus.read_long(post_count_addr),
+        0,
+        "code after PopUpMenuSelect must not run before mouse release"
+    );
+    assert!(matches!(
+        runner.active_interrupt_callback.map(|c| c.source),
+        Some(ActiveInterruptCallbackSource::DialogFilterProc)
+    ));
+
+    // Move to item 2 ("Average") and release the mouse button.
+    let rect = runner
+        .process_context
+        .menu_tracking()
+        .expect("popup tracking active")
+        .dropdown_rect();
+    let (v, h) = (rect.0 + 24, rect.1 + 16);
+    runner.dispatcher.set_mouse_position(v, h);
+    runner.push_canonical_mouse_up(v, h);
+    for _ in 0..8 {
+        let tick = runner.guest_tick();
+        assert!(runner.run_gui_cpu_slice(500, tick + 1).1);
+        if runner.process_context.menu_tracking().is_none()
+            && runner.active_interrupt_callback.is_none()
+        {
+            break;
+        }
+    }
+
+    assert!(
+        runner.process_context.menu_tracking().is_none(),
+        "PopUpMenuSelect must finish tracking on mouse release"
+    );
+    assert!(
+        runner.active_interrupt_callback.is_none(),
+        "DialogFilterProc must unwind cleanly after PopUpMenuSelect returns"
+    );
+    assert_eq!(
+        runner.bus.read_long(post_count_addr),
+        1,
+        "code after PopUpMenuSelect must execute exactly once"
+    );
+    assert_eq!(
+        runner.bus.read_long(result_addr),
+        ((menu_id as u32) << 16) | 2,
+        "PopUpMenuSelect must return the selected item (2)"
+    );
+    assert_eq!(runner.m68k.cpu.read_reg(Register::A7), sp);
+}

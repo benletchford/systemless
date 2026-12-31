@@ -8196,7 +8196,7 @@ impl FixtureRunner {
             }
 
             if !sound_work_only
-                && self.active_interrupt_callback.is_none()
+                && !self.callback_suspends_guest_clock()
                 && self.dispatcher.has_ready_menu_tracking()
             {
                 // Preserve the guest-time charge of a menu wait step after removing trap reentry.
@@ -8204,7 +8204,7 @@ impl FixtureRunner {
                 if self.frozen_ticks.is_none() && self.charge_tick_budget(wait_cost, tick_cap) {
                     break;
                 }
-                if self.active_interrupt_callback.is_some() {
+                if self.callback_suspends_guest_clock() {
                     continue;
                 }
                 self.dispatcher.yield_for_ui = yield_for_ui;
