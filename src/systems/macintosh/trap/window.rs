@@ -4740,10 +4740,19 @@ impl super::TrapDispatcher {
         }
         if *self.current_port == window_ptr {
             // Keep the existing front-port promotion coherent with GetPort's
-            // A5 QuickDraw global and low-memory ThePort alias. Preserve the
+            // A5 QuickDraw global and low-memory ThePort alias. When no
+            // process windows remain, fall back to the Color Window Manager
+            // port rather than leaving qd.thePort NIL (Classic Mac OS
+            // CloseWindow/DisposeWindow leaves thePort at WMgrCPort instead
+            // of NULL, matching PPC's PPC_MAIN_GWORLD fallback). Preserve the
             // selected device, as with an ordinary SetPort operation.
+            let next_port = if self.front_window != 0 {
+                self.front_window
+            } else {
+                self.ensure_color_window_manager_port(bus)
+            };
             let device = *self.current_gdevice;
-            self.set_current_port_state(bus, cpu, self.front_window, Some(device));
+            self.set_current_port_state(bus, cpu, next_port, Some(device));
         }
         self.saved_draw_old_regions.remove(&window_ptr);
     }
