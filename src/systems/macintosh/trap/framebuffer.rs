@@ -73,6 +73,9 @@ const MAC_ROMAN_TILDE: char = 0xF7u8 as char;
 const MAC_ROMAN_MACRON: char = 0xF8u8 as char;
 const MAC_ROMAN_BREVE: char = 0xF9u8 as char;
 const MAC_ROMAN_DOT_ABOVE: char = 0xFAu8 as char;
+const MAC_ROMAN_RING_ABOVE: char = 0xFBu8 as char;
+const MAC_ROMAN_CEDILLA: char = 0xFCu8 as char;
+const MAC_ROMAN_DOUBLE_ACUTE: char = 0xFDu8 as char;
 const MAC_ROMAN_CAPITAL_O_TILDE: char = 0xCDu8 as char;
 const MAC_ROMAN_FLORIN: char = 0xC4u8 as char;
 const MAC_ROMAN_APPROX: char = 0xC5u8 as char;
@@ -120,6 +123,7 @@ pub(super) fn get_glyph(
         | MAC_ROMAN_CAPITAL_U_CIRCUMFLEX | MAC_ROMAN_CAPITAL_U_GRAVE
         | MAC_ROMAN_DOTLESS_I | MAC_ROMAN_CIRCUMFLEX | MAC_ROMAN_TILDE
         | MAC_ROMAN_MACRON | MAC_ROMAN_BREVE | MAC_ROMAN_DOT_ABOVE
+        | MAC_ROMAN_RING_ABOVE | MAC_ROMAN_CEDILLA | MAC_ROMAN_DOUBLE_ACUTE
         | MAC_ROMAN_CAPITAL_A_GRAVE | MAC_ROMAN_FLORIN | MAC_ROMAN_APPROX | MAC_ROMAN_INCREMENT
         | MAC_ROMAN_LOWER_AE | MAC_ROMAN_LOWER_SLASHED_O
         | MAC_ROMAN_INVERTED_QUESTION | MAC_ROMAN_INVERTED_EXCLAMATION
@@ -144,12 +148,26 @@ pub(super) fn get_glyph(
         const MACRON: Glyph = Glyph { height: 1, origin_y: -9, ..CIRCUMFLEX };
         const BREVE: Glyph = Glyph { origin_y: -11, ..CIRCUMFLEX };
         const DOT_ABOVE: Glyph = Glyph { width: 2, origin_x: 2, ..BREVE };
+        const RING_ABOVE: Glyph = Glyph { height: 3, origin_y: -12, ..CIRCUMFLEX };
+        const CEDILLA: Glyph = Glyph { width: 3, origin_x: 2, origin_y: 0, ..RING_ABOVE };
+        // The last column of the double acute overhangs its six-pixel advance.
+        const DOUBLE_ACUTE: Glyph = Glyph { width: 6, ..CIRCUMFLEX };
         match ch {
             MAC_ROMAN_CIRCUMFLEX => return Some((&CIRCUMFLEX, &[0, 255, 255, 0, 255, 0, 0, 255])),
             MAC_ROMAN_TILDE => return Some((&TILDE, &[0, 255, 255, 0, 255, 255, 0, 255, 255, 0])),
             MAC_ROMAN_MACRON => return Some((&MACRON, &[255; 4])),
             MAC_ROMAN_BREVE => return Some((&BREVE, &[255, 0, 0, 255, 0, 255, 255, 0])),
             MAC_ROMAN_DOT_ABOVE => return Some((&DOT_ABOVE, &[255; 4])),
+            MAC_ROMAN_RING_ABOVE => return Some((&RING_ABOVE, &[
+                0, 255, 255, 0,
+                255, 0, 0, 255,
+                0, 255, 255, 0,
+            ])),
+            MAC_ROMAN_CEDILLA => return Some((&CEDILLA, &[0, 255, 0, 0, 0, 255, 255, 255, 0])),
+            MAC_ROMAN_DOUBLE_ACUTE => return Some((&DOUBLE_ACUTE, &[
+                0, 255, 255, 0, 255, 255,
+                255, 255, 0, 255, 255, 0,
+            ])),
             _ => {}
         }
         // Mac OS 8.1 Chicago 12 advances eight pixels for a nonbreaking space.
@@ -942,6 +960,9 @@ pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char
         '¯' => MAC_ROMAN_MACRON,
         '˘' => MAC_ROMAN_BREVE,
         '˙' => MAC_ROMAN_DOT_ABOVE,
+        '˚' => MAC_ROMAN_RING_ABOVE,
+        '¸' => MAC_ROMAN_CEDILLA,
+        '˝' => MAC_ROMAN_DOUBLE_ACUTE,
         'Õ' => MAC_ROMAN_CAPITAL_O_TILDE,
         'À' => MAC_ROMAN_CAPITAL_A_GRAVE,
         'ƒ' => MAC_ROMAN_FLORIN,
@@ -10750,6 +10771,49 @@ mod redraw_chrome_tests {
             for (row, expected) in rows.iter().enumerate() {
                 let addr = base + (y as u32 - 13 + row as u32) * 800 + 100;
                 let pixels = bus.read_bytes(addr, 18);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_ring_cedilla_and_double_acute_match_mac_os_edit_text() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, starting thirteen rows above the baseline.
+        let rows = [
+            "...................",
+            "..##...............",
+            ".#..#..............",
+            "..##..........##.##",
+            ".............##.##.",
+            "...................",
+            "...................",
+            "...................",
+            "...................",
+            "...................",
+            "...................",
+            "...................",
+            "...................",
+            ".........#.........",
+            "..........#........",
+            "........##.........",
+            "...................",
+            "...................",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "˚¸˝", 0, size, (0, 0, 600, 800),
+            );
+            for (letter, width) in [("˚", 6), ("¸", 6), ("˝", 6)] {
+                assert_eq!(TrapDispatcher::fb_measure_string(letter, 0, size), width, "{letter}");
+            }
+            assert_eq!(advance, 18);
+            assert_eq!(TrapDispatcher::fb_measure_string("˚¸˝", 0, size), advance);
+            for (row, expected) in rows.iter().enumerate() {
+                let addr = base + (y as u32 - 13 + row as u32) * 800 + 100;
+                let pixels = bus.read_bytes(addr, 19);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
             }
