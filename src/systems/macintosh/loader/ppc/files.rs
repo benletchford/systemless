@@ -4417,7 +4417,12 @@ pub(super) fn ppc_pb_read(
         Err(error) => return ppc_transfer_position_error(memory, pb, mark, error),
     };
     if start > vfs_file.data.len() {
-        return ppc_complete_pb(memory, pb, PPC_POS_ERR);
+        // Inside Macintosh: Files, PBRead. A read past EOF leaves the mark at EOF.
+        let eof = vfs_file.data.len() as u32;
+        files[file_index].position = eof;
+        let _ = memory.write_u32_be(pb + 40, 0);
+        let _ = memory.write_u32_be(pb + 46, eof);
+        return ppc_complete_pb(memory, pb, PPC_EOF_ERR);
     }
     let requested_len = usize::try_from(requested_count).unwrap_or(usize::MAX);
     let extent =
