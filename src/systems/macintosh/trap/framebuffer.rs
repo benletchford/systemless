@@ -67,6 +67,9 @@ const MAC_ROMAN_CAPITAL_O_GRAVE: char = 0xF1u8 as char;
 const MAC_ROMAN_CAPITAL_U_ACUTE: char = 0xF2u8 as char;
 const MAC_ROMAN_CAPITAL_U_CIRCUMFLEX: char = 0xF3u8 as char;
 const MAC_ROMAN_CAPITAL_U_GRAVE: char = 0xF4u8 as char;
+const MAC_ROMAN_DOTLESS_I: char = 0xF5u8 as char;
+const MAC_ROMAN_CIRCUMFLEX: char = 0xF6u8 as char;
+const MAC_ROMAN_TILDE: char = 0xF7u8 as char;
 const MAC_ROMAN_CAPITAL_O_TILDE: char = 0xCDu8 as char;
 const MAC_ROMAN_FLORIN: char = 0xC4u8 as char;
 const MAC_ROMAN_APPROX: char = 0xC5u8 as char;
@@ -112,6 +115,7 @@ pub(super) fn get_glyph(
         | MAC_ROMAN_CAPITAL_O_ACUTE | MAC_ROMAN_CAPITAL_O_CIRCUMFLEX
         | MAC_ROMAN_CAPITAL_O_GRAVE | MAC_ROMAN_CAPITAL_U_ACUTE
         | MAC_ROMAN_CAPITAL_U_CIRCUMFLEX | MAC_ROMAN_CAPITAL_U_GRAVE
+        | MAC_ROMAN_DOTLESS_I | MAC_ROMAN_CIRCUMFLEX | MAC_ROMAN_TILDE
         | MAC_ROMAN_CAPITAL_A_GRAVE | MAC_ROMAN_FLORIN | MAC_ROMAN_APPROX | MAC_ROMAN_INCREMENT
         | MAC_ROMAN_LOWER_AE | MAC_ROMAN_LOWER_SLASHED_O
         | MAC_ROMAN_INVERTED_QUESTION | MAC_ROMAN_INVERTED_EXCLAMATION
@@ -122,6 +126,24 @@ pub(super) fn get_glyph(
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
+        if ch == MAC_ROMAN_DOTLESS_I {
+            const STEM: Glyph = Glyph {
+                width: 2, height: 7, origin_x: 1, origin_y: -7, advance: 4, data_offset: 0,
+            };
+            return Some((&STEM, &[255; 14]));
+        }
+        // These are spacing accents with their own advance, distinct from ASCII ^ and ~.
+        if matches!(ch, MAC_ROMAN_CIRCUMFLEX | MAC_ROMAN_TILDE) {
+            const CIRCUMFLEX: Glyph = Glyph {
+                width: 4, height: 2, origin_x: 1, origin_y: -10, advance: 6, data_offset: 0,
+            };
+            const TILDE: Glyph = Glyph { width: 5, origin_y: -11, ..CIRCUMFLEX };
+            return Some(if ch == MAC_ROMAN_CIRCUMFLEX {
+                (&CIRCUMFLEX, &[0, 255, 255, 0, 255, 0, 0, 255])
+            } else {
+                (&TILDE, &[0, 255, 255, 0, 255, 255, 0, 255, 255, 0])
+            });
+        }
         // Mac OS 8.1 Chicago 12 advances eight pixels for a nonbreaking space.
         if ch == MAC_ROMAN_NBSP {
             const BLANK: Glyph = Glyph {
@@ -906,6 +928,9 @@ pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char
         'Ú' => MAC_ROMAN_CAPITAL_U_ACUTE,
         'Û' => MAC_ROMAN_CAPITAL_U_CIRCUMFLEX,
         'Ù' => MAC_ROMAN_CAPITAL_U_GRAVE,
+        'ı' => MAC_ROMAN_DOTLESS_I,
+        'ˆ' => MAC_ROMAN_CIRCUMFLEX,
+        '˜' => MAC_ROMAN_TILDE,
         'Õ' => MAC_ROMAN_CAPITAL_O_TILDE,
         'À' => MAC_ROMAN_CAPITAL_A_GRAVE,
         'ƒ' => MAC_ROMAN_FLORIN,
@@ -10634,6 +10659,46 @@ mod redraw_chrome_tests {
             for (row, expected) in rows.iter().enumerate() {
                 let addr = base + (y as u32 - 13 + row as u32) * 800 + 100;
                 let pixels = bus.read_bytes(addr, 24);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_dotless_i_and_spacing_accents_match_mac_os_edit_text() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, starting thirteen rows above the baseline.
+        let rows = [
+            "................",
+            "................",
+            "............##.#",
+            "......##...#.##.",
+            ".....#..#.......",
+            "................",
+            ".##.............",
+            ".##.............",
+            ".##.............",
+            ".##.............",
+            ".##.............",
+            ".##.............",
+            ".##.............",
+            "................",
+            "................",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "ıˆ˜", 0, size, (0, 0, 600, 800),
+            );
+            for (letter, width) in [("ı", 4), ("ˆ", 6), ("˜", 6)] {
+                assert_eq!(TrapDispatcher::fb_measure_string(letter, 0, size), width, "{letter}");
+            }
+            assert_eq!(advance, 16);
+            assert_eq!(TrapDispatcher::fb_measure_string("ıˆ˜", 0, size), advance);
+            for (row, expected) in rows.iter().enumerate() {
+                let addr = base + (y as u32 - 13 + row as u32) * 800 + 100;
+                let pixels = bus.read_bytes(addr, 16);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
             }
