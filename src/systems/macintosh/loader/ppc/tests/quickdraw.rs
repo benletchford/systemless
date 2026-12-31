@@ -8013,6 +8013,123 @@ fn hle_plot_cicon_handle_preserves_mask_and_applies_options() {
 }
 
 #[test]
+fn hle_plot_cicon_uses_icon_bmap_on_low_depth_destinations() {
+    // Inside Macintosh Volume V (1986), p. V-76; More Macintosh Toolbox (1993),
+    // p. 5-25: on 1-bit and 2-bit destinations PlotCIcon draws iconBMap (masked
+    // by iconMask) instead of thresholding iconPMap's color pixels.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"GetCIcon")).unwrap();
+    loaded.set_current_resource_refnum(5);
+
+    // Build an 8x1 cicn where:
+    // - iconMask = 0b1111_1100 (left 6 pixels opaque, right 2 transparent)
+    // - iconBMap = 0b1100_1111 (bits 0,1,4,5,6,7 black; bits 2,3 white)
+    // - iconPMap = all-white (0xFFFF, 0xFFFF, 0xFFFF), which would threshold to
+    //   all-0 on a 1-bit/2-bit destination if iconPMap were mistakenly used.
+    let mut cicn = test_one_bit_cicon();
+    cicn[82] = 0b1111_1100; // iconMask
+    cicn[83] = 0b1100_1111; // iconBMap
+    cicn[94..96].copy_from_slice(&0xffffu16.to_be_bytes()); // white R
+    cicn[96..98].copy_from_slice(&0xffffu16.to_be_bytes()); // white G
+    cicn[98..100].copy_from_slice(&0xffffu16.to_be_bytes()); // white B
+    cicn[100] = 0x00;
+
+    loaded
+        .process_file_system
+        .push_vfs_resource(PpcVfsResourceRecord {
+            ref_num: 5,
+            path: "Burning Rubber".to_string(),
+            res_type: u32::from_be_bytes(*b"cicn"),
+            res_id: 1002,
+            name: b"Speedometer".to_vec(),
+            data: cicn.into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+    loaded.cpu.gpr[3] = 1002;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.handled_import_count, 1);
+    let icon_handle = loaded.cpu.gpr[3];
+    assert_ne!(icon_handle, 0);
+
+    // 1. 1-bit GWorld destination: must draw iconBMap gated by iconMask.
+    let scratch = PPC_DATA_BASE + 0x2000;
+    loaded.memory.add_region(scratch, vec![0; 64]);
+    let rect_ptr = scratch;
+    let out_gworld_1 = scratch + 16;
+    let out_gworld_2 = scratch + 24;
+    ppc_write_rect(&mut loaded.memory, rect_ptr, 0, 0, 1, 8).unwrap();
+
+    loaded.cpu.gpr[3] = out_gworld_1;
+    loaded.cpu.gpr[4] = 1; // 1-bit depth
+    loaded.cpu.gpr[5] = rect_ptr;
+    loaded.cpu.gpr[6] = 0;
+    loaded.cpu.gpr[7] = 0;
+    loaded.cpu.gpr[8] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewGWorld);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    let gworld_1 = loaded.memory.read_u32_be(out_gworld_1).unwrap();
+    let front_1 = ppc_front_buffer_for_gworld(&loaded.gworlds, gworld_1).unwrap();
+    // Seed destination with 0b0010_0001 so we verify both 0-writes and mask preservation.
+    for (x, bit) in [0u16, 0, 1, 0, 0, 0, 0, 1].into_iter().enumerate() {
+        ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front_1, (x as i32, 0), bit);
+    }
+
+    loaded.cpu.gpr[3] = gworld_1;
+    loaded.cpu.gpr[4] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetGWorld);
+
+    loaded.cpu.gpr[3] = rect_ptr;
+    loaded.cpu.gpr[4] = icon_handle;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PlotCIcon);
+
+    // Mask is 1111_1100, iconBMap is 1100_1111, initial dst is 0010_0001:
+    // - bits 0..6 come from iconBMap -> 1, 1, 0, 0, 1, 1
+    // - bits 6..8 are outside iconMask -> preserved from dst -> 0, 1
+    let expected_1bit = [1u16, 1, 0, 0, 1, 1, 0, 1];
+    for (x, expected) in expected_1bit.into_iter().enumerate() {
+        assert_eq!(
+            ppc_quickdraw_read_pixel(&mut loaded.memory, front_1, (x as i32, 0)),
+            Some(expected),
+            "1-bit destination pixel {x} should come from iconBMap gated by iconMask"
+        );
+    }
+
+    // 2. 2-bit GWorld destination: also uses iconBMap (black=3, white=0).
+    loaded.cpu.gpr[3] = out_gworld_2;
+    loaded.cpu.gpr[4] = 2; // 2-bit depth
+    loaded.cpu.gpr[5] = rect_ptr;
+    loaded.cpu.gpr[6] = 0;
+    loaded.cpu.gpr[7] = 0;
+    loaded.cpu.gpr[8] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewGWorld);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    let gworld_2 = loaded.memory.read_u32_be(out_gworld_2).unwrap();
+    let front_2 = ppc_front_buffer_for_gworld(&loaded.gworlds, gworld_2).unwrap();
+    for x in 0..8 {
+        ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front_2, (x, 0), 2);
+    }
+
+    loaded.cpu.gpr[3] = gworld_2;
+    loaded.cpu.gpr[4] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetGWorld);
+
+    loaded.cpu.gpr[3] = rect_ptr;
+    loaded.cpu.gpr[4] = icon_handle;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PlotCIcon);
+
+    let expected_2bit = [3u16, 3, 0, 0, 3, 3, 2, 2];
+    for (x, expected) in expected_2bit.into_iter().enumerate() {
+        assert_eq!(
+            ppc_quickdraw_read_pixel(&mut loaded.memory, front_2, (x as i32, 0)),
+            Some(expected),
+            "2-bit destination pixel {x} should come from iconBMap gated by iconMask"
+        );
+    }
+}
+
+#[test]
 fn ppc_plot_icon_suite_draws_selected_members_and_preserves_handles() {
     assert_eq!(
         dispatcher_target_for_import("CarbonLib", "PlotIconSuite"),
