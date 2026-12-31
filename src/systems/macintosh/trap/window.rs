@@ -6069,6 +6069,16 @@ impl super::TrapDispatcher {
                     cpu.write_reg(Register::A7, sp + 4);
                     return Some(Ok(()));
                 }
+                // Inside Macintosh Volume I, I-286: if the specified window is
+                // already the active frontmost window (and at the head of
+                // WindowList), SelectWindow has no effect.
+                if the_window != 0
+                    && the_window == self.front_window
+                    && self.window_list.first() == Some(the_window)
+                {
+                    cpu.write_reg(Register::A7, sp + 4);
+                    return Some(Ok(()));
+                }
                 let previous_front = Some(self.front_window).filter(|&front| front != 0);
                 // Dialog activation redraws its own contents. Ordinary windows
                 // need PaintOne for newly exposed areas, just like BringToFront
