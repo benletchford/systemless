@@ -11665,10 +11665,11 @@ fn window_removal_preserves_a_different_current_port() {
 }
 
 #[test]
-fn window_removal_clears_current_port_aliases_when_no_windows_remain() {
+fn window_removal_falls_back_to_wmgr_cport_when_no_windows_remain() {
     for trap in [0x12D, 0x114] {
         let (mut disp, mut cpu, mut bus) = setup();
         let window = 0x200040;
+        let out = 0x200300;
         disp.window_list.replace(vec![window]);
         disp.front_window = window;
         bus.write_word(window + 16, 10);
@@ -11682,9 +11683,34 @@ fn window_removal_clears_current_port_aliases_when_no_windows_remain() {
         dispatch(&mut disp, trap, &mut cpu, &mut bus)
             .unwrap()
             .unwrap();
-        assert_eq!(*disp.current_port, 0);
 
-        assert_eq!(disp.effective_the_port(&bus, cpu.read_reg(Register::A5)), 0);
+        let wmgr_cport = disp.window_manager_cport;
+        assert_ne!(
+            wmgr_cport, 0,
+            "closing the last window via trap {trap:#x} must initialize WMgrCPort"
+        );
+        assert_eq!(*disp.current_port, wmgr_cport);
+        assert_eq!(
+            disp.effective_the_port(&bus, cpu.read_reg(Register::A5)),
+            wmgr_cport
+        );
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, out);
+        disp.dispatch_quickdraw(true, 0x074, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bus.read_long(out),
+            wmgr_cport,
+            "GetPort after closing the last window via trap {trap:#x} must return WMgrCPort"
+        );
+
+        let (_, _, width, height, _) = disp.screen_mode;
+        assert_eq!(bus.read_word(wmgr_cport + 16) as i16, 0);
+        assert_eq!(bus.read_word(wmgr_cport + 18) as i16, 0);
+        assert_eq!(bus.read_word(wmgr_cport + 20) as i16, height as i16);
+        assert_eq!(bus.read_word(wmgr_cport + 22) as i16, width as i16);
     }
 }
 
