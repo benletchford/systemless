@@ -2066,7 +2066,12 @@ impl MacMemoryBus {
             powerpc_regions: None,
             code_epoch: None,
         };
-        bus.write_word(super::globals::addr::ROM85, 0x7FFF);
+        // ROM85 ($028E): $3FFF reports a Color QuickDraw ROM (Inside Macintosh
+        // Volume V, V-578: bits 15 and 14 both clear) while remaining positive
+        // for signed `TST.W ROM85; BGT` checks. $7FFF sets bit 14 (Mac Plus/SE
+        // without Color QuickDraw) and causes classic 68K games to fall back to
+        // 1-bit rendering paths on an 8-bit framebuffer.
+        bus.write_word(super::globals::addr::ROM85, 0x3FFF);
         bus.write_bytes(
             super::globals::addr::DESK_PATTERN,
             &crate::window_manager::STANDARD_DESKTOP_PATTERN,
@@ -7302,5 +7307,21 @@ mod tests {
         bus.write_long(MIXED_ADDR, 0x8765_4321);
         assert_eq!(bus.code_page_epoch(), Some(stable));
         assert_eq!(bus.store_filter_byte(1 + MIXED_PAGE as usize), Some(0));
+    }
+
+    #[test]
+    fn rom85_boot_value_reports_color_quickdraw_and_stays_positive() {
+        let bus = MacMemoryBus::new(128 * 1024);
+        let rom85 = bus.read_word(crate::memory::globals::addr::ROM85);
+        assert_eq!(rom85, 0x3FFF);
+        assert!(
+            (rom85 as i16) > 0,
+            "ROM85 must stay positive for signed TST.W checks"
+        );
+        assert_eq!(
+            rom85 & 0xC000,
+            0,
+            "ROM85 bits 15 and 14 must be clear to advertise Color QuickDraw"
+        );
     }
 }
