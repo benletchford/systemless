@@ -13633,3 +13633,103 @@ fn draw_dialog_before_show_window_preserves_hidden_visibility_for_reveal() {
         "ShowWindow must draw the movableDBoxProc title bar when revealing the dialog"
     );
 }
+
+#[test]
+fn draw_dialog_erases_static_text_item_with_dctb_background_before_redraw() {
+    // DialogMgr.a draws statText items with TETextBox, which calls EraseRect on
+    // the item rectangle using the dialog port's background (set to dctb's
+    // wContentColor by SetWinColor) before drawing text (Inside Macintosh: Text
+    // (1993), p. 2-116). Without erasing, updating ParamText and redrawing the
+    // dialog (QuickShot Deluxe 2.03's Next/Previous level briefing buttons)
+    // overprints the new level title and description onto the old text.
+    let mut loaded = load_pef_application_with_config(
+        &synthetic_pef_with_import(b"GetNewDialog"),
+        PpcLoadConfig {
+            screen_depth: 16,
+            ..PpcLoadConfig::default()
+        },
+    )
+    .unwrap();
+    let mut dlog = vec![0; 22];
+    dlog[0..2].copy_from_slice(&60i16.to_be_bytes());
+    dlog[2..4].copy_from_slice(&40i16.to_be_bytes());
+    dlog[4..6].copy_from_slice(&160i16.to_be_bytes());
+    dlog[6..8].copy_from_slice(&280i16.to_be_bytes());
+    dlog[8..10].copy_from_slice(&1i16.to_be_bytes()); // dBoxProc
+    dlog[10] = 1; // visible
+    dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
+    let mut ditl = vec![0; 18];
+    ditl[6..8].copy_from_slice(&10i16.to_be_bytes());
+    ditl[8..10].copy_from_slice(&10i16.to_be_bytes());
+    ditl[10..12].copy_from_slice(&30i16.to_be_bytes());
+    ditl[12..14].copy_from_slice(&200i16.to_be_bytes());
+    ditl[14] = PPC_DIALOG_ITEM_STATIC_TEXT;
+    ditl[15] = 2;
+    ditl[16..18].copy_from_slice(b"^0");
+    let dctb = vec![
+        0, 0, 0, 0, // ctSeed
+        0, 0, // ctFlags
+        0, 0, // one entry
+        0, 0, // wContentColor
+        0xbb, 0xbb, 0xbb, 0xbb, 0xbb, 0xbb,
+    ];
+    for (kind, data) in [(*b"DLOG", dlog), (*b"DITL", ditl), (*b"dctb", dctb)] {
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num: *loaded.process_file_system.current_resource_file,
+                path: String::new(),
+                res_type: u32::from_be_bytes(kind),
+                res_id: 128,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+
+    loaded.cpu.gpr[3] = 128;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = u32::MAX;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetNewDialog);
+    let dialog = loaded.cpu.gpr[3];
+    assert_ne!(dialog, 0);
+
+    loaded.param_text.set_slot(0, b"WWWWWWWWWWWW".to_vec());
+    loaded.cpu.gpr[3] = dialog;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::DrawDialog);
+
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let bounds = ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+    let expected_grey = ppc_rgb_color_to_rgb555(PpcRgbColor {
+        red: 0xbbbb,
+        green: 0xbbbb,
+        blue: 0xbbbb,
+    });
+    let trailing_x0 = i32::from(bounds.1) + 50;
+    let trailing_x1 = i32::from(bounds.1) + 150;
+    let y0 = i32::from(bounds.0) + 10;
+    let y1 = i32::from(bounds.0) + 30;
+    let had_initial_ink = (y0..y1).any(|y| {
+        (trailing_x0..trailing_x1).any(|x| {
+            ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)) != Some(expected_grey)
+        })
+    });
+    assert!(had_initial_ink, "initial ParamText string must draw ink in the trailing region");
+
+    loaded.param_text.set_slot(0, b"I".to_vec());
+    loaded.cpu.gpr[3] = dialog;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::DrawDialog);
+
+    for y in y0..y1 {
+        for x in trailing_x0..trailing_x1 {
+            assert_eq!(
+                ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)),
+                Some(expected_grey),
+                "stale statText ink at ({x}, {y}) must be erased to the dctb content colour"
+            );
+        }
+    }
+}
