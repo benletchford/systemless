@@ -16361,8 +16361,15 @@ impl super::TrapDispatcher {
         bus.write_word(port + 72, 1); // +72 txMode (srcOr)
         bus.write_word(port + 74, 0); // +74 txSize
         bus.write_long(port + 76, 0); // +76 spExtra
-        bus.write_long(port + 80, 0x00000021); // +80 fgColor (blackColor=33)
-        bus.write_long(port + 84, 0x0000001E); // +84 bkColor (whiteColor=30)
+        // In a CGrafPort, fgColor (+80) and bkColor (+84) hold resolved pixel
+        // values for black and white rather than classic GrafPort planar color
+        // constants (blackColor=33 / whiteColor=30). Resolve them against the
+        // port's PixMap ColorTable so guest code that reads or directly writes
+        // port->fgColor / port->bkColor after OpenCPort/InitCPort/NewCWindow/
+        // NewGWorld sees authoritative pixel indices.
+        // Inside Macintosh Volume V, pp. V-48, V-67; Imaging With QuickDraw, p. 4-125.
+        bus.write_long(port + 80, 0x000000FF); // +80 fgColor (resolved below)
+        bus.write_long(port + 84, 0x00000000); // +84 bkColor (resolved below)
         bus.write_word(port + 88, 0); // +88 colrBit
         bus.write_word(port + 90, 0); // +90 patStretch
         bus.write_long(port + 92, 0); // +92 picSave
@@ -16373,6 +16380,15 @@ impl super::TrapDispatcher {
             .remove_quickdraw_hilite_color(port);
         self.port_draw_states.insert(port, PortDrawState::default());
         self.port_pen_patterns_written.remove(&port);
+        self.resolve_port_color_pixels(
+            bus,
+            port,
+            (0, 0, 0),
+            (0xFFFF, 0xFFFF, 0xFFFF),
+            true,
+            true,
+            false,
+        );
     }
 
     /// Allocate the main GDevice in guest memory if not yet done.
@@ -20504,6 +20520,30 @@ impl super::TrapDispatcher {
         use_screen_itable: bool,
     ) {
         let port = *self.current_port;
+        let fg_color = self.fg_color;
+        let bg_color = self.bg_color;
+        self.resolve_port_color_pixels(
+            bus,
+            port,
+            fg_color,
+            bg_color,
+            foreground,
+            background,
+            use_screen_itable,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve_port_color_pixels(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        port: u32,
+        fg_color: (u16, u16, u16),
+        bg_color: (u16, u16, u16),
+        foreground: bool,
+        background: bool,
+        use_screen_itable: bool,
+    ) {
         if port == 0
             || !self.port_allows_draw_state_memory_sync(bus, port)
             || (bus.read_word(port + 6) & 0xC000) != 0xC000
@@ -20548,7 +20588,7 @@ impl super::TrapDispatcher {
         let logical_screen_clut = *self.color_manager_clut;
 
         if foreground {
-            let rgb = [self.fg_color.0, self.fg_color.1, self.fg_color.2];
+            let rgb = [fg_color.0, fg_color.1, fg_color.2];
             let pixel = if use_screen_itable && screen_itable {
                 // The screen GDevice's inverse table follows its logical
                 // ColorTable, not the independently animated video DAC.
@@ -20561,7 +20601,7 @@ impl super::TrapDispatcher {
             *self.resolved_port_color_fields.entry(port).or_default() |= 0x01;
         }
         if background {
-            let rgb = [self.bg_color.0, self.bg_color.1, self.bg_color.2];
+            let rgb = [bg_color.0, bg_color.1, bg_color.2];
             let pixel = if use_screen_itable && screen_itable {
                 Self::screen_itable_index(&logical_screen_clut, rgb)
             } else {

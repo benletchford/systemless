@@ -32748,3 +32748,91 @@ fn copy_bits_converts_between_direct_color_depths() {
         assert_eq!(bus.read_bytes(dst_scale_base, 2), explicit_shrunk);
         d.screen_palette_fade_active = false;
     }
+
+    #[test]
+    fn opencport_and_initcport_resolve_fg_bk_pixels_and_honor_direct_guest_writes() {
+        let (mut d, mut cpu, mut bus) = setup();
+        d.ensure_main_gdevice(&mut bus);
+
+        let port = bus.alloc(108);
+        bus.fill_zeros(port, 108);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, port);
+        d.dispatch_quickdraw(true, 0x200, &mut cpu, &mut bus) // OpenCPort ($AA00)
+            .unwrap()
+            .unwrap();
+
+        // OpenCPort must initialize fgColor/bkColor to resolved 8bpp black/white
+        // pixel indices (255/0), not classic 1-bit planar constants (0x21/0x1E).
+        assert_eq!(bus.read_long(port + 80), 0xFF);
+        assert_eq!(bus.read_long(port + 84), 0x00);
+        assert_eq!(d.resolved_port_color_fields.get(&port).copied(), Some(0x03));
+
+        // Point the offscreen CGrafPort's PixMap at a 16x8 8bpp buffer.
+        let pm_handle = bus.read_long(port + 2);
+        let pm_ptr = bus.read_long(pm_handle);
+        let offscreen_base = bus.alloc(16 * 8);
+        bus.fill_zeros(offscreen_base, 16 * 8);
+        bus.write_long(pm_ptr, offscreen_base);
+        bus.write_word(pm_ptr + 4, 0x8000 | 16);
+        bus.write_word(pm_ptr + 6, 0);
+        bus.write_word(pm_ptr + 8, 0);
+        bus.write_word(pm_ptr + 10, 8);
+        bus.write_word(pm_ptr + 12, 16);
+        bus.write_word(pm_ptr + 32, 8);
+        bus.write_word(port + 16, 0);
+        bus.write_word(port + 18, 0);
+        bus.write_word(port + 20, 8);
+        bus.write_word(port + 22, 16);
+
+        // Guest directly writes indexed pixel values to port->fgColor (+80) and
+        // port->bkColor (+84) without calling RGBForeColor/ForeColor/PmForeColor
+        // (matching Hellcats Over the Pacific's instrument panel builder).
+        bus.write_long(port + 80, 0xD2);
+        bus.write_long(port + 84, 0xC8);
+
+        // EraseRect(0, 0, 8, 16) must fill using the directly written bkColor (0xC8).
+        let rect_ptr = bus.alloc(8);
+        bus.write_word(rect_ptr, 0);
+        bus.write_word(rect_ptr + 2, 0);
+        bus.write_word(rect_ptr + 4, 8);
+        bus.write_word(rect_ptr + 6, 16);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, rect_ptr);
+        d.dispatch_quickdraw(true, 0x0A3, &mut cpu, &mut bus) // EraseRect ($A8A3)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_byte(offscreen_base + 3 * 16 + 4), 0xC8);
+
+        // MoveTo(2, 3) then Line(5, 0) must draw using the directly written fgColor (0xD2).
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_word(TEST_SP, 3); // v
+        bus.write_word(TEST_SP + 2, 2); // h
+        d.dispatch_quickdraw(true, 0x093, &mut cpu, &mut bus) // MoveTo ($A893)
+            .unwrap()
+            .unwrap();
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_word(TEST_SP, 0); // dv
+        bus.write_word(TEST_SP + 2, 5); // dh
+        d.dispatch_quickdraw(true, 0x092, &mut cpu, &mut bus) // Line ($A892)
+            .unwrap()
+            .unwrap();
+        for x in 2..=7 {
+            assert_eq!(
+                bus.read_byte(offscreen_base + 3 * 16 + x),
+                0xD2,
+                "expected directly written fgColor 0xD2 at ({x}, 3)"
+            );
+        }
+        assert_eq!(bus.read_byte(offscreen_base + 3 * 16 + 1), 0xC8);
+
+        // InitCPort ($AA01) must re-resolve fgColor/bkColor to black/white pixel indices.
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, port);
+        d.dispatch_quickdraw(true, 0x201, &mut cpu, &mut bus) // InitCPort ($AA01)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_long(port + 80), 0xFF);
+        assert_eq!(bus.read_long(port + 84), 0x00);
+        assert_eq!(d.resolved_port_color_fields.get(&port).copied(), Some(0x03));
+    }
