@@ -6324,7 +6324,8 @@ fn parse_indexed_bits_rect(
     // mode
     let mode = bus.read_word(pos);
     pos += 2;
-    let mode_base = mode & 0x003F;
+    // Strip ditherCopy (bit 6, $40) and the pattern-mode bit (bit 3, $08).
+    let mode_base = mode & 0x0037;
 
     if trace_pict_enabled() {
         let kind = if packed { "PackBits" } else { "Bits" };
