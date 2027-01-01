@@ -147,7 +147,7 @@ fn native_textedit_and_scrap_manager_share_the_text_flavor() {
     let probe = loaded.run_with_hle_imports(64);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 5);
-    assert_eq!(loaded.memory.read_u32_be(offset_ptr), Some(0));
+    assert_eq!(loaded.memory.read_u32_be(offset_ptr), Some(8));
     assert_eq!(
         ppc_handle_bytes(
             &mut loaded.memory,
@@ -216,7 +216,7 @@ fn attached_desktop_scrap_mutations_cross_isa_immediately() {
     native.cpu.gpr[5] = native_offset;
     run_test_import(&mut native, PpcImportDispatcherTarget::GetScrap);
     assert_eq!(native.cpu.gpr[3], 13);
-    assert_eq!(native.memory.read_u32_be(native_offset), Some(0));
+    assert_eq!(native.memory.read_u32_be(native_offset), Some(8));
     assert_eq!(native.scrap.desktop.summary().count, 2);
 }
 
@@ -365,4 +365,76 @@ fn cloned_native_adapter_detaches_desktop_scrap() {
         b"detached".to_vec()
     );
     assert_eq!(detached.scrap.desktop.summary().count, 1);
+}
+
+#[test]
+fn ppc_put_scrap_zero_length_and_get_scrap_serialized_offset() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PutScrap")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x2800;
+    let offset_ptr = scratch + 0x40;
+    loaded.memory.add_region(scratch, vec![0; 0x80]);
+    loaded.memory.write_bytes(scratch, b"XYZ").unwrap();
+
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ZeroScrap);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+
+    // 1-byte odd-length flavor: 8-byte header + 1 byte data + 1 byte pad = 10 bytes.
+    loaded.cpu.gpr[3] = 1;
+    loaded.cpu.gpr[4] = u32::from_be_bytes(*b"PREF");
+    loaded.cpu.gpr[5] = scratch;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PutScrap);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+
+    // 0-byte flavor: valid per Inside Macintosh; 8-byte header + 0 bytes data = 8 bytes.
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = u32::from_be_bytes(*b"EMPT");
+    loaded.cpu.gpr[5] = scratch;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PutScrap);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+
+    // 3-byte flavor after the 10-byte and 8-byte entries: payload starts at offset 10 + 8 + 8 = 26.
+    loaded.cpu.gpr[3] = 3;
+    loaded.cpu.gpr[4] = u32::from_be_bytes(*b"TEXT");
+    loaded.cpu.gpr[5] = scratch;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PutScrap);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+
+    // Negative length and non-zero length with a nil pointer still return paramErr (-50).
+    loaded.cpu.gpr[3] = (-1i32) as u32;
+    loaded.cpu.gpr[4] = u32::from_be_bytes(*b"BAD ");
+    loaded.cpu.gpr[5] = scratch;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PutScrap);
+    assert_eq!(loaded.cpu.gpr[3] as i32, -50);
+
+    loaded.cpu.gpr[3] = 3;
+    loaded.cpu.gpr[4] = u32::from_be_bytes(*b"NULL");
+    loaded.cpu.gpr[5] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PutScrap);
+    assert_eq!(loaded.cpu.gpr[3] as i32, -50);
+
+    for (flavor, expected_len, expected_offset) in [
+        (*b"PREF", 1u32, 8u32),
+        (*b"EMPT", 0u32, 18u32),
+        (*b"TEXT", 3u32, 26u32),
+    ] {
+        loaded.memory.write_u32_be(offset_ptr, 0xFFFF_FFFF).unwrap();
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = u32::from_be_bytes(flavor);
+        loaded.cpu.gpr[5] = offset_ptr;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::GetScrap);
+        assert_eq!(loaded.cpu.gpr[3], expected_len);
+        assert_eq!(loaded.memory.read_u32_be(offset_ptr), Some(expected_offset));
+    }
+
+    // Offsets match the serialized scrap handle exposed by InfoScrap.
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::InfoScrap);
+    let info = loaded.cpu.gpr[3];
+    let handle = loaded.memory.read_u32_be(info + 4).unwrap();
+    let base = loaded.memory.read_u32_be(handle).unwrap();
+    assert_eq!(loaded.memory.read_u32_be(info), Some(30));
+    assert_eq!(loaded.memory.read_u8(base + 8), Some(b'X'));
+    assert_eq!(
+        [0, 1, 2].map(|i| loaded.memory.read_u8(base + 26 + i).unwrap()),
+        *b"XYZ"
+    );
 }

@@ -281,7 +281,7 @@ fn ppc_get_scrap(
         return (i32::from(crate::scrap_manager::NO_TYPE_ERR)) as u32;
     };
     if params.offset_ptr != 0 {
-        let _ = memory.write_u32_be(params.offset_ptr, flavor.payload_offset);
+        let _ = memory.write_u32_be(params.offset_ptr, flavor.serialized_offset);
     }
     if !params.is_query_only() {
         let result = ppc_allocator_view_resize_handle(
