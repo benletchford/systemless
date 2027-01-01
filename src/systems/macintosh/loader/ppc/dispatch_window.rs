@@ -303,6 +303,7 @@ fn ppc_finalize_window_geometry_transition(
         memory,
         gworlds,
         window_list,
+        handles,
         window,
         was_visible,
         previous_structure,
@@ -1098,6 +1099,7 @@ pub(super) fn dispatch_window_import(
                         memory,
                         gworlds,
                         window_list,
+                        handles,
                         window,
                         was_visible,
                         previous_structure,
@@ -3461,10 +3463,12 @@ fn ppc_standard_desktop_pixels(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_repaint_window_geometry_transition(
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
     window_list: &SharedProcessWindowList,
+    handles: &[PpcHandleRecord],
     window: u32,
     was_visible: bool,
     previous_structure: Option<(i16, i16, i16, i16)>,
@@ -3481,6 +3485,40 @@ pub(super) fn ppc_repaint_window_geometry_transition(
     let Some(exposed) = ppc_union_bounds(previous_structure, next_structure) else {
         return;
     };
+    // Moving or shrinking a window uncovers any window behind it that
+    // intersected the old structure bounds. PaintBehind erases those newly
+    // exposed content areas to each behind window's background color before
+    // its update event runs, so the old frame and title bar do not bleed
+    // through windows whose update handlers do not call EraseRect first
+    // (Inside Macintosh Volume I (1985), I-289, I-290, I-296).
+    if let Some(previous) = previous_structure {
+        let uncovered_parts: Vec<(i16, i16, i16, i16)> = match next_structure {
+            Some(next) => crate::window_manager::rect_difference_parts(previous, next),
+            None => vec![previous],
+        };
+        if !uncovered_parts.is_empty() {
+            for behind in window_list
+                .windows()
+                .into_iter()
+                .skip_while(|&candidate| candidate != window)
+                .skip(1)
+            {
+                if !ppc_window_is_visible(memory, behind) {
+                    continue;
+                }
+                for &part in &uncovered_parts {
+                    ppc_erase_exposed_window_content(
+                        memory,
+                        gworlds,
+                        window_list,
+                        handles,
+                        behind,
+                        part,
+                    );
+                }
+            }
+        }
+    }
     ppc_restore_window_removal_exposure(
         memory,
         gworlds,
@@ -5850,6 +5888,7 @@ pub(super) fn ppc_dispatch_legacy_window(
                 memory,
                 gworlds,
                 window_list,
+                handles,
                 window,
                 was_visible,
                 Some(structure),
@@ -7006,6 +7045,7 @@ pub(super) fn ppc_dispatch_legacy_window(
                     memory,
                     gworlds,
                     window_list,
+                    handles,
                     window,
                     visible,
                     Some(structure),
@@ -7122,6 +7162,7 @@ pub(super) fn ppc_dispatch_legacy_window(
                             memory,
                             gworlds,
                             window_list,
+                            handles,
                             params.window_ptr(),
                             was_visible,
                             previous_structure,
@@ -8736,6 +8777,7 @@ pub(super) fn ppc_dispatch_drag_window(
                     memory,
                     gworlds,
                     window_list,
+                    handles,
                     call.window,
                     true,
                     Some(state.original_structure),
