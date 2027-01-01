@@ -146,7 +146,7 @@ fn native_list_manager_stores_cells_rows_selection_and_geometry_in_public_record
     assert_eq!(loaded.memory.read_u16_be(length_ptr), Some(3));
     assert_eq!(
         ppc_memory_read_bytes(&mut loaded.memory, output_ptr, 5),
-        Some(b"XXXXX".to_vec())
+        Some(b"PilXX".to_vec())
     );
 
     loaded.cpu.pc = loaded.entry_pc;
@@ -1466,4 +1466,64 @@ fn list_scroll_arrow_repeats_while_it_is_held() {
     loaded.run_with_hle_imports(64);
     assert_eq!(first_visible_row(&mut loaded, list), 4);
     release_list(&mut loaded, (50, 60));
+}
+
+#[test]
+fn ppc_lget_cell_truncates_cell_data_to_buffer_capacity() {
+    let (mut loaded, list) = scrolling_test_list();
+    let src_ptr = PPC_DATA_BASE + 0x1000;
+    let out_ptr = PPC_DATA_BASE + 0x1040;
+    let len_ptr = PPC_DATA_BASE + 0x1080;
+    loaded.memory.add_region(src_ptr, b"ABCDEFGH".to_vec());
+    loaded.memory.add_region(out_ptr, vec![0xA5; 8]);
+    loaded.memory.add_region(len_ptr, vec![0; 4]);
+
+    let cell = (0u32 << 16) | 0;
+    loaded.cpu.gpr[3] = src_ptr;
+    loaded.cpu.gpr[4] = 8;
+    loaded.cpu.gpr[5] = cell;
+    loaded.cpu.gpr[6] = list;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::LSetCell);
+
+    // Shorter buffer: Inside Macintosh: More Macintosh Toolbox (1993),
+    // pp. 4-82--4-83 specifies copying up to dataLen bytes and leaving
+    // trailing buffer bytes untouched.
+    loaded.memory.write_u16_be(len_ptr, 3).unwrap();
+    loaded.cpu.gpr[3] = out_ptr;
+    loaded.cpu.gpr[4] = len_ptr;
+    loaded.cpu.gpr[5] = cell;
+    loaded.cpu.gpr[6] = list;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::LGetCell);
+    assert_eq!(loaded.memory.read_u16_be(len_ptr), Some(3));
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, out_ptr, 8),
+        Some(b"ABC\xA5\xA5\xA5\xA5\xA5".to_vec())
+    );
+
+    // Zero-length buffer copies no bytes and reports 0.
+    loaded.memory.write_bytes(out_ptr, &[0x5A; 8]).unwrap();
+    loaded.memory.write_u16_be(len_ptr, 0).unwrap();
+    loaded.cpu.gpr[3] = out_ptr;
+    loaded.cpu.gpr[4] = len_ptr;
+    loaded.cpu.gpr[5] = cell;
+    loaded.cpu.gpr[6] = list;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::LGetCell);
+    assert_eq!(loaded.memory.read_u16_be(len_ptr), Some(0));
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, out_ptr, 8),
+        Some(vec![0x5A; 8])
+    );
+
+    // Cell outside dataBounds leaves buffer and length untouched.
+    loaded.memory.write_u16_be(len_ptr, 4).unwrap();
+    loaded.cpu.gpr[3] = out_ptr;
+    loaded.cpu.gpr[4] = len_ptr;
+    loaded.cpu.gpr[5] = (99u32 << 16) | 99;
+    loaded.cpu.gpr[6] = list;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::LGetCell);
+    assert_eq!(loaded.memory.read_u16_be(len_ptr), Some(4));
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, out_ptr, 8),
+        Some(vec![0x5A; 8])
+    );
 }

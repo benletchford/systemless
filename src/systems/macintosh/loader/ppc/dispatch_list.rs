@@ -531,20 +531,22 @@ pub(super) fn dispatch_list_import(context: PpcListDispatchContext<'_>) -> Optio
         }
         PpcImportDispatcherTarget::LGetCell => {
             let length_ptr = cpu.gpr[4];
-            let requested = usize::from(memory.read_u16_be(length_ptr).unwrap_or(0));
+            let requested = usize::from(
+                (memory.read_u16_be(length_ptr).unwrap_or(0) as i16).max(0) as u16,
+            );
             let v = (cpu.gpr[5] >> 16) as u16 as i16;
             let h = cpu.gpr[5] as u16 as i16;
             list_manager.with_record_ref(cpu.gpr[6], |record| {
                 if ppc_list_cell_index(record, v, h).is_some() {
                     let bytes = record.cells.get(&(v, h)).map(Vec::as_slice).unwrap_or(&[]);
                     // More Macintosh Toolbox (1993), pp. 4-82--4-83: dataLen is
-                    // an in/out buffer capacity. A short buffer is left
-                    // untouched, including its original capacity, rather than
-                    // receiving a truncated cell.
-                    if bytes.len() <= requested
-                        && (bytes.is_empty() || memory.write_bytes(cpu.gpr[3], bytes).is_some())
+                    // an in/out buffer capacity. Copy up to dataLen bytes and
+                    // write back the number of bytes actually copied.
+                    let copy_len = bytes.len().min(requested);
+                    if copy_len == 0
+                        || memory.write_bytes(cpu.gpr[3], &bytes[..copy_len]).is_some()
                     {
-                        let _ = memory.write_u16_be(length_ptr, bytes.len() as u16);
+                        let _ = memory.write_u16_be(length_ptr, copy_len as u16);
                     }
                 }
             });
