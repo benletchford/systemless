@@ -16998,6 +16998,104 @@ fn copy_bits_converts_between_direct_color_depths() {
     }
 
     #[test]
+    fn copy_bits_strips_pattern_mode_bit_for_transparent_and_boolean_modes() {
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        d.fg_color = (0, 0, 0);
+        d.bg_color = (0xFFFF, 0xFFFF, 0xFFFF);
+
+        let src_pixmap = 0x306100u32;
+        let dst_pixmap = 0x306200u32;
+        let src_base = 0x307000u32;
+        let dst_base = 0x308000u32;
+        let ctab_handle = 0x309000u32;
+        let src_rect = 0x30A000u32;
+        let dst_rect = 0x30A010u32;
+
+        // 8bpp indexed color table: idx 0 = white (bg), idx 1 = cyan sky, idx 2 = dark gray railing.
+        write_color_table(
+            &mut bus,
+            ctab_handle,
+            1026,
+            &[
+                (0, 0xFFFF, 0xFFFF, 0xFFFF),
+                (1, 0x0000, 0xFFFF, 0xFFFF),
+                (2, 0x4000, 0x4000, 0x4000),
+            ],
+        );
+
+        for (pm, base) in [(src_pixmap, src_base), (dst_pixmap, dst_base)] {
+            bus.write_long(pm, base);
+            bus.write_word(pm + 4, 0x8000 | 4); // PixMap, rowBytes = 4
+            write_rect(&mut bus, pm + 6, 0, 0, 1, 4);
+            bus.write_word(pm + 14, 0); // pmVersion
+            bus.write_word(pm + 16, 0); // packType
+            bus.write_long(pm + 18, 0); // packSize
+            bus.write_long(pm + 22, 0x0048_0000); // hRes
+            bus.write_long(pm + 26, 0x0048_0000); // vRes
+            bus.write_word(pm + 30, 0); // chunky
+            bus.write_word(pm + 32, 8); // 8bpp
+            bus.write_word(pm + 34, 1); // cmpCount
+            bus.write_word(pm + 36, 8); // cmpSize
+            bus.write_long(pm + 38, 0); // planeBytes
+            bus.write_long(pm + 42, ctab_handle); // pmTable
+            bus.write_long(pm + 46, 0); // pmReserved
+        }
+        write_rect(&mut bus, src_rect, 0, 0, 1, 4);
+        write_rect(&mut bus, dst_rect, 0, 0, 1, 4);
+
+        // Source has [white(0), gray(2), white(0), gray(2)]; dest has cyan sky [1, 1, 1, 1].
+        bus.write_bytes(src_base, &[0, 2, 0, 2]);
+        bus.write_bytes(dst_base, &[1, 1, 1, 1]);
+
+        // CopyBits ($A8EC) with mode = 44 (transparent 36 | patCopy 8):
+        // bit 3 must be stripped so white source pixels stay transparent.
+        const TEST_SP: u32 = 0x000F_0000;
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0); // maskRgn
+        bus.write_word(TEST_SP + 4, 44); // transparent + patCopy
+        bus.write_long(TEST_SP + 6, dst_rect);
+        bus.write_long(TEST_SP + 10, src_rect);
+        bus.write_long(TEST_SP + 14, dst_pixmap);
+        bus.write_long(TEST_SP + 18, src_pixmap);
+        assert!(d
+            .dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+        assert_eq!(bus.read_bytes(dst_base, 4), vec![1, 2, 1, 2]);
+
+        // CopyBits ($A8EC) with mode = 108 (ditherCopy 64 | transparent 36 | patCopy 8):
+        bus.write_bytes(dst_base, &[1, 1, 1, 1]);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0);
+        bus.write_word(TEST_SP + 4, 108);
+        bus.write_long(TEST_SP + 6, dst_rect);
+        bus.write_long(TEST_SP + 10, src_rect);
+        bus.write_long(TEST_SP + 14, dst_pixmap);
+        bus.write_long(TEST_SP + 18, src_pixmap);
+        assert!(d
+            .dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+        assert_eq!(bus.read_bytes(dst_base, 4), vec![1, 2, 1, 2]);
+
+        // copy_bits_common (StdBits path) with mode = 44 (transparent + patCopy):
+        bus.write_bytes(dst_base, &[1, 1, 1, 1]);
+        assert!(d
+            .copy_bits_common(
+                &mut cpu,
+                &mut bus,
+                src_pixmap,
+                dst_pixmap,
+                src_rect,
+                dst_rect,
+                44,
+                0,
+            )
+            .is_ok());
+        assert_eq!(bus.read_bytes(dst_base, 4), vec![1, 2, 1, 2]);
+    }
+
+    #[test]
     fn copy_bits_1bpp_to_4bpp_applies_transfer_modes_via_copybits_and_stdbits() {
         let (mut d, mut cpu, mut bus) = setup_with_port();
         d.fg_color = (0, 0, 0);

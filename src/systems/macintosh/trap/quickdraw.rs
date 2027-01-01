@@ -3461,7 +3461,11 @@ impl super::TrapDispatcher {
                 let dst_left = bus.read_word(dst_rect_ptr + 2) as i16;
                 let dst_bottom = bus.read_word(dst_rect_ptr + 4) as i16;
                 let dst_right = bus.read_word(dst_rect_ptr + 6) as i16;
-                let mode_base = (mode & 0x3F) as u16;
+                // Strip ditherCopy (bit 6, $40) and the pattern-mode bit (bit 3, $08).
+                // CopyBits/StdBits operate on a source bitmap/pixmap without a pattern,
+                // so classic Color QuickDraw ignores bit 3 (e.g., patCopy=$08 -> srcCopy=$00,
+                // transparent+patCopy=$2C (44) -> transparent=$24 (36)).
+                let mode_base = (mode & 0x37) as u16;
                 let source_bounds_are_original = src_info.bounds_bottom > src_info.bounds_top
                     && src_info.bounds_right > src_info.bounds_left;
                 let destination_bounds_are_authoritative = dst_info.bounds_bottom
@@ -21161,7 +21165,8 @@ impl super::TrapDispatcher {
         let dst_left = bus.read_word(dst_rect_ptr + 2) as i16;
         let dst_bottom = bus.read_word(dst_rect_ptr + 4) as i16;
         let dst_right = bus.read_word(dst_rect_ptr + 6) as i16;
-        let mode_base = (mode & 0x3F) as u16;
+        // Strip ditherCopy (bit 6, $40) and the pattern-mode bit (bit 3, $08).
+        let mode_base = (mode & 0x37) as u16;
         let source_bounds_are_original = src_info.bounds_bottom > src_info.bounds_top
             && src_info.bounds_right > src_info.bounds_left;
         let destination_bounds_are_authoritative = dst_info.bounds_bottom > dst_info.bounds_top
