@@ -14420,3 +14420,143 @@ fn basic_window_manager_port_draw_state_reloads_pen_and_text_fields() {
         ppc_port_rgb_colors(&mut loaded.memory, port).unwrap()
     );
 }
+
+#[test]
+fn move_window_erases_uncovered_behind_window_content_including_former_title_bar() {
+    let pef = synthetic_pef_with_import(b"MoveWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let bounds_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(bounds_ptr, vec![0; 32]);
+    // Back window ("Score") on the right; front window starts overlapping it
+    // so the front window's title bar (y = 81..100) sits directly inside the
+    // back window's content area (y = 60..200).
+    let back = create_test_cwindow(
+        &mut loaded,
+        bounds_ptr,
+        (60, 300, 200, 500),
+        0,
+        true,
+        u32::MAX,
+    );
+    let front = create_test_cwindow(
+        &mut loaded,
+        bounds_ptr,
+        (100, 220, 240, 460),
+        0,
+        true,
+        u32::MAX,
+    );
+    let screen = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    // Paint a distinctive non-white pixel in the front window's content to
+    // verify MoveWindow preserves its own moved bits, and paint a dark pixel
+    // where the front window's title bar overlaps the back window's content.
+    let marker = PpcRgbColor {
+        red: 0x0000,
+        green: 0x0000,
+        blue: 0xffff,
+    };
+    let back_surface =
+        ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, back).unwrap();
+    let expected_white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, back_surface, PPC_RGB_WHITE)
+            .unwrap();
+    let front_surface =
+        ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, front).unwrap();
+    let expected_marker =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, front_surface, marker).unwrap();
+    ppc_quickdraw_write_pixel(&mut loaded.memory, screen, (260, 140), marker);
+    ppc_quickdraw_write_pixel(&mut loaded.memory, screen, (350, 90), PPC_RGB_BLACK);
+    ppc_quickdraw_write_pixel(&mut loaded.memory, screen, (350, 130), PPC_RGB_BLACK);
+    // Also paint a marker in the uncovered part of the back window (outside
+    // front's structure) to verify untouched pixels are preserved.
+    ppc_quickdraw_write_pixel(&mut loaded.memory, screen, (480, 180), marker);
+
+    // Move front window away to the left (left=20, top=60).
+    loaded.cpu.gpr[3] = front;
+    loaded.cpu.gpr[4] = 20;
+    loaded.cpu.gpr[5] = 60;
+    loaded.cpu.gpr[6] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::MoveWindow);
+
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, screen, (350, 90)),
+        Some(expected_white),
+        "MoveWindow must erase where the moved window's title bar overlapped a window behind it",
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, screen, (350, 130)),
+        Some(expected_white),
+        "MoveWindow must erase where the moved window's content overlapped a window behind it",
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, screen, (480, 180)),
+        Some(expected_marker),
+        "MoveWindow must preserve untouched pixels of the window behind it",
+    );
+    // Front window's content shifted by (-200, -40): (260, 140) -> (60, 100).
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, screen, (60, 100)),
+        Some(expected_marker),
+        "MoveWindow must preserve the moved window's own copied content bits",
+    );
+}
+
+#[test]
+fn size_window_shrink_erases_uncovered_behind_window_content() {
+    let pef = synthetic_pef_with_import(b"SizeWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let bounds_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(bounds_ptr, vec![0; 32]);
+    let back = create_test_cwindow(
+        &mut loaded,
+        bounds_ptr,
+        (60, 260, 220, 460),
+        0,
+        true,
+        u32::MAX,
+    );
+    let front = create_test_cwindow(
+        &mut loaded,
+        bounds_ptr,
+        (80, 100, 200, 400),
+        0,
+        true,
+        u32::MAX,
+    );
+    let screen = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let back_surface =
+        ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, back).unwrap();
+    let expected_white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, back_surface, PPC_RGB_WHITE)
+            .unwrap();
+    let marker = PpcRgbColor {
+        red: 0x0000,
+        green: 0x0000,
+        blue: 0xffff,
+    };
+    let front_surface =
+        ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, front).unwrap();
+    let expected_marker =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, front_surface, marker).unwrap();
+    ppc_quickdraw_write_pixel(&mut loaded.memory, screen, (150, 140), marker);
+    ppc_quickdraw_write_pixel(&mut loaded.memory, screen, (350, 140), PPC_RGB_BLACK);
+
+    // Shrink front window width from 300 to 120 (right moves from 400 to 220),
+    // uncovering (260..400, 80..200) of the back window.
+    loaded.cpu.gpr[3] = front;
+    loaded.cpu.gpr[4] = 120;
+    loaded.cpu.gpr[5] = 120;
+    loaded.cpu.gpr[6] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SizeWindow);
+
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, screen, (350, 140)),
+        Some(expected_white),
+        "shrinking a front window must erase newly uncovered content of windows behind it",
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, screen, (150, 140)),
+        Some(expected_marker),
+        "shrinking a front window must preserve its own remaining content",
+    );
+}
