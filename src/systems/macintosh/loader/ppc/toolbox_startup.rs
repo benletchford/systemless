@@ -146,6 +146,8 @@ pub struct PpcToolboxStartupState {
     pub(super) last_idle_event_avail_record: Option<(u32, [u8; 16])>,
     /// Unvalidated `updateEvt` polls seen in the current tick, kept across slices.
     pub(super) recurring_update_poll: PpcRecurringUpdatePollState,
+    /// Saved `visRgn` storage for active `BeginUpdate`/`EndUpdate` pairs, keyed by window.
+    pub(super) saved_vis_regions: std::collections::BTreeMap<u32, Vec<u8>>,
     pub(super) event_loop_timers: Vec<PpcEventLoopTimerRecord>,
     pub(super) next_event_loop_timer_ref: u32,
     pub(super) carbon_event_handlers: Vec<PpcCarbonEventHandlerRecord>,
@@ -330,6 +332,7 @@ impl Default for PpcToolboxStartupState {
             event_avail_work_epoch: 0,
             last_idle_event_avail_record: None,
             recurring_update_poll: PpcRecurringUpdatePollState::default(),
+            saved_vis_regions: std::collections::BTreeMap::new(),
             event_loop_timers: Vec::new(),
             next_event_loop_timer_ref: 0x100,
             carbon_event_handlers: Vec::new(),

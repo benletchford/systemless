@@ -14702,3 +14702,101 @@ fn size_window_shrink_erases_uncovered_behind_window_content() {
         "shrinking a front window must preserve its own remaining content",
     );
 }
+
+#[test]
+fn ppc_begin_update_clips_vis_and_clears_update_and_end_update_restores_vis() {
+    // Inside Macintosh: Macintosh Toolbox Essentials (1992), pp. 4-106--4-107:
+    // BeginUpdate saves visRgn, replaces it with visRgn ∩ local(updateRgn),
+    // and empties updateRgn without changing the current port. EndUpdate
+    // restores the saved visRgn without discarding new damage accumulated
+    // during the update cycle.
+    let pef = synthetic_pef_with_import(b"BeginUpdate");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 64]);
+
+    let window = create_test_cwindow(&mut loaded, scratch, (40, 50, 160, 250), 0, true, u32::MAX);
+    let vis_rgn = loaded
+        .memory
+        .read_u32_be(window + PPC_CGRAF_PORT_VIS_RGN_OFFSET)
+        .unwrap();
+    let update_rgn = loaded
+        .memory
+        .read_u32_be(window + PPC_CWINDOW_UPDATE_RGN_OFFSET)
+        .unwrap();
+    ppc_set_empty_rgn(&mut loaded.memory, update_rgn).unwrap();
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, vis_rgn),
+        Some((0, 0, 120, 200))
+    );
+
+    // Invalidate local (10, 20, 50, 90) -> global (50, 70, 90, 140).
+    loaded.cpu.gpr[3] = window;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetPort);
+    ppc_write_rect(&mut loaded.memory, scratch + 32, 10, 20, 50, 90).unwrap();
+    loaded.cpu.gpr[3] = scratch + 32;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::InvalRect);
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, update_rgn),
+        Some((50, 70, 90, 140))
+    );
+
+    // BeginUpdate must preserve the current port, narrow visRgn to the local
+    // intersection, and empty updateRgn.
+    loaded
+        .current_gworld
+        .with_mut(|port| *port = PPC_MAIN_GWORLD);
+    loaded.cpu.gpr[3] = window;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::BeginUpdate);
+    assert_eq!(*loaded.current_gworld, PPC_MAIN_GWORLD);
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, update_rgn),
+        Some((0, 0, 0, 0)),
+        "BeginUpdate must empty updateRgn"
+    );
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, vis_rgn),
+        Some((10, 20, 50, 90)),
+        "BeginUpdate must intersect visRgn with local updateRgn"
+    );
+
+    // Damage recorded between BeginUpdate and EndUpdate must survive EndUpdate.
+    loaded.cpu.gpr[3] = window;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetPort);
+    ppc_write_rect(&mut loaded.memory, scratch + 32, 60, 10, 80, 40).unwrap();
+    loaded.cpu.gpr[3] = scratch + 32;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::InvalRect);
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, update_rgn),
+        Some((100, 60, 120, 90))
+    );
+
+    loaded.cpu.gpr[3] = window;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::EndUpdate);
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, vis_rgn),
+        Some((0, 0, 120, 200)),
+        "EndUpdate must restore the pre-BeginUpdate visRgn"
+    );
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, update_rgn),
+        Some((100, 60, 120, 90)),
+        "EndUpdate must preserve damage invalidated during the update"
+    );
+
+    // BeginUpdate with an empty updateRgn narrows visRgn to empty and EndUpdate
+    // restores the saved visRgn.
+    ppc_set_empty_rgn(&mut loaded.memory, update_rgn).unwrap();
+    loaded.cpu.gpr[3] = window;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::BeginUpdate);
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, vis_rgn),
+        Some((0, 0, 0, 0))
+    );
+    loaded.cpu.gpr[3] = window;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::EndUpdate);
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, vis_rgn),
+        Some((0, 0, 120, 200))
+    );
+}

@@ -1599,25 +1599,103 @@ pub(super) fn dispatch_window_import(
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::BeginUpdate => {
-            // Macintosh Toolbox Essentials (1992), p. 4-129: BeginUpdate
-            // only limits the window's visRgn to its update region; it does
-            // not change the current port. Applications that SetPort to an
-            // offscreen port and then BeginUpdate (Escape Velocity draws its
-            // main menu offscreen before copying it to the window) must keep
-            // drawing into that port.
+            // Macintosh Toolbox Essentials (1992), pp. 4-106--4-107, 4-129:
+            // BeginUpdate saves visRgn, replaces it with visRgn ∩ local(updateRgn),
+            // and empties updateRgn without changing the current port.
+            // Applications that SetPort to an offscreen port and then BeginUpdate
+            // (Escape Velocity draws its main menu offscreen before copying it to
+            // the window) must keep drawing into that port.
+            if let Some(params) =
+                crate::window_manager::evaluate_begin_update_parameters(cpu.gpr[3])
+            {
+                let window = params.window_ptr();
+                toolbox_startup.recurring_update_poll.forget_window(window);
+                event_queue.retain(|event| !(event.what == 6 && event.message == window));
+                let vis_rgn = memory
+                    .read_u32_be(window.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET))
+                    .unwrap_or(0);
+                let update_rgn = memory
+                    .read_u32_be(window.wrapping_add(PPC_CWINDOW_UPDATE_RGN_OFFSET))
+                    .unwrap_or(0);
+                if vis_rgn != 0 {
+                    if let Some(vis_bytes) = ppc_region_storage(memory, vis_rgn) {
+                        toolbox_startup
+                            .saved_vis_regions
+                            .insert(window, vis_bytes.clone());
+                        let update_local = if update_rgn != 0 {
+                            if let Some((dv, dh)) = ppc_window_local_to_global_delta(memory, window)
+                            {
+                                if dv != 0 || dh != 0 {
+                                    let _ = ppc_offset_rgn(
+                                        memory,
+                                        update_rgn,
+                                        dh.saturating_neg(),
+                                        dv.saturating_neg(),
+                                    );
+                                }
+                            }
+                            ppc_region_storage(memory, update_rgn)
+                        } else {
+                            None
+                        };
+                        let narrowed = match update_local {
+                            Some(update_bytes) => ppc_region_storage_boolean(
+                                &vis_bytes,
+                                &update_bytes,
+                                PpcRegionBooleanOp::Intersection,
+                            )
+                            .unwrap_or_else(|_| vec![0, 10, 0, 0, 0, 0, 0, 0, 0, 0]),
+                            None => vec![0, 10, 0, 0, 0, 0, 0, 0, 0, 0],
+                        };
+                        let mut allocator = PpcProcessAllocatorView {
+                            memory_manager: process_memory_manager,
+                        };
+                        let _ = ppc_write_region_storage(
+                            Some(&mut allocator),
+                            memory,
+                            heap_cursor,
+                            heap_limit,
+                            last_mem_error,
+                            handles,
+                            vis_rgn,
+                            &narrowed,
+                        );
+                    }
+                }
+                if update_rgn != 0 {
+                    let _ = ppc_set_empty_rgn(memory, update_rgn);
+                }
+            }
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::EndUpdate => {
+            // Macintosh Toolbox Essentials (1992), p. 4-107: EndUpdate restores
+            // the visRgn saved by BeginUpdate and leaves any damage accumulated
+            // during the update cycle in updateRgn.
             if let Some(params) =
                 crate::window_manager::evaluate_end_update_parameters(cpu.gpr[3])
             {
                 let window = params.window_ptr();
-                toolbox_startup.recurring_update_poll.forget_window(window);
-                let update_rgn = memory
-                    .read_u32_be(window.wrapping_add(PPC_CWINDOW_UPDATE_RGN_OFFSET))
-                    .unwrap_or(0);
-                let _ = ppc_set_empty_rgn(memory, update_rgn);
-                event_queue.retain(|event| !(event.what == 6 && event.message == window));
+                if let Some(saved_vis) = toolbox_startup.saved_vis_regions.remove(&window) {
+                    let vis_rgn = memory
+                        .read_u32_be(window.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET))
+                        .unwrap_or(0);
+                    if vis_rgn != 0 {
+                        let mut allocator = PpcProcessAllocatorView {
+                            memory_manager: process_memory_manager,
+                        };
+                        let _ = ppc_write_region_storage(
+                            Some(&mut allocator),
+                            memory,
+                            heap_cursor,
+                            heap_limit,
+                            last_mem_error,
+                            handles,
+                            vis_rgn,
+                            &saved_vis,
+                        );
+                    }
+                }
             }
             Some(PpcImportAction::ReturnPreserve)
         }
@@ -8284,6 +8362,7 @@ pub(super) fn ppc_close_window(
         return;
     };
     let window = params.window_ptr();
+    toolbox_startup.saved_vis_regions.remove(&window);
     // Inside Macintosh: Macintosh Toolbox Essentials (1992), p. 4-105.
     event_queue.retain(|event| !(matches!(event.what, 6 | 8) && event.message == window));
     for pending in [0x0A64, 0x0A68] {
