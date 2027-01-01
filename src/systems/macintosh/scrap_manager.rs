@@ -107,9 +107,13 @@ pub struct PutScrapParameters {
 
 impl PutScrapParameters {
     /// Returns `true` if parameters represent a valid write payload.
+    ///
+    /// Per IM: More Macintosh Toolbox pp. 2-35--2-37, zero-length flavors are
+    /// valid (`length >= 0`); only negative lengths or positive lengths with a
+    /// nil source pointer are invalid.
     #[inline]
     pub const fn is_valid(&self) -> bool {
-        self.length > 0 && self.source_ptr != 0
+        self.length >= 0 && (self.length == 0 || self.source_ptr != 0)
     }
 
     /// Payload data length in bytes.
@@ -229,7 +233,7 @@ mod tests {
         assert_eq!(put_valid.data_length(), 12);
 
         let put_zero_len = evaluate_put_scrap_parameters(0, *b"TEXT", 0x7000);
-        assert!(!put_zero_len.is_valid());
+        assert!(put_zero_len.is_valid());
         assert_eq!(put_zero_len.data_length(), 0);
 
         let put_null_ptr = evaluate_put_scrap_parameters(12, *b"TEXT", 0);
