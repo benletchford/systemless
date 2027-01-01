@@ -6052,17 +6052,50 @@ fn ppc_draw_dialog_items(
                 } else {
                     ppc_theme_rgb(palette.frame_dark)
                 };
-                if let Some(mut style) =
-                    ppc_dialog_item_text_style(window_list, memory, handles, vfs_resources, dialog, index, color)
-                        .or_else(|| ppc_dialog_port_text_style(memory, dialog, color))
+                let styled = ppc_dialog_item_text_style(
+                    window_list,
+                    memory,
+                    handles,
+                    vfs_resources,
+                    dialog,
+                    index,
+                    color,
+                )
+                .or_else(|| ppc_dialog_port_text_style(memory, dialog, color))
+                .or_else(|| {
+                    (base_type == DIALOG_ITEM_EDIT_TEXT
+                        && text_rect.2.saturating_sub(text_rect.0) < 2 * 16)
+                        .then(|| ppc_default_dialog_text_style(color))
+                });
+                if base_type == DIALOG_ITEM_STATIC_TEXT {
+                    // DialogMgr.a draws statText items with TETextBox, which
+                    // erases the item rectangle using the dialog port's
+                    // background (set to dctb's wContentColor by SetWinColor)
+                    // before drawing, preventing ParamText updates from
+                    // overprinting prior text (Inside Macintosh: Text (1993),
+                    // p. 2-116).
+                    let background = styled
+                        .and_then(|style| style.background)
                         .or_else(|| {
-                            (base_type == DIALOG_ITEM_EDIT_TEXT
-                                && text_rect.2.saturating_sub(text_rect.0) < 2 * 16)
-                                .then(|| ppc_default_dialog_text_style(color))
+                            window_list
+                                .dialog_color_table(dialog)
+                                .and_then(|handle| ppc_window_content_color(memory, handle))
                         })
-                {
-                    if selected {
-                        style.foreground = color;
+                        .unwrap_or_else(|| ppc_theme_rgb(palette.window_background));
+                    let _ = ppc_paint_rect_bounds(
+                        memory,
+                        gworlds,
+                        dialog,
+                        item.rect,
+                        background,
+                        None,
+                    );
+                }
+                if let Some(mut style) = styled {
+                    if selected || base_type == DIALOG_ITEM_STATIC_TEXT {
+                        if selected {
+                            style.foreground = color;
+                        }
                         style.background = None;
                     }
                     ppc_draw_styled_dialog_text(
