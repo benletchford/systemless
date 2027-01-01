@@ -664,3 +664,70 @@ fn native_drag_image_preserves_custom_palettes_at_all_indexed_depths() {
         );
     }
 }
+
+#[test]
+fn draglib_zoom_rects_and_zoom_region_resolve_and_validate_arguments() {
+    let pef = synthetic_pef_with_library_import(b"DragLib", b"ZoomRects");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    assert_eq!(
+        loaded.imports[0].dispatcher_target,
+        PpcImportDispatcherTarget::Drag(PpcDragOperation::ZoomRects)
+    );
+    assert_eq!(
+        dispatcher_target_for_import("DragLib", "ZoomRegion"),
+        PpcImportDispatcherTarget::Drag(PpcDragOperation::ZoomRegion)
+    );
+
+    let from_rect = PPC_DATA_BASE + 0x1000;
+    let to_rect = PPC_DATA_BASE + 0x1010;
+    loaded.memory.add_region(from_rect, vec![0; 8]);
+    loaded.memory.add_region(to_rect, vec![0; 8]);
+    ppc_write_rect(&mut loaded.memory, from_rect, 10, 20, 40, 60).unwrap();
+    ppc_write_rect(&mut loaded.memory, to_rect, 50, 80, 200, 300).unwrap();
+
+    // Valid ZoomRects call completes with noErr.
+    loaded.cpu.gpr[3] = from_rect;
+    loaded.cpu.gpr[4] = to_rect;
+    loaded.cpu.gpr[5] = 8;
+    loaded.cpu.gpr[6] = 1; // kZoomAccelerate
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::Drag(PpcDragOperation::ZoomRects),
+    );
+    assert_eq!(loaded.cpu.gpr[3], 0);
+
+    // Null rectangle pointers fail with paramErr.
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = to_rect;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::Drag(PpcDragOperation::ZoomRects),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_PARAM_ERR));
+
+    loaded.cpu.gpr[3] = from_rect;
+    loaded.cpu.gpr[4] = 0;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::Drag(PpcDragOperation::ZoomRects),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_PARAM_ERR));
+
+    // ZoomRegion succeeds with a non-null handle and rejects null with paramErr.
+    loaded.cpu.gpr[3] = PPC_DATA_BASE + 0x1020;
+    loaded.cpu.gpr[4] = (20u32 << 16) | 30;
+    loaded.cpu.gpr[5] = 4;
+    loaded.cpu.gpr[6] = 0;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::Drag(PpcDragOperation::ZoomRegion),
+    );
+    assert_eq!(loaded.cpu.gpr[3], 0);
+
+    loaded.cpu.gpr[3] = 0;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::Drag(PpcDragOperation::ZoomRegion),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_PARAM_ERR));
+}

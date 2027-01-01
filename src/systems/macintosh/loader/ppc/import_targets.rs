@@ -1846,6 +1846,8 @@ pub(crate) fn dispatcher_target_for_import(
         ("DragLib" | "InterfaceLib", "GetFlavorDataSize") => PpcImportDispatcherTarget::Drag(PpcDragOperation::GetFlavorSize),
         ("DragLib" | "InterfaceLib", "GetFlavorFlags") => PpcImportDispatcherTarget::Drag(PpcDragOperation::GetFlavorFlags),
         ("DragLib" | "InterfaceLib", "GetFlavorData") => PpcImportDispatcherTarget::Drag(PpcDragOperation::GetFlavorData),
+        ("DragLib" | "InterfaceLib", "ZoomRects") => PpcImportDispatcherTarget::Drag(PpcDragOperation::ZoomRects),
+        ("DragLib" | "InterfaceLib", "ZoomRegion") => PpcImportDispatcherTarget::Drag(PpcDragOperation::ZoomRegion),
         ("ColMgrLib", "getCollectionMgrLibVersion") => {
             PpcImportDispatcherTarget::Collection(PpcCollectionOperation::Version)
         }
