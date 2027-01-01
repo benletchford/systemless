@@ -1496,9 +1496,16 @@ pub(super) fn dispatch_quicktime_compatibility(
         PpcQuickTimeCompatibilityOperation::DisposeMovieController => {
             // Inside Macintosh: QuickTime Components (1993), p. 2-32: the
             // application retains ownership of the associated movie.
+            let handle = cpu.gpr[3];
             quicktime
                 .movie_controllers
-                .retain(|controller| controller.handle != cpu.gpr[3]);
+                .retain(|controller| controller.handle != handle);
+            quicktime
+                .movie_controller_clips
+                .retain(|(controller, _, _)| *controller != handle);
+            quicktime
+                .detached_movie_controllers
+                .retain(|controller| *controller != handle);
             PpcImportAction::ReturnPreserve
         }
         PpcQuickTimeCompatibilityOperation::MCSetMovie => {
