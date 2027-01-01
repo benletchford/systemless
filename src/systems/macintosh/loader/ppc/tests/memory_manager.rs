@@ -2662,6 +2662,46 @@ fn ppc_ptr_to_xhand_replaces_existing_handle_bytes() {
 }
 
 #[test]
+fn ppc_ptr_to_xhand_rejects_empty_destination_handle_with_nil_handle_err() {
+    // Inside Macintosh: Memory (1992), pp. 2-61--2-62: PtrToXHand returns
+    // nilHandleErr (-109) when the destination handle has a NIL master pointer
+    // (for example, after EmptyHandle), regardless of the requested byte count.
+    let pef = synthetic_pef_with_import(b"PtrToXHand");
+    let mut app = load_pef_application(&pef).unwrap();
+    let source = PPC_DATA_BASE + 0x2200;
+    app.memory.add_region(source, b"hello".to_vec());
+
+    app.cpu.gpr[3] = 4;
+    run_test_import(&mut app, PpcImportDispatcherTarget::NewHandle { clear: false });
+    let handle = app.cpu.gpr[3];
+    assert_ne!(handle, 0);
+
+    app.cpu.gpr[3] = handle;
+    run_test_import(&mut app, PpcImportDispatcherTarget::EmptyHandle);
+    assert_eq!(app.memory.read_u32_be(handle), Some(0));
+
+    for size in [0u32, 5u32] {
+        app.set_last_mem_error(PPC_NO_ERR);
+        app.cpu.gpr[3] = source;
+        app.cpu.gpr[4] = handle;
+        app.cpu.gpr[5] = size;
+        run_test_import(&mut app, PpcImportDispatcherTarget::PtrToXHand);
+
+        assert_eq!(
+            app.cpu.gpr[3],
+            ppc_i16_result(PPC_NIL_HANDLE_ERR),
+            "PtrToXHand with size={size} on an empty handle must return nilHandleErr"
+        );
+        assert_eq!(app.last_mem_error(), PPC_NIL_HANDLE_ERR);
+        assert_eq!(
+            app.memory.read_u32_be(handle),
+            Some(0),
+            "PtrToXHand must leave an empty handle's master pointer NIL"
+        );
+    }
+}
+
+#[test]
 fn ppc_hand_to_hand_copies_a_process_owned_classic_handle_across_isa() {
     let pef = synthetic_pef_with_import(b"HandToHand");
     let mut native = load_pef_application(&pef).unwrap();
