@@ -1295,6 +1295,10 @@ impl PpcLoadedApp {
                                     *current_gdevice = ppc_gworld_device(&gworlds, *current_gworld)
                                         .unwrap_or(*current_gdevice);
                                     ppc_register_gdevice(&mut toolbox_startup, *current_gdevice);
+                                    if let Some((h, v)) = ppc_gworld_pen(memory, *current_gworld) {
+                                        quickdraw_pen_h = h;
+                                        quickdraw_pen_v = v;
+                                    }
                                     ppc_restore_port_colors(
                                         memory,
                                         *current_gworld,

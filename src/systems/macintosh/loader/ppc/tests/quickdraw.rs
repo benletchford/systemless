@@ -10341,3 +10341,81 @@ fn set_entries_bulk_path_handles_contiguous_protected_sparse_and_atomic_errors()
     run_test_import(&mut loaded, PpcImportDispatcherTarget::SetEntries);
     assert_eq!(*loaded.screen_clut, clut_snapshot);
 }
+
+#[test]
+fn ppc_get_pen_and_set_port_use_current_port_pn_loc() {
+    // Inside Macintosh: Imaging With QuickDraw (1994), pp. 2-36, 3-44--3-45:
+    // Each GrafPort owns its own pnLoc; SetPort switches the active port and
+    // GetPen returns the current port's pen location in local coordinates.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"GetPen")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x2000;
+    let port_a = scratch;
+    let port_b = scratch + 0x100;
+    let pt_out = scratch + 0x200;
+    let state_out = scratch + 0x220;
+    loaded.memory.add_region(scratch, vec![0; 0x300]);
+
+    loaded.cpu.gpr[3] = port_a;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::OpenPort);
+    loaded.cpu.gpr[3] = 37;
+    loaded.cpu.gpr[4] = (-14i16 as u16) as u32;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::MoveTo);
+
+    // Opening a second port makes it current with pnLoc initialized to (0, 0).
+    loaded.cpu.gpr[3] = port_b;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::OpenPort);
+    loaded.cpu.gpr[3] = pt_out;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetPen);
+    assert_eq!(loaded.memory.read_u16_be(pt_out), Some(0));
+    assert_eq!(loaded.memory.read_u16_be(pt_out + 2), Some(0));
+
+    // Relative movement in port_b must start from port_b's (0, 0), not port_a's pen.
+    loaded.cpu.gpr[3] = 5;
+    loaded.cpu.gpr[4] = 9;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::Move);
+    loaded.cpu.gpr[3] = pt_out;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetPen);
+    assert_eq!(loaded.memory.read_u16_be(pt_out), Some(9));
+    assert_eq!(loaded.memory.read_u16_be(pt_out + 2), Some(5));
+
+    // Switching back to port_a via SetPort restores port_a's pen location,
+    // including for subsequent relative movement on the fast-path dispatcher.
+    loaded.cpu.gpr[3] = port_a;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetPort);
+    loaded.cpu.gpr[3] = pt_out;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetPen);
+    assert_eq!(loaded.memory.read_u16_be(pt_out), Some(-14i16 as u16));
+    assert_eq!(loaded.memory.read_u16_be(pt_out + 2), Some(37));
+
+    loaded.cpu.gpr[3] = 3;
+    loaded.cpu.gpr[4] = 4;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::Move);
+    loaded.cpu.gpr[3] = pt_out;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetPen);
+    assert_eq!(loaded.memory.read_u16_be(pt_out), Some(-10i16 as u16));
+    assert_eq!(loaded.memory.read_u16_be(pt_out + 2), Some(40));
+
+    // Direct writes to port_a->pnLoc must be observed by both GetPen and GetPenState.
+    loaded
+        .memory
+        .write_u16_be(port_a + PPC_CGRAF_PORT_PN_LOC_OFFSET, 123u16)
+        .unwrap();
+    loaded
+        .memory
+        .write_u16_be(port_a + PPC_CGRAF_PORT_PN_LOC_OFFSET + 2, -45i16 as u16)
+        .unwrap();
+    loaded.cpu.gpr[3] = pt_out;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetPen);
+    loaded.cpu.gpr[3] = state_out;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetPenState);
+    assert_eq!(loaded.memory.read_u16_be(pt_out), Some(123u16));
+    assert_eq!(loaded.memory.read_u16_be(pt_out + 2), Some(-45i16 as u16));
+    assert_eq!(
+        loaded.memory.read_u16_be(pt_out),
+        loaded.memory.read_u16_be(state_out)
+    );
+    assert_eq!(
+        loaded.memory.read_u16_be(pt_out + 2),
+        loaded.memory.read_u16_be(state_out + 2)
+    );
+}

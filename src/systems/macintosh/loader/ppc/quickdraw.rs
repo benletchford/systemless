@@ -18,6 +18,9 @@ pub(crate) fn ppc_sync_gworld_pen(memory: &mut PpcSectionMem, current_gworld: u3
 }
 
 pub(crate) fn ppc_gworld_pen(memory: &mut PpcSectionMem, current_gworld: u32) -> Option<(i16, i16)> {
+    if current_gworld == 0 {
+        return None;
+    }
     let v = memory.read_u16_be(current_gworld.checked_add(PPC_CGRAF_PORT_PN_LOC_OFFSET)?)? as i16;
     let h = memory.read_u16_be(
         current_gworld
