@@ -327,6 +327,116 @@ use super::*;
     }
 
     #[test]
+    fn hle_import_runner_ctab_to_palette_preserves_active_tolerant_clut_and_releases_animated() {
+        let pef = synthetic_pef_with_import(b"CTab2Palette");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let ctable_handle = ppc_alloc_handle(
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            test_handles!(loaded),
+            24,
+            true,
+        );
+        let palette_handle = ppc_alloc_handle(
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            test_handles!(loaded),
+            48,
+            true,
+        );
+        let ctable_ptr = loaded.memory.read_u32_be(ctable_handle).unwrap();
+        let palette_ptr = loaded.memory.read_u32_be(palette_handle).unwrap();
+        loaded.memory.write_u16_be(ctable_ptr + 6, 1).unwrap();
+        loaded.memory.write_u16_be(palette_ptr, 2).unwrap();
+        for (entry, rgb) in [[0x1234, 0x5678, 0x9abc], [0x2222, 0x3333, 0x4444]]
+            .into_iter()
+            .enumerate()
+        {
+            let spec_ptr = ctable_ptr + 8 + entry as u32 * 8;
+            loaded.memory.write_u16_be(spec_ptr, entry as u16).unwrap();
+            loaded.memory.write_u16_be(spec_ptr + 2, rgb[0]).unwrap();
+            loaded.memory.write_u16_be(spec_ptr + 4, rgb[1]).unwrap();
+            loaded.memory.write_u16_be(spec_ptr + 6, rgb[2]).unwrap();
+        }
+        let defaults = TrapDispatcher::standard_mac_8bpp_clut();
+        let tolerant_color = [0x1111, 0x7777, 0xeeee];
+        let animated_color = [0x9999, 0x2222, 0x5555];
+        loaded.screen_clut.set_entry(10, tolerant_color);
+        loaded.color_manager_clut.set_entry(10, tolerant_color);
+        loaded.screen_clut.set_entry(42, animated_color);
+        loaded.color_manager_clut.set_entry(42, animated_color);
+        let screen_clut = *loaded.screen_clut;
+        ppc_write_device_color_table(
+            &mut loaded.memory,
+            PPC_MAIN_GDEVICE,
+            &screen_clut,
+            &mut loaded.toolbox_startup,
+        );
+        loaded
+            .toolbox_startup
+            .active_device_palettes
+            .insert(PPC_MAIN_GDEVICE, palette_handle);
+        loaded
+            .toolbox_startup
+            .palette_allocations
+            .push(PpcPaletteAllocation {
+                palette: palette_handle,
+                gdevice: PPC_MAIN_GDEVICE,
+                entry_to_index: vec![Some(10), Some(42)],
+                entry_mappings: vec![
+                    PpcPaletteEntryMapping::TolerantInstalled(10),
+                    PpcPaletteEntryMapping::AnimatedReserved(42),
+                ],
+                reserved_indices: vec![42],
+            });
+        loaded.cpu.gpr[3] = ctable_handle;
+        loaded.cpu.gpr[4] = palette_handle;
+        loaded.cpu.gpr[5] = 0x000A; // pmTolerant | pmExplicit
+        loaded.cpu.gpr[6] = 0;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(probe.unsupported_import_index, None);
+        assert!(loaded.toolbox_startup.palette_allocations.is_empty());
+        // Active palette remains tracked on the device until detached or replaced.
+        assert_eq!(
+            loaded
+                .toolbox_startup
+                .active_device_palettes
+                .get(&PPC_MAIN_GDEVICE),
+            Some(&palette_handle)
+        );
+        // Animated entry is relinquished and restored to the default CLUT.
+        assert_eq!(loaded.screen_clut[42], defaults[42]);
+        assert_eq!(loaded.color_manager_clut[42], defaults[42]);
+        // Active tolerant entry stays intact until the next ActivatePalette call.
+        assert_eq!(loaded.screen_clut[10], tolerant_color);
+        assert_eq!(loaded.color_manager_clut[10], tolerant_color);
+        let device_ctable = ppc_gdevice_ctable_handle(&mut loaded.memory, PPC_MAIN_GDEVICE)
+            .and_then(|handle| loaded.memory.read_u32_be(handle))
+            .unwrap();
+        assert_eq!(
+            ppc_read_rgb_color(&mut loaded.memory, device_ctable + 10 + 10 * 8),
+            Some(PpcRgbColor {
+                red: tolerant_color[0],
+                green: tolerant_color[1],
+                blue: tolerant_color[2],
+            })
+        );
+        assert_eq!(
+            ppc_read_rgb_color(&mut loaded.memory, device_ctable + 10 + 42 * 8),
+            Some(PpcRgbColor {
+                red: defaults[42][0],
+                green: defaults[42][1],
+                blue: defaults[42][2],
+            })
+        );
+    }
+
+    #[test]
     fn hle_import_runner_palette_to_ctab_resizes_and_copies_colors() {
         let pef = synthetic_pef_with_import(b"Palette2CTab");
         let mut loaded = load_pef_application(&pef).unwrap();

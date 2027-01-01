@@ -3083,8 +3083,9 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
             }
             // Inside Macintosh Volume VI (1991), p. 20-24: replacing a
             // palette from a color table first relinquishes every animated
-            // device index allocated to that palette.
-            ppc_release_palette_allocations_and_restore(
+            // device index allocated to that palette, leaving non-animated
+            // device entries intact until the next ActivatePalette call.
+            ppc_release_animated_palette_allocations_and_restore(
                 memory,
                 toolbox_startup,
                 palette_handle,

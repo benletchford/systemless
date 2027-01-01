@@ -256,18 +256,21 @@ pub(crate) fn ppc_palette_indexed_override(
         })
 }
 
-pub(crate) fn ppc_release_palette_allocations(
+fn ppc_release_palette_allocations_inner(
     toolbox_startup: &mut PpcToolboxStartupState,
     palette: u32,
+    clear_active_device: bool,
 ) -> Vec<(u32, u8, bool, bool)> {
     let active_devices = toolbox_startup
         .active_device_palettes
         .iter()
         .filter_map(|(gdevice, active_palette)| (*active_palette == palette).then_some(*gdevice))
         .collect::<Vec<_>>();
-    toolbox_startup
-        .active_device_palettes
-        .retain(|_, active_palette| *active_palette != palette);
+    if clear_active_device {
+        toolbox_startup
+            .active_device_palettes
+            .retain(|_, active_palette| *active_palette != palette);
+    }
     let mut released = Vec::new();
     toolbox_startup.palette_allocations.retain(|allocation| {
         if allocation.palette == palette {
@@ -316,14 +319,56 @@ pub(crate) fn ppc_release_palette_allocations_and_restore(
     screen_clut: &mut [[u16; 3]; 256],
     color_manager_clut: &mut [[u16; 3]; 256],
 ) {
+    ppc_release_palette_allocations_and_restore_with_mode(
+        memory,
+        toolbox_startup,
+        palette,
+        current_gdevice,
+        screen_clut,
+        color_manager_clut,
+        true,
+    );
+}
+
+pub(crate) fn ppc_release_animated_palette_allocations_and_restore(
+    memory: &mut PpcSectionMem,
+    toolbox_startup: &mut PpcToolboxStartupState,
+    palette: u32,
+    current_gdevice: u32,
+    screen_clut: &mut [[u16; 3]; 256],
+    color_manager_clut: &mut [[u16; 3]; 256],
+) {
+    ppc_release_palette_allocations_and_restore_with_mode(
+        memory,
+        toolbox_startup,
+        palette,
+        current_gdevice,
+        screen_clut,
+        color_manager_clut,
+        false,
+    );
+}
+
+fn ppc_release_palette_allocations_and_restore_with_mode(
+    memory: &mut PpcSectionMem,
+    toolbox_startup: &mut PpcToolboxStartupState,
+    palette: u32,
+    current_gdevice: u32,
+    screen_clut: &mut [[u16; 3]; 256],
+    color_manager_clut: &mut [[u16; 3]; 256],
+    restore_active_tolerant: bool,
+) {
     let defaults = TrapDispatcher::standard_mac_8bpp_clut();
     for (gdevice, index, animated, was_active) in
-        ppc_release_palette_allocations(toolbox_startup, palette)
+        ppc_release_palette_allocations_inner(toolbox_startup, palette, restore_active_tolerant)
     {
         // Tolerant colors are replaceable, not reserved. An inactive
         // palette's stale tolerant mapping must not restore or preserve a
-        // device cell when that palette is later disposed.
-        if !animated && !was_active {
+        // device cell when that palette is later disposed. CTab2Palette only
+        // relinquishes animated entries and leaves active tolerant device
+        // entries intact until the next ActivatePalette call (Inside Macintosh
+        // Volume VI, p. 20-24).
+        if !animated && (!restore_active_tolerant || !was_active) {
             continue;
         }
         let slot = usize::from(index);
