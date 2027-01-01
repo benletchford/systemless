@@ -24455,7 +24455,7 @@ impl super::TrapDispatcher {
         }
     }
 
-    fn direct_pixel_matches_transparent_bg(
+    pub(crate) fn direct_pixel_matches_transparent_bg(
         src_rgb: [u16; 3],
         bg_rgb: [u16; 3],
         src_bits: u32,
