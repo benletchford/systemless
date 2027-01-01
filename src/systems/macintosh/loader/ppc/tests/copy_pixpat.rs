@@ -391,3 +391,177 @@ fn copy_pixpat_rejects_short_pixel_maps_before_mutation() {
         assert_eq!(test_handle_records!(loaded).len(), handles_before);
     }
 }
+
+#[test]
+fn get_pix_pat_expands_ppat_resource_into_live_handles_for_copy_and_erase() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"GetPixPat")).unwrap();
+    loaded.set_current_resource_refnum(42);
+
+    // Build a compiled 2x2 8-bit 'ppat' resource per IM: Imaging With QuickDraw,
+    // pp. 4-103--4-104: 28-byte PixPat + 50-byte PixMap + 4-byte pixel image
+    // + 32-byte 3-entry ColorTable (black, red, blue).
+    let mut ppat = Vec::new();
+    // PixPat header (28 bytes)
+    ppat.extend_from_slice(&1u16.to_be_bytes()); // patType = 1 (full-color)
+    ppat.extend_from_slice(&28u32.to_be_bytes()); // patMap offset
+    ppat.extend_from_slice(&78u32.to_be_bytes()); // patData offset
+    ppat.extend_from_slice(&0u32.to_be_bytes()); // patXData
+    ppat.extend_from_slice(&0xFFFFu16.to_be_bytes()); // patXValid = -1
+    ppat.extend_from_slice(&0u32.to_be_bytes()); // patXMap
+    ppat.extend_from_slice(&[0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55]); // pat1Data
+    assert_eq!(ppat.len(), 28);
+
+    // PixMap (50 bytes)
+    ppat.extend_from_slice(&0x1234_5678u32.to_be_bytes()); // stale baseAddr in resource
+    ppat.extend_from_slice(&0x8002u16.to_be_bytes()); // rowBytes = 2 | 0x8000
+    ppat.extend_from_slice(&0i16.to_be_bytes()); // top
+    ppat.extend_from_slice(&0i16.to_be_bytes()); // left
+    ppat.extend_from_slice(&2i16.to_be_bytes()); // bottom
+    ppat.extend_from_slice(&2i16.to_be_bytes()); // right
+    ppat.extend_from_slice(&0u16.to_be_bytes()); // pmVersion
+    ppat.extend_from_slice(&0u16.to_be_bytes()); // packType
+    ppat.extend_from_slice(&0u32.to_be_bytes()); // packSize
+    ppat.extend_from_slice(&0x0048_0000u32.to_be_bytes()); // hRes
+    ppat.extend_from_slice(&0x0048_0000u32.to_be_bytes()); // vRes
+    ppat.extend_from_slice(&0u16.to_be_bytes()); // pixelType
+    ppat.extend_from_slice(&8u16.to_be_bytes()); // pixelSize = 8
+    ppat.extend_from_slice(&1u16.to_be_bytes()); // cmpCount
+    ppat.extend_from_slice(&8u16.to_be_bytes()); // cmpSize
+    ppat.extend_from_slice(&0u32.to_be_bytes()); // planeBytes
+    ppat.extend_from_slice(&82u32.to_be_bytes()); // pmTable offset (78 + 4)
+    ppat.extend_from_slice(&0u32.to_be_bytes()); // pmReserved
+    assert_eq!(ppat.len(), 78);
+
+    // Pixel data (2x2 @ 1 byte/pixel)
+    ppat.extend_from_slice(&[1, 2, 2, 1]);
+    assert_eq!(ppat.len(), 82);
+
+    // ColorTable: 3 entries (0 = white, 1 = pure red, 2 = pure blue)
+    ppat.extend_from_slice(&0u32.to_be_bytes()); // ctSeed
+    ppat.extend_from_slice(&0u16.to_be_bytes()); // ctFlags
+    ppat.extend_from_slice(&2u16.to_be_bytes()); // ctSize (3 entries)
+    for (value, r, g, b) in [
+        (0u16, 0xFFFFu16, 0xFFFFu16, 0xFFFFu16),
+        (1, 0xFFFF, 0x0000, 0x0000),
+        (2, 0x0000, 0x0000, 0xFFFF),
+    ] {
+        ppat.extend_from_slice(&value.to_be_bytes());
+        ppat.extend_from_slice(&r.to_be_bytes());
+        ppat.extend_from_slice(&g.to_be_bytes());
+        ppat.extend_from_slice(&b.to_be_bytes());
+    }
+
+    loaded
+        .process_file_system
+        .push_vfs_resource(PpcVfsResourceRecord {
+            ref_num: 42,
+            path: "MadBreaker".to_string(),
+            res_type: u32::from_be_bytes(*b"ppat"),
+            res_id: 200,
+            name: b"Playfield".to_vec(),
+            data: ppat.into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+
+    loaded.cpu.gpr[3] = 200;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetPixPat);
+    let from_resource = loaded.cpu.gpr[3];
+    assert_ne!(from_resource, 0);
+    assert_eq!(loaded.last_mem_error(), PPC_NO_ERR);
+    assert_eq!(loaded.test_resource_error(), PPC_NO_ERR);
+
+    // Verify GetPixPat expanded the offsets into live handles.
+    let pat_ptr = loaded.memory.read_u32_be(from_resource).unwrap();
+    assert_eq!(loaded.memory.read_u16_be(pat_ptr), Some(1));
+    let map_handle = loaded.memory.read_u32_be(pat_ptr + 2).unwrap();
+    let data_handle = loaded.memory.read_u32_be(pat_ptr + 6).unwrap();
+    let xdata_handle = loaded.memory.read_u32_be(pat_ptr + 10).unwrap();
+    let xmap_handle = loaded.memory.read_u32_be(pat_ptr + 16).unwrap();
+    assert!(map_handle >= PPC_HEAP_BASE);
+    assert!(data_handle >= PPC_HEAP_BASE);
+    assert!(xdata_handle >= PPC_HEAP_BASE);
+    assert!(xmap_handle >= PPC_HEAP_BASE);
+    let map_ptr = loaded.memory.read_u32_be(map_handle).unwrap();
+    assert_eq!(loaded.memory.read_u32_be(map_ptr), Some(0)); // cleared baseAddr
+    let ctab_handle = loaded.memory.read_u32_be(map_ptr + 42).unwrap();
+    assert!(ctab_handle >= PPC_HEAP_BASE);
+    assert_eq!(
+        ppc_handle_bytes(&mut loaded.memory, &test_handle_records!(loaded), data_handle),
+        Some(vec![1, 2, 2, 1])
+    );
+
+    // Second GetPixPat must yield an independent live handle graph.
+    loaded.cpu.gpr[3] = 200;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetPixPat);
+    let second = loaded.cpu.gpr[3];
+    assert_ne!(second, 0);
+    assert_ne!(second, from_resource);
+
+    // CopyPixPat(from_resource, NewPixPat()) must succeed and copy the image/CLUT.
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::NewPixPat,
+        ),
+    );
+    let copied = loaded.cpu.gpr[3];
+    assert_ne!(copied, 0);
+    loaded.cpu.gpr[3] = from_resource;
+    loaded.cpu.gpr[4] = copied;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::CopyPixPat,
+        ),
+    );
+    assert_eq!(loaded.last_mem_error(), PPC_NO_ERR);
+
+    // Installing the copied PixPat with BackPixPat and calling EraseRect must
+    // tile the resource's red and blue pixels rather than reading heap memory.
+    loaded.cpu.gpr[3] = copied;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::BackPixPat,
+        ),
+    );
+    loaded.cpu.gpr[3] = 8;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewPtr { clear: true });
+    let rect_addr = loaded.cpu.gpr[3];
+    let _ = loaded.memory.write_u16_be(rect_addr, 0);
+    let _ = loaded.memory.write_u16_be(rect_addr + 2, 0);
+    let _ = loaded.memory.write_u16_be(rect_addr + 4, 4);
+    let _ = loaded.memory.write_u16_be(rect_addr + 6, 4);
+    loaded.cpu.gpr[3] = rect_addr;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::EraseRect);
+
+    let row_bytes = ppc_main_screen_row_bytes();
+    let p00 = loaded.memory.read_u8(PPC_MAIN_SCREEN_BASE).unwrap();
+    let p01 = loaded.memory.read_u8(PPC_MAIN_SCREEN_BASE + 1).unwrap();
+    let p10 = loaded
+        .memory
+        .read_u8(PPC_MAIN_SCREEN_BASE + row_bytes)
+        .unwrap();
+    let p11 = loaded
+        .memory
+        .read_u8(PPC_MAIN_SCREEN_BASE + row_bytes + 1)
+        .unwrap();
+    assert_ne!(p00, p01, "2x2 checkerboard ppat must alternate distinct colors");
+    assert_eq!(p00, p11);
+    assert_eq!(p01, p10);
+
+    // DisposePixPat must cleanly release every expanded and copied PixPat.
+    for handle in [from_resource, second, copied] {
+        loaded.cpu.gpr[3] = handle;
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::QuickDrawCompatibility(
+                PpcQuickDrawCompatibilityOperation::DisposePixPat,
+            ),
+        );
+        assert_eq!(loaded.last_mem_error(), PPC_NO_ERR);
+    }
+}

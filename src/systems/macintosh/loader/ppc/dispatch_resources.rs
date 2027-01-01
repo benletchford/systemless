@@ -609,6 +609,7 @@ pub(super) fn dispatch_resource_import(
             process_memory_manager,
             memory,
             heap_cursor,
+            heap_limit,
             last_mem_error,
             handles,
             vfs_resources,
@@ -766,11 +767,13 @@ fn ppc_get_ind_pattern(
     };
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ppc_get_pix_pat(
     cpu: &PpcCpu,
     process_memory_manager: &mut ProcessNativeMemoryManager,
     memory: &mut PpcSectionMem,
     heap_cursor: &mut u32,
+    heap_limit: u32,
     last_mem_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
     vfs_resources: &ProcessVfsResourceRecords,
@@ -796,16 +799,18 @@ fn ppc_get_pix_pat(
         return 0;
     };
 
-    // Imaging With QuickDraw (1994), pp. 4-88 and 4-103: GetPixPat obtains
-    // the requested 'ppat' resource, then returns a newly allocated copy of
-    // the compiled PixPat/PixMap/image/ColorTable compound structure. Keeping
-    // its documented offsets intact also lets Color QuickDraw consume the
-    // pattern without tying its lifetime to the Resource Manager's handle.
+    // Imaging With QuickDraw (1994), pp. 4-58, 4-88, and 4-103--4-104:
+    // A 'ppat' resource stores patMap, patData, and pmTable as byte offsets
+    // from the start of the resource. GetPixPat creates a new live PixPat
+    // record whose patMap, patData, patXData, patXMap, and pmTable fields are
+    // separate relocatable handles, so CopyPixPat, DisposePixPat, and guest
+    // dereferences all see live handles rather than resource offsets.
     let data = &vfs_resources[index].data;
-    let handle = ppc_process_alloc_handle_with_bytes(
+    let handle = ppc_expand_ppat_resource_to_live_pix_pat(
         process_memory_manager,
         memory,
         heap_cursor,
+        heap_limit,
         last_mem_error,
         handles,
         data,
@@ -830,6 +835,185 @@ fn ppc_get_pix_pat(
         );
     }
     handle
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ppc_expand_ppat_resource_to_live_pix_pat(
+    process_memory_manager: &mut ProcessNativeMemoryManager,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    last_mem_error: &mut i16,
+    handles: &mut Vec<PpcHandleRecord>,
+    data: &[u8],
+) -> u32 {
+    let parsed_compiled = (|| -> Option<(u16, [u8; 50], Vec<u8>, Option<&[u8]>, [u8; 8])> {
+        if data.len() < 28 {
+            return None;
+        }
+        let pat_type = u16::from_be_bytes([data[0], data[1]]);
+        let pat_map_off = u32::from_be_bytes([data[2], data[3], data[4], data[5]]) as usize;
+        let pat_data_off = u32::from_be_bytes([data[6], data[7], data[8], data[9]]) as usize;
+        let pat_map_end = pat_map_off.checked_add(50)?;
+        if pat_map_end > data.len() || pat_data_off > data.len() {
+            return None;
+        }
+        let mut pixmap = [0u8; 50];
+        pixmap.copy_from_slice(&data[pat_map_off..pat_map_end]);
+        let row_bytes = usize::from(u16::from_be_bytes([pixmap[4], pixmap[5]]) & 0x3FFF);
+        let top = i16::from_be_bytes([pixmap[6], pixmap[7]]);
+        let left = i16::from_be_bytes([pixmap[8], pixmap[9]]);
+        let bottom = i16::from_be_bytes([pixmap[10], pixmap[11]]);
+        let right = i16::from_be_bytes([pixmap[12], pixmap[13]]);
+        let width = i32::from(right) - i32::from(left);
+        let height = i32::from(bottom) - i32::from(top);
+        if row_bytes == 0 || width <= 0 || height <= 0 {
+            return None;
+        }
+        let pixel_len = (height as usize).checked_mul(row_bytes)?;
+        if pixel_len > 16 * 1024 * 1024 {
+            return None;
+        }
+        let pixel_end = pat_data_off.saturating_add(pixel_len).min(data.len());
+        let mut pixel_bytes = vec![0u8; pixel_len];
+        let avail = pixel_end.saturating_sub(pat_data_off);
+        pixel_bytes[..avail].copy_from_slice(&data[pat_data_off..pixel_end]);
+
+        let pm_table_off =
+            u32::from_be_bytes([pixmap[42], pixmap[43], pixmap[44], pixmap[45]]) as usize;
+        let ctab_slice = if pm_table_off != 0 && pm_table_off.saturating_add(8) <= data.len() {
+            let ct_size =
+                usize::from(u16::from_be_bytes([data[pm_table_off + 6], data[pm_table_off + 7]]));
+            let ct_len = 8usize.saturating_add(ct_size.saturating_add(1).saturating_mul(8));
+            let ct_end = pm_table_off.saturating_add(ct_len).min(data.len());
+            Some(&data[pm_table_off..ct_end])
+        } else {
+            None
+        };
+
+        let mut pat1 = [0u8; 8];
+        pat1.copy_from_slice(&data[20..28]);
+        Some((pat_type, pixmap, pixel_bytes, ctab_slice, pat1))
+    })();
+
+    let Some((pat_type, mut pixmap, pixel_bytes, ctab_slice, pat1)) = parsed_compiled else {
+        return ppc_process_alloc_handle_with_bytes(
+            process_memory_manager,
+            memory,
+            heap_cursor,
+            last_mem_error,
+            handles,
+            data,
+        );
+    };
+
+    let mut allocated = Vec::with_capacity(6);
+    let ctab_handle = if let Some(ctab_bytes) = ctab_slice {
+        let h = ppc_process_alloc_handle_with_bytes(
+            process_memory_manager,
+            memory,
+            heap_cursor,
+            last_mem_error,
+            handles,
+            ctab_bytes,
+        );
+        if h == 0 {
+            return 0;
+        }
+        allocated.push(h);
+        h
+    } else {
+        0
+    };
+
+    pixmap[0..4].copy_from_slice(&0u32.to_be_bytes());
+    pixmap[42..46].copy_from_slice(&ctab_handle.to_be_bytes());
+
+    let pat_map = ppc_process_alloc_handle_with_bytes(
+        process_memory_manager,
+        memory,
+        heap_cursor,
+        last_mem_error,
+        handles,
+        &pixmap,
+    );
+    if pat_map != 0 {
+        allocated.push(pat_map);
+    }
+    let pat_data = ppc_process_alloc_handle_with_bytes(
+        process_memory_manager,
+        memory,
+        heap_cursor,
+        last_mem_error,
+        handles,
+        &pixel_bytes,
+    );
+    if pat_data != 0 {
+        allocated.push(pat_data);
+    }
+    let pat_xdata = ppc_process_alloc_handle(
+        process_memory_manager,
+        memory,
+        heap_cursor,
+        last_mem_error,
+        handles,
+        0,
+        true,
+    );
+    if pat_xdata != 0 {
+        allocated.push(pat_xdata);
+    }
+    let pat_xmap = ppc_process_alloc_handle(
+        process_memory_manager,
+        memory,
+        heap_cursor,
+        last_mem_error,
+        handles,
+        0,
+        true,
+    );
+    if pat_xmap != 0 {
+        allocated.push(pat_xmap);
+    }
+
+    let mut record = [0u8; 28];
+    record[0..2].copy_from_slice(&pat_type.to_be_bytes());
+    record[2..6].copy_from_slice(&pat_map.to_be_bytes());
+    record[6..10].copy_from_slice(&pat_data.to_be_bytes());
+    record[10..14].copy_from_slice(&pat_xdata.to_be_bytes());
+    record[14..16].copy_from_slice(&0xFFFFu16.to_be_bytes());
+    record[16..20].copy_from_slice(&pat_xmap.to_be_bytes());
+    record[20..28].copy_from_slice(&pat1);
+
+    let pat = if [pat_map, pat_data, pat_xdata, pat_xmap].contains(&0) {
+        0
+    } else {
+        ppc_process_alloc_handle_with_bytes(
+            process_memory_manager,
+            memory,
+            heap_cursor,
+            last_mem_error,
+            handles,
+            &record,
+        )
+    };
+
+    if pat == 0 {
+        for nested in allocated.into_iter().rev() {
+            let _ = ppc_dispose_process_native_handle(
+                process_memory_manager,
+                memory,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                nested,
+            );
+        }
+        return 0;
+    }
+
+    pat
 }
 
 #[allow(clippy::too_many_arguments)]
