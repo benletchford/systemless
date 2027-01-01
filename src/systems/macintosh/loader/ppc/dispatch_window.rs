@@ -1558,8 +1558,21 @@ pub(super) fn dispatch_window_import(
                 if !ppc_is_window_manager_port(window) {
                     if let Some(rect) = ppc_read_rect(memory, params.rect_ptr()) {
                         toolbox_startup.recurring_update_poll.forget_window(window);
-                        ppc_invalidate_window_local_rect(memory, window, rect);
-                        ppc_enqueue_window_update_event(event_queue, window, tick_count, input);
+                        let local = ppc_rect_region_storage(rect);
+                        if ppc_apply_window_local_update_region(
+                            process_memory_manager,
+                            memory,
+                            heap_cursor,
+                            heap_limit,
+                            last_mem_error,
+                            handles,
+                            window,
+                            &local,
+                            PpcRegionBooleanOp::Union,
+                        ) == Some(true)
+                        {
+                            ppc_enqueue_window_update_event(event_queue, window, tick_count, input);
+                        }
                     }
                 }
             }
@@ -1571,10 +1584,22 @@ pub(super) fn dispatch_window_import(
             {
                 let window = *current_gworld;
                 if !ppc_is_window_manager_port(window) {
-                    if let Some(rect) = ppc_read_rgn_bbox(memory, params.rgn_ptr()) {
+                    if let Some(local) = ppc_region_storage(memory, params.rgn_ptr()) {
                         toolbox_startup.recurring_update_poll.forget_window(window);
-                        ppc_invalidate_window_local_rect(memory, window, rect);
-                        ppc_enqueue_window_update_event(event_queue, window, tick_count, input);
+                        if ppc_apply_window_local_update_region(
+                            process_memory_manager,
+                            memory,
+                            heap_cursor,
+                            heap_limit,
+                            last_mem_error,
+                            handles,
+                            window,
+                            &local,
+                            PpcRegionBooleanOp::Union,
+                        ) == Some(true)
+                        {
+                            ppc_enqueue_window_update_event(event_queue, window, tick_count, input);
+                        }
                     }
                 }
             }
@@ -1588,7 +1613,21 @@ pub(super) fn dispatch_window_import(
                 if !ppc_is_window_manager_port(window) {
                     if let Some(rect) = ppc_read_rect(memory, params.rect_ptr()) {
                         toolbox_startup.recurring_update_poll.forget_window(window);
-                        ppc_validate_window_local_rect(memory, window, rect);
+                        let local = ppc_rect_region_storage(rect);
+                        if ppc_apply_window_local_update_region(
+                            process_memory_manager,
+                            memory,
+                            heap_cursor,
+                            heap_limit,
+                            last_mem_error,
+                            handles,
+                            window,
+                            &local,
+                            PpcRegionBooleanOp::Difference,
+                        ) == Some(false)
+                        {
+                            event_queue.retain(|event| !(event.what == 6 && event.message == window));
+                        }
                     }
                 }
             }
@@ -1600,9 +1639,22 @@ pub(super) fn dispatch_window_import(
             {
                 let window = *current_gworld;
                 if !ppc_is_window_manager_port(window) {
-                    if let Some(rect) = ppc_read_rgn_bbox(memory, params.rgn_ptr()) {
+                    if let Some(local) = ppc_region_storage(memory, params.rgn_ptr()) {
                         toolbox_startup.recurring_update_poll.forget_window(window);
-                        ppc_validate_window_local_rect(memory, window, rect);
+                        if ppc_apply_window_local_update_region(
+                            process_memory_manager,
+                            memory,
+                            heap_cursor,
+                            heap_limit,
+                            last_mem_error,
+                            handles,
+                            window,
+                            &local,
+                            PpcRegionBooleanOp::Difference,
+                        ) == Some(false)
+                        {
+                            event_queue.retain(|event| !(event.what == 6 && event.message == window));
+                        }
                     }
                 }
             }
@@ -3451,6 +3503,49 @@ fn ppc_window_local_rect_to_global(
         rect.2.saturating_add(dv),
         rect.3.saturating_add(dh),
     ))
+}
+
+/// Applies a local-coordinate region union (InvalRect/InvalRgn) or difference
+/// (ValidRect/ValidRgn) to the window's global updateRgn.
+/// Inside Macintosh Volume I (1985), p. I-291; Macintosh Toolbox Essentials
+/// (1992), pp. 4-108--4-110.
+#[allow(clippy::too_many_arguments)]
+fn ppc_apply_window_local_update_region(
+    process_memory_manager: &mut ProcessNativeMemoryManager,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    last_mem_error: &mut i16,
+    handles: &mut Vec<PpcHandleRecord>,
+    window: u32,
+    local_storage: &[u8],
+    operation: PpcRegionBooleanOp,
+) -> Option<bool> {
+    let update_rgn = memory
+        .read_u32_be(window.wrapping_add(PPC_CWINDOW_UPDATE_RGN_OFFSET))
+        .unwrap_or(0);
+    if update_rgn == 0 {
+        return None;
+    }
+    let existing = ppc_region_storage(memory, update_rgn)?;
+    let (dv, dh) = ppc_window_local_to_global_delta(memory, window)?;
+    let global_storage = ppc_offset_region_storage(local_storage, dh, dv)?;
+    let updated = ppc_region_storage_boolean(&existing, &global_storage, operation).ok()?;
+    let non_empty = ppc_region_storage_bbox(&updated).is_some();
+    let mut allocator = PpcProcessAllocatorView {
+        memory_manager: process_memory_manager,
+    };
+    let _ = ppc_write_region_storage(
+        Some(&mut allocator),
+        memory,
+        heap_cursor,
+        heap_limit,
+        last_mem_error,
+        handles,
+        update_rgn,
+        &updated,
+    );
+    Some(non_empty)
 }
 
 /// InvalRect/InvalRgn take a rectangle in the window's local coordinates and

@@ -4260,6 +4260,105 @@ fn inval_and_valid_rect_keep_the_update_region_in_global_coordinates() {
 }
 
 #[test]
+fn ppc_inval_and_valid_rect_and_rgn_apply_exact_region_ops() {
+    // Inside Macintosh Volume I (1985), p. I-291 and Macintosh Toolbox
+    // Essentials (1992), pp. 4-108--4-110: InvalRect/InvalRgn union the
+    // local shape (offset to global coordinates) into updateRgn, and
+    // ValidRect/ValidRgn subtract it from updateRgn.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"InvalRect")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1400;
+    loaded.memory.add_region(scratch, vec![0; 0x100]);
+    let window = create_test_cwindow(&mut loaded, scratch, (40, 20, 140, 180), 0, true, u32::MAX);
+    let update_rgn = loaded
+        .memory
+        .read_u32_be(window + PPC_CWINDOW_UPDATE_RGN_OFFSET)
+        .unwrap();
+    ppc_set_empty_rgn(&mut loaded.memory, update_rgn).unwrap();
+    loaded
+        .current_gworld
+        .with_mut(|current_gworld| *current_gworld = window);
+
+    let pt_in_update = |app: &mut PpcLoadedApp, v: i16, h: i16| -> bool {
+        app.cpu.gpr[3] = ((v as u16 as u32) << 16) | (h as u16 as u32);
+        app.cpu.gpr[4] = update_rgn;
+        run_test_import(app, PpcImportDispatcherTarget::PtInRgn);
+        app.cpu.gpr[3] != 0
+    };
+
+    // 1. Two overlapping InvalRect calls must produce a non-rectangular union,
+    // not its bounding box.
+    let rect_ptr = scratch + 16;
+    ppc_write_rect(&mut loaded.memory, rect_ptr, 10, 10, 50, 50).unwrap();
+    loaded.cpu.gpr[3] = rect_ptr;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::InvalRect);
+    ppc_write_rect(&mut loaded.memory, rect_ptr, 30, 30, 70, 70).unwrap();
+    loaded.cpu.gpr[3] = rect_ptr;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::InvalRect);
+
+    let union_storage = ppc_region_storage(&mut loaded.memory, update_rgn).unwrap();
+    assert!(
+        union_storage.len() > 10,
+        "InvalRect union of two offset squares must be non-rectangular, got {union_storage:?}"
+    );
+    assert_eq!(ppc_read_rgn_bbox(&mut loaded.memory, update_rgn), Some((50, 30, 110, 90)));
+    assert!(pt_in_update(&mut loaded, 55, 35));
+    assert!(!pt_in_update(&mut loaded, 55, 80));
+
+    // 2. Partial ValidRect must subtract only the validated rectangle.
+    ppc_write_rect(&mut loaded.memory, rect_ptr, 10, 10, 50, 50).unwrap();
+    loaded.cpu.gpr[3] = rect_ptr;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ValidRect);
+    assert!(!pt_in_update(&mut loaded, 55, 35));
+    assert!(pt_in_update(&mut loaded, 95, 80));
+    assert!(!pt_in_update(&mut loaded, 80, 60));
+
+    // 3. InvalRgn and ValidRgn must preserve non-rectangular input regions
+    // without mutating the caller's region handle.
+    ppc_set_empty_rgn(&mut loaded.memory, update_rgn).unwrap();
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewRgn);
+    let rgn_a = loaded.cpu.gpr[3];
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewRgn);
+    let rgn_b = loaded.cpu.gpr[3];
+    ppc_write_rect(&mut loaded.memory, rect_ptr, 0, 0, 20, 20).unwrap();
+    loaded.cpu.gpr[3] = rgn_a;
+    loaded.cpu.gpr[4] = rect_ptr;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::RectRgn);
+    ppc_write_rect(&mut loaded.memory, rect_ptr, 40, 40, 60, 60).unwrap();
+    loaded.cpu.gpr[3] = rgn_b;
+    loaded.cpu.gpr[4] = rect_ptr;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::RectRgn);
+    loaded.cpu.gpr[3] = rgn_a;
+    loaded.cpu.gpr[4] = rgn_b;
+    loaded.cpu.gpr[5] = rgn_a;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::UnionRgn);
+    let caller_before = ppc_region_storage(&mut loaded.memory, rgn_a).unwrap();
+
+    loaded.cpu.gpr[3] = rgn_a;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::InvalRgn);
+    assert_eq!(
+        ppc_region_storage(&mut loaded.memory, rgn_a).unwrap(),
+        caller_before,
+        "InvalRgn must not mutate the caller's region handle"
+    );
+    assert!(pt_in_update(&mut loaded, 45, 25));
+    assert!(pt_in_update(&mut loaded, 85, 65));
+    assert!(!pt_in_update(&mut loaded, 65, 45));
+
+    // ValidRgn removes only rgn_b (the bottom-right square), leaving the top-left square.
+    loaded.cpu.gpr[3] = rgn_b;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ValidRgn);
+    assert_eq!(ppc_read_rgn_bbox(&mut loaded.memory, update_rgn), Some((40, 20, 60, 40)));
+
+    // 4. InvalRect with coordinates extending past portRect preserves the
+    // translated local rectangle in updateRgn (BeginUpdate clips to visRgn).
+    ppc_set_empty_rgn(&mut loaded.memory, update_rgn).unwrap();
+    ppc_write_rect(&mut loaded.memory, rect_ptr, -6, -8, 12, 14).unwrap();
+    loaded.cpu.gpr[3] = rect_ptr;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::InvalRect);
+    assert_eq!(ppc_read_rgn_bbox(&mut loaded.memory, update_rgn), Some((34, 12, 52, 34)));
+}
+
+#[test]
 fn hle_import_runner_check_update_reports_first_dirty_window() {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"CheckUpdate")).unwrap();
     let scratch = PPC_DATA_BASE + 0x1000;
