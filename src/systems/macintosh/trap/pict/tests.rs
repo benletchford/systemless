@@ -4221,3 +4221,268 @@ fn directbitsrect_boolean_and_arithmetic_modes_apply_to_destination() {
     assert_eq!(g, 0);
     assert!((0x7E..=0x81).contains(&b), "expected ~0x7F blue, got {b:#x}");
 }
+
+fn write_pict_v2_opcodes(
+    bus: &mut MacMemoryBus,
+    pic_addr: u32,
+    frame: (i16, i16, i16, i16),
+    body: &[u8],
+) {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&0u16.to_be_bytes()); // picSize (unused for v2)
+    bytes.extend_from_slice(&frame.0.to_be_bytes());
+    bytes.extend_from_slice(&frame.1.to_be_bytes());
+    bytes.extend_from_slice(&frame.2.to_be_bytes());
+    bytes.extend_from_slice(&frame.3.to_be_bytes());
+    bytes.extend_from_slice(&[0x00, 0x11, 0x02, 0xFF]); // VersionOp v2
+    bytes.extend_from_slice(&0x0C00u16.to_be_bytes()); // HeaderOp
+    bytes.extend_from_slice(&[0u8; 24]);
+    bytes.extend_from_slice(body);
+    if !bytes.len().is_multiple_of(2) {
+        bytes.push(0);
+    }
+    bytes.extend_from_slice(&0x00FFu16.to_be_bytes()); // EndOfPicture
+    let size = (bytes.len().min(u16::MAX as usize)) as u16;
+    bytes[0..2].copy_from_slice(&size.to_be_bytes());
+    for (i, &b) in bytes.iter().enumerate() {
+        bus.write_byte(pic_addr + i as u32, b);
+    }
+}
+
+fn encode_region_bytes(bbox: (i16, i16, i16, i16), scanlines: &[(i16, &[i16])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&0u16.to_be_bytes()); // rgnSize placeholder
+    out.extend_from_slice(&bbox.0.to_be_bytes());
+    out.extend_from_slice(&bbox.1.to_be_bytes());
+    out.extend_from_slice(&bbox.2.to_be_bytes());
+    out.extend_from_slice(&bbox.3.to_be_bytes());
+    if !scanlines.is_empty() {
+        for &(y, xs) in scanlines {
+            out.extend_from_slice(&y.to_be_bytes());
+            for &x in xs {
+                out.extend_from_slice(&x.to_be_bytes());
+            }
+            out.extend_from_slice(&i16::MAX.to_be_bytes());
+        }
+        out.extend_from_slice(&i16::MAX.to_be_bytes());
+    }
+    let size = out.len() as u16;
+    out[0..2].copy_from_slice(&size.to_be_bytes());
+    out
+}
+
+#[test]
+fn paint_rgn_preserves_complex_non_rectangular_region_geometry() {
+    let mut clut = [[0u16; 3]; 256];
+    clut[0] = [0xFFFF, 0xFFFF, 0xFFFF];
+    clut[1] = [0xFFFF, 0x0000, 0x0000];
+    clut[255] = [0x0000, 0x0000, 0x0000];
+
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen = 0x08_0000u32;
+    let pic = 0x10_0000u32;
+    // Clear 16x16 8bpp framebuffer to index 0 (white).
+    for i in 0..(16 * 16) {
+        bus.write_byte(screen + i, 0);
+    }
+
+    // L-shaped region inside bbox (2, 2, 12, 12):
+    // rows 2..7: [2, 6)  (top-right notch [6, 12) is OUTSIDE the region)
+    // rows 7..12: [2, 12)
+    let rgn = encode_region_bytes(
+        (2, 2, 12, 12),
+        &[(2, &[2, 6]), (7, &[6, 12]), (12, &[2, 12])],
+    );
+    let mut body = Vec::new();
+    body.extend_from_slice(&0x001Au16.to_be_bytes()); // RGBFgCol = red (index 1)
+    body.extend_from_slice(&0xFFFFu16.to_be_bytes());
+    body.extend_from_slice(&0x0000u16.to_be_bytes());
+    body.extend_from_slice(&0x0000u16.to_be_bytes());
+    body.extend_from_slice(&0x0081u16.to_be_bytes()); // paintRgn
+    body.extend_from_slice(&rgn);
+
+    write_pict_v2_opcodes(&mut bus, pic, (0, 0, 16, 16), &body);
+    let (ok, _) = draw_picture(
+        &mut bus,
+        pic,
+        0,
+        0,
+        16,
+        16,
+        (screen, 16, 16, 16, 8),
+        &clut,
+        0,
+        None,
+    );
+    assert!(ok);
+
+    // Inside top stem of L: painted red (1).
+    assert_eq!(bus.read_byte(screen + 4 * 16 + 4), 1);
+    // Inside bottom arm of L: painted red (1).
+    assert_eq!(bus.read_byte(screen + 9 * 16 + 9), 1);
+    // Inside bbox top-right notch (outside L): must remain untouched (0).
+    assert_eq!(bus.read_byte(screen + 4 * 16 + 9), 0);
+}
+
+#[test]
+fn frame_rgn_outlines_complex_region_outer_and_inner_boundaries() {
+    let mut clut = [[0u16; 3]; 256];
+    clut[0] = [0xFFFF, 0xFFFF, 0xFFFF];
+    clut[255] = [0x0000, 0x0000, 0x0000];
+
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen = 0x08_0000u32;
+    let pic = 0x10_0000u32;
+    for i in 0..(16 * 16) {
+        bus.write_byte(screen + i, 0);
+    }
+
+    // Hollow square ring: outer (1, 1, 15, 15), inner hole (6, 6, 10, 10).
+    let rgn = encode_region_bytes(
+        (1, 1, 15, 15),
+        &[(1, &[1, 15]), (6, &[6, 10]), (10, &[6, 10]), (15, &[1, 15])],
+    );
+    let mut body = Vec::new();
+    body.extend_from_slice(&0x0007u16.to_be_bytes()); // PnSize(1, 1)
+    body.extend_from_slice(&1i16.to_be_bytes());
+    body.extend_from_slice(&1i16.to_be_bytes());
+    body.extend_from_slice(&0x0080u16.to_be_bytes()); // frameRgn
+    body.extend_from_slice(&rgn);
+
+    write_pict_v2_opcodes(&mut bus, pic, (0, 0, 16, 16), &body);
+    let (ok, _) = draw_picture(
+        &mut bus,
+        pic,
+        0,
+        0,
+        16,
+        16,
+        (screen, 16, 16, 16, 8),
+        &clut,
+        0,
+        None,
+    );
+    assert!(ok);
+
+    // Outer boundary pixel (y=1, x=8) is framed (255).
+    assert_eq!(bus.read_byte(screen + 1 * 16 + 8), 255);
+    // Inner boundary pixel immediately above hole (y=5, x=8) is framed (255).
+    assert_eq!(bus.read_byte(screen + 5 * 16 + 8), 255);
+    // Interior of the ring (y=3, x=8) must NOT be painted (remains 0).
+    assert_eq!(bus.read_byte(screen + 3 * 16 + 8), 0);
+    // Inside the hole (y=8, x=8) must NOT be painted (remains 0).
+    assert_eq!(bus.read_byte(screen + 8 * 16 + 8), 0);
+}
+
+#[test]
+fn same_rgn_opcodes_reuse_last_region_and_respect_origin() {
+    let mut clut = [[0u16; 3]; 256];
+    clut[0] = [0xFFFF, 0xFFFF, 0xFFFF];
+    clut[1] = [0xFFFF, 0x0000, 0x0000];
+    clut[2] = [0x0000, 0x0000, 0xFFFF];
+    clut[255] = [0x0000, 0x0000, 0x0000];
+
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen = 0x08_0000u32;
+    let pic = 0x10_0000u32;
+    for i in 0..(16 * 16) {
+        bus.write_byte(screen + i, 0);
+    }
+
+    // L-shaped region inside bbox (2, 2, 12, 12):
+    let rgn = encode_region_bytes(
+        (2, 2, 12, 12),
+        &[(2, &[2, 6]), (7, &[6, 12]), (12, &[2, 12])],
+    );
+    let mut body = Vec::new();
+    // Paint L-shape in red (1).
+    body.extend_from_slice(&0x001Au16.to_be_bytes());
+    body.extend_from_slice(&0xFFFFu16.to_be_bytes());
+    body.extend_from_slice(&0x0000u16.to_be_bytes());
+    body.extend_from_slice(&0x0000u16.to_be_bytes());
+    body.extend_from_slice(&0x0081u16.to_be_bytes()); // paintRgn
+    body.extend_from_slice(&rgn);
+    // Shift Origin by (+4, +4) — cached geometry must retain its device position.
+    body.extend_from_slice(&0x000Cu16.to_be_bytes()); // Origin(dh=4, dv=4)
+    body.extend_from_slice(&4i16.to_be_bytes());
+    body.extend_from_slice(&4i16.to_be_bytes());
+    // Repaint the same region in blue (2) via paintSameRgn (0x0089).
+    body.extend_from_slice(&0x001Au16.to_be_bytes());
+    body.extend_from_slice(&0x0000u16.to_be_bytes());
+    body.extend_from_slice(&0x0000u16.to_be_bytes());
+    body.extend_from_slice(&0xFFFFu16.to_be_bytes());
+    body.extend_from_slice(&0x0089u16.to_be_bytes()); // paintSameRgn
+
+    write_pict_v2_opcodes(&mut bus, pic, (0, 0, 16, 16), &body);
+    let (ok, _) = draw_picture(
+        &mut bus,
+        pic,
+        0,
+        0,
+        16,
+        16,
+        (screen, 16, 16, 16, 8),
+        &clut,
+        0,
+        None,
+    );
+    assert!(ok);
+
+    // L-shape pixels are now blue (2), at the exact original device position.
+    assert_eq!(bus.read_byte(screen + 4 * 16 + 4), 2);
+    assert_eq!(bus.read_byte(screen + 9 * 16 + 9), 2);
+    // Notch remains untouched (0).
+    assert_eq!(bus.read_byte(screen + 4 * 16 + 9), 0);
+}
+
+#[test]
+fn complex_paint_rgn_intersects_with_active_clip_rgn() {
+    let mut clut = [[0u16; 3]; 256];
+    clut[0] = [0xFFFF, 0xFFFF, 0xFFFF];
+    clut[1] = [0xFFFF, 0x0000, 0x0000];
+    clut[255] = [0x0000, 0x0000, 0x0000];
+
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen = 0x08_0000u32;
+    let pic = 0x10_0000u32;
+    for i in 0..(16 * 16) {
+        bus.write_byte(screen + i, 0);
+    }
+
+    let clip = encode_region_bytes((0, 0, 8, 16), &[]); // top half only
+    let rgn = encode_region_bytes(
+        (2, 2, 12, 12),
+        &[(2, &[2, 6]), (7, &[6, 12]), (12, &[2, 12])],
+    );
+    let mut body = Vec::new();
+    body.extend_from_slice(&0x0001u16.to_be_bytes()); // ClipRgn
+    body.extend_from_slice(&clip);
+    body.extend_from_slice(&0x001Au16.to_be_bytes()); // RGBFgCol = red (1)
+    body.extend_from_slice(&0xFFFFu16.to_be_bytes());
+    body.extend_from_slice(&0x0000u16.to_be_bytes());
+    body.extend_from_slice(&0x0000u16.to_be_bytes());
+    body.extend_from_slice(&0x0081u16.to_be_bytes()); // paintRgn
+    body.extend_from_slice(&rgn);
+
+    write_pict_v2_opcodes(&mut bus, pic, (0, 0, 16, 16), &body);
+    let (ok, _) = draw_picture(
+        &mut bus,
+        pic,
+        0,
+        0,
+        16,
+        16,
+        (screen, 16, 16, 16, 8),
+        &clut,
+        0,
+        None,
+    );
+    assert!(ok);
+
+    // Inside both L-shape and clip (y=4, x=4): red (1).
+    assert_eq!(bus.read_byte(screen + 4 * 16 + 4), 1);
+    // Inside L-shape but outside clip (y=9, x=9): untouched (0).
+    assert_eq!(bus.read_byte(screen + 9 * 16 + 9), 0);
+    // Inside clip but in L-shape's notch (y=4, x=9): untouched (0).
+    assert_eq!(bus.read_byte(screen + 4 * 16 + 9), 0);
+}
