@@ -227,7 +227,11 @@ pub(super) fn dispatch_memory_import(
             let size = cpu.gpr[5];
             let result = if (size as i32) < 0 {
                 PPC_MEM_FULL_ERR
-            } else if destination_handle == 0 {
+            } else if destination_handle == 0
+                || memory
+                    .read_u32_be(destination_handle)
+                    .is_none_or(|ptr| ptr == 0)
+            {
                 PPC_NIL_HANDLE_ERR
             } else if let Some(bytes) = ppc_memory_read_bytes(memory, source_ptr, size) {
                 let resize_result =
