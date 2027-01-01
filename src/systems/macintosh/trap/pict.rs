@@ -659,6 +659,8 @@ pub fn draw_picture(
     };
     let mut fg_idx: u8 = black_idx;
     let mut bg_idx: u8 = white_idx;
+    let mut fg_rgb: [u16; 3] = [0, 0, 0];
+    let mut bg_rgb: [u16; 3] = [0xFFFF, 0xFFFF, 0xFFFF];
     // TxMode (PICT opcode 0x05). Default srcOr (1) per QuickDraw initPort
     // (IM:I I-171). Used by draw_picture_text to XOR glyph pixels when the
     // PICT sets mode srcXor (2).
@@ -819,12 +821,18 @@ pub fn draw_picture(
                 // FgColor (4 bytes) — map legacy QD colors into the active
                 // destination palette.
                 let c = bus.read_long(pos);
+                let (r, g, b) = super::quickdraw::LEGACY_QD_COLOR_RGB
+                    [super::quickdraw::legacy_qd_color_plane_index(c)];
+                fg_rgb = [r, g, b];
                 fg_idx = pict_qd_color_to_clut_index(c, black_idx, white_idx, device_clut);
                 pos += 4;
             }
             0x0F => {
                 // BkColor (4 bytes) — same mapping as FgColor.
                 let c = bus.read_long(pos);
+                let (r, g, b) = super::quickdraw::LEGACY_QD_COLOR_RGB
+                    [super::quickdraw::legacy_qd_color_plane_index(c)];
+                bg_rgb = [r, g, b];
                 bg_idx = pict_qd_color_to_clut_index(c, black_idx, white_idx, device_clut);
                 pos += 4;
             }
@@ -863,6 +871,7 @@ pub fn draw_picture(
                 let g = bus.read_word(pos + 2);
                 let b = bus.read_word(pos + 4);
                 pos += 6;
+                fg_rgb = [r, g, b];
                 fg_idx = closest_clut_index(r, g, b, device_clut);
             }
             0x1B => {
@@ -871,6 +880,7 @@ pub fn draw_picture(
                 let g = bus.read_word(pos + 2);
                 let b = bus.read_word(pos + 4);
                 pos += 6;
+                bg_rgb = [r, g, b];
                 bg_idx = closest_clut_index(r, g, b, device_clut);
             }
             0x1C => {
@@ -1543,6 +1553,9 @@ pub fn draw_picture(
                     scale_y,
                     screen_mode,
                     device_clut,
+                    fg_rgb,
+                    bg_rgb,
+                    pen.op_color,
                     clip_region.as_ref(),
                     dst_clip,
                 );
@@ -8091,6 +8104,7 @@ fn pict_indexed_source_mode_transfer(
 }
 
 /// Parse DirectBitsRect / DirectBitsRgn (opcode 0x009A/0x009B)
+#[allow(clippy::too_many_arguments)]
 fn parse_direct_bits_rect(
     bus: &mut MacMemoryBus,
     mut pos: u32,
@@ -8103,6 +8117,9 @@ fn parse_direct_bits_rect(
     scale_y: f64,
     screen_mode: (u32, u32, u16, u16, u16),
     device_clut: &[[u16; 3]; 256],
+    fg_rgb: [u16; 3],
+    bg_rgb: [u16; 3],
+    op_color: [u16; 3],
     clip_region: Option<&PictureRegion>,
     dst_clip: Option<&DstClip>,
 ) -> u32 {
@@ -8147,6 +8164,8 @@ fn parse_direct_bits_rect(
     // mode
     let mode = bus.read_word(pos);
     pos += 2;
+    // Strip ditherCopy (bit 6, $40) and the pattern-mode bit (bit 3, $08).
+    let mode_base = mode & 0x0037;
 
     if trace_pict_enabled() {
         eprintln!(
@@ -8272,6 +8291,145 @@ fn parse_direct_bits_rect(
                 continue;
             };
             if clip_region.is_some_and(|clip| !clip.contains(pic_y, pic_x)) {
+                continue;
+            }
+            let src_rgb = pixel555.map_or_else(
+                || [u16::from(r) * 257, u16::from(g) * 257, u16::from(b) * 257],
+                |pixel| {
+                    let expand5 = |component: u16| {
+                        (component << 11) | (component << 6) | (component << 1) | (component >> 4)
+                    };
+                    [
+                        expand5((pixel >> 10) & 0x1F),
+                        expand5((pixel >> 5) & 0x1F),
+                        expand5(pixel & 0x1F),
+                    ]
+                },
+            );
+            if mode_base == 36
+                && super::TrapDispatcher::direct_pixel_matches_transparent_bg(
+                    src_rgb,
+                    bg_rgb,
+                    u32::from(pm.pixel_size),
+                )
+            {
+                continue;
+            }
+            let needs_destination = matches!(mode_base, 1..=7 | 32..=35 | 37..=39);
+            if needs_destination {
+                for y in y_start..y_end {
+                    for x in x_start..x_end {
+                        if x < 0
+                            || y < 0
+                            || x >= screen_w
+                            || y >= screen_h
+                            || !dst_clip_contains(dst_clip, x, y)
+                        {
+                            continue;
+                        }
+                        let row_addr = screen_base + (y as u32) * screen_rb;
+                        let (ux, bits) = (x as u32, u32::from(scrn_ps));
+                        let old = match scrn_ps {
+                            1 | 2 | 4 => {
+                                let per_byte = 8 / bits;
+                                let shift = 8 - bits - (ux % per_byte) * bits;
+                                u32::from(bus.read_byte(row_addr + ux / per_byte) >> shift)
+                                    & ((1 << bits) - 1)
+                            }
+                            16 => u32::from(bus.read_word(row_addr + ux * 2)) & 0x7FFF,
+                            32 => bus.read_long(row_addr + ux * 4) & 0x00FF_FFFF,
+                            _ => u32::from(bus.read_byte(row_addr + ux)),
+                        };
+                        let dst_rgb = pen_destination_rgb(old, scrn_ps, &dst_clut);
+                        let result_rgb = match mode_base {
+                            1..=7 => {
+                                let Some(rgb) =
+                                    super::TrapDispatcher::copy_bits_direct_source_mode_rgb(
+                                        src_rgb, dst_rgb, mode_base, fg_rgb, bg_rgb,
+                                    )
+                                else {
+                                    continue;
+                                };
+                                rgb
+                            }
+                            32 => std::array::from_fn(|i| {
+                                ((u64::from(src_rgb[i]) * u64::from(op_color[i])
+                                    + u64::from(dst_rgb[i]) * (65536 - u64::from(op_color[i])))
+                                    >> 16) as u16
+                            }),
+                            _ => std::array::from_fn(|i| {
+                                crate::loader::ppc::quickdraw::ppc_arithmetic_transfer_channel(
+                                    mode_base,
+                                    src_rgb[i],
+                                    dst_rgb[i],
+                                    op_color[i],
+                                )
+                            }),
+                        };
+                        match scrn_ps {
+                            16 => {
+                                let pixel = ((result_rgb[0] >> 11) << 10)
+                                    | ((result_rgb[1] >> 11) << 5)
+                                    | (result_rgb[2] >> 11);
+                                write_rgb555_pixel_clipped(
+                                    bus,
+                                    screen_base,
+                                    screen_rb,
+                                    x,
+                                    y,
+                                    pixel,
+                                    screen_w,
+                                    screen_h,
+                                    dst_clip,
+                                );
+                            }
+                            32 => {
+                                write_rgb32_pixel_clipped(
+                                    bus,
+                                    screen_base,
+                                    screen_rb,
+                                    x,
+                                    y,
+                                    result_rgb,
+                                    screen_w,
+                                    screen_h,
+                                    dst_clip,
+                                );
+                            }
+                            _ => {
+                                let idx = direct_matcher.as_ref().map_or_else(
+                                    || {
+                                        closest_clut_index(
+                                            result_rgb[0],
+                                            result_rgb[1],
+                                            result_rgb[2],
+                                            &dst_clut,
+                                        )
+                                    },
+                                    |matcher| {
+                                        matcher.match_rgb(
+                                            (result_rgb[0] >> 8) as u8,
+                                            (result_rgb[1] >> 8) as u8,
+                                            (result_rgb[2] >> 8) as u8,
+                                        )
+                                    },
+                                );
+                                write_pixel_clipped(
+                                    bus,
+                                    screen_base,
+                                    screen_rb,
+                                    x,
+                                    y,
+                                    idx,
+                                    screen_w,
+                                    screen_h,
+                                    scrn_ps,
+                                    dst_clip,
+                                );
+                            }
+                        }
+                    }
+                }
                 continue;
             }
             // Indexed destinations match the colour once per source pixel.

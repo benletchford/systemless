@@ -3965,3 +3965,259 @@ fn one_bit_pict_row_fast_path_matches_clipped_8bpp_and_1bpp_with_write_probe() {
         );
     }
 }
+
+fn write_directbitsrect_32bpp_pict(
+    bus: &mut MacMemoryBus,
+    pic: u32,
+    pixels: &[[u8; 3]],
+    mode: u16,
+    rgb_bk_col: Option<[u16; 3]>,
+    op_color: Option<[u16; 3]>,
+) {
+    let width = pixels.len() as i16;
+    let mut p = pic + 10;
+    bus.write_byte(p, 0x11);
+    p += 1;
+    bus.write_byte(p, 0x02);
+    p += 1;
+    bus.write_byte(p, 0xFF);
+    p += 1;
+    bus.write_byte(p, 0x00);
+    p += 1;
+
+    if let Some([r, g, b]) = rgb_bk_col {
+        bus.write_word(p, 0x001B);
+        p += 2;
+        bus.write_word(p, r);
+        p += 2;
+        bus.write_word(p, g);
+        p += 2;
+        bus.write_word(p, b);
+        p += 2;
+    }
+    if let Some([r, g, b]) = op_color {
+        bus.write_word(p, 0x001F);
+        p += 2;
+        bus.write_word(p, r);
+        p += 2;
+        bus.write_word(p, g);
+        p += 2;
+        bus.write_word(p, b);
+        p += 2;
+    }
+
+    bus.write_word(p, 0x009A);
+    p += 2; // DirectBitsRect
+    bus.write_long(p, 0x0000_00FF);
+    p += 4; // baseAddr
+    let row_bytes = (width as u16) * 4;
+    bus.write_word(p, 0x8000 | row_bytes);
+    p += 2;
+    for value in [0i16, 0, 1, width] {
+        bus.write_word(p, value as u16);
+        p += 2;
+    }
+    bus.write_word(p, 0);
+    p += 2; // version
+    bus.write_word(p, 1);
+    p += 2; // packType 1: unpacked
+    bus.write_long(p, 0);
+    p += 4; // packSize
+    bus.write_long(p, 0x0048_0000);
+    p += 4; // hRes
+    bus.write_long(p, 0x0048_0000);
+    p += 4; // vRes
+    bus.write_word(p, 16);
+    p += 2; // direct pixelType
+    bus.write_word(p, 32);
+    p += 2; // pixelSize
+    bus.write_word(p, 3);
+    p += 2; // cmpCount: RGB
+    bus.write_word(p, 8);
+    p += 2; // cmpSize
+    bus.write_long(p, 0);
+    p += 4; // planeBytes
+    bus.write_long(p, 0);
+    p += 4; // pmTable
+    bus.write_long(p, 0);
+    p += 4; // pmReserved
+
+    for _ in 0..2 {
+        for value in [0i16, 0, 1, width] {
+            bus.write_word(p, value as u16);
+            p += 2;
+        }
+    }
+    bus.write_word(p, mode);
+    p += 2;
+
+    // Component-planar 32bpp row data (R plane, G plane, B plane, padded to rowBytes).
+    for channel in 0..3 {
+        for px in pixels {
+            bus.write_byte(p, px[channel]);
+            p += 1;
+        }
+    }
+    for _ in 0..(width as usize) {
+        bus.write_byte(p, 0);
+        p += 1;
+    }
+
+    if (p - pic) % 2 != 0 {
+        bus.write_byte(p, 0);
+        p += 1;
+    }
+    bus.write_word(p, 0x00FF);
+    p += 2;
+
+    bus.write_word(pic, (p - pic) as u16);
+    bus.write_word(pic + 2, 0);
+    bus.write_word(pic + 4, 0);
+    bus.write_word(pic + 6, 1);
+    bus.write_word(pic + 8, width as u16);
+}
+
+#[test]
+fn directbitsrect_transparent_preserves_background_pixels() {
+    let mut clut = [[0u16; 3]; 256];
+    clut[0] = [0xFFFF, 0xFFFF, 0xFFFF]; // white
+    clut[1] = [0xFFFF, 0x0000, 0x0000]; // red
+    clut[2] = [0x0000, 0x0000, 0xFFFF]; // blue
+    clut[255] = [0x0000, 0x0000, 0x0000]; // black
+
+    // Test transparent (36), transparent|ditherCopy (100), and transparent|patCopy (44)
+    // with default white background on an 8bpp destination pre-filled with black (255).
+    for mode in [36u16, 36 | 64, 36 | 8] {
+        let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+        let screen = 0x08_0000u32;
+        let pic = 0x10_0000u32;
+        bus.write_bytes(screen, &[255, 255, 255, 255]);
+        write_directbitsrect_32bpp_pict(
+            &mut bus,
+            pic,
+            &[
+                [0xFF, 0xFF, 0xFF], // white -> transparent, must keep black (255)
+                [0xFF, 0x00, 0x00], // red -> drawn (1)
+                [0x00, 0x00, 0xFF], // blue -> drawn (2)
+                [0xFF, 0xFF, 0xFF], // white -> transparent, must keep black (255)
+            ],
+            mode,
+            None,
+            None,
+        );
+        let (ok, _) = draw_picture(&mut bus, pic, 0, 0, 1, 4, (screen, 4, 4, 1, 8), &clut, 0, None);
+        assert!(ok);
+        assert_eq!(
+            [
+                bus.read_byte(screen),
+                bus.read_byte(screen + 1),
+                bus.read_byte(screen + 2),
+                bus.read_byte(screen + 3),
+            ],
+            [255, 1, 2, 255],
+            "DirectBitsRect mode={mode} must skip white background pixels"
+        );
+    }
+
+    // Custom RGBBkCol (magenta) makes magenta transparent while white is drawn.
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen = 0x08_0000u32;
+    let pic = 0x10_0000u32;
+    bus.write_long(screen, 0x0011_2233);
+    bus.write_long(screen + 4, 0x0044_5566);
+    write_directbitsrect_32bpp_pict(
+        &mut bus,
+        pic,
+        &[
+            [0xFF, 0x00, 0xFF], // matches RGBBkCol -> transparent
+            [0xFF, 0xFF, 0xFF], // white -> drawn
+        ],
+        36,
+        Some([0xFFFF, 0x0000, 0xFFFF]),
+        None,
+    );
+    let (ok, _) = draw_picture(
+        &mut bus,
+        pic,
+        0,
+        0,
+        1,
+        2,
+        (screen, 8, 2, 1, 32),
+        &clut,
+        0,
+        None,
+    );
+    assert!(ok);
+    assert_eq!(bus.read_long(screen) & 0x00FF_FFFF, 0x0011_2233);
+    assert_eq!(bus.read_long(screen + 4) & 0x00FF_FFFF, 0x00FF_FFFF);
+}
+
+#[test]
+fn directbitsrect_boolean_and_arithmetic_modes_apply_to_destination() {
+    let mut clut = [[0u16; 3]; 256];
+    clut[0] = [0xFFFF, 0xFFFF, 0xFFFF];
+    clut[255] = [0x0000, 0x0000, 0x0000];
+
+    // srcOr (1): white source leaves destination untouched; black draws foreground.
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen = 0x08_0000u32;
+    let pic = 0x10_0000u32;
+    bus.write_long(screen, 0x0020_4060);
+    bus.write_long(screen + 4, 0x0020_4060);
+    write_directbitsrect_32bpp_pict(
+        &mut bus,
+        pic,
+        &[[0xFF, 0xFF, 0xFF], [0x00, 0x00, 0x00]],
+        1,
+        None,
+        None,
+    );
+    let (ok, _) = draw_picture(
+        &mut bus,
+        pic,
+        0,
+        0,
+        1,
+        2,
+        (screen, 8, 2, 1, 32),
+        &clut,
+        0,
+        None,
+    );
+    assert!(ok);
+    assert_eq!(bus.read_long(screen) & 0x00FF_FFFF, 0x0020_4060);
+    assert_eq!(bus.read_long(screen + 4) & 0x00FF_FFFF, 0x0000_0000);
+
+    // blend (32) with 50% OpColor ($8000): averages red ($FF0000) and blue ($0000FF).
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    bus.write_long(screen, 0x0000_00FF);
+    write_directbitsrect_32bpp_pict(
+        &mut bus,
+        pic,
+        &[[0xFF, 0x00, 0x00]],
+        32,
+        None,
+        Some([0x8000, 0x8000, 0x8000]),
+    );
+    let (ok, _) = draw_picture(
+        &mut bus,
+        pic,
+        0,
+        0,
+        1,
+        1,
+        (screen, 4, 1, 1, 32),
+        &clut,
+        0,
+        None,
+    );
+    assert!(ok);
+    let blended = bus.read_long(screen) & 0x00FF_FFFF;
+    let r = (blended >> 16) & 0xFF;
+    let g = (blended >> 8) & 0xFF;
+    let b = blended & 0xFF;
+    assert!((0x7E..=0x81).contains(&r), "expected ~0x7F red, got {r:#x}");
+    assert_eq!(g, 0);
+    assert!((0x7E..=0x81).contains(&b), "expected ~0x7F blue, got {b:#x}");
+}
