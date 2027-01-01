@@ -4452,7 +4452,13 @@ impl super::TrapDispatcher {
                                     src_bits,
                                 )
                                 .expect("RGBDirect source depth");
-                                if mode_base == 36 && src_rgb == copy_bg_rgb {
+                                if mode_base == 36
+                                    && Self::direct_pixel_matches_transparent_bg(
+                                        src_rgb,
+                                        copy_bg_rgb,
+                                        src_bits,
+                                    )
+                                {
                                     continue;
                                 }
 
@@ -4747,7 +4753,7 @@ impl super::TrapDispatcher {
                                 }
                             }
                             (src_bits @ (16 | 32), dst_bits @ (16 | 32))
-                                if src_bits != dst_bits =>
+                                if src_bits != dst_bits || mode_base != 0 =>
                             {
                                 let src_addr = src_info.base
                                     + src_y_off * src_info.row_bytes
@@ -4761,7 +4767,13 @@ impl super::TrapDispatcher {
                                     src_bits,
                                 )
                                 .expect("RGBDirect source depth");
-                                if mode_base == 36 && src_rgb == copy_bg_rgb {
+                                if mode_base == 36
+                                    && Self::direct_pixel_matches_transparent_bg(
+                                        src_rgb,
+                                        copy_bg_rgb,
+                                        src_bits,
+                                    )
+                                {
                                     continue;
                                 }
                                 let dst_rgb = Self::read_rgbdirect_pixel(
@@ -21681,7 +21693,13 @@ impl super::TrapDispatcher {
                             src_bits,
                         )
                         .expect("RGBDirect source depth");
-                        if mode_base == 36 && src_rgb == copy_bg_rgb {
+                        if mode_base == 36
+                            && Self::direct_pixel_matches_transparent_bg(
+                                src_rgb,
+                                copy_bg_rgb,
+                                src_bits,
+                            )
+                        {
                             continue;
                         }
 
@@ -21873,7 +21891,9 @@ impl super::TrapDispatcher {
                             bus.write_byte(dst_addr, dst_pixel);
                         }
                     }
-                    (src_bits @ (16 | 32), dst_bits @ (16 | 32)) if src_bits != dst_bits => {
+                    (src_bits @ (16 | 32), dst_bits @ (16 | 32))
+                        if src_bits != dst_bits || mode_base != 0 =>
+                    {
                         let src_addr = src_info.base
                             + src_y_off * src_info.row_bytes
                             + src_x_off * (src_bits / 8);
@@ -21885,7 +21905,13 @@ impl super::TrapDispatcher {
                             src_bits,
                         )
                         .expect("RGBDirect source depth");
-                        if mode_base == 36 && src_rgb == copy_bg_rgb {
+                        if mode_base == 36
+                            && Self::direct_pixel_matches_transparent_bg(
+                                src_rgb,
+                                copy_bg_rgb,
+                                src_bits,
+                            )
+                        {
                             continue;
                         }
                         let dst_rgb = Self::read_rgbdirect_pixel(
@@ -24260,6 +24286,17 @@ impl super::TrapDispatcher {
             7 => (!is_black).then(|| Self::colorize_not_src_or_rgb(src_rgb, bg_rgb, dst_rgb)),
             _ => Some(src_rgb),
         }
+    }
+
+    fn direct_pixel_matches_transparent_bg(
+        src_rgb: [u16; 3],
+        bg_rgb: [u16; 3],
+        src_bits: u32,
+    ) -> bool {
+        let shift = if src_bits == 16 { 11 } else { 8 };
+        (src_rgb[0] >> shift) == (bg_rgb[0] >> shift)
+            && (src_rgb[1] >> shift) == (bg_rgb[1] >> shift)
+            && (src_rgb[2] >> shift) == (bg_rgb[2] >> shift)
     }
 
     fn read_rgbdirect_pixel(
