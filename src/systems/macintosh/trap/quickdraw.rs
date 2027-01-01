@@ -4821,33 +4821,86 @@ impl super::TrapDispatcher {
                                     bus.write_byte(dst_addr + byte_index, pixel);
                                 }
                             }
-                            (1, 8) => {
+                            (1, dst_bits @ (2 | 4 | 8)) => {
                                 let src_byte_offset =
                                     src_y_off * src_info.row_bytes + (src_x_off / 8);
                                 let src_bit = 7 - (src_x_off % 8);
                                 let src_byte = read_src_byte(bus, src_info.base + src_byte_offset);
                                 let src_pixel = (src_byte & (1 << src_bit)) != 0;
-                                let dst_addr = dst_info.base + dst_y * dst_info.row_bytes + dst_x;
-                                let dst_pixel = bus.read_byte(dst_addr);
+                                let pixels_per_byte = 8 / dst_bits;
+                                let pixel_mask = if dst_bits == 8 {
+                                    u8::MAX
+                                } else {
+                                    (1u8 << dst_bits) - 1
+                                };
+                                let dst_addr = dst_info.base
+                                    + dst_y * dst_info.row_bytes
+                                    + dst_x / pixels_per_byte;
+                                let dst_shift =
+                                    8 - dst_bits - (dst_x % pixels_per_byte) * dst_bits;
+                                let dst_byte = bus.read_byte(dst_addr);
+                                let dst_pixel = (dst_byte >> dst_shift) & pixel_mask;
                                 let dst_clut = dst_clut.unwrap();
                                 let fg_index = fg_index.unwrap();
                                 let bg_index = bg_index.unwrap();
-                                let new_pixel = match mode_base {
-                                    0 => Some(if src_pixel { fg_index } else { bg_index }),
-                                    1 => src_pixel.then_some(fg_index),
-                                    2 => src_pixel
-                                        .then(|| Self::inverted_palette_index(dst_clut, dst_pixel)),
-                                    3 => src_pixel.then_some(bg_index),
-                                    4 => Some(if src_pixel { bg_index } else { fg_index }),
-                                    5 => (!src_pixel).then_some(fg_index),
-                                    6 => (!src_pixel)
-                                        .then(|| Self::inverted_palette_index(dst_clut, dst_pixel)),
-                                    7 => (!src_pixel).then_some(bg_index),
-                                    36 => src_pixel.then_some(fg_index),
-                                    _ => Some(if src_pixel { fg_index } else { bg_index }),
-                                };
-                                if let Some(pixel) = new_pixel {
-                                    bus.write_byte(dst_addr, pixel);
+                                if let Some(pixel) = self.copy_bits_1bpp_to_indexed_pixel(
+                                    bus,
+                                    dst_ctab_handle,
+                                    dst_clut,
+                                    destination_entry_count,
+                                    mode_base,
+                                    src_pixel,
+                                    dst_pixel,
+                                    fg_index,
+                                    bg_index,
+                                ) {
+                                    if dst_bits == 8 {
+                                        bus.write_byte(dst_addr, pixel);
+                                    } else {
+                                        let shifted_mask = pixel_mask << dst_shift;
+                                        bus.write_byte(
+                                            dst_addr,
+                                            (dst_byte & !shifted_mask)
+                                                | ((pixel & pixel_mask) << dst_shift),
+                                        );
+                                    }
+                                }
+                            }
+                            (1, dst_bits @ (16 | 32)) => {
+                                let src_byte_offset =
+                                    src_y_off * src_info.row_bytes + (src_x_off / 8);
+                                let src_bit = 7 - (src_x_off % 8);
+                                let src_byte = read_src_byte(bus, src_info.base + src_byte_offset);
+                                let src_pixel = (src_byte & (1 << src_bit)) != 0;
+                                let dst_addr = dst_info.base
+                                    + dst_y * dst_info.row_bytes
+                                    + dst_x * (dst_bits / 8);
+                                let dst_rgb = Self::read_rgbdirect_pixel(
+                                    |address| bus.read_byte(address),
+                                    dst_addr,
+                                    dst_bits,
+                                )
+                                .expect("RGBDirect destination depth");
+                                if let Some(rgb) = Self::copy_bits_1bpp_to_direct_rgb(
+                                    mode_base,
+                                    src_pixel,
+                                    dst_rgb,
+                                    copy_fg_rgb,
+                                    copy_bg_rgb,
+                                ) {
+                                    if dst_bits == 16 {
+                                        let packed = ((rgb[0] >> 11) << 10)
+                                            | ((rgb[1] >> 11) << 5)
+                                            | (rgb[2] >> 11);
+                                        bus.write_word(dst_addr, packed);
+                                    } else {
+                                        bus.write_long(
+                                            dst_addr,
+                                            (u32::from(rgb[0] >> 8) << 16)
+                                                | (u32::from(rgb[1] >> 8) << 8)
+                                                | u32::from(rgb[2] >> 8),
+                                        );
+                                    }
                                 }
                             }
                             (8, 1) => {
@@ -21957,33 +22010,81 @@ impl super::TrapDispatcher {
                             bus.write_byte(dst_addr + byte_index, pixel);
                         }
                     }
-                    (1, 8) => {
+                    (1, dst_bits @ (2 | 4 | 8)) => {
                         let src_byte_offset = src_y_off * src_info.row_bytes + (src_x_off / 8);
                         let src_bit = 7 - (src_x_off % 8);
                         let src_byte = read_src_byte(bus, src_info.base + src_byte_offset);
                         let src_pixel = (src_byte & (1 << src_bit)) != 0;
-                        let dst_addr = dst_info.base + dst_y * dst_info.row_bytes + dst_x;
-                        let dst_pixel = bus.read_byte(dst_addr);
+                        let pixels_per_byte = 8 / dst_bits;
+                        let pixel_mask = if dst_bits == 8 {
+                            u8::MAX
+                        } else {
+                            (1u8 << dst_bits) - 1
+                        };
+                        let dst_addr =
+                            dst_info.base + dst_y * dst_info.row_bytes + dst_x / pixels_per_byte;
+                        let dst_shift = 8 - dst_bits - (dst_x % pixels_per_byte) * dst_bits;
+                        let dst_byte = bus.read_byte(dst_addr);
+                        let dst_pixel = (dst_byte >> dst_shift) & pixel_mask;
                         let dst_clut = dst_clut.unwrap();
                         let fg_index = fg_index.unwrap();
                         let bg_index = bg_index.unwrap();
-                        let new_pixel = match mode_base {
-                            0 => Some(if src_pixel { fg_index } else { bg_index }),
-                            1 => src_pixel.then_some(fg_index),
-                            2 => {
-                                src_pixel.then(|| Self::inverted_palette_index(dst_clut, dst_pixel))
+                        if let Some(pixel) = self.copy_bits_1bpp_to_indexed_pixel(
+                            bus,
+                            dst_ctab_handle,
+                            dst_clut,
+                            destination_entry_count,
+                            mode_base,
+                            src_pixel,
+                            dst_pixel,
+                            fg_index,
+                            bg_index,
+                        ) {
+                            if dst_bits == 8 {
+                                bus.write_byte(dst_addr, pixel);
+                            } else {
+                                let shifted_mask = pixel_mask << dst_shift;
+                                bus.write_byte(
+                                    dst_addr,
+                                    (dst_byte & !shifted_mask)
+                                        | ((pixel & pixel_mask) << dst_shift),
+                                );
                             }
-                            3 => src_pixel.then_some(bg_index),
-                            4 => Some(if src_pixel { bg_index } else { fg_index }),
-                            5 => (!src_pixel).then_some(fg_index),
-                            6 => (!src_pixel)
-                                .then(|| Self::inverted_palette_index(dst_clut, dst_pixel)),
-                            7 => (!src_pixel).then_some(bg_index),
-                            36 => src_pixel.then_some(fg_index),
-                            _ => Some(if src_pixel { fg_index } else { bg_index }),
-                        };
-                        if let Some(pixel) = new_pixel {
-                            bus.write_byte(dst_addr, pixel);
+                        }
+                    }
+                    (1, dst_bits @ (16 | 32)) => {
+                        let src_byte_offset = src_y_off * src_info.row_bytes + (src_x_off / 8);
+                        let src_bit = 7 - (src_x_off % 8);
+                        let src_byte = read_src_byte(bus, src_info.base + src_byte_offset);
+                        let src_pixel = (src_byte & (1 << src_bit)) != 0;
+                        let dst_addr =
+                            dst_info.base + dst_y * dst_info.row_bytes + dst_x * (dst_bits / 8);
+                        let dst_rgb = Self::read_rgbdirect_pixel(
+                            |address| bus.read_byte(address),
+                            dst_addr,
+                            dst_bits,
+                        )
+                        .expect("RGBDirect destination depth");
+                        if let Some(rgb) = Self::copy_bits_1bpp_to_direct_rgb(
+                            mode_base,
+                            src_pixel,
+                            dst_rgb,
+                            copy_fg_rgb,
+                            copy_bg_rgb,
+                        ) {
+                            if dst_bits == 16 {
+                                let packed = ((rgb[0] >> 11) << 10)
+                                    | ((rgb[1] >> 11) << 5)
+                                    | (rgb[2] >> 11);
+                                bus.write_word(dst_addr, packed);
+                            } else {
+                                bus.write_long(
+                                    dst_addr,
+                                    (u32::from(rgb[0] >> 8) << 16)
+                                        | (u32::from(rgb[1] >> 8) << 8)
+                                        | u32::from(rgb[2] >> 8),
+                                );
+                            }
                         }
                     }
                     (1, 1) => {
@@ -24142,6 +24243,67 @@ impl super::TrapDispatcher {
         // foreground, and intermediate source colors interpolate between
         // them. Imaging With QuickDraw (1994), pp. 4-32..4-34.
         Self::colorize_src_copy_rgb(src_rgb, dst_rgb, fg_rgb)
+    }
+
+    fn copy_bits_1bpp_to_indexed_pixel(
+        &self,
+        bus: &MacMemoryBus,
+        dst_ctab_handle: u32,
+        dst_clut: &[[u16; 3]; 256],
+        dst_entry_count: usize,
+        mode_base: u16,
+        src_pixel: bool,
+        dst_pixel: u8,
+        fg_index: u8,
+        bg_index: u8,
+    ) -> Option<u8> {
+        // Colorizing a 1-bit source into an indexed color destination maps set
+        // source bits to the destination port's foreground color and clear bits
+        // to its background color. Imaging With QuickDraw (1994), pp. 4-31..4-33.
+        let invert_dst = || {
+            let rgb = dst_clut[usize::from(dst_pixel)];
+            self.palette_index_for_rgb_with_entry_count(
+                bus,
+                dst_ctab_handle,
+                dst_clut,
+                [0xFFFF - rgb[0], 0xFFFF - rgb[1], 0xFFFF - rgb[2]],
+                dst_entry_count,
+            )
+        };
+        match mode_base {
+            0 => Some(if src_pixel { fg_index } else { bg_index }),
+            1 => src_pixel.then_some(fg_index),
+            2 => src_pixel.then(invert_dst),
+            3 => src_pixel.then_some(bg_index),
+            4 => Some(if src_pixel { bg_index } else { fg_index }),
+            5 => (!src_pixel).then_some(fg_index),
+            6 => (!src_pixel).then(invert_dst),
+            7 => (!src_pixel).then_some(bg_index),
+            36 => src_pixel.then_some(fg_index),
+            _ => Some(if src_pixel { fg_index } else { bg_index }),
+        }
+    }
+
+    fn copy_bits_1bpp_to_direct_rgb(
+        mode_base: u16,
+        src_pixel: bool,
+        dst_rgb: [u16; 3],
+        fg_rgb: [u16; 3],
+        bg_rgb: [u16; 3],
+    ) -> Option<[u16; 3]> {
+        let invert_dst = || [0xFFFF - dst_rgb[0], 0xFFFF - dst_rgb[1], 0xFFFF - dst_rgb[2]];
+        match mode_base {
+            0 => Some(if src_pixel { fg_rgb } else { bg_rgb }),
+            1 => src_pixel.then_some(fg_rgb),
+            2 => src_pixel.then(invert_dst),
+            3 => src_pixel.then_some(bg_rgb),
+            4 => Some(if src_pixel { bg_rgb } else { fg_rgb }),
+            5 => (!src_pixel).then_some(fg_rgb),
+            6 => (!src_pixel).then(invert_dst),
+            7 => (!src_pixel).then_some(bg_rgb),
+            36 => src_pixel.then_some(fg_rgb),
+            _ => Some(if src_pixel { fg_rgb } else { bg_rgb }),
+        }
     }
 
     fn copy_bits_color_source_mode_pixel(

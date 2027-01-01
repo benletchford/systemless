@@ -16998,6 +16998,178 @@ fn copy_bits_converts_between_direct_color_depths() {
     }
 
     #[test]
+    fn copy_bits_1bpp_to_4bpp_applies_transfer_modes_via_copybits_and_stdbits() {
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        d.fg_color = (0, 0, 0);
+        d.bg_color = (0xFFFF, 0xFFFF, 0xFFFF);
+
+        let src_bitmap = 0x306100u32;
+        let dst_pixmap = 0x306200u32;
+        let src_base = 0x307000u32;
+        let dst_base = 0x308000u32;
+        let dst_ctab_handle = 0x30A000u32;
+        let src_rect = 0x30B000u32;
+        let dst_rect = 0x30B010u32;
+
+        // 1-bit source bitmap: 4 pixels wide, bits = 1, 0, 1, 0 (0xA0).
+        bus.write_long(src_bitmap, src_base);
+        bus.write_word(src_bitmap + 4, 2); // rowBytes = 2 (1-bit BitMap, bit 15 clear)
+        write_rect(&mut bus, src_bitmap + 6, 0, 0, 1, 4);
+        bus.write_byte(src_base, 0b1010_0000);
+
+        write_color_table(
+            &mut bus,
+            dst_ctab_handle,
+            0x2222_2222,
+            &[
+                (0, 0xFFFF, 0xFFFF, 0xFFFF),
+                (5, 0x8000, 0x8000, 0x8000),
+                (10, 0x0000, 0xFFFF, 0x0000),
+                (15, 0x0000, 0x0000, 0x0000),
+            ],
+        );
+        write_pixmap_indexed(&mut bus, dst_pixmap, dst_base, 2, 4, 1, 4, dst_ctab_handle);
+        write_rect(&mut bus, src_rect, 0, 0, 1, 4);
+        write_rect(&mut bus, dst_rect, 0, 0, 1, 4);
+
+        // srcOr (mode 1) via CopyBits ($A8EC): set bits become fg_index (15), clear bits preserve dst (5).
+        bus.write_bytes(dst_base, &[0x55, 0x55]);
+        bus.write_long(TEST_SP, 0);
+        bus.write_word(TEST_SP + 4, 1u16);
+        bus.write_long(TEST_SP + 6, dst_rect);
+        bus.write_long(TEST_SP + 10, src_rect);
+        bus.write_long(TEST_SP + 14, dst_pixmap);
+        bus.write_long(TEST_SP + 18, src_bitmap);
+        assert!(d.dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus).unwrap().is_ok());
+        assert_eq!(
+            bus.read_bytes(dst_base, 2),
+            vec![0xF5, 0xF5],
+            "1bpp->4bpp srcOr via CopyBits must colorize set bits to fg_index and preserve clear bits"
+        );
+
+        // srcCopy (mode 0) via StdBits / copy_bits_common: set->fg (15), clear->bg (0).
+        bus.write_bytes(dst_base, &[0x55, 0x55]);
+        assert!(d
+            .copy_bits_common(&mut cpu, &mut bus, src_bitmap, dst_pixmap, src_rect, dst_rect, 0, 0)
+            .is_ok());
+        assert_eq!(
+            bus.read_bytes(dst_base, 2),
+            vec![0xF0, 0xF0],
+            "1bpp->4bpp srcCopy via copy_bits_common must map set->fg and clear->bg"
+        );
+
+        // srcXor (mode 2) via copy_bits_common: set bits invert dst within the 16-entry 4bpp CLUT.
+        // dst pixel 0 = 0 (white) -> inverted black = 15; dst pixel 2 = 15 (black) -> inverted white = 0.
+        bus.write_bytes(dst_base, &[0x05, 0xF5]);
+        assert!(d
+            .copy_bits_common(&mut cpu, &mut bus, src_bitmap, dst_pixmap, src_rect, dst_rect, 2, 0)
+            .is_ok());
+        assert_eq!(
+            bus.read_bytes(dst_base, 2),
+            vec![0xF5, 0x05],
+            "1bpp->4bpp srcXor must invert set bits within the 4bpp palette"
+        );
+
+        // srcBic (mode 3) via copy_bits_common: set bits become bg_index (0), clear bits preserve dst (5).
+        bus.write_bytes(dst_base, &[0x55, 0x55]);
+        assert!(d
+            .copy_bits_common(&mut cpu, &mut bus, src_bitmap, dst_pixmap, src_rect, dst_rect, 3, 0)
+            .is_ok());
+        assert_eq!(bus.read_bytes(dst_base, 2), vec![0x05, 0x05]);
+    }
+
+    #[test]
+    fn copy_bits_1bpp_to_2bpp_applies_transfer_modes_within_2bpp_palette() {
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        d.fg_color = (0, 0, 0);
+        d.bg_color = (0xFFFF, 0xFFFF, 0xFFFF);
+
+        let src_bitmap = 0x306100u32;
+        let dst_pixmap = 0x306200u32;
+        let src_base = 0x307000u32;
+        let dst_base = 0x308000u32;
+        let dst_ctab_handle = 0x30A000u32;
+        let src_rect = 0x30B000u32;
+        let dst_rect = 0x30B010u32;
+
+        bus.write_long(src_bitmap, src_base);
+        bus.write_word(src_bitmap + 4, 2);
+        write_rect(&mut bus, src_bitmap + 6, 0, 0, 1, 4);
+        bus.write_byte(src_base, 0b1010_0000);
+
+        write_color_table(
+            &mut bus,
+            dst_ctab_handle,
+            0x3333_3333,
+            &[
+                (0, 0xFFFF, 0xFFFF, 0xFFFF),
+                (1, 0xAAAA, 0xAAAA, 0xAAAA),
+                (2, 0x5555, 0x5555, 0x5555),
+                (3, 0x0000, 0x0000, 0x0000),
+            ],
+        );
+        write_pixmap_indexed(&mut bus, dst_pixmap, dst_base, 1, 4, 1, 2, dst_ctab_handle);
+        write_rect(&mut bus, src_rect, 0, 0, 1, 4);
+        write_rect(&mut bus, dst_rect, 0, 0, 1, 4);
+
+        // Destination starts with all pixels = 1 (0b01_01_01_01 = 0x55).
+        // srcOr: pixels 0,2 -> fg (3 = 0b11), pixels 1,3 preserved (1 = 0b01) => 0b11_01_11_01 = 0xDD.
+        bus.write_byte(dst_base, 0x55);
+        assert!(d
+            .copy_bits_common(&mut cpu, &mut bus, src_bitmap, dst_pixmap, src_rect, dst_rect, 1, 0)
+            .is_ok());
+        assert_eq!(bus.read_byte(dst_base), 0xDD);
+
+        // srcCopy: pixels 0,2 -> 3, pixels 1,3 -> 0 => 0b11_00_11_00 = 0xCC.
+        bus.write_byte(dst_base, 0x55);
+        assert!(d
+            .copy_bits_common(&mut cpu, &mut bus, src_bitmap, dst_pixmap, src_rect, dst_rect, 0, 0)
+            .is_ok());
+        assert_eq!(bus.read_byte(dst_base), 0xCC);
+    }
+
+    #[test]
+    fn copy_bits_1bpp_to_direct_color_16bpp_and_32bpp_colorizes_and_applies_modes() {
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        d.fg_color = (0xFFFF, 0x0000, 0x0000); // red
+        d.bg_color = (0xFFFF, 0xFFFF, 0xFFFF); // white
+
+        let src_bitmap = 0x306100u32;
+        let dst_pixmap = 0x306200u32;
+        let src_base = 0x307000u32;
+        let dst_base = 0x308000u32;
+        let src_rect = 0x30B000u32;
+        let dst_rect = 0x30B010u32;
+
+        bus.write_long(src_bitmap, src_base);
+        bus.write_word(src_bitmap + 4, 2);
+        write_rect(&mut bus, src_bitmap + 6, 0, 0, 1, 2);
+        bus.write_byte(src_base, 0b1000_0000); // pixel 0 set, pixel 1 clear
+        write_rect(&mut bus, src_rect, 0, 0, 1, 2);
+        write_rect(&mut bus, dst_rect, 0, 0, 1, 2);
+
+        // 1bpp -> 16bpp srcOr: pixel 0 -> red (0x7C00), pixel 1 preserved (green 0x03E0).
+        write_direct_pixmap(&mut bus, dst_pixmap, dst_base, 2, 1, 16);
+        bus.write_word(dst_base, 0x001F);
+        bus.write_word(dst_base + 2, 0x03E0);
+        assert!(d
+            .copy_bits_common(&mut cpu, &mut bus, src_bitmap, dst_pixmap, src_rect, dst_rect, 1, 0)
+            .is_ok());
+        assert_eq!(bus.read_word(dst_base), 0x7C00);
+        assert_eq!(bus.read_word(dst_base + 2), 0x03E0);
+
+        // 1bpp -> 32bpp srcCopy: pixel 0 -> red (0x00FF0000), pixel 1 -> white (0x00FFFFFF).
+        write_direct_pixmap(&mut bus, dst_pixmap, dst_base, 2, 1, 32);
+        bus.write_long(dst_base, 0x0000_00FF);
+        bus.write_long(dst_base + 4, 0x0000_FF00);
+        assert!(d
+            .copy_bits_common(&mut cpu, &mut bus, src_bitmap, dst_pixmap, src_rect, dst_rect, 0, 0)
+            .is_ok());
+        assert_eq!(bus.read_long(dst_base), 0x00FF_0000);
+        assert_eq!(bus.read_long(dst_base + 4), 0x00FF_FFFF);
+    }
+
+    #[test]
     fn copy_bits_4bpp_srcor_uses_color_tables_and_preserves_white_source() {
         let (mut d, mut cpu, mut bus) = setup_with_port();
         d.fg_color = (0, 0, 0);
