@@ -1674,12 +1674,13 @@ pub fn evaluate_find_word(text: &[u8], offset: usize) -> [(i16, i16); 3] {
     [(start as i16, end as i16), (0, 0), (0, 0)]
 }
 
-/// Canonical architecture-neutral evaluation of classic Macintosh `ParseTable`.
+/// Canonical architecture-neutral evaluation of classic Macintosh `ParseTable` / `FillParseTable`.
 ///
-/// Fills a 256-byte table indicating for each byte value whether it can be a single byte,
-/// a first byte, or a second byte of a 2-byte character.
+/// Fills a 256-byte `CharByteTable` indicating for each byte value whether it is a single-byte
+/// character (`SM_SINGLE_BYTE`) or the lead byte of a 2-byte character (`SM_FIRST_BYTE`).
 ///
-/// Returns `false` for 1-byte script systems (e.g. `smRoman`), and `true` for 2-byte script systems.
+/// Returns `true` when the table is filled (including for 1-byte script systems such as
+/// `smRoman`, where every entry is `SM_SINGLE_BYTE`).
 ///
 /// References:
 /// - Inside Macintosh Volume VI (1991), pp. 14-131 to 14-132.
@@ -1687,7 +1688,7 @@ pub fn evaluate_find_word(text: &[u8], offset: usize) -> [(i16, i16); 3] {
 pub fn evaluate_parse_table(table: &mut [u8; 256], script: u8) -> bool {
     if !script_is_multibyte(script) {
         table.fill(SM_SINGLE_BYTE as u8);
-        false
+        true
     } else {
         for (byte, entry) in table.iter_mut().enumerate() {
             if script_is_lead_byte(script, byte as u8) {
@@ -2937,15 +2938,15 @@ mod tests {
     #[test]
     fn test_parse_table() {
         let mut table = [0xFF; 256];
-        // Roman script (single-byte): all 0, returns false
-        let is_2byte = evaluate_parse_table(&mut table, SM_ROMAN);
-        assert!(!is_2byte);
+        // Roman script (single-byte): fills table with 0 and returns true
+        let filled = evaluate_parse_table(&mut table, SM_ROMAN);
+        assert!(filled);
         assert!(table.iter().all(|&b| b == SM_SINGLE_BYTE as u8));
 
         // Japanese script (multi-byte Shift-JIS): lead bytes 0x81..0x9F, 0xE0..0xFC are SM_FIRST_BYTE
         let mut sjis_table = [0xFF; 256];
-        let is_2byte_jp = evaluate_parse_table(&mut sjis_table, SM_JAPANESE);
-        assert!(is_2byte_jp);
+        let filled_jp = evaluate_parse_table(&mut sjis_table, SM_JAPANESE);
+        assert!(filled_jp);
         assert_eq!(sjis_table[0x41], SM_SINGLE_BYTE as u8); // 'A'
         assert_eq!(sjis_table[0x81], SM_FIRST_BYTE as u8);
         assert_eq!(sjis_table[0xE0], SM_FIRST_BYTE as u8);

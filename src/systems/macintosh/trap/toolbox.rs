@@ -17512,15 +17512,15 @@ impl super::TrapDispatcher {
                         let table_ptr = bus.read_long(sp + 4);
                         let mut table = [0u8; 256];
                         let script = self.scriptutil_font_script();
-                        let has_2byte = crate::text_utils::evaluate_parse_table(&mut table, script);
+                        let filled = crate::text_utils::evaluate_parse_table(&mut table, script);
                         if table_ptr != 0 {
                             for (i, &b) in table.iter().enumerate() {
                                 bus.write_byte(table_ptr + i as u32, b);
                             }
                         }
-                        let result_word = if has_2byte { 0x0100 } else { 0x0000 };
+                        let result_word = if filled { 0x0100 } else { 0x0000 };
                         bus.write_word(sp + 8, result_word);
-                        cpu.write_reg(Register::D0, if has_2byte { 1 } else { 0 });
+                        cpu.write_reg(Register::D0, if filled { 1 } else { 0 });
                         cpu.write_reg(Register::A7, sp + 8);
                         return Some(Ok(()));
                     }

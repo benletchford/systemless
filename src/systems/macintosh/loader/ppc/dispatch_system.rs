@@ -1123,15 +1123,16 @@ pub(crate) fn ppc_dispatch_system_compatibility(
         }
         PpcSystemCompatibilityOperation::ParseTable => {
             // FUNCTION ParseTable(VAR table: CharByteTable): Boolean;
+            // FUNCTION FillParseTable(VAR table: CharByteTable; script: ScriptCode): Boolean;
             // Inside Macintosh: Text (1993), pp. 6-77–6-78.
             let table_ptr = cpu.gpr[3];
             let mut table = [0u8; 256];
-            let has_2byte =
+            let filled =
                 crate::text_utils::evaluate_parse_table(&mut table, crate::text_utils::SM_ROMAN);
             if table_ptr != 0 {
                 let _ = memory.write_bytes(table_ptr, &table);
             }
-            PpcImportAction::Return(if has_2byte { 1 } else { 0 })
+            PpcImportAction::Return(if filled { 1 } else { 0 })
         }
         PpcSystemCompatibilityOperation::PortionText => {
             // FUNCTION PortionText(textPtr: Ptr; textLength: LongInt): Fixed;
