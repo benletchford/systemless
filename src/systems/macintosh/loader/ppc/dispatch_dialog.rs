@@ -6165,7 +6165,6 @@ fn ppc_draw_dialog_items(
             true,
         );
     }
-    let _ = memory.write_u8(dialog + PPC_CWINDOW_VISIBLE_OFFSET, 1);
     true
 }
 
