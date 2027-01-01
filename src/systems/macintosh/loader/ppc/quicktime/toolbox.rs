@@ -107,25 +107,37 @@ pub(crate) fn ppc_qt_track_details(
     details
 }
 
+/// Parses the track's complete `edts`/`elst` edit list, if present.
+fn ppc_qt_track_edits(
+    data: &[u8],
+    start: usize,
+    end: usize,
+) -> Vec<crate::trap::movie_media::EditListEntry> {
+    let Some((edts_start, edts_end)) = ppc_qt_child_atom_range(data, start, end, b"edts") else {
+        return Vec::new();
+    };
+    let Some((elst_start, elst_end)) = ppc_qt_child_atom_range(data, edts_start, edts_end, b"elst")
+    else {
+        return Vec::new();
+    };
+    data.get(elst_start..elst_end)
+        .map(crate::trap::movie_media::parse_elst)
+        .unwrap_or_default()
+}
+
 /// Returns the leading empty-edit time (movie scale) and the media time the
 /// first real edit begins at.
 fn ppc_qt_track_edit_start(data: &[u8], start: usize, end: usize) -> Option<(u64, u64)> {
-    let (edts_start, edts_end) = ppc_qt_child_atom_range(data, start, end, b"edts")?;
-    let (elst_start, elst_end) = ppc_qt_child_atom_range(data, edts_start, edts_end, b"elst")?;
-    let count = u32::from_be_bytes(data.get(elst_start + 4..elst_start + 8)?.try_into().ok()?);
+    let edits = ppc_qt_track_edits(data, start, end);
+    if edits.is_empty() {
+        return None;
+    }
     let mut offset = 0u64;
-    let mut entry = elst_start.checked_add(8)?;
-    for _ in 0..count.min(4096) {
-        if entry.checked_add(12)? > elst_end {
-            break;
+    for entry in &edits {
+        if entry.media_time >= 0 {
+            return Some((offset, entry.media_time as u64));
         }
-        let duration = u32::from_be_bytes(data.get(entry..entry + 4)?.try_into().ok()?);
-        let media_time = i32::from_be_bytes(data.get(entry + 4..entry + 8)?.try_into().ok()?);
-        if media_time != -1 {
-            return Some((offset, u64::from(media_time.max(0) as u32)));
-        }
-        offset = offset.saturating_add(u64::from(duration));
-        entry += 12;
+        offset = offset.saturating_add(entry.track_duration);
     }
     Some((offset, 0))
 }
@@ -133,7 +145,7 @@ fn ppc_qt_track_edit_start(data: &[u8], start: usize, end: usize) -> Option<(u64
 /// Sample timing and sizes of one track's media.
 struct PpcQuickTimeTrackSamples {
     media_time_scale: u32,
-    media_start: u64,
+    edits: Vec<crate::trap::movie_media::EditListEntry>,
     durations: Vec<u32>,
     sizes: Vec<u32>,
     sync: Option<Vec<u32>>,
@@ -183,11 +195,10 @@ fn ppc_qt_track_samples(data: &[u8], ordinal: usize) -> Option<PpcQuickTimeTrack
                 })
                 .collect::<Option<Vec<u32>>>()
         });
-    let media_start = ppc_qt_track_edit_start(data, track_start, track_end)
-        .map_or(0, |(_, media_start)| media_start);
+    let edits = ppc_qt_track_edits(data, track_start, track_end);
     Some(PpcQuickTimeTrackSamples {
         media_time_scale,
-        media_start,
+        edits,
         durations,
         sizes,
         sync,
@@ -212,30 +223,108 @@ fn ppc_qt_track_movie_samples(
     };
     let movie_scale = i128::from(ppc_qt_creation_time_scale(quicktime));
     let media_scale = i128::from(samples.media_time_scale.max(1));
-    let to_movie = |media: i128| -> i64 {
-        let movie = i128::from(track.offset) + (media * movie_scale) / media_scale;
-        movie.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
-    };
-    let mut media_time = 0i128;
-    let mut result = Vec::with_capacity(samples.durations.len());
-    for (index, duration) in samples.durations.iter().enumerate() {
-        let relative = media_time - i128::from(samples.media_start);
-        let end = relative + i128::from(*duration);
-        media_time += i128::from(*duration);
-        if end <= 0 {
-            continue;
+    let clamp_i64 = |v: i128| v.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+
+    if samples.edits.is_empty() {
+        let to_movie = |media: i128| -> i64 {
+            clamp_i64(i128::from(track.offset) + (media * movie_scale) / media_scale)
+        };
+        let mut media_time = 0i128;
+        let mut result = Vec::with_capacity(samples.durations.len());
+        for (index, duration) in samples.durations.iter().enumerate() {
+            let start = to_movie(media_time);
+            let end = media_time + i128::from(*duration);
+            media_time = end;
+            let number = index as u32 + 1;
+            result.push(PpcQuickTimeMovieSample {
+                start,
+                duration: to_movie(end) - start,
+                size: samples.sizes.get(index).copied().unwrap_or(0),
+                sync: samples
+                    .sync
+                    .as_ref()
+                    .map_or(true, |sync| sync.contains(&number)),
+            });
         }
-        let start = to_movie(relative.max(0));
+        return result;
+    }
+
+    // Build media-timeline spans for each sample so repeated and offset edit
+    // segments can project them onto the movie timeline cleanly.
+    let mut media_spans = Vec::with_capacity(samples.durations.len());
+    let mut cursor = 0i128;
+    for (index, duration) in samples.durations.iter().enumerate() {
+        let end = cursor + i128::from(*duration);
         let number = index as u32 + 1;
-        result.push(PpcQuickTimeMovieSample {
-            start,
-            duration: to_movie(end) - start,
-            size: samples.sizes.get(index).copied().unwrap_or(0),
-            sync: samples
+        media_spans.push((
+            cursor,
+            end,
+            samples.sizes.get(index).copied().unwrap_or(0),
+            samples
                 .sync
                 .as_ref()
                 .map_or(true, |sync| sync.contains(&number)),
-        });
+        ));
+        cursor = end;
+    }
+
+    let mut result = Vec::new();
+    let mut edit_movie_start = 0i128;
+    for edit in &samples.edits {
+        let edit_dur = i128::from(edit.track_duration);
+        let edit_movie_end = edit_movie_start.saturating_add(edit_dur);
+        if edit_dur <= 0 || edit.media_time < 0 {
+            edit_movie_start = edit_movie_end;
+            continue;
+        }
+        let media_win_start = i128::from(edit.media_time);
+        if edit.media_rate <= 0 {
+            // Dwell edit: hold the sample active at media_time for edit_dur.
+            if let Some(&(_, _, size, sync)) = media_spans
+                .iter()
+                .rfind(|&&(s, _, _, _)| s <= media_win_start)
+                .or_else(|| media_spans.first())
+            {
+                result.push(PpcQuickTimeMovieSample {
+                    start: clamp_i64(edit_movie_start),
+                    duration: clamp_i64(edit_dur),
+                    size,
+                    sync,
+                });
+            }
+            edit_movie_start = edit_movie_end;
+            continue;
+        }
+
+        let rate = i128::from(edit.media_rate);
+        let denom = 65_536i128 * movie_scale;
+        let media_span = (edit_dur * rate * media_scale + denom - 1) / denom;
+        let media_win_end = media_win_start.saturating_add(media_span);
+        let rate_media_scale = rate * media_scale;
+        for &(s_start, s_end, size, sync) in &media_spans {
+            let clipped_start = s_start.max(media_win_start);
+            let clipped_end = s_end.min(media_win_end);
+            if clipped_end <= clipped_start {
+                continue;
+            }
+            let m_start = (edit_movie_start
+                + ((clipped_start - media_win_start) * 65_536i128 * movie_scale)
+                    / rate_media_scale)
+                .clamp(edit_movie_start, edit_movie_end);
+            let m_end = (edit_movie_start
+                + ((clipped_end - media_win_start) * 65_536i128 * movie_scale)
+                    / rate_media_scale)
+                .clamp(m_start, edit_movie_end);
+            if m_end > m_start {
+                result.push(PpcQuickTimeMovieSample {
+                    start: clamp_i64(m_start),
+                    duration: clamp_i64(m_end - m_start),
+                    size,
+                    sync,
+                });
+            }
+        }
+        edit_movie_start = edit_movie_end;
     }
     result
 }
@@ -1738,12 +1827,25 @@ fn ppc_qt_next_interesting_time(
             );
         }
         if flags & (NEXT_TIME_MEDIA_EDIT | NEXT_TIME_TRACK_EDIT) != 0 {
-            let offset = track.offset as i64;
-            let end = track.duration as i64;
-            candidates.push((offset, end - offset));
-            candidates.push((end, 0));
-            if offset > 0 {
-                candidates.push((0, offset));
+            let edits = ppc_qt_track_atom(&quicktime.movie_data, ordinal + 1)
+                .map(|(s, e)| ppc_qt_track_edits(&quicktime.movie_data, s, e))
+                .unwrap_or_default();
+            if edits.is_empty() {
+                let offset = track.offset as i64;
+                let end = track.duration as i64;
+                candidates.push((offset, end - offset));
+                candidates.push((end, 0));
+                if offset > 0 {
+                    candidates.push((0, offset));
+                }
+            } else {
+                let mut cursor = 0i64;
+                for edit in edits {
+                    let dur = i64::try_from(edit.track_duration).unwrap_or(i64::MAX);
+                    candidates.push((cursor, dur));
+                    cursor = cursor.saturating_add(dur);
+                }
+                candidates.push((cursor, 0));
             }
         }
     }

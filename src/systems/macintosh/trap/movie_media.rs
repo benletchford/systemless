@@ -25,6 +25,176 @@ pub(crate) struct MediaSample {
     pub sync: bool,
 }
 
+/// One entry in a QuickTime `elst` (edit list) atom.
+///
+/// Reference: Inside Macintosh: QuickTime (1993), Edit List Atoms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EditListEntry {
+    /// Segment duration in the movie's time scale.
+    pub track_duration: u64,
+    /// Starting time within the track's media in the media's time scale,
+    /// or `-1` for an empty edit.
+    pub media_time: i64,
+    /// Relative playback rate as a 16.16 Fixed value (`0x0001_0000` = 1.0x;
+    /// `0` dwells on `media_time`).
+    pub media_rate: i32,
+}
+
+/// Parse the payload of an `elst` (edit list) full atom (starting at
+/// `version(1) flags(3) entry_count(4)`).
+pub(crate) fn parse_elst(d: &[u8]) -> Vec<EditListEntry> {
+    if d.len() < 8 {
+        return Vec::new();
+    }
+    let version = d[0];
+    let count = (be32(d, 4) as usize).min(65_536);
+    match version {
+        0 => {
+            let max_entries = d.len().saturating_sub(8) / 12;
+            (0..count.min(max_entries))
+                .map(|i| {
+                    let o = 8 + i * 12;
+                    EditListEntry {
+                        track_duration: u64::from(be32(d, o)),
+                        media_time: i64::from(be32(d, o + 4) as i32),
+                        media_rate: be32(d, o + 8) as i32,
+                    }
+                })
+                .collect()
+        }
+        1 => {
+            let max_entries = d.len().saturating_sub(8) / 20;
+            (0..count.min(max_entries))
+                .map(|i| {
+                    let o = 8 + i * 20;
+                    let track_duration = u64::from_be_bytes(d[o..o + 8].try_into().unwrap());
+                    let media_time = i64::from_be_bytes(d[o + 8..o + 16].try_into().unwrap());
+                    let media_rate = be32(d, o + 16) as i32;
+                    EditListEntry {
+                        track_duration,
+                        media_time,
+                        media_rate,
+                    }
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Map a `movie_time` (in `movie_time_scale`) through a track's complete edit
+/// list into a media time (in `media_time_scale`).
+///
+/// Returns `None` when `movie_time` falls inside an empty edit (`media_time < 0`)
+/// or when `movie_time < 0`. When `edits` is empty, performs direct linear
+/// scaling from `movie_time_scale` to `media_time_scale`.
+pub(crate) fn map_movie_time_to_media_time(
+    edits: &[EditListEntry],
+    movie_time: i64,
+    movie_time_scale: u32,
+    media_time_scale: u32,
+) -> Option<u64> {
+    if movie_time < 0 {
+        return None;
+    }
+    let movie_scale = i128::from(movie_time_scale.max(1));
+    let media_scale = i128::from(media_time_scale.max(1));
+    let target = i128::from(movie_time);
+    if edits.is_empty() {
+        let media = (target * media_scale) / movie_scale;
+        return Some(media.clamp(0, i128::from(u64::MAX)) as u64);
+    }
+
+    let map_within = |entry: &EditListEntry, offset_movie: i128| -> Option<u64> {
+        if entry.media_time < 0 {
+            return None;
+        }
+        let media_delta = if entry.media_rate <= 0 {
+            0
+        } else {
+            (offset_movie * i128::from(entry.media_rate) * media_scale) / (65_536i128 * movie_scale)
+        };
+        let media = i128::from(entry.media_time).saturating_add(media_delta);
+        Some(media.clamp(0, i128::from(u64::MAX)) as u64)
+    };
+
+    let mut cursor = 0i128;
+    let mut last_nonzero: Option<&EditListEntry> = None;
+    for entry in edits {
+        let dur = i128::from(entry.track_duration);
+        if dur <= 0 {
+            continue;
+        }
+        last_nonzero = Some(entry);
+        let seg_end = cursor.saturating_add(dur);
+        if target < seg_end {
+            return map_within(entry, target - cursor);
+        }
+        cursor = seg_end;
+    }
+
+    // At or past the end of the edit list: hold the final instant of the last
+    // non-zero edit (or return None if it is an empty edit).
+    let last = last_nonzero?;
+    map_within(last, i128::from(last.track_duration.saturating_sub(1)))
+}
+
+/// Remap decoded unsigned 8-bit PCM mono audio samples through a track's
+/// edit list, inserting silence (`0x80`) for empty edits and repeating,
+/// offsetting, or rate-scaling segments as specified by `edits`.
+pub(crate) fn apply_edit_list_to_pcm_samples(
+    samples: &[u8],
+    edits: &[EditListEntry],
+    movie_time_scale: u32,
+    media_time_scale: u32,
+    sample_rate_hz: u32,
+) -> Vec<u8> {
+    if edits.is_empty() || samples.is_empty() {
+        return samples.to_vec();
+    }
+    const MAX_OUTPUT_SAMPLES: usize = 22_050 * 600;
+    let movie_scale = u128::from(movie_time_scale.max(1));
+    let media_scale = u128::from(media_time_scale.max(1));
+    let rate_hz = u128::from(sample_rate_hz.max(1));
+    let mut out = Vec::new();
+    for entry in edits {
+        if entry.track_duration == 0 {
+            continue;
+        }
+        let seg_frames = ((u128::from(entry.track_duration) * rate_hz) / movie_scale)
+            .min((MAX_OUTPUT_SAMPLES.saturating_sub(out.len())) as u128)
+            as usize;
+        if seg_frames == 0 {
+            continue;
+        }
+        if entry.media_time < 0 {
+            out.resize(out.len() + seg_frames, 0x80);
+            continue;
+        }
+        let media_start = u128::from(entry.media_time as u64);
+        let rate_fixed = if entry.media_rate <= 0 {
+            0u128
+        } else {
+            entry.media_rate as u128
+        };
+        out.reserve(seg_frames);
+        for i in 0..seg_frames {
+            let media_t =
+                media_start + ((i as u128) * rate_fixed * media_scale) / (65_536u128 * rate_hz);
+            let src_idx = (media_t * rate_hz) / media_scale;
+            let byte = usize::try_from(src_idx)
+                .ok()
+                .and_then(|idx| samples.get(idx).copied())
+                .unwrap_or(0x80);
+            out.push(byte);
+        }
+        if out.len() >= MAX_OUTPUT_SAMPLES {
+            break;
+        }
+    }
+    out
+}
+
 /// A decoded-video track description plus its expanded sample list.
 #[derive(Clone, Debug)]
 pub(crate) struct VideoTrack {
@@ -37,6 +207,8 @@ pub(crate) struct VideoTrack {
     pub samples: Vec<MediaSample>,
     /// Optional CLUT for indexed codecs (e.g. 8-bit QuickTime Animation).
     pub clut: Option<Vec<[u8; 3]>>,
+    /// Track edit list (`edts`/`elst`), if present.
+    pub edits: Vec<EditListEntry>,
 }
 
 impl VideoTrack {
@@ -56,6 +228,23 @@ impl VideoTrack {
             }
         }
         Some(idx)
+    }
+
+    /// Index of the sample that should be displayed at `movie_time` (in
+    /// `movie_time_scale`), mapping through `self.edits` when present.
+    /// Returns `None` during an empty edit or when the track has no samples.
+    pub(crate) fn sample_for_movie_time(
+        &self,
+        movie_time: i64,
+        movie_time_scale: u32,
+    ) -> Option<usize> {
+        let media_time = map_movie_time_to_media_time(
+            &self.edits,
+            movie_time,
+            movie_time_scale,
+            self.time_scale,
+        )?;
+        self.sample_for_time(media_time.min(u64::from(u32::MAX)) as u32)
     }
 }
 
@@ -345,6 +534,11 @@ pub(crate) fn parse_video_track(moov: &[u8]) -> Option<VideoTrack> {
             None
         };
 
+        let edits = find_atom(trak_payload, b"edts")
+            .and_then(|edts| find_atom(edts, b"elst"))
+            .map(parse_elst)
+            .unwrap_or_default();
+
         result = Some(VideoTrack {
             codec,
             width,
@@ -353,6 +547,7 @@ pub(crate) fn parse_video_track(moov: &[u8]) -> Option<VideoTrack> {
             time_scale: media_time_scale.max(1),
             samples,
             clut,
+            edits,
         });
     });
     result
@@ -847,5 +1042,203 @@ mod tests {
         assert_eq!(vt.samples.len(), 1);
         assert_eq!(vt.samples[0].offset, 20037);
         assert_eq!(vt.samples[0].size, 9224);
+    }
+
+    #[test]
+    fn parse_video_track_and_map_repeated_edit_list_segments() {
+        // Synthetic Judgment Rites Logo timeline (#5679):
+        // mvhd scale=600 duration=3600, mdhd scale=600 duration=600,
+        // two video samples (delta=300 each), eleven elst entries.
+        let mut idesc = vec![0u8; 70];
+        idesc[16..18].copy_from_slice(&16u16.to_be_bytes());
+        idesc[18..20].copy_from_slice(&16u16.to_be_bytes());
+        idesc[66..68].copy_from_slice(&8u16.to_be_bytes());
+        idesc[68..70].copy_from_slice(&(-1i16).to_be_bytes());
+        let mut desc = Vec::new();
+        desc.extend_from_slice(&((16 + idesc.len()) as u32).to_be_bytes());
+        desc.extend_from_slice(b"smc ");
+        desc.extend_from_slice(&[0u8; 6]);
+        desc.extend_from_slice(&1u16.to_be_bytes());
+        desc.extend_from_slice(&idesc);
+        let mut stsd_body = vec![0, 0, 0, 0];
+        stsd_body.extend_from_slice(&1u32.to_be_bytes());
+        stsd_body.extend_from_slice(&desc);
+        let stsd = atom(b"stsd", &stsd_body);
+
+        let mut stsz_body = vec![0, 0, 0, 0];
+        stsz_body.extend_from_slice(&0u32.to_be_bytes());
+        stsz_body.extend_from_slice(&2u32.to_be_bytes());
+        stsz_body.extend_from_slice(&6u32.to_be_bytes());
+        stsz_body.extend_from_slice(&7u32.to_be_bytes());
+        let stsz = atom(b"stsz", &stsz_body);
+
+        let mut stsc_body = vec![0, 0, 0, 0];
+        stsc_body.extend_from_slice(&1u32.to_be_bytes());
+        stsc_body.extend_from_slice(&1u32.to_be_bytes());
+        stsc_body.extend_from_slice(&2u32.to_be_bytes());
+        stsc_body.extend_from_slice(&1u32.to_be_bytes());
+        let stsc = atom(b"stsc", &stsc_body);
+
+        let mut stco_body = vec![0, 0, 0, 0];
+        stco_body.extend_from_slice(&1u32.to_be_bytes());
+        stco_body.extend_from_slice(&0u32.to_be_bytes());
+        let stco = atom(b"stco", &stco_body);
+
+        let mut stts_body = vec![0, 0, 0, 0];
+        stts_body.extend_from_slice(&1u32.to_be_bytes());
+        stts_body.extend_from_slice(&2u32.to_be_bytes());
+        stts_body.extend_from_slice(&300u32.to_be_bytes());
+        let stts = atom(b"stts", &stts_body);
+
+        let mut stbl_body = Vec::new();
+        stbl_body.extend_from_slice(&stsd);
+        stbl_body.extend_from_slice(&stts);
+        stbl_body.extend_from_slice(&stsc);
+        stbl_body.extend_from_slice(&stsz);
+        stbl_body.extend_from_slice(&stco);
+        let stbl = atom(b"stbl", &stbl_body);
+
+        let mut hdlr_body = vec![0u8; 8];
+        hdlr_body.extend_from_slice(b"vide");
+        let hdlr = atom(b"hdlr", &hdlr_body);
+
+        let mut mdhd_body = vec![0u8; 12];
+        mdhd_body.extend_from_slice(&600u32.to_be_bytes());
+        mdhd_body.extend_from_slice(&600u32.to_be_bytes());
+        let mdhd = atom(b"mdhd", &mdhd_body);
+
+        let minf = atom(b"minf", &stbl);
+        let mut mdia_body = Vec::new();
+        mdia_body.extend_from_slice(&mdhd);
+        mdia_body.extend_from_slice(&hdlr);
+        mdia_body.extend_from_slice(&minf);
+        let mdia = atom(b"mdia", &mdia_body);
+
+        let rows: &[(u32, i32, i32)] = &[
+            (300, 0, 65_536),
+            (300, 0, 65_536),
+            (300, 0, 65_536),
+            (300, 0, 65_536),
+            (300, 0, 65_536),
+            (300, 0, 65_536),
+            (300, 0, 65_536),
+            (600, 0, 65_536),
+            (300, 300, 65_536),
+            (300, 300, 65_536),
+            (300, 300, 65_536),
+        ];
+        let mut elst_body = vec![0u8; 4];
+        elst_body.extend_from_slice(&(rows.len() as u32).to_be_bytes());
+        for &(dur, start, rate) in rows {
+            elst_body.extend_from_slice(&dur.to_be_bytes());
+            elst_body.extend_from_slice(&start.to_be_bytes());
+            elst_body.extend_from_slice(&rate.to_be_bytes());
+        }
+        let edts = atom(b"edts", &atom(b"elst", &elst_body));
+        let mut trak_body = Vec::new();
+        trak_body.extend_from_slice(&edts);
+        trak_body.extend_from_slice(&mdia);
+        let moov = atom(b"moov", &atom(b"trak", &trak_body));
+
+        let vt = parse_video_track(&moov).expect("video track");
+        assert_eq!(vt.edits.len(), 11);
+
+        // First eight half-second frames select sample 0; final four select sample 1.
+        let half_seconds: Vec<Option<usize>> = (0..12)
+            .map(|step| vt.sample_for_movie_time(step * 300, 600))
+            .collect();
+        assert_eq!(
+            half_seconds,
+            vec![
+                Some(0),
+                Some(0),
+                Some(0),
+                Some(0),
+                Some(0),
+                Some(0),
+                Some(0),
+                Some(0),
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(1),
+            ]
+        );
+        assert_eq!(vt.sample_for_movie_time(2399, 600), Some(0));
+        assert_eq!(vt.sample_for_movie_time(2400, 600), Some(1));
+        assert_eq!(vt.sample_for_movie_time(3600, 600), Some(1));
+    }
+
+    #[test]
+    fn edit_list_handles_empty_edits_offsets_rates_and_pcm_remapping() {
+        let edits = vec![
+            EditListEntry {
+                track_duration: 100,
+                media_time: -1,
+                media_rate: 65_536,
+            },
+            EditListEntry {
+                track_duration: 200,
+                media_time: 50,
+                media_rate: 0, // dwell
+            },
+            EditListEntry {
+                track_duration: 200,
+                media_time: 100,
+                media_rate: 32_768, // 0.5x
+            },
+            EditListEntry {
+                track_duration: 100,
+                media_time: 0,
+                media_rate: 131_072, // 2.0x
+            },
+        ];
+        assert_eq!(map_movie_time_to_media_time(&edits, 0, 600, 600), None);
+        assert_eq!(map_movie_time_to_media_time(&edits, 99, 600, 600), None);
+        assert_eq!(
+            map_movie_time_to_media_time(&edits, 100, 600, 600),
+            Some(50)
+        );
+        assert_eq!(
+            map_movie_time_to_media_time(&edits, 299, 600, 600),
+            Some(50)
+        );
+        assert_eq!(
+            map_movie_time_to_media_time(&edits, 300, 600, 600),
+            Some(100)
+        );
+        assert_eq!(
+            map_movie_time_to_media_time(&edits, 400, 600, 600),
+            Some(150)
+        );
+        assert_eq!(map_movie_time_to_media_time(&edits, 500, 600, 600), Some(0));
+        assert_eq!(
+            map_movie_time_to_media_time(&edits, 550, 600, 600),
+            Some(100)
+        );
+
+        // PCM remapping: 2 frames silence, 2 frames from offset 2, 2 repeated frames from offset 0.
+        let pcm = vec![10u8, 20, 30, 40];
+        let audio_edits = vec![
+            EditListEntry {
+                track_duration: 2,
+                media_time: -1,
+                media_rate: 65_536,
+            },
+            EditListEntry {
+                track_duration: 2,
+                media_time: 2,
+                media_rate: 65_536,
+            },
+            EditListEntry {
+                track_duration: 2,
+                media_time: 0,
+                media_rate: 65_536,
+            },
+        ];
+        assert_eq!(
+            apply_edit_list_to_pcm_samples(&pcm, &audio_edits, 4, 4, 4),
+            vec![0x80, 0x80, 30, 40, 10, 20]
+        );
     }
 }
