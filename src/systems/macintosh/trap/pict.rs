@@ -275,6 +275,7 @@ fn skip_reserved_v1_opcode(bus: &MacMemoryBus, opcode: u16, pos: u32) -> Option<
 const REGION_HEADER_SIZE: u32 = 10;
 const REGION_STOP: i16 = i16::MAX;
 
+#[derive(Clone)]
 struct PictureRegion {
     top: i16,
     left: i16,
@@ -284,6 +285,18 @@ struct PictureRegion {
 }
 
 impl PictureRegion {
+    fn rebase(&mut self, dh: i16, dv: i16) {
+        self.top = self.top.wrapping_add(dv);
+        self.bottom = self.bottom.wrapping_add(dv);
+        self.left = self.left.wrapping_add(dh);
+        self.right = self.right.wrapping_add(dh);
+        for row in &mut self.rows {
+            for edge in row {
+                *edge = edge.wrapping_add(dh);
+            }
+        }
+    }
+
     fn contains(&self, y: i32, x: i32) -> bool {
         if y < i32::from(self.top)
             || y >= i32::from(self.bottom)
@@ -340,6 +353,119 @@ fn intersect_picture_regions(first: &PictureRegion, second: &PictureRegion) -> P
         );
     }
     region
+}
+
+fn inset_region_row_spans(row: &[i16], pen_w: i16) -> Vec<(i32, i32)> {
+    let mut spans = Vec::new();
+    let inset = i32::from(pen_w);
+    for pair in row.chunks_exact(2) {
+        let start = i32::from(pair[0]) + inset;
+        let end = i32::from(pair[1]) - inset;
+        if start < end {
+            spans.push((start, end));
+        }
+    }
+    spans
+}
+
+fn intersect_span_lists(first: &[(i32, i32)], second: &[(i32, i32)]) -> Vec<(i32, i32)> {
+    let mut result = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < first.len() && j < second.len() {
+        let start = first[i].0.max(second[j].0);
+        let end = first[i].1.min(second[j].1);
+        if start < end {
+            result.push((start, end));
+        }
+        if first[i].1 < second[j].1 {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    result
+}
+
+fn subtract_span_lists(base: &[(i32, i32)], cut: &[(i32, i32)]) -> Vec<i16> {
+    let mut result = Vec::new();
+    let mut j = 0;
+    for &(mut start, end) in base {
+        while j < cut.len() && cut[j].1 <= start {
+            j += 1;
+        }
+        let mut k = j;
+        while k < cut.len() && cut[k].0 < end {
+            if cut[k].0 > start {
+                result.push(start as i16);
+                result.push(cut[k].0 as i16);
+            }
+            start = start.max(cut[k].1);
+            if start >= end {
+                break;
+            }
+            k += 1;
+        }
+        if start < end {
+            result.push(start as i16);
+            result.push(end as i16);
+        }
+    }
+    result
+}
+
+fn frame_picture_region(region: &PictureRegion, pen_size: (i16, i16)) -> Option<PictureRegion> {
+    let pen_h = pen_size.0.max(0);
+    let pen_w = pen_size.1.max(0);
+    if pen_h == 0 && pen_w == 0 {
+        return None;
+    }
+
+    let height = region.rows.len();
+    let inset_rows: Vec<Vec<(i32, i32)>> = region
+        .rows
+        .iter()
+        .map(|row| inset_region_row_spans(row, pen_w))
+        .collect();
+    let pen_h_usize = pen_h as usize;
+    let mut frame_rows = Vec::with_capacity(height);
+
+    for y in 0..height {
+        let base_spans: Vec<(i32, i32)> = region.rows[y]
+            .chunks_exact(2)
+            .filter_map(|pair| {
+                let start = i32::from(pair[0]);
+                let end = i32::from(pair[1]);
+                (start < end).then_some((start, end))
+            })
+            .collect();
+        if base_spans.is_empty() {
+            frame_rows.push(Vec::new());
+            continue;
+        }
+
+        let inset_spans = if y < pen_h_usize || y + pen_h_usize >= height {
+            Vec::new()
+        } else {
+            let mut acc = inset_rows[y - pen_h_usize].clone();
+            for row in &inset_rows[(y - pen_h_usize + 1)..=(y + pen_h_usize)] {
+                if acc.is_empty() {
+                    break;
+                }
+                acc = intersect_span_lists(&acc, row);
+            }
+            acc
+        };
+
+        frame_rows.push(subtract_span_lists(&base_spans, &inset_spans));
+    }
+
+    Some(PictureRegion {
+        top: region.top,
+        left: region.left,
+        bottom: region.bottom,
+        right: region.right,
+        rows: frame_rows,
+    })
 }
 
 fn parse_picture_region(bus: &MacMemoryBus, region_ptr: u32) -> Option<PictureRegion> {
@@ -617,6 +743,7 @@ pub fn draw_picture(
     // (frame/paint/erase/invert/fillSameRect — 0-byte opcodes that reuse
     // the last rect). Imaging With QuickDraw 1994, Appendix A, A-7.
     let mut last_shape_rect: Option<(i16, i16, i16, i16)> = None;
+    let mut last_shape_region: Option<PictureRegion> = None;
     // Text state tracked through the picture — TxFont (0x03), TxSize
     // (0x0D), and the most recently recorded text origin used by LongText /
     // DHText / DVText / DHDVText. The relative text opcodes store unsigned
@@ -793,15 +920,10 @@ pub fn draw_picture(
                 // stay in recorded coordinates, so the frame shift moves the
                 // following relative text just as it moves absolute text.
                 if let Some(region) = clip_region.as_mut() {
-                    region.top = region.top.wrapping_add(dv);
-                    region.bottom = region.bottom.wrapping_add(dv);
-                    region.left = region.left.wrapping_add(dh);
-                    region.right = region.right.wrapping_add(dh);
-                    for row in &mut region.rows {
-                        for edge in row {
-                            *edge = edge.wrapping_add(dh);
-                        }
-                    }
+                    region.rebase(dh, dv);
+                }
+                if let Some(region) = last_shape_region.as_mut() {
+                    region.rebase(dh, dv);
                 }
                 if let Some(rect) = last_shape_rect.as_mut() {
                     rect.0 = rect.0.wrapping_add(dv);
@@ -1407,45 +1529,66 @@ pub fn draw_picture(
                 );
             }
             0x78..=0x7C => {}
-            // Region opcodes ($80-$84: frame/paint/erase/invert/fillRgn).
-            // Region data = rgnSize(2) + rgnBBox(8) + optional scanlines.
-            // Region storage is bbox-only, so the bbox fully describes what
-            // we can draw; paint/fill collapse to a solid rect in that
-            // bounding box.
+            // Region opcodes ($80-$84: frame/paint/erase/invert/fillRgn,
+            // $88-$8C: same-region variants). Decode full scanline regions
+            // via parse_picture_region so non-rectangular regions preserve
+            // their exact geometry rather than collapsing to their bbox.
             0x80..=0x84 => {
                 let rgn_size = bus.read_word(pos) as u32;
-                let rgn_top = bus.read_word(pos + 2) as i16;
-                let rgn_left = bus.read_word(pos + 4) as i16;
-                let rgn_bottom = bus.read_word(pos + 6) as i16;
-                let rgn_right = bus.read_word(pos + 8) as i16;
+                let parsed = parse_picture_region(bus, pos);
                 pos += rgn_size;
-                let kind = (opcode - 0x80) as u8; // 0=frame .. 4=fill
-                draw_shape_rect(
-                    bus,
-                    kind,
-                    rgn_top,
-                    rgn_left,
-                    rgn_bottom,
-                    rgn_right,
-                    dst_top,
-                    dst_left,
-                    frame_top,
-                    frame_left,
-                    scale_x,
-                    scale_y,
-                    screen_mode,
-                    clip_region.as_ref(),
-                    dst_clip,
-                    pen_size,
-                    pn_pat,
-                    bk_pat,
-                    fill_pat,
-                    fg_idx,
-                    bg_idx,
-                    &pen,
-                );
+                last_shape_region = parsed;
+                if let Some(ref region) = last_shape_region {
+                    let kind = (opcode - 0x80) as u8; // 0=frame .. 4=fill
+                    draw_shape_region(
+                        bus,
+                        kind,
+                        region,
+                        dst_top,
+                        dst_left,
+                        frame_top,
+                        frame_left,
+                        scale_x,
+                        scale_y,
+                        screen_mode,
+                        clip_region.as_ref(),
+                        dst_clip,
+                        pen_size,
+                        pn_pat,
+                        bk_pat,
+                        fill_pat,
+                        fg_idx,
+                        bg_idx,
+                        &pen,
+                    );
+                }
             }
-            0x88..=0x8C => {}
+            0x88..=0x8C => {
+                if let Some(ref region) = last_shape_region {
+                    let kind = (opcode - 0x88) as u8; // 0=frame .. 4=fill
+                    draw_shape_region(
+                        bus,
+                        kind,
+                        region,
+                        dst_top,
+                        dst_left,
+                        frame_top,
+                        frame_left,
+                        scale_x,
+                        scale_y,
+                        screen_mode,
+                        clip_region.as_ref(),
+                        dst_clip,
+                        pen_size,
+                        pn_pat,
+                        bk_pat,
+                        fill_pat,
+                        fg_idx,
+                        bg_idx,
+                        &pen,
+                    );
+                }
+            }
             0x90 | 0x91 => {
                 // BitsRect / BitsRgn. The rowBytes high bit selects an
                 // indexed PixMap instead of a 1-bit BitMap; unlike the
@@ -3806,6 +3949,96 @@ fn fill_dst_rect_pat(
 /// `fg_idx` / `bg_idx` are 8bpp CLUT indices tracked from FgColor (0x0E)
 /// / BkColor (0x0F) state opcodes. paintRect / fillRect / frameRect draw
 /// with fg_idx for pen bits; eraseRect uses bg_idx per IM:V V-66.
+#[allow(clippy::too_many_arguments)]
+fn draw_shape_region(
+    bus: &mut MacMemoryBus,
+    kind: u8,
+    region: &PictureRegion,
+    dst_top: i16,
+    dst_left: i16,
+    frame_top: i16,
+    frame_left: i16,
+    scale_x: f64,
+    scale_y: f64,
+    screen_mode: (u32, u32, u16, u16, u16),
+    clip_region: Option<&PictureRegion>,
+    dst_clip: Option<&DstClip>,
+    pen_size: (i16, i16),
+    pn_pat: [u8; 8],
+    bk_pat: [u8; 8],
+    fill_pat: [u8; 8],
+    fg_idx: u8,
+    bg_idx: u8,
+    pen: &PictPen,
+) {
+    if region.rows.is_empty() {
+        draw_shape_rect(
+            bus,
+            kind,
+            region.top,
+            region.left,
+            region.bottom,
+            region.right,
+            dst_top,
+            dst_left,
+            frame_top,
+            frame_left,
+            scale_x,
+            scale_y,
+            screen_mode,
+            clip_region,
+            dst_clip,
+            pen_size,
+            pn_pat,
+            bk_pat,
+            fill_pat,
+            fg_idx,
+            bg_idx,
+            pen,
+        );
+        return;
+    }
+
+    let (effective_kind, shape_mask) = if kind == 0 {
+        let Some(frame_rgn) = frame_picture_region(region, pen_size) else {
+            return;
+        };
+        (1, frame_rgn)
+    } else {
+        (kind, region.clone())
+    };
+
+    let effective_clip = match clip_region {
+        Some(existing) => intersect_picture_regions(existing, &shape_mask),
+        None => shape_mask,
+    };
+
+    draw_shape_rect(
+        bus,
+        effective_kind,
+        region.top,
+        region.left,
+        region.bottom,
+        region.right,
+        dst_top,
+        dst_left,
+        frame_top,
+        frame_left,
+        scale_x,
+        scale_y,
+        screen_mode,
+        Some(&effective_clip),
+        dst_clip,
+        pen_size,
+        pn_pat,
+        bk_pat,
+        fill_pat,
+        fg_idx,
+        bg_idx,
+        pen,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_shape_rect(
     bus: &mut MacMemoryBus,
