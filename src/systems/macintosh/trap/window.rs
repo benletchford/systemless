@@ -7444,8 +7444,58 @@ impl super::TrapDispatcher {
                         .unwrap_or(windows.len())
                 };
                 let skip_count = if start_window == 0 { 0 } else { start_idx };
+                let erase_content = bus.read_word(crate::memory::globals::addr::PAINT_WHITE) != 0;
                 for &w in windows.iter().skip(skip_count) {
                     if self.window_visible(bus, w) {
+                        if erase_content
+                            && bus.read_long(w + 24) != 0
+                            && bus.read_long(w + 2) != 0
+                        {
+                            let new_visible = self.snapshot_window_visibility(bus, w);
+                            let clobbered_local = self.global_rect_to_window_local(bus, w, rect);
+                            let clobbered_rgn =
+                                Self::alloc_rect_region_handle(bus, Some(clobbered_local));
+                            self.write_region_boolean_op(
+                                bus,
+                                clobbered_rgn,
+                                new_visible,
+                                clobbered_rgn,
+                                RegionBooleanOp::Intersection,
+                            );
+                            if let Some(exposed) = Self::region_handle_rect(bus, clobbered_rgn) {
+                                let old_port = *self.current_port;
+                                let old_gdevice = *self.current_gdevice;
+                                let old_clip = bus.read_long(w + 28);
+                                let old_vis = bus.read_long(w + 24);
+                                bus.write_long(w + 28, clobbered_rgn);
+                                bus.write_long(w + 24, new_visible);
+                                self.set_current_port_state(bus, cpu, w, None);
+                                self.draw_rect(
+                                    cpu,
+                                    bus,
+                                    &Rect {
+                                        top: exposed.0,
+                                        left: exposed.1,
+                                        bottom: exposed.2,
+                                        right: exposed.3,
+                                    },
+                                    ShapeOp::Erase,
+                                );
+                                bus.write_long(w + 28, old_clip);
+                                bus.write_long(w + 24, old_vis);
+                                self.set_current_port_state(
+                                    bus,
+                                    cpu,
+                                    old_port,
+                                    Some(old_gdevice),
+                                );
+                            }
+                            for region in [new_visible, clobbered_rgn] {
+                                let pointer = bus.read_long(region);
+                                bus.free(pointer);
+                                bus.free(region);
+                            }
+                        }
                         self.invalidate_window_global_rect(bus, w, rect);
                     }
                 }

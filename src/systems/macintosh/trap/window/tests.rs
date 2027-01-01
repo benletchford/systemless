@@ -10303,6 +10303,116 @@ fn paintbehind_converts_global_clobbered_rect_to_back_window_local_update() {
 }
 
 #[test]
+fn paintbehind_erases_exposed_content_with_window_background_respecting_paintwhite() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(320 * 200);
+    bus.write_long(0x0824, screen_base);
+    disp.set_screen_mode_for_test(screen_base, 320, 320, 200, 8);
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    bus.write_word(crate::memory::globals::addr::PAINT_WHITE, 0xFFFF);
+
+    let backdrop = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        backdrop,
+        screen_base,
+        0,
+        0,
+        199,
+        319,
+        "",
+        2,
+        true,
+        false,
+        false,
+        0,
+    );
+    // Attach a black wContentColor via wctb, matching Space Gypsy's backdrop.
+    let wctb_ptr = bus.alloc(16);
+    bus.write_long(wctb_ptr, 0); // ctSeed
+    bus.write_word(wctb_ptr + 4, 0); // ctFlags
+    bus.write_word(wctb_ptr + 6, 0); // ctSize (1 entry)
+    bus.write_word(wctb_ptr + 8, 0); // wContentColor
+    bus.write_word(wctb_ptr + 10, 0x0000);
+    bus.write_word(wctb_ptr + 12, 0x0000);
+    bus.write_word(wctb_ptr + 14, 0x0000);
+    let wctb_handle = bus.alloc_master_pointer();
+    bus.write_long(wctb_handle, wctb_ptr);
+    disp.apply_window_color_table(&mut bus, backdrop, wctb_handle);
+
+    let front = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        front,
+        screen_base,
+        50,
+        50,
+        150,
+        150,
+        "Front",
+        2,
+        true,
+        false,
+        true,
+        0,
+    );
+
+    // Seed the top 20-pixel menu bar strip with an old desktop index and the
+    // front window interior with a sentinel value.
+    for y in 0..20u32 {
+        for x in 0..320u32 {
+            bus.write_byte(screen_base + y * 320 + x, 0x4E);
+        }
+    }
+    bus.write_byte(screen_base + 80 * 320 + 80, 0xAA);
+
+    // Hide the menu bar (MBarHeight = 0) and call PaintBehind(front, (0,0,20,320)).
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 0);
+    let saved_port = *disp.current_port;
+    let saved_backdrop_clip = bus.read_long(backdrop + 28);
+    let clobbered =
+        super::super::TrapDispatcher::alloc_rect_region_handle(&mut bus, Some((0, 0, 20, 320)));
+    let sp = TEST_SP - 8;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, clobbered);
+    bus.write_long(sp + 4, front);
+
+    let result = dispatch(&mut disp, 0x10D, &mut cpu, &mut bus);
+    assert!(result.unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
+    assert_eq!(*disp.current_port, saved_port);
+    assert_eq!(bus.read_long(backdrop + 28), saved_backdrop_clip);
+
+    assert_eq!(
+        bus.read_byte(screen_base + 10 * 320 + 10),
+        0xFF,
+        "PaintBehind must erase the newly exposed menu bar strip with backdrop's black bkColor"
+    );
+    assert_eq!(
+        bus.read_byte(screen_base + 80 * 320 + 80),
+        0xAA,
+        "front window pixels outside clobberedRgn must remain untouched"
+    );
+
+    // When PaintWhite is 0, PaintBehind must not erase pixels.
+    bus.write_byte(screen_base + 10 * 320 + 10, 0x4E);
+    bus.write_word(crate::memory::globals::addr::PAINT_WHITE, 0);
+    let sp = TEST_SP - 8;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, clobbered);
+    bus.write_long(sp + 4, front);
+    let result = dispatch(&mut disp, 0x10D, &mut cpu, &mut bus);
+    assert!(result.unwrap().is_ok());
+    assert_eq!(
+        bus.read_byte(screen_base + 10 * 320 + 10),
+        0x4E,
+        "PaintBehind must skip erasing when PaintWhite is zero"
+    );
+}
+
+#[test]
 fn paint_behind_nil_start_walks_whole_list() {
     let (mut disp, mut cpu, mut bus) = setup();
     let win_a = 0x200040u32;
