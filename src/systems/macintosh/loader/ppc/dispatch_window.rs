@@ -1425,6 +1425,7 @@ pub(super) fn dispatch_window_import(
             ppc_calc_vis_behind(
                 Some(&mut allocator),
                 memory,
+                window_list,
                 gworlds,
                 params.window_ptr(),
                 params.clobbered_rgn_ptr(),
@@ -3895,6 +3896,141 @@ fn ppc_menu_bar_excluded_from_gray_rgn(memory: &mut PpcSectionMem) -> Option<(i1
         .then(|| (menu_bar_height, ppc_main_screen_width() as i16))
 }
 
+fn ppc_menu_bar_exclusion_region(memory: &mut PpcSectionMem) -> Option<Vec<u8>> {
+    let top_clip = ppc_menu_bar_excluded_from_gray_rgn(memory).map_or(0, |(bottom, _)| bottom);
+    let mut storage = vec![0, 10];
+    for value in [i16::MIN, i16::MIN, top_clip, i16::MAX] {
+        storage.extend_from_slice(&value.to_be_bytes());
+    }
+    Some(storage)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ppc_recalculate_single_window_vis_region(
+    mut allocator: Option<&mut PpcProcessAllocatorView<'_>>,
+    memory: &mut PpcSectionMem,
+    front_to_back: &[u32],
+    menu_bar: Option<&[u8]>,
+    window: u32,
+    allocate_if_missing: bool,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    last_mem_error: &mut i16,
+    handles: &mut Vec<PpcHandleRecord>,
+) -> bool {
+    let vis_rgn_addr = window.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET);
+    let mut vis_rgn = memory.read_u32_be(vis_rgn_addr).unwrap_or(0);
+    if ppc_rgn_ptr(memory, vis_rgn).is_none() {
+        if !allocate_if_missing {
+            return false;
+        }
+        vis_rgn = ppc_allocator_view_new_rgn(
+            allocator.as_deref_mut(),
+            memory,
+            heap_cursor,
+            heap_limit,
+            last_mem_error,
+            handles,
+        );
+        if vis_rgn == 0 || memory.write_u32_be(vis_rgn_addr, vis_rgn).is_none() {
+            *last_mem_error = PPC_MEM_FULL_ERR;
+            return false;
+        }
+    }
+    if !ppc_window_is_visible(memory, window) {
+        let _ = ppc_set_empty_rgn(memory, vis_rgn);
+        return true;
+    }
+    let pixmap = memory
+        .read_u32_be(window.wrapping_add(2))
+        .and_then(|handle| memory.read_u32_be(handle));
+    let pixel_origin = pixmap
+        .and_then(|ptr| ppc_read_rect(memory, ptr.wrapping_add(6)))
+        .map(|(top, left, _, _)| (top, left));
+    let content_rgn = memory
+        .read_u32_be(window.wrapping_add(PPC_CWINDOW_CONTENT_RGN_OFFSET))
+        .filter(|&handle| ppc_rgn_ptr(memory, handle).is_some());
+    if let Some(content_rgn) = content_rgn {
+        if ppc_copy_rgn(
+            allocator.as_deref_mut(),
+            memory,
+            heap_cursor,
+            heap_limit,
+            last_mem_error,
+            handles,
+            content_rgn,
+            vis_rgn,
+        ) != PPC_NO_ERR
+        {
+            return false;
+        }
+    } else if let (Some((port_top, port_left, port_bottom, port_right)), Some((pixel_top, pixel_left))) = (
+        ppc_read_rect(memory, window.wrapping_add(16)),
+        pixel_origin,
+    ) {
+        if ppc_write_rgn_bbox(
+            memory,
+            vis_rgn,
+            port_top.saturating_sub(pixel_top),
+            port_left.saturating_sub(pixel_left),
+            port_bottom.saturating_sub(pixel_top),
+            port_right.saturating_sub(pixel_left),
+        )
+        .is_none()
+        {
+            *last_mem_error = PPC_PARAM_ERR;
+            return false;
+        }
+    } else {
+        return false;
+    }
+    let occluders = crate::window_manager::window_occluders(
+        front_to_back.iter().copied(),
+        window,
+        |front| ppc_window_is_visible(memory, front),
+    );
+    for front in occluders {
+        let Some(structure_rgn) = memory.read_u32_be(front + PPC_CWINDOW_STRUCTURE_RGN_OFFSET)
+        else {
+            continue;
+        };
+        let _ = ppc_region_boolean_op(
+            allocator.as_deref_mut(),
+            memory,
+            heap_cursor,
+            heap_limit,
+            last_mem_error,
+            handles,
+            vis_rgn,
+            structure_rgn,
+            vis_rgn,
+            PpcRegionBooleanOp::Difference,
+        );
+    }
+    if let Some(menu_bar) = menu_bar {
+        if let Some(clipped) = ppc_region_storage(memory, vis_rgn).and_then(|storage| {
+            ppc_region_storage_boolean(&storage, menu_bar, PpcRegionBooleanOp::Difference).ok()
+        }) {
+            let _ = ppc_write_region_storage(
+                allocator.as_deref_mut(),
+                memory,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                vis_rgn,
+                &clipped,
+            );
+        }
+    }
+    // visRgn is in port coordinates. The port PixMap's screen bounds
+    // include any SetOrigin shift, while contRgn remains global.
+    if let Some((top, left)) = pixel_origin {
+        let _ = ppc_offset_rgn(memory, vis_rgn, left, top);
+    }
+    true
+}
+
 pub(super) fn ppc_recalculate_window_vis_regions(
     process_memory_manager: &mut ProcessNativeMemoryManager,
     memory: &mut PpcSectionMem,
@@ -3908,85 +4044,20 @@ pub(super) fn ppc_recalculate_window_vis_regions(
         memory_manager: process_memory_manager,
     };
     let front_to_back = window_list.windows();
-    let menu_bar = ppc_menu_bar_excluded_from_gray_rgn(memory).map(|(bottom, right)| {
-        let mut storage = vec![0, 10];
-        for value in [0, 0, bottom, right] {
-            storage.extend_from_slice(&value.to_be_bytes());
-        }
-        storage
-    });
+    let menu_bar = ppc_menu_bar_exclusion_region(memory);
     for window in front_to_back.iter().copied() {
-        let Some(vis_rgn) = memory.read_u32_be(window + PPC_CGRAF_PORT_VIS_RGN_OFFSET) else {
-            continue;
-        };
-        if !ppc_window_is_visible(memory, window) {
-            let _ = ppc_set_empty_rgn(memory, vis_rgn);
-            continue;
-        }
-        let Some(content_rgn) = memory.read_u32_be(window + PPC_CWINDOW_CONTENT_RGN_OFFSET) else {
-            continue;
-        };
-        if ppc_copy_rgn(
+        let _ = ppc_recalculate_single_window_vis_region(
             Some(&mut allocator),
             memory,
+            &front_to_back,
+            menu_bar.as_deref(),
+            window,
+            false,
             heap_cursor,
             heap_limit,
             last_mem_error,
             handles,
-            content_rgn,
-            vis_rgn,
-        ) != PPC_NO_ERR
-        {
-            continue;
-        }
-        let occluders = crate::window_manager::window_occluders(
-            front_to_back.iter().copied(),
-            window,
-            |front| ppc_window_is_visible(memory, front),
         );
-        for front in occluders {
-            let Some(structure_rgn) = memory.read_u32_be(front + PPC_CWINDOW_STRUCTURE_RGN_OFFSET)
-            else {
-                continue;
-            };
-            let _ = ppc_region_boolean_op(
-                Some(&mut allocator),
-                memory,
-                heap_cursor,
-                heap_limit,
-                last_mem_error,
-                handles,
-                vis_rgn,
-                structure_rgn,
-                vis_rgn,
-                PpcRegionBooleanOp::Difference,
-            );
-        }
-        if let Some(menu_bar) = menu_bar.as_deref() {
-            if let Some(clipped) = ppc_region_storage(memory, vis_rgn).and_then(|storage| {
-                ppc_region_storage_boolean(&storage, menu_bar, PpcRegionBooleanOp::Difference)
-                    .ok()
-            }) {
-                let _ = ppc_write_region_storage(
-                    Some(&mut allocator),
-                    memory,
-                    heap_cursor,
-                    heap_limit,
-                    last_mem_error,
-                    handles,
-                    vis_rgn,
-                    &clipped,
-                );
-            }
-        }
-        // visRgn is in port coordinates. The port PixMap's screen bounds
-        // include any SetOrigin shift, while contRgn remains global.
-        let pixmap = memory
-            .read_u32_be(window + 2)
-            .and_then(|handle| memory.read_u32_be(handle));
-        if let Some((top, left, _, _)) = pixmap.and_then(|ptr| ppc_read_rect(memory, ptr + 6)) {
-            let _ = ppc_offset_rgn(memory, vis_rgn, left, top);
-        }
     }
 }
 
@@ -4529,8 +4600,8 @@ pub(super) fn ppc_paint_one(
                 if visible.as_deref().is_some_and(|region| {
                     !ppc_point_in_region_storage(
                         region,
-                        (h + port_left) as i16,
                         (v + port_top) as i16,
+                        (h + port_left) as i16,
                     )
                 }) {
                     continue;
@@ -4546,6 +4617,7 @@ pub(super) fn ppc_paint_one(
 pub(super) fn ppc_calc_vis_behind(
     mut allocator: Option<&mut PpcProcessAllocatorView<'_>>,
     memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
     gworlds: &[PpcGWorldRecord],
     start_window: u32,
     clobbered_rgn: u32,
@@ -4557,42 +4629,55 @@ pub(super) fn ppc_calc_vis_behind(
     let Some(clobbered) = ppc_read_rgn_bbox(memory, clobbered_rgn) else {
         return;
     };
-    let mut windows = gworlds
-        .iter()
-        .rev()
-        .filter(|record| {
-            !matches!(record.port, PPC_MAIN_GWORLD | PPC_DSP_BACK_GWORLD)
-                && ppc_window_is_visible(memory, record.port)
-        })
-        .collect::<Vec<_>>();
-    if start_window != 0 {
-        if let Some(index) = windows
+    let mut front_to_back = window_list.windows();
+    if front_to_back.is_empty() {
+        front_to_back = gworlds
             .iter()
-            .position(|record| record.port == start_window)
-        {
-            windows.drain(0..index);
-        } else {
-            windows.clear();
-        }
+            .rev()
+            .filter(|record| !matches!(record.port, PPC_MAIN_GWORLD | PPC_DSP_BACK_GWORLD))
+            .map(|record| record.port)
+            .collect();
     }
+    let start_index = if start_window != 0 {
+        let Some(index) = front_to_back.iter().position(|&window| window == start_window) else {
+            *last_mem_error = PPC_NO_ERR;
+            return;
+        };
+        index
+    } else {
+        0
+    };
+    let menu_bar = ppc_menu_bar_exclusion_region(memory);
 
-    for record in windows {
-        let Some((port_top, port_left, port_bottom, port_right)) =
-            ppc_read_rect(memory, record.port.wrapping_add(16))
-        else {
+    // Macintosh Toolbox Essentials (1992), p. 4-119: CalcVisBehind walks
+    // startWindow and every window behind it whose content intersects the
+    // clobbered desktop region, recalculating each window's local visRgn
+    // while subtracting the structure regions of all visible windows in front.
+    for &window in &front_to_back[start_index..] {
+        if !ppc_window_is_visible(memory, window) {
+            continue;
+        }
+        let global = memory
+            .read_u32_be(window.wrapping_add(PPC_CWINDOW_CONTENT_RGN_OFFSET))
+            .and_then(|handle| ppc_read_rgn_bbox(memory, handle))
+            .or_else(|| {
+                let (port_top, port_left, port_bottom, port_right) =
+                    ppc_read_rect(memory, window.wrapping_add(16))?;
+                let pixmap = memory
+                    .read_u32_be(window.wrapping_add(2))
+                    .and_then(|handle| memory.read_u32_be(handle))?;
+                let (pixel_top, pixel_left, _, _) =
+                    ppc_read_rect(memory, pixmap.wrapping_add(6))?;
+                Some((
+                    port_top.saturating_sub(pixel_top),
+                    port_left.saturating_sub(pixel_left),
+                    port_bottom.saturating_sub(pixel_top),
+                    port_right.saturating_sub(pixel_left),
+                ))
+            });
+        let Some(global) = global else {
             continue;
         };
-        let Some((pixel_top, pixel_left, _, _)) =
-            ppc_read_rect(memory, record.pixmap.wrapping_add(6))
-        else {
-            continue;
-        };
-        let global = (
-            port_top.saturating_sub(pixel_top),
-            port_left.saturating_sub(pixel_left),
-            port_bottom.saturating_sub(pixel_top),
-            port_right.saturating_sub(pixel_left),
-        );
         let intersects = global.0 < clobbered.2
             && clobbered.0 < global.2
             && global.1 < clobbered.3
@@ -4600,46 +4685,22 @@ pub(super) fn ppc_calc_vis_behind(
         if !intersects {
             continue;
         }
-
-        // visRgns are bounded by GrayRgn, which excludes the menu bar only
-        // while it is still shown and not added to the desktop region.
-        let desktop_top = ppc_menu_bar_excluded_from_gray_rgn(memory).map_or(0, |(bottom, _)| bottom);
-        let local_menu_bottom = desktop_top.saturating_add(pixel_top);
-        let local_top = port_top.max(local_menu_bottom);
-        let vis_rgn_addr = record.port.wrapping_add(24);
-        let mut vis_rgn = memory.read_u32_be(vis_rgn_addr).unwrap_or(0);
-        if ppc_rgn_ptr(memory, vis_rgn).is_none() {
-            vis_rgn = ppc_allocator_view_new_rgn(
-                allocator.as_deref_mut(),
-                memory,
-                heap_cursor,
-                heap_limit,
-                last_mem_error,
-                handles,
-            );
-            if vis_rgn == 0 || memory.write_u32_be(vis_rgn_addr, vis_rgn).is_none() {
-                *last_mem_error = PPC_MEM_FULL_ERR;
-                return;
-            }
-        }
-        if ppc_write_rgn_bbox(
+        if !ppc_recalculate_single_window_vis_region(
+            allocator.as_deref_mut(),
             memory,
-            vis_rgn,
-            local_top,
-            port_left,
-            port_bottom,
-            port_right,
-        )
-        .is_none()
-        {
-            *last_mem_error = PPC_PARAM_ERR;
+            &front_to_back,
+            menu_bar.as_deref(),
+            window,
+            true,
+            heap_cursor,
+            heap_limit,
+            last_mem_error,
+            handles,
+        ) {
             return;
         }
     }
 
-    // Macintosh Toolbox Essentials (1992), p. 4-119: CalcVisBehind walks
-    // startWindow and every window behind it whose content intersects the
-    // clobbered desktop region, recalculating each window's local visRgn.
     *last_mem_error = PPC_NO_ERR;
 }
 
@@ -6358,27 +6419,23 @@ pub(super) fn ppc_dispatch_legacy_window(
         PpcLegacyWindowOperation::CalculateVisibleRegion => {
             if let Some(params) = crate::window_manager::evaluate_calculate_visible_region_parameters(cpu.gpr[3]) {
                 let window = params.window_ptr();
-                let mut vis_rgn = memory
-                    .read_u32_be(window.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET))
-                    .unwrap_or(0);
-                if vis_rgn == 0 {
-                    let mut allocator = PpcProcessAllocatorView {
-                        memory_manager: process_memory_manager,
-                    };
-                    vis_rgn = ppc_allocator_view_new_rgn(
-                        Some(&mut allocator),
-                        memory,
-                        heap_cursor,
-                        heap_limit,
-                        last_mem_error,
-                        handles,
-                    );
-                    let _ = memory
-                        .write_u32_be(window.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET), vis_rgn);
-                }
-                if vis_rgn != 0 {
-                    let _ = ppc_rect_rgn(memory, vis_rgn, window.wrapping_add(16));
-                }
+                let mut allocator = PpcProcessAllocatorView {
+                    memory_manager: process_memory_manager,
+                };
+                let front_to_back = window_list.windows();
+                let menu_bar = ppc_menu_bar_exclusion_region(memory);
+                let _ = ppc_recalculate_single_window_vis_region(
+                    Some(&mut allocator),
+                    memory,
+                    &front_to_back,
+                    menu_bar.as_deref(),
+                    window,
+                    true,
+                    heap_cursor,
+                    heap_limit,
+                    last_mem_error,
+                    handles,
+                );
             }
             Some(PpcImportAction::ReturnPreserve)
         }

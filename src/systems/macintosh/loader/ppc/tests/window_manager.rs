@@ -4753,6 +4753,148 @@ fn calc_vis_behind_reaches_a_menu_bar_strip_added_to_gray_rgn() {
 }
 
 #[test]
+fn calc_vis_behind_preserves_front_window_occlusion_on_rear_window() {
+    // Enigma 1.3 restores the menu bar with CalcVisBehind(FrontWindow(), menuBarRgn)
+    // followed by PaintBehind. Recalculating the rear backdrop window's visRgn must
+    // keep the front window's structure region subtracted so subsequent backdrop
+    // redraws cannot paint over the front game window.
+    let pef = synthetic_pef_with_import(b"CalcVisBehind");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let rear_bounds_ptr = PPC_DATA_BASE + 0x1000;
+    let front_bounds_ptr = PPC_DATA_BASE + 0x1010;
+    loaded.memory.add_region(rear_bounds_ptr, vec![0; 32]);
+    ppc_write_rect(&mut loaded.memory, rear_bounds_ptr, 0, -5, 605, 810).unwrap();
+    ppc_write_rect(&mut loaded.memory, front_bounds_ptr, 127, 147, 474, 654).unwrap();
+
+    let mut rear_cpu = loaded.cpu.clone();
+    rear_cpu.gpr[3] = 0;
+    rear_cpu.gpr[4] = rear_bounds_ptr;
+    rear_cpu.gpr[6] = 1;
+    rear_cpu.gpr[7] = 0;
+    rear_cpu.gpr[8] = u32::MAX;
+    let rear = ppc_new_cwindow(
+        &rear_cpu,
+        None,
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+        &mut loaded.gworlds,
+        &mut loaded.window_list,
+    );
+    assert_ne!(rear, 0);
+
+    let mut front_cpu = loaded.cpu.clone();
+    front_cpu.gpr[3] = 0;
+    front_cpu.gpr[4] = front_bounds_ptr;
+    front_cpu.gpr[6] = 1;
+    front_cpu.gpr[7] = 9002;
+    front_cpu.gpr[8] = u32::MAX;
+    let front = ppc_new_cwindow(
+        &front_cpu,
+        None,
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+        &mut loaded.gworlds,
+        &mut loaded.window_list,
+    );
+    assert_ne!(front, 0);
+
+    let clobbered_rgn = ppc_new_rgn(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+    );
+    ppc_write_rgn_bbox(&mut loaded.memory, clobbered_rgn, 0, 0, 20, 800).unwrap();
+    loaded.cpu.gpr[3] = front;
+    loaded.cpu.gpr[4] = clobbered_rgn;
+
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.last_mem_error(), PPC_NO_ERR);
+
+    let rear_vis_rgn = loaded.memory.read_u32_be(rear + 24).unwrap();
+    let rear_vis = ppc_region_storage(&mut loaded.memory, rear_vis_rgn).unwrap();
+    assert!(
+        rear_vis.len() > 10,
+        "rear visRgn should remain non-rectangular after CalcVisBehind"
+    );
+    // Global (300, 300) is inside the front window -> rear-local (300, 305) must be occluded.
+    assert!(!ppc_point_in_region_storage(&rear_vis, 300, 305));
+    // Global (10, 100) is in the menu bar -> rear-local (10, 105) must be excluded.
+    assert!(!ppc_point_in_region_storage(&rear_vis, 10, 105));
+    // Global (60, 100) and (300, 50) are exposed backdrop areas -> must remain visible.
+    assert!(ppc_point_in_region_storage(&rear_vis, 60, 105));
+    assert!(ppc_point_in_region_storage(&rear_vis, 300, 55));
+}
+
+#[test]
+fn calc_vis_preserves_front_window_occlusion_and_menu_bar_exclusion() {
+    let pef = synthetic_pef_with_import(b"CalcVis");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let rear_bounds_ptr = PPC_DATA_BASE + 0x1000;
+    let front_bounds_ptr = PPC_DATA_BASE + 0x1010;
+    loaded.memory.add_region(rear_bounds_ptr, vec![0; 32]);
+    ppc_write_rect(&mut loaded.memory, rear_bounds_ptr, 0, 0, 400, 500).unwrap();
+    ppc_write_rect(&mut loaded.memory, front_bounds_ptr, 100, 120, 260, 360).unwrap();
+
+    let mut rear_cpu = loaded.cpu.clone();
+    rear_cpu.gpr[3] = 0;
+    rear_cpu.gpr[4] = rear_bounds_ptr;
+    rear_cpu.gpr[6] = 1;
+    rear_cpu.gpr[7] = 0;
+    rear_cpu.gpr[8] = u32::MAX;
+    let rear = ppc_new_cwindow(
+        &rear_cpu,
+        None,
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+        &mut loaded.gworlds,
+        &mut loaded.window_list,
+    );
+    let mut front_cpu = loaded.cpu.clone();
+    front_cpu.gpr[3] = 0;
+    front_cpu.gpr[4] = front_bounds_ptr;
+    front_cpu.gpr[6] = 1;
+    front_cpu.gpr[7] = 0;
+    front_cpu.gpr[8] = u32::MAX;
+    let _front = ppc_new_cwindow(
+        &front_cpu,
+        None,
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+        &mut loaded.gworlds,
+        &mut loaded.window_list,
+    );
+
+    loaded.cpu.gpr[3] = rear;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+
+    let rear_vis_rgn = loaded.memory.read_u32_be(rear + 24).unwrap();
+    let rear_vis = ppc_region_storage(&mut loaded.memory, rear_vis_rgn).unwrap();
+    assert!(!ppc_point_in_region_storage(&rear_vis, 180, 200));
+    assert!(!ppc_point_in_region_storage(&rear_vis, 10, 50));
+    assert!(ppc_point_in_region_storage(&rear_vis, 50, 50));
+}
+
+#[test]
 fn union_rgn_adds_the_menu_bar_strip_to_the_system_gray_rgn() {
     // Return of the Incredible Machine: Contraptions hides the menu bar with
     // CopyRgn(GetGrayRgn(), saved); RectRgn(mBar, menu bar);
