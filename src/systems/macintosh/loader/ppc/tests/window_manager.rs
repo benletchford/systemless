@@ -14800,3 +14800,39 @@ fn ppc_begin_update_clips_vis_and_clears_update_and_end_update_restores_vis() {
         Some((0, 0, 120, 200))
     );
 }
+
+#[test]
+fn ppc_show_window_invalidates_update_rgn_for_begin_update() {
+    let pef = synthetic_pef_with_import(b"ShowWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 64]);
+
+    let window = create_test_cwindow(&mut loaded, scratch, (40, 50, 160, 250), 0, false, u32::MAX);
+    let vis_rgn = loaded
+        .memory
+        .read_u32_be(window + PPC_CGRAF_PORT_VIS_RGN_OFFSET)
+        .unwrap();
+    let update_rgn = loaded
+        .memory
+        .read_u32_be(window + PPC_CWINDOW_UPDATE_RGN_OFFSET)
+        .unwrap();
+    ppc_set_empty_rgn(&mut loaded.memory, update_rgn).unwrap();
+
+    loaded.cpu.gpr[3] = window;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ShowWindow);
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, update_rgn),
+        Some((40, 50, 160, 250)),
+        "ShowWindow must add the window content to updateRgn so BeginUpdate does not clip out redraws"
+    );
+
+    loaded.cpu.gpr[3] = window;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::BeginUpdate);
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, vis_rgn),
+        Some((0, 0, 120, 200))
+    );
+    loaded.cpu.gpr[3] = window;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::EndUpdate);
+}

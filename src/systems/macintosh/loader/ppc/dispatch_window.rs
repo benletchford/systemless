@@ -425,6 +425,11 @@ pub(super) fn ppc_finalize_window_visibility_transition(
                 toolbox_startup.host_menu_bar_hidden,
             );
         }
+        if let Some(port_rect) =
+            ppc_read_rect(memory, window.wrapping_add(PPC_CWINDOW_PORT_RECT_OFFSET))
+        {
+            ppc_invalidate_window_local_rect(memory, window, port_rect);
+        }
         ppc_enqueue_window_update_event(event_queue, window, tick_count, input);
     }
     ppc_sync_front_window_palette_if_changed(
@@ -1348,6 +1353,11 @@ pub(super) fn dispatch_window_import(
                                 );
                             }
                         }
+                    }
+                    if let Some(port_rect) =
+                        ppc_read_rect(memory, window.wrapping_add(PPC_CWINDOW_PORT_RECT_OFFSET))
+                    {
+                        ppc_invalidate_window_local_rect(memory, window, port_rect);
                     }
                     ppc_enqueue_window_update_event(event_queue, window, tick_count, input);
                 }

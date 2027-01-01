@@ -1118,6 +1118,11 @@ fn ppc_present_created_dialog(
     *context.current_gdevice =
         ppc_gworld_device(context.gworlds, dialog).unwrap_or(*context.current_gdevice);
     if ppc_window_is_visible(context.memory, dialog) {
+        if let Some(port_rect) =
+            ppc_read_rect(context.memory, dialog.wrapping_add(PPC_CWINDOW_PORT_RECT_OFFSET))
+        {
+            ppc_invalidate_window_local_rect(context.memory, dialog, port_rect);
+        }
         ppc_enqueue_window_update_event(
             context.event_queue,
             dialog,
