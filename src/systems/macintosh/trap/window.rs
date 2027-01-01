@@ -3554,6 +3554,7 @@ impl super::TrapDispatcher {
         // CloseDialog: Macintosh Toolbox Essentials 1992, pp. 6-119..6-120.
         let moved_dialog_background = if old_structure.is_none() || self.front_window == the_window
         {
+            self.dialog_saved_pixel_bounds.remove(&the_window);
             self.dialog_saved_pixels.remove(&the_window)
         } else {
             None
@@ -3689,8 +3690,7 @@ impl super::TrapDispatcher {
         }
         if moved_dialog_background.is_some() {
             let background = self.save_dialog_pixels(bus, global_content);
-            self.dialog_saved_pixels
-                .insert(the_window, background.clone());
+            self.record_dialog_saved_pixels(the_window, global_content, background.clone());
             if let Some(tracking) = self.dialog_tracking.as_mut() {
                 if tracking.dialog_ptr == the_window {
                     tracking.bounds = global_content;
@@ -4685,6 +4685,7 @@ impl super::TrapDispatcher {
         if the_window == self.front_window {
             self.window_bounds = global_content;
         }
+        self.recapture_hidden_dialog_background_if_moved(bus, the_window, global_content);
         if self.window_visible(bus, the_window)
             && !self.saved_vis_regions.contains_key(&the_window)
         {

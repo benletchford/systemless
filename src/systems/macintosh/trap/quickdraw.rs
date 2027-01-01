@@ -1252,6 +1252,10 @@ impl super::TrapDispatcher {
                     bus.write_word(port_ptr + 12, new_bits_top.wrapping_add(bits_height) as u16);
                     bus.write_word(port_ptr + 14, new_bits_left.wrapping_add(bits_width) as u16);
                 }
+                if self.dialog_items.contains_key(&port_ptr) && !self.window_visible(bus, port_ptr) {
+                    let global_content = self.window_global_port_rect(bus, port_ptr);
+                    self.recapture_hidden_dialog_background_if_moved(bus, port_ptr, global_content);
+                }
                 Ok(())
             }
 

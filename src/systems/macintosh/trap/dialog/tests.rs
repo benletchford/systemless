@@ -15325,6 +15325,152 @@
     }
 
     #[test]
+    fn hidden_dialog_moved_via_move_port_to_recaptures_save_under_for_disposdialog() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let screen_base = 0x300000u32;
+        let row_bytes = 640u32;
+        disp.set_screen_mode_for_test(screen_base, row_bytes, 640, 480, 8);
+        bus.write_long(0x0824, screen_base);
+
+        // Paint backdrop 0xFF everywhere, and a distinct 0x11 menu-bar band at y=0..20.
+        for y in 0u32..480 {
+            let fill = if y < 20 { 0x11u8 } else { 0xFFu8 };
+            for x in 0u32..640 {
+                bus.write_byte(screen_base + y * row_bytes + x, fill);
+            }
+        }
+
+        // Create a hidden CGrafPort dialog at (21, 1, 120, 140) whose 8px dBox
+        // save-under overlaps y=13..20 (0x11) and off-left x=-7..-1 (0x00).
+        let dlg_ptr = bus.alloc(170);
+        disp.init_cgraf_window(
+            &mut bus,
+            &mut cpu,
+            dlg_ptr,
+            screen_base,
+            21,
+            1,
+            120,
+            140,
+            "",
+            2,
+            false,
+            false,
+            false,
+            0,
+        );
+        disp.dialog_items.insert(dlg_ptr, Vec::new());
+        disp.ensure_dialog_background_saved(&bus, dlg_ptr, (21, 1, 120, 140));
+        disp.set_current_port_state(&mut bus, &mut cpu, dlg_ptr, None);
+
+        // Move the hidden dialog to (131, 144) via QuickDraw MovePortTo(144, 131).
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_word(TEST_SP, 131u16);
+        bus.write_word(TEST_SP + 2, 144u16);
+        let res = disp.dispatch_quickdraw(true, 0x077, &mut cpu, &mut bus);
+        assert!(res.unwrap().is_ok());
+
+        // Reveal the dialog via ShowWindow, simulate dialog content paint, then DisposDialog.
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, dlg_ptr);
+        assert!(disp.dispatch_window(true, 0x115, &mut cpu, &mut bus).unwrap().is_ok());
+
+        for y in 131u32..230 {
+            for x in 144u32..283 {
+                bus.write_byte(screen_base + y * row_bytes + x, 0xCC);
+            }
+        }
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, dlg_ptr);
+        assert!(disp.dispatch_dialog(true, 0x183, &mut cpu, &mut bus).unwrap().is_ok());
+
+        // Top and left 8px margins around (131, 144) must retain the backdrop
+        // (0xFF), not the stale menu bar (0x11) or off-left zero padding (0x00).
+        assert_eq!(
+            bus.read_byte(screen_base + 123 * row_bytes + 150),
+            0xFF,
+            "top margin above moved dialog must not paste stale menu-bar pixels"
+        );
+        assert_eq!(
+            bus.read_byte(screen_base + 150 * row_bytes + 136),
+            0xFF,
+            "left margin beside moved dialog must not paste stale off-left zero pixels"
+        );
+    }
+
+    #[test]
+    fn hidden_dialog_repositioned_via_direct_bounds_edit_recaptures_save_under_on_show_window() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let screen_base = 0x300000u32;
+        let row_bytes = 640u32;
+        disp.set_screen_mode_for_test(screen_base, row_bytes, 640, 480, 8);
+        bus.write_long(0x0824, screen_base);
+
+        for y in 0u32..480 {
+            let fill = if y < 20 { 0x11u8 } else { 0xFFu8 };
+            for x in 0u32..640 {
+                bus.write_byte(screen_base + y * row_bytes + x, fill);
+            }
+        }
+
+        let dlg_ptr = bus.alloc(170);
+        disp.init_cgraf_window(
+            &mut bus,
+            &mut cpu,
+            dlg_ptr,
+            screen_base,
+            21,
+            1,
+            120,
+            140,
+            "",
+            2,
+            false,
+            false,
+            false,
+            0,
+        );
+        disp.dialog_items.insert(dlg_ptr, Vec::new());
+        disp.ensure_dialog_background_saved(&bus, dlg_ptr, (21, 1, 120, 140));
+
+        // Directly edit portPixMap.bounds to reposition the hidden dialog to (131, 144).
+        let pm_handle = bus.read_long(dlg_ptr + 2);
+        let pm_ptr = bus.read_long(pm_handle);
+        bus.write_word(pm_ptr + 6, (-131i16) as u16);
+        bus.write_word(pm_ptr + 8, (-144i16) as u16);
+        bus.write_word(pm_ptr + 10, (480 - 131i16) as u16);
+        bus.write_word(pm_ptr + 12, (640 - 144i16) as u16);
+
+        // ShowWindow calls resync_window_geometry_from_port_rect, which must
+        // recapture the save-under at (131, 144) before drawing.
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, dlg_ptr);
+        assert!(disp.dispatch_window(true, 0x115, &mut cpu, &mut bus).unwrap().is_ok());
+
+        for y in 131u32..230 {
+            for x in 144u32..283 {
+                bus.write_byte(screen_base + y * row_bytes + x, 0xCC);
+            }
+        }
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, dlg_ptr);
+        assert!(disp.dispatch_dialog(true, 0x183, &mut cpu, &mut bus).unwrap().is_ok());
+
+        assert_eq!(
+            bus.read_byte(screen_base + 123 * row_bytes + 150),
+            0xFF,
+            "top margin above directly-repositioned dialog must retain backdrop"
+        );
+        assert_eq!(
+            bus.read_byte(screen_base + 150 * row_bytes + 136),
+            0xFF,
+            "left margin beside directly-repositioned dialog must retain backdrop"
+        );
+    }
+
+    #[test]
     fn disposdialog_restores_retained_modal_when_cached_front_is_predecessor() {
         // Apps may restore the underlying GrafPort after ModalDialog returns.
         // The entered modal remains logically front until DisposDialog even

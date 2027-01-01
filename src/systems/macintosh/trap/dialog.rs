@@ -6327,6 +6327,36 @@ impl super::TrapDispatcher {
         saved
     }
 
+    pub(crate) fn record_dialog_saved_pixels(
+        &mut self,
+        dialog_ptr: u32,
+        bounds: (i16, i16, i16, i16),
+        pixels: SavedPixels,
+    ) {
+        self.dialog_saved_pixels.insert(dialog_ptr, pixels);
+        self.dialog_saved_pixel_bounds.insert(dialog_ptr, bounds);
+    }
+
+    pub(crate) fn recapture_hidden_dialog_background_if_moved(
+        &mut self,
+        bus: &MacMemoryBus,
+        dialog_ptr: u32,
+        new_bounds: (i16, i16, i16, i16),
+    ) {
+        if dialog_ptr == 0
+            || !self.dialog_items.contains_key(&dialog_ptr)
+            || self.window_visible(bus, dialog_ptr)
+            || !self.dialog_saved_pixels.contains_key(&dialog_ptr)
+        {
+            return;
+        }
+        if self.dialog_saved_pixel_bounds.get(&dialog_ptr) == Some(&new_bounds) {
+            return;
+        }
+        let background = self.save_dialog_pixels(bus, new_bounds);
+        self.record_dialog_saved_pixels(dialog_ptr, new_bounds, background);
+    }
+
     pub(crate) fn ensure_dialog_background_saved(
         &mut self,
         bus: &MacMemoryBus,
@@ -6340,7 +6370,7 @@ impl super::TrapDispatcher {
             return;
         }
         let background = self.save_dialog_pixels(bus, bounds);
-        self.dialog_saved_pixels.insert(dialog_ptr, background);
+        self.record_dialog_saved_pixels(dialog_ptr, bounds, background);
     }
 
     fn grow_dialog_saved_under(
@@ -6385,7 +6415,7 @@ impl super::TrapDispatcher {
             }
             new_offset += new_len;
         }
-        self.dialog_saved_pixels.insert(dialog_ptr, expanded);
+        self.record_dialog_saved_pixels(dialog_ptr, new_bounds, expanded);
     }
 
     pub(crate) fn ensure_dialog_background_saved_for_screen_port(
@@ -11226,6 +11256,7 @@ impl super::TrapDispatcher {
         let mut restored_stale_saved_under = false;
         let mut restored_saved_under_rect = None;
 
+        self.dialog_saved_pixel_bounds.remove(&dialog_ptr);
         if was_front && was_visible && !initial_draw_deferred {
             if let Some(saved) = self.dialog_saved_pixels.remove(&dialog_ptr) {
                 restored_stale_saved_under = self.saved_pixels_are_mostly_logical_white(&saved);

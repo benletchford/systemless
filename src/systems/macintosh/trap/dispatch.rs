@@ -2698,6 +2698,10 @@ pub struct TrapDispatcher {
     /// Saved background pixels for dialogs that returned a non-dismissing item
     /// (e.g., checkbox click). Keyed by dialog_ptr. Reused when ModalDialog re-enters.
     pub(crate) dialog_saved_pixels: FastHashMap<u32, SavedPixels>,
+    /// Global content bounds at which `dialog_saved_pixels` was captured.
+    /// Used to detect hidden dialogs repositioned via `MovePortTo` or direct
+    /// port-bounds edits before `ShowWindow` reveals them.
+    pub(crate) dialog_saved_pixel_bounds: FastHashMap<u32, (i16, i16, i16, i16)>,
     /// Areas that a behind-window picture could not draw until this dialog is exposed.
     pub(crate) dialog_clipped_background_damage: FastHashMap<u32, (i16, i16, i16, i16)>,
     /// Scratch (view rectangle, clip ∩ view) regions that TextEdit drawing
@@ -4774,6 +4778,7 @@ impl TrapDispatcher {
             dialog_cancel_items: HashMap::default(),
             dialog_filter_result_addr: 0,
             dialog_saved_pixels: HashMap::default(),
+            dialog_saved_pixel_bounds: HashMap::default(),
             dialog_clipped_background_damage: HashMap::default(),
             te_view_clip_regions: None,
             scroll_rect_scratch: None,
