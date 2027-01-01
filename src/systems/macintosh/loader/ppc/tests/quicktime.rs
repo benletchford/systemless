@@ -7878,6 +7878,142 @@ fn quicktime_multiple_concurrent_movies_preserve_independent_video_time_bases_an
     assert_eq!(call(&mut loaded, "CloseMovieFile", &[ref1]), 0);
     assert_eq!(call(&mut loaded, "CloseMovieFile", &[ref2]), 0);
 }
+
+#[test]
+fn quicktime_new_movie_from_data_fork_preserves_independent_movies_and_controller_state() {
+    fn call(loaded: &mut PpcLoadedApp, symbol: &str, args: &[u32]) -> u32 {
+        loaded.cpu.gpr[3..11].fill(0);
+        loaded.cpu.gpr[3..3 + args.len()].copy_from_slice(args);
+        run_test_import(loaded, dispatcher_target_for_import("QuickTimeLib", symbol));
+        loaded.cpu.gpr[3]
+    }
+
+    let first = test_quicktime_tkhd_movie(320, 240);
+    let second = test_quicktime_tkhd_movie(640, 480);
+    let first_moov = first.windows(4).position(|bytes| bytes == b"moov").unwrap() - 4;
+    let second_moov = second.windows(4).position(|bytes| bytes == b"moov").unwrap() - 4;
+    let mut fork = vec![0xAA; 16];
+    let offset1 = fork.len() as u32;
+    fork.extend_from_slice(&first[first_moov..]);
+    let offset2 = fork.len() as u32;
+    fork.extend_from_slice(&second[second_moov..]);
+
+    let pef = synthetic_pef_with_library_import(b"QuickTimeLib", b"NewMovieFromDataFork");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Data/a_Data.MHK".to_string(),
+        data: fork.into(),
+        creator: 0,
+        file_type: 0,
+        finder_flags: 0,
+        dirty: false,
+    });
+    loaded.push_test_open_file(PpcFileRecord {
+        ref_num: PPC_FIRST_FILE_REF_NUM,
+        path: "Data/a_Data.MHK".to_string(),
+        position: 0,
+    });
+
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let movie_out = scratch;
+    let rect_ptr = scratch + 16;
+    let clip_out = scratch + 40;
+    let rgn_out = scratch + 44;
+    loaded.memory.add_region(scratch, vec![0; 128]);
+    ppc_write_rect(&mut loaded.memory, rect_ptr, 0, 0, 240, 320).unwrap();
+
+    // Load first movie from offset1 in the shared data fork.
+    assert_eq!(
+        call(
+            &mut loaded,
+            "NewMovieFromDataFork",
+            &[movie_out, PPC_FIRST_FILE_REF_NUM as u16 as u32, offset1, 1, 0],
+        ),
+        ppc_i16_result(PPC_NO_ERR)
+    );
+    let movie1 = loaded.memory.read_u32_be(movie_out).unwrap();
+    assert_ne!(movie1, 0);
+    call(&mut loaded, "SetMovieVolume", &[movie1, 128]);
+
+    // Attach a controller to movie1, detach it, and assign a clip region.
+    let controller1 = call(&mut loaded, "NewMovieController", &[movie1, rect_ptr, 0]);
+    assert_ne!(controller1, 0);
+    call(&mut loaded, "MCSetControllerAttached", &[controller1, 0]);
+    assert_eq!(
+        call(&mut loaded, "MCIsControllerAttached", &[controller1]),
+        0
+    );
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewRgn);
+    let region = loaded.cpu.gpr[3];
+    let region_data = loaded.memory.read_u32_be(region).unwrap();
+    ppc_write_rect(&mut loaded.memory, region_data + 2, 10, 20, 30, 40).unwrap();
+    call(&mut loaded, "MCSetClip", &[controller1, region, 0]);
+
+    // Load second movie from offset2 in the same open data fork.
+    assert_eq!(
+        call(
+            &mut loaded,
+            "NewMovieFromDataFork",
+            &[movie_out, PPC_FIRST_FILE_REF_NUM as u16 as u32, offset2, 1, 0],
+        ),
+        ppc_i16_result(PPC_NO_ERR)
+    );
+    let movie2 = loaded.memory.read_u32_be(movie_out).unwrap();
+    assert_ne!(movie2, 0);
+    assert_ne!(movie2, movie1);
+    assert_ne!(
+        call(&mut loaded, "GetMovieTimeBase", &[movie1]),
+        call(&mut loaded, "GetMovieTimeBase", &[movie2])
+    );
+
+    // Movie1 retains its own dimensions, volume, and controller clip/detached state.
+    call(&mut loaded, "GetMovieBox", &[movie1, rect_ptr]);
+    assert_eq!(
+        ppc_read_rect(&mut loaded.memory, rect_ptr),
+        Some((0, 0, 240, 320))
+    );
+    call(&mut loaded, "GetMovieBox", &[movie2, rect_ptr]);
+    assert_eq!(
+        ppc_read_rect(&mut loaded.memory, rect_ptr),
+        Some((0, 0, 480, 640))
+    );
+    assert_eq!(call(&mut loaded, "GetMovieVolume", &[movie1]), 128);
+    assert_eq!(
+        call(&mut loaded, "MCIsControllerAttached", &[controller1]),
+        0
+    );
+    assert_eq!(
+        call(&mut loaded, "MCGetClip", &[controller1, clip_out, rgn_out]),
+        0
+    );
+    let copied = loaded.memory.read_u32_be(clip_out).unwrap();
+    assert_ne!(copied, 0);
+    let copied_data = loaded.memory.read_u32_be(copied).unwrap();
+    assert_eq!(
+        ppc_read_rect(&mut loaded.memory, copied_data + 2),
+        Some((10, 20, 30, 40))
+    );
+
+    // Disposing controller1 cleans up its clip and detached entries; disposing
+    // movie2 leaves movie1 intact.
+    call(&mut loaded, "DisposeMovieController", &[controller1]);
+    assert!(
+        !loaded
+            .quicktime
+            .movie_controller_clips
+            .iter()
+            .any(|(handle, _, _)| *handle == controller1)
+    );
+    assert!(
+        !loaded
+            .quicktime
+            .detached_movie_controllers
+            .contains(&controller1)
+    );
+    assert_eq!(call(&mut loaded, "MoviesTask", &[0, 0]), 0);
+    assert_eq!(call(&mut loaded, "DisposeMovie", &[movie2]), 0);
+    assert_eq!(call(&mut loaded, "GetMovieVolume", &[movie1]), 128);
+}
 #[path = "quicktime_controller_placement.rs"]
 mod controller_placement_tests;
 

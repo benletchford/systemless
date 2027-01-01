@@ -356,8 +356,6 @@ pub(crate) fn ppc_qt_reset_movie_toolbox_state(quicktime: &mut PpcQuickTimeState
     quicktime.movie_matrix = None;
     quicktime.movie_display_clip = None;
     quicktime.movie_drawing_complete = None;
-    quicktime.movie_controller_clips.clear();
-    quicktime.detached_movie_controllers.clear();
 }
 
 /// Queues the movie's drawing-complete procedure after MoviesTask or a
