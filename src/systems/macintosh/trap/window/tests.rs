@@ -12992,3 +12992,251 @@ fn select_window_already_frontmost_does_not_invalidate_or_queue_update() {
         "SelectWindow must queue an updateEvt when restoring a window moved behind another"
     );
 }
+
+fn build_single_color_pltt(rgb: [u16; 3]) -> [u8; 32] {
+    let mut palette = [0u8; 32];
+    palette[1] = 1; // pmEntries = 1
+    palette[16..18].copy_from_slice(&rgb[0].to_be_bytes());
+    palette[18..20].copy_from_slice(&rgb[1].to_be_bytes());
+    palette[20..22].copy_from_slice(&rgb[2].to_be_bytes());
+    palette[23] = 2; // pmTolerant
+    palette
+}
+
+#[test]
+fn get_new_cwindow_hidden_defers_palette_activation_until_shown() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(640 * 480);
+    bus.write_long(0x0824, screen_base);
+    disp.screen_mode = (screen_base, 640, 640, 480, 8);
+
+    let splash_rgb = [0x6611, 0x1122, 0x1133];
+    let board_rgb = [0x1234, 0x9876, 0x2222];
+    install_wind_resource(
+        &mut disp,
+        &mut bus,
+        359,
+        (40, 80, 360, 560),
+        2,
+        true,
+        false,
+        0,
+        b"Splash",
+    );
+    disp.install_test_resource(
+        &mut bus,
+        *b"pltt",
+        359,
+        &build_single_color_pltt(splash_rgb),
+    );
+    install_wind_resource(
+        &mut disp,
+        &mut bus,
+        356,
+        (40, 0, 480, 640),
+        0,
+        false,
+        false,
+        0,
+        b"Board",
+    );
+    disp.install_test_resource(&mut bus, *b"pltt", 356, &build_single_color_pltt(board_rgb));
+
+    // Create visible frontmost splash window (WIND 359).
+    let sp = TEST_SP - 10;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, 0xFFFF_FFFF); // behind = -1
+    bus.write_long(sp + 4, 0); // wStorage = NIL
+    bus.write_word(sp + 8, 359);
+    dispatch(&mut disp, 0x246, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    let splash = bus.read_long(cpu.read_reg(Register::A7));
+    assert_eq!(disp.front_window, splash);
+    assert!(
+        disp.device_clut.contains(&splash_rgb),
+        "visible frontmost GetNewCWindow must activate its matching pltt"
+    );
+    let clut_with_splash = *disp.device_clut;
+
+    // Create hidden board window (WIND 356) with behind = -1.
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, 0xFFFF_FFFF); // behind = -1
+    bus.write_long(sp + 4, 0); // wStorage = NIL
+    bus.write_word(sp + 8, 356);
+    dispatch(&mut disp, 0x246, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    let board = bus.read_long(cpu.read_reg(Register::A7));
+    assert_ne!(board, 0);
+    assert_eq!(
+        disp.front_window, splash,
+        "hidden GetNewCWindow must not displace the visible front window"
+    );
+    assert!(
+        disp.window_palettes.contains_key(&board),
+        "hidden GetNewCWindow must still associate its matching pltt for GetPalette/ShowWindow"
+    );
+    assert_eq!(
+        *disp.device_clut, clut_with_splash,
+        "hidden GetNewCWindow must not overwrite the active front window's device CLUT"
+    );
+
+    // Showing the hidden frontmost window must now activate its associated palette.
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, board);
+    dispatch(&mut disp, 0x115, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(disp.front_window, board);
+    assert!(
+        disp.device_clut.contains(&board_rgb),
+        "ShowWindow on the hidden frontmost window must activate its associated pltt"
+    );
+}
+
+#[test]
+fn get_new_window_hidden_defers_palette_activation_until_shown() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(640 * 480);
+    bus.write_long(0x0824, screen_base);
+    disp.screen_mode = (screen_base, 640, 640, 480, 8);
+
+    let splash_rgb = [0x6611, 0x1122, 0x1133];
+    let hidden_rgb = [0x1234, 0x9876, 0x2222];
+    install_wind_resource(
+        &mut disp,
+        &mut bus,
+        359,
+        (40, 80, 360, 560),
+        2,
+        true,
+        false,
+        0,
+        b"Splash",
+    );
+    disp.install_test_resource(
+        &mut bus,
+        *b"pltt",
+        359,
+        &build_single_color_pltt(splash_rgb),
+    );
+    install_wind_resource(
+        &mut disp,
+        &mut bus,
+        356,
+        (40, 0, 480, 640),
+        0,
+        false,
+        false,
+        0,
+        b"Hidden",
+    );
+    disp.install_test_resource(
+        &mut bus,
+        *b"pltt",
+        356,
+        &build_single_color_pltt(hidden_rgb),
+    );
+
+    let sp = TEST_SP - 10;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, 0xFFFF_FFFF);
+    bus.write_long(sp + 4, 0);
+    bus.write_word(sp + 8, 359);
+    dispatch(&mut disp, 0x1BD, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    let splash = bus.read_long(cpu.read_reg(Register::A7));
+    assert_eq!(disp.front_window, splash);
+    assert!(disp.device_clut.contains(&splash_rgb));
+    let clut_with_splash = *disp.device_clut;
+
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, 0xFFFF_FFFF);
+    bus.write_long(sp + 4, 0);
+    bus.write_word(sp + 8, 356);
+    dispatch(&mut disp, 0x1BD, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    let hidden = bus.read_long(cpu.read_reg(Register::A7));
+    assert_eq!(disp.front_window, splash);
+    assert!(disp.window_palettes.contains_key(&hidden));
+    assert_eq!(
+        *disp.device_clut, clut_with_splash,
+        "hidden GetNewWindow must not overwrite the active front window's device CLUT"
+    );
+
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, hidden);
+    dispatch(&mut disp, 0x115, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(disp.front_window, hidden);
+    assert!(disp.device_clut.contains(&hidden_rgb));
+}
+
+#[test]
+fn get_new_cwindow_visible_behind_existing_front_preserves_front_palette() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(640 * 480);
+    bus.write_long(0x0824, screen_base);
+    disp.screen_mode = (screen_base, 640, 640, 480, 8);
+
+    let front_rgb = [0x6611, 0x1122, 0x1133];
+    let back_rgb = [0x1234, 0x9876, 0x2222];
+    install_wind_resource(
+        &mut disp,
+        &mut bus,
+        359,
+        (40, 80, 360, 560),
+        2,
+        true,
+        false,
+        0,
+        b"Front",
+    );
+    disp.install_test_resource(&mut bus, *b"pltt", 359, &build_single_color_pltt(front_rgb));
+    install_wind_resource(
+        &mut disp,
+        &mut bus,
+        356,
+        (40, 0, 480, 640),
+        0,
+        true,
+        false,
+        0,
+        b"Back",
+    );
+    disp.install_test_resource(&mut bus, *b"pltt", 356, &build_single_color_pltt(back_rgb));
+
+    let sp = TEST_SP - 10;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, 0xFFFF_FFFF);
+    bus.write_long(sp + 4, 0);
+    bus.write_word(sp + 8, 359);
+    dispatch(&mut disp, 0x246, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    let front = bus.read_long(cpu.read_reg(Register::A7));
+    assert_eq!(disp.front_window, front);
+    assert!(disp.device_clut.contains(&front_rgb));
+    let clut_with_front = *disp.device_clut;
+
+    // Create visible window explicitly behind `front`.
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, front);
+    bus.write_long(sp + 4, 0);
+    bus.write_word(sp + 8, 356);
+    dispatch(&mut disp, 0x246, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    let back = bus.read_long(cpu.read_reg(Register::A7));
+    assert_ne!(back, 0);
+    assert_eq!(disp.front_window, front);
+    assert!(disp.window_palettes.contains_key(&back));
+    assert_eq!(
+        *disp.device_clut, clut_with_front,
+        "GetNewCWindow created behind the front window must not overwrite the front window's device CLUT"
+    );
+}
