@@ -30,6 +30,7 @@ fn classic_controller_fixture() -> (TrapDispatcher, MockCpu, MacMemoryBus, u32, 
         height: 2,
         depth: 8,
         time_scale: 60,
+        edits: Vec::new(),
         samples: vec![
             MediaSample {
                 offset: 0,

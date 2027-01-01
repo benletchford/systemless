@@ -662,6 +662,7 @@ fn hle_import_runner_tracks_quicktime_movie_file_box_and_beginning_state() {
         media_duration: 120,
         sample_count: 2,
         codec: u32::from_be_bytes(*b"rle "),
+        edits: Vec::new(),
         samples: vec![
             PpcQuickTimeVideoSampleRecord {
                 offset: 8,
@@ -1532,6 +1533,7 @@ fn quicktime_movie_frame_salt_uses_current_video_sample_payload() {
             media_duration: 2,
             sample_count: 2,
             codec: u32::from_be_bytes(*b"rle "),
+            edits: Vec::new(),
             samples: vec![
                 PpcQuickTimeVideoSampleRecord {
                     offset: 8,
@@ -1592,6 +1594,7 @@ fn quicktime_movie_timed_sample_index_uses_media_time() {
         media_duration: 4,
         sample_count: 2,
         codec: u32::from_be_bytes(*b"cvid"),
+        edits: Vec::new(),
         samples: vec![
             PpcQuickTimeVideoSampleRecord {
                 offset: 0,
@@ -1711,6 +1714,7 @@ fn quicktime_movie_video_decode_cache_advances_without_redecoding_prior_samples(
             media_duration: 2,
             sample_count: 2,
             codec: u32::from_be_bytes(*b"cvid"),
+            edits: Vec::new(),
             samples: vec![
                 PpcQuickTimeVideoSampleRecord {
                     offset: 0,
@@ -1934,6 +1938,7 @@ fn cinepak_movie_draw_fixture() -> (PpcLoadedApp, u32, u32) {
             media_duration: 1,
             sample_count: 1,
             codec: u32::from_be_bytes(*b"cvid"),
+            edits: Vec::new(),
             samples: vec![PpcQuickTimeVideoSampleRecord {
                 offset: sample_offset,
                 size: u32::try_from(sample.len()).unwrap(),
@@ -2190,6 +2195,7 @@ fn quicktime_attached_controller_bounds_position_movie_pixels() {
             media_duration: 1,
             sample_count: 1,
             codec: u32::from_be_bytes(*b"cvid"),
+            edits: Vec::new(),
             samples: vec![PpcQuickTimeVideoSampleRecord {
                 offset: sample_offset,
                 size: sample.len() as u32,
@@ -2679,6 +2685,7 @@ fn hle_import_runner_prevalidates_quicktime_output_buffers() {
         media_duration: 90,
         sample_count: 1,
         codec: u32::from_be_bytes(*b"jpeg"),
+        edits: Vec::new(),
         samples: vec![PpcQuickTimeVideoSampleRecord {
             offset: 0x44,
             size: 12,
@@ -8223,4 +8230,213 @@ fn quicktime_clock_services_stop_and_due_callbacks_on_non_quicktime_imports() {
             "rate-stop callback must be marked due on {target:?}"
         );
     }
+}
+
+#[test]
+fn ppc_qt_edit_list_maps_repeated_and_empty_video_and_audio_segments() {
+    fn atom(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + payload.len());
+        out.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    // Build a synthetic moov matching Judgment Rites Logo (#5679):
+    // mvhd scale=600 duration=3600; video mdhd scale=600 duration=600;
+    // two video samples (delta=300 each); 11 elst entries.
+    let mut mvhd_body = vec![0u8; 20];
+    mvhd_body[12..16].copy_from_slice(&600u32.to_be_bytes());
+    mvhd_body[16..20].copy_from_slice(&3600u32.to_be_bytes());
+    let mvhd = atom(b"mvhd", &mvhd_body);
+
+    let mut mdhd_body = vec![0u8; 20];
+    mdhd_body[12..16].copy_from_slice(&600u32.to_be_bytes());
+    mdhd_body[16..20].copy_from_slice(&600u32.to_be_bytes());
+    let mdhd = atom(b"mdhd", &mdhd_body);
+
+    let mut hdlr_body = vec![0u8; 12];
+    hdlr_body[8..12].copy_from_slice(b"vide");
+    let hdlr = atom(b"hdlr", &hdlr_body);
+
+    let mut stsd_body = vec![0u8; 24];
+    stsd_body[4..8].copy_from_slice(&1u32.to_be_bytes());
+    stsd_body[8..12].copy_from_slice(&16u32.to_be_bytes());
+    stsd_body[12..16].copy_from_slice(b"smc ");
+    let stsd = atom(b"stsd", &stsd_body);
+
+    let mut stts_body = vec![0u8; 16];
+    stts_body[4..8].copy_from_slice(&1u32.to_be_bytes());
+    stts_body[8..12].copy_from_slice(&2u32.to_be_bytes());
+    stts_body[12..16].copy_from_slice(&300u32.to_be_bytes());
+    let stts = atom(b"stts", &stts_body);
+
+    let mut stsc_body = vec![0u8; 20];
+    stsc_body[4..8].copy_from_slice(&1u32.to_be_bytes());
+    stsc_body[8..12].copy_from_slice(&1u32.to_be_bytes());
+    stsc_body[12..16].copy_from_slice(&2u32.to_be_bytes());
+    stsc_body[16..20].copy_from_slice(&1u32.to_be_bytes());
+    let stsc = atom(b"stsc", &stsc_body);
+
+    let mut stsz_body = vec![0u8; 20];
+    stsz_body[8..12].copy_from_slice(&2u32.to_be_bytes());
+    stsz_body[12..16].copy_from_slice(&4u32.to_be_bytes());
+    stsz_body[16..20].copy_from_slice(&4u32.to_be_bytes());
+    let stsz = atom(b"stsz", &stsz_body);
+
+    let mut stco_body = vec![0u8; 12];
+    stco_body[4..8].copy_from_slice(&1u32.to_be_bytes());
+    stco_body[8..12].copy_from_slice(&0u32.to_be_bytes());
+    let stco = atom(b"stco", &stco_body);
+
+    let stbl = atom(b"stbl", &[stsd, stts, stsc, stsz, stco].concat());
+    let minf = atom(b"minf", &stbl);
+    let mdia = atom(b"mdia", &[mdhd, hdlr, minf].concat());
+
+    let rows: &[(u32, i32, i32)] = &[
+        (300, 0, 65_536),
+        (300, 0, 65_536),
+        (300, 0, 65_536),
+        (300, 0, 65_536),
+        (300, 0, 65_536),
+        (300, 0, 65_536),
+        (300, 0, 65_536),
+        (600, 0, 65_536),
+        (300, 300, 65_536),
+        (300, 300, 65_536),
+        (300, 300, 65_536),
+    ];
+    let mut elst_body = vec![0u8; 4];
+    elst_body.extend_from_slice(&(rows.len() as u32).to_be_bytes());
+    for &(dur, start, rate) in rows {
+        elst_body.extend_from_slice(&dur.to_be_bytes());
+        elst_body.extend_from_slice(&start.to_be_bytes());
+        elst_body.extend_from_slice(&rate.to_be_bytes());
+    }
+    let edts = atom(b"edts", &atom(b"elst", &elst_body));
+    let trak = atom(b"trak", &[edts, mdia].concat());
+    let moov = atom(b"moov", &[mvhd, trak].concat());
+
+    let samples = ppc_qt_movie_video_samples(&moov).expect("parsed video sample table");
+    assert_eq!(samples.edits.len(), 11);
+
+    let mut quicktime = PpcQuickTimeState::default();
+    quicktime.movie_creation_time_scale = 600;
+    quicktime.movie_time_scale = 600;
+    quicktime.movie_duration = 3600;
+    quicktime.movie_tasks_until_done = 12;
+
+    let selected: Vec<Option<usize>> = (0..12)
+        .map(|step| {
+            quicktime.movie_task_count = step;
+            quicktime.movie_task_fraction = 0;
+            ppc_qt_movie_timed_sample_index(&quicktime, &samples)
+        })
+        .collect();
+    assert_eq!(
+        selected,
+        vec![
+            Some(0),
+            Some(0),
+            Some(0),
+            Some(0),
+            Some(0),
+            Some(0),
+            Some(0),
+            Some(0),
+            Some(1),
+            Some(1),
+            Some(1),
+            Some(1),
+        ]
+    );
+
+    // Empty edit must return None from timed sample selection.
+    let mut empty_edit_samples = samples.clone();
+    empty_edit_samples.edits = vec![
+        crate::trap::movie_media::EditListEntry {
+            track_duration: 1800,
+            media_time: -1,
+            media_rate: 65_536,
+        },
+        crate::trap::movie_media::EditListEntry {
+            track_duration: 1800,
+            media_time: 300,
+            media_rate: 65_536,
+        },
+    ];
+    quicktime.movie_task_count = 0;
+    assert_eq!(
+        ppc_qt_movie_timed_sample_index(&quicktime, &empty_edit_samples),
+        None
+    );
+    quicktime.movie_task_count = 6;
+    assert_eq!(
+        ppc_qt_movie_timed_sample_index(&quicktime, &empty_edit_samples),
+        Some(1)
+    );
+
+    // Audio edit list: 4 raw 8-bit PCM samples at 4 Hz with a 2-sample empty
+    // edit followed by 2 samples from offset 2 and 2 repeated samples from 0.
+    let pcm_offset = 8u32;
+    let mut audio_file = atom(b"mdat", &[10u8, 20, 30, 40]);
+    let mut a_mvhd = vec![0u8; 20];
+    a_mvhd[12..16].copy_from_slice(&4u32.to_be_bytes());
+    a_mvhd[16..20].copy_from_slice(&6u32.to_be_bytes());
+    let mut a_mdhd = vec![0u8; 20];
+    a_mdhd[12..16].copy_from_slice(&4u32.to_be_bytes());
+    a_mdhd[16..20].copy_from_slice(&4u32.to_be_bytes());
+    let mut a_hdlr = vec![0u8; 12];
+    a_hdlr[8..12].copy_from_slice(b"soun");
+    let mut a_stsd = vec![0u8; 44];
+    a_stsd[4..8].copy_from_slice(&1u32.to_be_bytes());
+    a_stsd[8..12].copy_from_slice(&36u32.to_be_bytes());
+    a_stsd[12..16].copy_from_slice(b"raw ");
+    a_stsd[32..34].copy_from_slice(&1u16.to_be_bytes()); // channels
+    a_stsd[34..36].copy_from_slice(&8u16.to_be_bytes()); // sample size bits
+    a_stsd[40..44].copy_from_slice(&(4u32 << 16).to_be_bytes()); // 4 Hz Fixed
+    let mut a_stts = vec![0u8; 16];
+    a_stts[4..8].copy_from_slice(&1u32.to_be_bytes());
+    a_stts[8..12].copy_from_slice(&4u32.to_be_bytes());
+    a_stts[12..16].copy_from_slice(&1u32.to_be_bytes());
+    let mut a_stsc = vec![0u8; 20];
+    a_stsc[4..8].copy_from_slice(&1u32.to_be_bytes());
+    a_stsc[8..12].copy_from_slice(&1u32.to_be_bytes());
+    a_stsc[12..16].copy_from_slice(&4u32.to_be_bytes());
+    a_stsc[16..20].copy_from_slice(&1u32.to_be_bytes());
+    let mut a_stco = vec![0u8; 12];
+    a_stco[4..8].copy_from_slice(&1u32.to_be_bytes());
+    a_stco[8..12].copy_from_slice(&pcm_offset.to_be_bytes());
+    let a_stbl = atom(
+        b"stbl",
+        &[
+            atom(b"stsd", &a_stsd),
+            atom(b"stts", &a_stts),
+            atom(b"stsc", &a_stsc),
+            atom(b"stco", &a_stco),
+        ]
+        .concat(),
+    );
+    let a_mdia = atom(
+        b"mdia",
+        &[
+            atom(b"mdhd", &a_mdhd),
+            atom(b"hdlr", &a_hdlr),
+            atom(b"minf", &a_stbl),
+        ]
+        .concat(),
+    );
+    let mut a_elst = vec![0u8; 4];
+    a_elst.extend_from_slice(&3u32.to_be_bytes());
+    for &(dur, start, rate) in &[(2u32, -1i32, 65_536i32), (2, 2, 65_536), (2, 0, 65_536)] {
+        a_elst.extend_from_slice(&dur.to_be_bytes());
+        a_elst.extend_from_slice(&start.to_be_bytes());
+        a_elst.extend_from_slice(&rate.to_be_bytes());
+    }
+    let a_trak = atom(b"trak", &[atom(b"edts", &atom(b"elst", &a_elst)), a_mdia].concat());
+    let a_moov = atom(b"moov", &[atom(b"mvhd", &a_mvhd), a_trak].concat());
+    audio_file.extend_from_slice(&a_moov);
+
+    let decoded = ppc_qt_movie_audio_samples(&audio_file).expect("decoded edited audio");
+    assert_eq!(decoded.samples, vec![0x80, 0x80, 30, 40, 10, 20]);
 }

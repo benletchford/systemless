@@ -22766,6 +22766,7 @@ fn classic_smc_movie_fixture() -> (TrapDispatcher, MacMemoryBus, u32, u32) {
         height: 4,
         depth: 8,
         time_scale: 60,
+        edits: Vec::new(),
         samples: vec![
             MediaSample {
                 offset: 0,
@@ -22860,6 +22861,71 @@ fn classic_smc_movie_uses_standard_palette_when_no_inline_table_exists() {
     let expected =
         ((color[0] as u32 >> 8) << 16) | ((color[1] as u32 >> 8) << 8) | (color[2] as u32 >> 8);
     assert_eq!(bus.read_long(pixels), expected);
+}
+
+#[test]
+fn classic_movie_render_maps_repeated_and_empty_edit_list_segments() {
+    use super::super::movie_media::EditListEntry;
+
+    let (mut disp, mut bus, movie, pixels) = classic_smc_movie_fixture();
+    let state = disp.movie_states.get_mut(&movie).unwrap();
+    state.time_scale = 600;
+    state.duration = 3600;
+    let media = state.media.as_mut().unwrap();
+    media.time_scale = 600;
+    media.samples[0].start_time = 0;
+    media.samples[0].duration = 300;
+    media.samples[1].start_time = 300;
+    media.samples[1].duration = 300;
+    media.edits = vec![
+        EditListEntry { track_duration: 300, media_time: 0, media_rate: 65_536 },
+        EditListEntry { track_duration: 300, media_time: 0, media_rate: 65_536 },
+        EditListEntry { track_duration: 300, media_time: 0, media_rate: 65_536 },
+        EditListEntry { track_duration: 300, media_time: 0, media_rate: 65_536 },
+        EditListEntry { track_duration: 300, media_time: 0, media_rate: 65_536 },
+        EditListEntry { track_duration: 300, media_time: 0, media_rate: 65_536 },
+        EditListEntry { track_duration: 300, media_time: 0, media_rate: 65_536 },
+        EditListEntry { track_duration: 600, media_time: 0, media_rate: 65_536 },
+        EditListEntry { track_duration: 300, media_time: 300, media_rate: 65_536 },
+        EditListEntry { track_duration: 300, media_time: 300, media_rate: 65_536 },
+        EditListEntry { track_duration: 300, media_time: 300, media_rate: 65_536 },
+    ];
+
+    // Half-seconds 0..8 must hold sample 0 (not advance at movie_time = 300).
+    for step in 0..8 {
+        disp.render_movie_frame(&mut bus, movie, step * 300);
+        assert_eq!(
+            disp.movie_states[&movie].rendered_sample,
+            Some(0),
+            "expected sample 0 at movie time {}",
+            step * 300
+        );
+        assert_eq!(bus.read_long(pixels + 16), 0x00F01008);
+    }
+
+    // Half-seconds 8..12 must show sample 1.
+    for step in 8..=12 {
+        disp.render_movie_frame(&mut bus, movie, step * 300);
+        assert_eq!(
+            disp.movie_states[&movie].rendered_sample,
+            Some(1),
+            "expected sample 1 at movie time {}",
+            step * 300
+        );
+        assert_eq!(bus.read_long(pixels + 16), 0x000820E0);
+    }
+
+    // Empty edit must not render a sample.
+    let state = disp.movie_states.get_mut(&movie).unwrap();
+    state.rendered_sample = None;
+    state.media.as_mut().unwrap().edits = vec![
+        EditListEntry { track_duration: 300, media_time: -1, media_rate: 65_536 },
+        EditListEntry { track_duration: 300, media_time: 0, media_rate: 65_536 },
+    ];
+    disp.render_movie_frame(&mut bus, movie, 150);
+    assert_eq!(disp.movie_states[&movie].rendered_sample, None);
+    disp.render_movie_frame(&mut bus, movie, 300);
+    assert_eq!(disp.movie_states[&movie].rendered_sample, Some(0));
 }
 
 fn lazy_movie_metadata_fixture() -> Vec<u8> {

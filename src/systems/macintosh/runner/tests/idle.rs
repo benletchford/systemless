@@ -5826,6 +5826,7 @@ fn exact_idle_cycle_admits_same_tick_noop_moviestask_and_rejects_work() {
         time_scale: 600,
         codec: *b"cvid",
         clut: None,
+        edits: Vec::new(),
         samples: vec![MediaSample {
             offset: 0,
             size: 4,

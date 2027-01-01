@@ -6275,13 +6275,8 @@ impl super::TrapDispatcher {
             if media.samples.is_empty() || !matches!(&media.codec, b"cvid" | b"rle " | b"smc ") {
                 return true;
             }
-            let media_time = if state.time_scale > 0 {
-                ((state.current_time as i64 * media.time_scale as i64) / state.time_scale as i64)
-                    as u32
-            } else {
-                state.current_time.max(0) as u32
-            };
-            match media.sample_for_time(media_time) {
+            let movie_scale = state.time_scale.max(1) as u32;
+            match media.sample_for_movie_time(i64::from(state.current_time), movie_scale) {
                 Some(target) => state.rendered_sample == Some(target),
                 None => true,
             }
@@ -6389,12 +6384,18 @@ impl super::TrapDispatcher {
         if media.samples.is_empty() || !matches!(&media.codec, b"cvid" | b"rle " | b"smc ") {
             return;
         }
-        // Map movie time to this track's media time scale.
-        let media_time = if state.time_scale > 0 {
-            ((movie_time as i64 * media.time_scale as i64) / state.time_scale as i64) as u32
-        } else {
-            movie_time.max(0) as u32
+        // Map movie time through the track's edit list (when present) into
+        // this track's media time scale.
+        let movie_scale = state.time_scale.max(1) as u32;
+        let Some(media_time) = super::movie_media::map_movie_time_to_media_time(
+            &media.edits,
+            i64::from(movie_time),
+            movie_scale,
+            media.time_scale,
+        ) else {
+            return;
         };
+        let media_time = media_time.min(u64::from(u32::MAX)) as u32;
         let Some(target) = media.sample_for_time(media_time) else {
             return;
         };

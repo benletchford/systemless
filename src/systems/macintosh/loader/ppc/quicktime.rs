@@ -207,6 +207,7 @@ pub struct PpcQuickTimeVideoSampleTableRecord {
     pub sample_count: u32,
     pub codec: u32,
     pub samples: Vec<PpcQuickTimeVideoSampleRecord>,
+    pub(crate) edits: Vec<crate::trap::movie_media::EditListEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3183,6 +3184,7 @@ impl PpcQuickTimeTrackSampleInfo {
 #[derive(Default)]
 struct PpcQuickTimeAudioDecodeInfo {
     handler_subtype: u32,
+    media_time_scale: u32,
     sample_count: u32,
     codec: u32,
     channel_count: u16,
@@ -3190,6 +3192,7 @@ struct PpcQuickTimeAudioDecodeInfo {
     sample_rate_fixed: u32,
     stsc_entries: Vec<PpcQuickTimeStscEntry>,
     chunk_offsets: Vec<u64>,
+    edits: Vec<crate::trap::movie_media::EditListEntry>,
 }
 
 #[derive(Default)]
@@ -3221,6 +3224,7 @@ struct PpcQuickTimeVideoSampleTableInfo {
     sample_sizes: Vec<u32>,
     stsc_entries: Vec<PpcQuickTimeStscEntry>,
     chunk_offsets: Vec<u64>,
+    edits: Vec<crate::trap::movie_media::EditListEntry>,
 }
 
 impl PpcQuickTimeVideoSampleTableInfo {
@@ -3303,6 +3307,10 @@ fn ppc_qt_parse_audio_track(
 }
 
 pub(crate) fn ppc_qt_movie_audio_samples(data: &[u8]) -> Option<PpcDecodedAiffData> {
+    let movie_time_scale = ppc_qt_find_atom(data, 0, data.len(), 0, b"mvhd", &mut |d, s, e, _| {
+        ppc_qt_mvhd_duration(d, s, e).map(|(scale, _)| scale)
+    })
+    .unwrap_or(600);
     ppc_decode_aiff_samples(data)
         .or_else(|| {
             ppc_qt_find_atom(
@@ -3311,7 +3319,9 @@ pub(crate) fn ppc_qt_movie_audio_samples(data: &[u8]) -> Option<PpcDecodedAiffDa
                 data.len(),
                 0,
                 b"trak",
-                &mut ppc_qt_parse_audio_track_samples,
+                &mut |d, s, e, depth| {
+                    ppc_qt_parse_audio_track_samples(d, s, e, depth, movie_time_scale)
+                },
             )
         })
         .or_else(|| ppc_qt_scan_movie_music_samples(data, 0, data.len(), 0))
@@ -3357,13 +3367,14 @@ fn ppc_qt_parse_audio_track_samples(
     start: usize,
     end: usize,
     depth: u8,
+    movie_time_scale: u32,
 ) -> Option<PpcDecodedAiffData> {
     let mut info = PpcQuickTimeAudioDecodeInfo::default();
     ppc_qt_collect_audio_decode_info(data, start, end, depth, &mut info)?;
     if !info.is_complete() {
         return None;
     }
-    ppc_qt_decode_audio_chunks(data, &info)
+    ppc_qt_decode_audio_chunks(data, &info, movie_time_scale)
 }
 
 fn ppc_qt_sample_payload_summary(data: &[u8], offset: u64, size: u32) -> (u32, u32, u8, [u8; 16]) {
@@ -3502,6 +3513,11 @@ fn ppc_qt_collect_video_sample_table_info(
                     info.media_duration = duration;
                 }
             }
+            b"elst" => {
+                if let Some(payload) = data.get(content_start..atom_end) {
+                    info.edits = crate::trap::movie_media::parse_elst(payload);
+                }
+            }
             b"stsd" => {
                 if let Some(codec) = ppc_qt_stsd_first_codec(data, content_start, atom_end) {
                     info.codec = codec;
@@ -3555,6 +3571,16 @@ fn ppc_qt_collect_audio_decode_info(
                     if subtype == u32::from_be_bytes(*b"soun") {
                         info.handler_subtype = subtype;
                     }
+                }
+            }
+            b"mdhd" => {
+                if let Some((time_scale, _)) = ppc_qt_mvhd_duration(data, content_start, atom_end) {
+                    info.media_time_scale = time_scale;
+                }
+            }
+            b"elst" => {
+                if let Some(payload) = data.get(content_start..atom_end) {
+                    info.edits = crate::trap::movie_media::parse_elst(payload);
                 }
             }
             b"stsd" => {
@@ -5389,6 +5415,7 @@ fn ppc_qt_build_video_sample_table(
         sample_count: u32::try_from(samples.len()).ok()?,
         codec: info.codec,
         samples,
+        edits: info.edits.clone(),
     })
 }
 
@@ -5411,6 +5438,7 @@ fn ppc_qt_video_sample_duration(
 fn ppc_qt_decode_audio_chunks(
     data: &[u8],
     info: &PpcQuickTimeAudioDecodeInfo,
+    movie_time_scale: u32,
 ) -> Option<PpcDecodedAiffData> {
     let mut remaining_frames = usize::try_from(info.sample_count).ok()?;
     let mut samples = Vec::with_capacity(remaining_frames);
@@ -5447,6 +5475,26 @@ fn ppc_qt_decode_audio_chunks(
         remaining_frames -= chunk_samples.len();
         samples.append(&mut chunk_samples);
     }
+    if samples.is_empty() {
+        return None;
+    }
+    let samples = if info.edits.is_empty() {
+        samples
+    } else {
+        let sample_rate_hz = (info.sample_rate_fixed >> 16).max(1);
+        let media_time_scale = if info.media_time_scale > 0 {
+            info.media_time_scale
+        } else {
+            sample_rate_hz
+        };
+        crate::trap::movie_media::apply_edit_list_to_pcm_samples(
+            &samples,
+            &info.edits,
+            movie_time_scale,
+            media_time_scale,
+            sample_rate_hz,
+        )
+    };
     if samples.is_empty() {
         return None;
     }
@@ -6514,6 +6562,11 @@ pub(crate) fn ppc_qt_draw_movie_frame(
     else {
         return false;
     };
+    if quicktime.movie_video_samples.as_ref().is_some_and(|samples| {
+        !samples.edits.is_empty() && ppc_qt_movie_timed_sample_index(quicktime, samples).is_none()
+    }) {
+        return false;
+    }
     let front_buffer = surface.front_buffer;
     if let Some(drawn) = ppc_qt_draw_decoded_movie_frame(memory, surface, quicktime, draw_rect) {
         return drawn;
@@ -6825,9 +6878,29 @@ pub(crate) fn ppc_qt_movie_timed_sample_index(
     if samples.samples.is_empty() {
         return None;
     }
-    let media_duration = samples.media_duration.max(1);
-    let movie_time = ppc_qt_movie_position_in_scale(quicktime, media_duration)
-        .min(media_duration.saturating_sub(1));
+    let media_time = if !samples.edits.is_empty() {
+        let edit_total = samples
+            .edits
+            .iter()
+            .fold(0u64, |acc, entry| acc.saturating_add(entry.track_duration));
+        let movie_duration = if quicktime.movie_duration > 0 {
+            quicktime.movie_duration
+        } else {
+            edit_total.max(1)
+        };
+        let movie_time_scale = toolbox::ppc_qt_creation_time_scale(quicktime);
+        let movie_time = ppc_qt_movie_position_in_scale(quicktime, movie_duration);
+        crate::trap::movie_media::map_movie_time_to_media_time(
+            &samples.edits,
+            i64::try_from(movie_time).unwrap_or(i64::MAX),
+            movie_time_scale,
+            samples.media_time_scale,
+        )?
+    } else {
+        let media_duration = samples.media_duration.max(1);
+        ppc_qt_movie_position_in_scale(quicktime, media_duration)
+            .min(media_duration.saturating_sub(1))
+    };
     samples
         .samples
         .iter()
@@ -6835,7 +6908,7 @@ pub(crate) fn ppc_qt_movie_timed_sample_index(
             let sample_end = sample
                 .media_start_time
                 .saturating_add(u64::from(sample.duration));
-            movie_time >= sample.media_start_time && movie_time < sample_end
+            media_time >= sample.media_start_time && media_time < sample_end
         })
         .or_else(|| samples.samples.len().checked_sub(1))
 }
