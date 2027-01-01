@@ -28,6 +28,8 @@ pub enum PpcDragOperation {
     InstallReceiveHandler,
     RemoveTrackingHandler,
     RemoveReceiveHandler,
+    ZoomRects,
+    ZoomRegion,
 }
 
 pub(super) fn dispatch_drag_import(
@@ -250,6 +252,23 @@ pub(super) fn dispatch_drag_import(
                         .ok_or(PPC_PARAM_ERR)?;
                 }
                 memory.write_u32_be(size_ptr, length).ok_or(PPC_PARAM_ERR)?;
+            }
+            PpcDragOperation::ZoomRects => {
+                // Drag.h: OSErr ZoomRects(const Rect *fromRect, const Rect *toRect,
+                // short zoomSteps, ZoomAcceleration acceleration).
+                // The zooming outline animation is purely cosmetic and is skipped.
+                if arguments[3] == 0 || arguments[4] == 0 {
+                    return Err(PPC_PARAM_ERR);
+                }
+                ppc_read_rect(memory, arguments[3]).ok_or(PPC_PARAM_ERR)?;
+                ppc_read_rect(memory, arguments[4]).ok_or(PPC_PARAM_ERR)?;
+            }
+            PpcDragOperation::ZoomRegion => {
+                // Drag.h: OSErr ZoomRegion(RgnHandle region, Point zoomDistance,
+                // short zoomSteps, ZoomAcceleration acceleration).
+                if arguments[3] == 0 {
+                    return Err(PPC_PARAM_ERR);
+                }
             }
         }
         Ok(())
