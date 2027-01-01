@@ -1883,8 +1883,12 @@ pub(super) fn dispatch_quickdraw_import(
         }
         PpcImportDispatcherTarget::GetPen => {
             if cpu.gpr[3] != 0 {
-                let _ = memory.write_u16_be(cpu.gpr[3], *quickdraw_pen_v as u16);
-                let _ = memory.write_u16_be(cpu.gpr[3] + 2, *quickdraw_pen_h as u16);
+                // Inside Macintosh: Imaging With QuickDraw (1994), p. 3-44:
+                // GetPen returns the current graphics port's pnLoc in local coordinates.
+                let (h, v) = ppc_gworld_pen(memory, current_gworld)
+                    .unwrap_or((*quickdraw_pen_h, *quickdraw_pen_v));
+                let _ = memory.write_u16_be(cpu.gpr[3], v as u16);
+                let _ = memory.write_u16_be(cpu.gpr[3] + 2, h as u16);
             }
             Some(PpcImportAction::ReturnPreserve)
         }

@@ -144,6 +144,10 @@ pub(super) fn dispatch_gworld_import(
             *current_gdevice =
                 ppc_gworld_device(gworlds, *current_gworld).unwrap_or(*current_gdevice);
             ppc_register_gdevice(toolbox_startup, *current_gdevice);
+            if let Some((h, v)) = ppc_gworld_pen(memory, *current_gworld) {
+                *quickdraw_pen_h = h;
+                *quickdraw_pen_v = v;
+            }
             ppc_restore_port_colors(
                 memory,
                 *current_gworld,
@@ -382,6 +386,10 @@ pub(super) fn dispatch_gworld_import(
             if *current_gworld == port {
                 *current_gworld = PPC_MAIN_GWORLD;
                 *current_gdevice = PPC_MAIN_GDEVICE;
+                if let Some((h, v)) = ppc_gworld_pen(memory, *current_gworld) {
+                    *quickdraw_pen_h = h;
+                    *quickdraw_pen_v = v;
+                }
                 ppc_restore_port_colors(
                     memory,
                     *current_gworld,
@@ -481,6 +489,10 @@ pub(super) fn dispatch_gworld_import(
                 quickdraw_fore_indices.remove(&cpu.gpr[3]);
                 toolbox_startup.set_port_back_pattern(cpu.gpr[3], [0; 8]);
                 *current_gworld = cpu.gpr[3];
+                if let Some((h, v)) = ppc_gworld_pen(memory, *current_gworld) {
+                    *quickdraw_pen_h = h;
+                    *quickdraw_pen_v = v;
+                }
                 ppc_restore_port_colors(
                     memory,
                     *current_gworld,
@@ -516,6 +528,10 @@ pub(super) fn dispatch_gworld_import(
                 quickdraw_fore_indices.remove(&cpu.gpr[3]);
                 toolbox_startup.set_port_back_pattern(cpu.gpr[3], [0; 8]);
                 *current_gworld = cpu.gpr[3];
+                if let Some((h, v)) = ppc_gworld_pen(memory, *current_gworld) {
+                    *quickdraw_pen_h = h;
+                    *quickdraw_pen_v = v;
+                }
                 ppc_restore_port_colors(
                     memory,
                     *current_gworld,
@@ -572,6 +588,10 @@ pub(super) fn dispatch_gworld_import(
             quickdraw_fore_indices.remove(&port);
             toolbox_startup.set_port_back_pattern(port, [0; 8]);
             *current_gworld = port;
+            if let Some((h, v)) = ppc_gworld_pen(memory, *current_gworld) {
+                *quickdraw_pen_h = h;
+                *quickdraw_pen_v = v;
+            }
             ppc_restore_port_colors(
                 memory,
                 *current_gworld,
@@ -611,6 +631,10 @@ pub(super) fn dispatch_gworld_import(
             quickdraw_op_colors.remove_quickdraw_op_color(port);
             quickdraw_hilite_colors.remove_quickdraw_hilite_color(port);
             if was_current && *current_gworld != port {
+                if let Some((h, v)) = ppc_gworld_pen(memory, *current_gworld) {
+                    *quickdraw_pen_h = h;
+                    *quickdraw_pen_v = v;
+                }
                 ppc_restore_port_colors(
                     memory,
                     *current_gworld,
