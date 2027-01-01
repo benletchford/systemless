@@ -50,6 +50,11 @@ fn enqueue_palette_updates(
                     palette_requests_update(mode, foreground)
                 });
             if requests_update {
+                if let Some(port_rect) =
+                    ppc_read_rect(memory, window.wrapping_add(PPC_CWINDOW_PORT_RECT_OFFSET))
+                {
+                    ppc_invalidate_window_local_rect(memory, window, port_rect);
+                }
                 ppc_enqueue_window_update_event(event_queue, window, tick_count, input);
             }
         }
@@ -271,6 +276,12 @@ pub(super) fn dispatch_palette_import(
                 // whose SetPalette/NSetPalette update policy requests it.
                 if window_ptr == PPC_MAIN_GWORLD {
                     if palette_requests_update(updates, true) {
+                        if let Some(port_rect) = ppc_read_rect(
+                            memory,
+                            window_ptr.wrapping_add(PPC_CWINDOW_PORT_RECT_OFFSET),
+                        ) {
+                            ppc_invalidate_window_local_rect(memory, window_ptr, port_rect);
+                        }
                         ppc_enqueue_window_update_event(event_queue, window_ptr, tick_count, input);
                     }
                 } else {
