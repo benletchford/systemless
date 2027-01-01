@@ -10216,7 +10216,6 @@ fn select_dialog_item_text_highlights_only_in_a_visible_dialog() {
         loaded.cpu.gpr[5] = 0;
         run_test_import(&mut loaded, PpcImportDispatcherTarget::GetNewDialog);
         let dialog = loaded.cpu.gpr[3];
-        // DrawDialog marks the window visible.
         if visible {
             loaded.cpu.gpr[3] = dialog;
             run_test_import(&mut loaded, PpcImportDispatcherTarget::DrawDialog);
@@ -13516,4 +13515,121 @@ fn modal_chicago_a_grave_matches_mac_os_edit_field() {
             assert_eq!(&data[start..start + 8], expected);
         }
     }
+}
+
+#[test]
+fn draw_dialog_before_show_window_preserves_hidden_visibility_for_reveal() {
+    // Macintosh Toolbox Essentials (1992), pp. 6-142--6-143: DrawDialog draws
+    // items without changing WindowRecord.visible. Applications commonly
+    // create a DLOG invisible, populate and draw it, then call ShowWindow
+    // (QuickShot Deluxe 2.03's Standard Level Setup dialog, DLOG 224). If
+    // DrawDialog flips visible to true early, ShowWindow treats the dialog as
+    // already visible and skips painting its frame and dctb content color.
+    let mut loaded = load_pef_application_with_config(
+        &synthetic_pef_with_import(b"GetNewDialog"),
+        PpcLoadConfig {
+            screen_depth: 16,
+            ..PpcLoadConfig::default()
+        },
+    )
+    .unwrap();
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let black = PpcRgbColor {
+        red: 0,
+        green: 0,
+        blue: 0,
+    };
+    let _ = ppc_fill_front_rect(
+        &mut loaded.memory,
+        front,
+        (0, 0, front.height as i16, front.width as i16),
+        black,
+    );
+
+    let mut dlog = vec![0; 22];
+    dlog[0..2].copy_from_slice(&80i16.to_be_bytes());
+    dlog[2..4].copy_from_slice(&60i16.to_be_bytes());
+    dlog[4..6].copy_from_slice(&200i16.to_be_bytes());
+    dlog[6..8].copy_from_slice(&300i16.to_be_bytes());
+    dlog[8..10].copy_from_slice(&5i16.to_be_bytes()); // movableDBoxProc
+    dlog[10] = 0; // invisible
+    dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
+    let mut ditl = vec![0; 20];
+    ditl[6..8].copy_from_slice(&10i16.to_be_bytes());
+    ditl[8..10].copy_from_slice(&10i16.to_be_bytes());
+    ditl[10..12].copy_from_slice(&26i16.to_be_bytes());
+    ditl[12..14].copy_from_slice(&120i16.to_be_bytes());
+    ditl[14] = PPC_DIALOG_ITEM_STATIC_TEXT;
+    ditl[15] = 4;
+    ditl[16..20].copy_from_slice(b"Text");
+    let dctb = vec![
+        0, 0, 0, 0, // ctSeed
+        0, 0, // ctFlags
+        0, 0, // one entry
+        0, 0, // wContentColor
+        0xbb, 0xbb, 0xbb, 0xbb, 0xbb, 0xbb,
+    ];
+    for (kind, data) in [(*b"DLOG", dlog), (*b"DITL", ditl), (*b"dctb", dctb)] {
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num: *loaded.process_file_system.current_resource_file,
+                path: String::new(),
+                res_type: u32::from_be_bytes(kind),
+                res_id: 128,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+
+    loaded.cpu.gpr[3] = 128;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = u32::MAX;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetNewDialog);
+    let dialog = loaded.cpu.gpr[3];
+    assert_ne!(dialog, 0);
+    assert_eq!(
+        loaded.memory.read_u8(dialog + PPC_CWINDOW_VISIBLE_OFFSET),
+        Some(0)
+    );
+
+    loaded.cpu.gpr[3] = dialog;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::DrawDialog);
+    assert_eq!(
+        loaded.memory.read_u8(dialog + PPC_CWINDOW_VISIBLE_OFFSET),
+        Some(0),
+        "DrawDialog must not mark an invisible dialog visible"
+    );
+
+    loaded.cpu.gpr[3] = dialog;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ShowWindow);
+    assert_eq!(
+        loaded.memory.read_u8(dialog + PPC_CWINDOW_VISIBLE_OFFSET),
+        Some(1)
+    );
+
+    let bounds = ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+    let content_probe = (i32::from(bounds.1) + 180, i32::from(bounds.0) + 60);
+    let expected_grey = ppc_rgb_color_to_rgb555(PpcRgbColor {
+        red: 0xbbbb,
+        green: 0xbbbb,
+        blue: 0xbbbb,
+    });
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, content_probe),
+        Some(expected_grey),
+        "ShowWindow must paint the dctb content color when revealing the dialog"
+    );
+    let title_bar_has_non_black = (i32::from(bounds.0) - 18..i32::from(bounds.0) - 2).any(|y| {
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (i32::from(bounds.1) + 40, y))
+            .is_some_and(|pixel| pixel != 0)
+    });
+    assert!(
+        title_bar_has_non_black,
+        "ShowWindow must draw the movableDBoxProc title bar when revealing the dialog"
+    );
 }
