@@ -7111,6 +7111,104 @@ fn setwincolor_consumes_arguments_sets_content_color_and_queues_update() {
 }
 
 #[test]
+fn apply_window_color_table_resolves_cgrafport_bkcolor_pixel_index() {
+    // Applying a 'wctb'/'dctb' to a CGrafPort must resolve wContentColor to
+    // a destination pixel index in port->bkColor (+84), rather than writing
+    // classic GrafPort planar constants (whiteColor=30 / blackColor=33) that
+    // would be rendered as CLUT indices 30 (magenta) or 33 (pink).
+    let (mut disp, mut cpu, mut bus) = setup();
+    let window_addr = bus.alloc(256);
+
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        window_addr,
+        disp.screen_mode.0,
+        40,
+        40,
+        160,
+        160,
+        "",
+        0,
+        true,
+        false,
+        false,
+        0,
+    );
+    disp.set_current_port_state(&mut bus, &mut cpu, window_addr, None);
+
+    let make_wctab = |bus: &mut super::MacMemoryBus, rgb: (u16, u16, u16)| -> u32 {
+        let wctab_ptr = bus.alloc(16);
+        let wctab_handle = bus.alloc(4);
+        bus.write_long(wctab_handle, wctab_ptr);
+        bus.write_word(wctab_ptr + 6, 0); // ctSize = 0 (one entry)
+        bus.write_word(wctab_ptr + 8, 0); // part id = wContentColor
+        bus.write_word(wctab_ptr + 10, rgb.0);
+        bus.write_word(wctab_ptr + 12, rgb.1);
+        bus.write_word(wctab_ptr + 14, rgb.2);
+        wctab_handle
+    };
+
+    // White content color must resolve to pixel 0, not classic whiteColor (0x1E = 30).
+    let white_ctab = make_wctab(&mut bus, (0xFFFF, 0xFFFF, 0xFFFF));
+    disp.apply_window_color_table(&mut bus, window_addr, white_ctab);
+    assert_eq!(
+        bus.read_long(window_addr + 84),
+        0,
+        "white wContentColor must resolve to 8bpp pixel 0, not classic whiteColor (30)"
+    );
+    let erase_rect = bus.alloc(8);
+    bus.write_word(erase_rect, 10);
+    bus.write_word(erase_rect + 2, 10);
+    bus.write_word(erase_rect + 4, 30);
+    bus.write_word(erase_rect + 6, 30);
+    let sp = TEST_SP - 4;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, erase_rect);
+    disp.dispatch_quickdraw(true, 0x0A3, &mut cpu, &mut bus)
+        .expect("EraseRect should succeed");
+    let (fb_base, fb_row_bytes, _, _, _) = disp.screen_mode;
+    assert_eq!(
+        bus.read_byte(fb_base + (40 + 15) * fb_row_bytes + (40 + 15)),
+        0,
+        "EraseRect after white wctb/dctb should paint pixel 0 (white), not 30 (magenta)"
+    );
+
+    // Black content color must resolve to pixel 255, not classic blackColor (0x21 = 33).
+    let black_ctab = make_wctab(&mut bus, (0, 0, 0));
+    disp.apply_window_color_table(&mut bus, window_addr, black_ctab);
+    assert_eq!(
+        bus.read_long(window_addr + 84),
+        0xFF,
+        "black wContentColor must resolve to 8bpp pixel 255, not classic blackColor (33)"
+    );
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, erase_rect);
+    disp.dispatch_quickdraw(true, 0x0A3, &mut cpu, &mut bus)
+        .expect("EraseRect should succeed");
+    assert_eq!(
+        bus.read_byte(fb_base + (40 + 15) * fb_row_bytes + (40 + 15)),
+        0xFF,
+        "EraseRect after black wctb/dctb should paint pixel 255 (black), not 33 (pink)"
+    );
+
+    // Non-black/non-white content color must resolve to its matching CLUT index, not 0.
+    let gray = (0x7777, 0x7777, 0x7777);
+    let gray_ctab = make_wctab(&mut bus, gray);
+    disp.apply_window_color_table(&mut bus, window_addr, gray_ctab);
+    let expected_gray = u32::from(super::super::TrapDispatcher::nearest_palette_index(
+        &disp.screen_port_matching_clut(),
+        [gray.0, gray.1, gray.2],
+    ));
+    assert_ne!(expected_gray, 0, "mid-gray should not map to white pixel 0");
+    assert_eq!(
+        bus.read_long(window_addr + 84),
+        expected_gray,
+        "non-black/non-white wContentColor must resolve to its CLUT pixel index"
+    );
+}
+
+#[test]
 fn getauxwin_returns_true_writes_aux_handle_and_pops_arguments_for_tracked_window() {
     // Fresh NewWindow/NewCWindow objects on BasiliskII already expose a
     // non-NIL AuxWin record; HLE tracks the same caller-observable state.

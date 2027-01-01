@@ -721,28 +721,43 @@ impl super::TrapDispatcher {
             return;
         };
 
-        bus.write_word(window_ptr + 42, r);
-        bus.write_word(window_ptr + 44, g);
-        bus.write_word(window_ptr + 46, b);
-        let legacy_color = if (r, g, b) == (0, 0, 0) {
-            0x00000021
-        } else if (r, g, b) == (0xFFFF, 0xFFFF, 0xFFFF) {
-            0x0000001E
-        } else {
-            0
-        };
-        bus.write_long(window_ptr + 84, legacy_color);
-
+        let is_cgrafport = (bus.read_word(window_ptr + 6) & 0xC000) == 0xC000;
         let mut state = self
             .port_draw_states
             .get(&window_ptr)
             .copied()
             .unwrap_or_else(PortDrawState::default);
         state.bg_color = (r, g, b);
+        state.pm_bg_color = None;
         self.port_draw_states.insert(window_ptr, state);
+
+        if is_cgrafport {
+            bus.write_word(window_ptr + 42, r);
+            bus.write_word(window_ptr + 44, g);
+            bus.write_word(window_ptr + 46, b);
+            self.resolve_port_color_pixels(
+                bus,
+                window_ptr,
+                state.fg_color,
+                (r, g, b),
+                false,
+                true,
+                false,
+            );
+        } else {
+            let legacy_color = if (r, g, b) == (0, 0, 0) {
+                0x00000021
+            } else if (r, g, b) == (0xFFFF, 0xFFFF, 0xFFFF) {
+                0x0000001E
+            } else {
+                0
+            };
+            bus.write_long(window_ptr + 84, legacy_color);
+        }
 
         if *self.current_port == window_ptr {
             self.bg_color = (r, g, b);
+            self.pm_bg_color = None;
             self.sync_current_port_draw_state(bus);
         }
     }
