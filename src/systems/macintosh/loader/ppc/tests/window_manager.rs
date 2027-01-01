@@ -5099,6 +5099,262 @@ fn paint_behind_nil_keeps_the_dbox_proc_outer_border_ring() {
 }
 
 #[test]
+fn paint_behind_erases_exposed_content_with_wctab_color_and_respects_paint_white() {
+    let pef = synthetic_pef_with_import(b"PaintBehind");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let bounds_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(bounds_ptr, vec![0; 8]);
+    ppc_write_rect(&mut loaded.memory, bounds_ptr, 0, 0, 480, 640).unwrap();
+
+    // Create a full-screen plainDBox backdrop while MBarHeight == 20, then
+    // assign black wContentColor (Apple Tech Note TB05 menu-bar hide sequence).
+    let mut window_cpu = loaded.cpu.clone();
+    window_cpu.gpr[3] = 0;
+    window_cpu.gpr[4] = bounds_ptr;
+    window_cpu.gpr[6] = 1;
+    window_cpu.gpr[7] = 2;
+    let backdrop = ppc_new_cwindow(
+        &window_cpu,
+        None,
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+        &mut loaded.gworlds,
+        &mut loaded.window_list,
+    );
+    assert_ne!(backdrop, 0);
+    let table = [
+        0, 0, 0, 1, // seed
+        0, 0, // flags
+        0, 0, // one entry
+        0, 0, // wContentColor
+        0, 0, 0, 0, 0, 0, // black
+    ];
+    let table_handle = ppc_alloc_handle_with_bytes(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        test_handles!(loaded),
+        &table,
+    );
+    loaded.window_list.set_window_color_table(backdrop, table_handle);
+
+    // Hide the menu bar before calling PaintBehind (prior to CalcVisBehind)
+    // and seed stale white pixels in the top strip plus a sentinel pixel below.
+    loaded.memory.write_u16_be(PPC_MBAR_HEIGHT_ADDR, 0).unwrap();
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let white = Some(u16::from(ppc_rgb_color_to_8bpp_index(PPC_RGB_WHITE)));
+    let black = Some(u16::from(ppc_rgb_color_to_8bpp_index(PPC_RGB_BLACK)));
+    let red = PpcRgbColor {
+        red: 0xFFFF,
+        green: 0x0000,
+        blue: 0x0000,
+    };
+    let red_px = Some(u16::from(ppc_rgb_color_to_8bpp_index(red)));
+    ppc_quickdraw_write_pixel(&mut loaded.memory, front, (10, 10), PPC_RGB_WHITE);
+    ppc_quickdraw_write_pixel(&mut loaded.memory, front, (320, 10), PPC_RGB_WHITE);
+    ppc_quickdraw_write_pixel(&mut loaded.memory, front, (320, 40), red);
+
+    let clobbered_rgn = ppc_new_rgn(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+    );
+    ppc_write_rgn_bbox(&mut loaded.memory, clobbered_rgn, 0, 0, 20, 640).unwrap();
+
+    // PaintWhite == 0 must preserve pixels while still growing updateRgn.
+    loaded
+        .memory
+        .write_u16_be(crate::memory::globals::addr::PAINT_WHITE, 0)
+        .unwrap();
+    loaded.cpu.gpr[3] = backdrop;
+    loaded.cpu.gpr[4] = clobbered_rgn;
+    let probe_skip = loaded.run_with_hle_imports(64);
+    assert_eq!(probe_skip.handled_import_count, 1);
+    assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (10, 10)), white);
+    let update_rgn = loaded
+        .memory
+        .read_u32_be(backdrop + PPC_CWINDOW_UPDATE_RGN_OFFSET)
+        .unwrap();
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, update_rgn),
+        Some((0, 0, 20, 640))
+    );
+
+    // PaintWhite != 0 erases the exposed menu-bar strip to black wContentColor
+    // without touching pixels outside clobberedRgn.
+    loaded
+        .memory
+        .write_u16_be(crate::memory::globals::addr::PAINT_WHITE, 1)
+        .unwrap();
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.gpr[3] = backdrop;
+    loaded.cpu.gpr[4] = clobbered_rgn;
+    let probe_erase = loaded.run_with_hle_imports(64);
+    assert_eq!(probe_erase.handled_import_count, 1);
+    assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (10, 10)), black);
+    assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (320, 10)), black);
+    assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (320, 40)), red_px);
+}
+
+#[test]
+fn paint_behind_follows_window_list_z_order_and_preserves_front_occlusion() {
+    let pef = synthetic_pef_with_import(b"PaintBehind");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let bounds_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(bounds_ptr, vec![0; 8]);
+
+    // Window A created first at (40, 40, 200, 200).
+    ppc_write_rect(&mut loaded.memory, bounds_ptr, 40, 40, 200, 200).unwrap();
+    let mut cpu_a = loaded.cpu.clone();
+    cpu_a.gpr[3] = 0;
+    cpu_a.gpr[4] = bounds_ptr;
+    cpu_a.gpr[6] = 1;
+    cpu_a.gpr[7] = 2;
+    let win_a = ppc_new_cwindow(
+        &cpu_a,
+        None,
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+        &mut loaded.gworlds,
+        &mut loaded.window_list,
+    );
+    // Window B created second at (80, 80, 240, 240), overlapping A.
+    ppc_write_rect(&mut loaded.memory, bounds_ptr, 80, 80, 240, 240).unwrap();
+    let mut cpu_b = loaded.cpu.clone();
+    cpu_b.gpr[3] = 0;
+    cpu_b.gpr[4] = bounds_ptr;
+    cpu_b.gpr[6] = 1;
+    cpu_b.gpr[7] = 2;
+    let win_b = ppc_new_cwindow(
+        &cpu_b,
+        None,
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+        &mut loaded.gworlds,
+        &mut loaded.window_list,
+    );
+    // Reorder so A is in front of B (opposite of gworlds allocation order).
+    loaded.window_list.bring_to_front(win_a);
+    assert_eq!(loaded.window_list.windows(), vec![win_a, win_b]);
+
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let red = PpcRgbColor {
+        red: 0xFFFF,
+        green: 0x0000,
+        blue: 0x0000,
+    };
+    let blue = PpcRgbColor {
+        red: 0x0000,
+        green: 0x0000,
+        blue: 0xFFFF,
+    };
+    let red_px = Some(u16::from(ppc_rgb_color_to_8bpp_index(red)));
+    let white_px = Some(u16::from(ppc_rgb_color_to_8bpp_index(PPC_RGB_WHITE)));
+    // (100, 100) is inside A (front) overlapping B; (220, 220) is only in B (back).
+    ppc_quickdraw_write_pixel(&mut loaded.memory, front, (100, 100), red);
+    ppc_quickdraw_write_pixel(&mut loaded.memory, front, (220, 220), blue);
+
+    let clobbered_rgn = ppc_new_rgn(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+    );
+    ppc_write_rgn_bbox(&mut loaded.memory, clobbered_rgn, 80, 80, 240, 240).unwrap();
+
+    // PaintBehind(win_b, clobbered) must erase B's exposed area (220, 220)
+    // while leaving A's overlapping pixel (100, 100) intact.
+    loaded.cpu.gpr[3] = win_b;
+    loaded.cpu.gpr[4] = clobbered_rgn;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (100, 100)), red_px);
+    assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (220, 220)), white_px);
+
+    // PaintBehind(win_a, clobbered) must follow window_list z-order [win_a, win_b]
+    // and erase both A's exposed area (100, 100) and B's exposed area (220, 220).
+    ppc_quickdraw_write_pixel(&mut loaded.memory, front, (220, 220), blue);
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.gpr[3] = win_a;
+    loaded.cpu.gpr[4] = clobbered_rgn;
+    let probe2 = loaded.run_with_hle_imports(64);
+    assert_eq!(probe2.handled_import_count, 1);
+    assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (100, 100)), white_px);
+    assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (220, 220)), white_px);
+}
+
+#[test]
+fn paint_one_skips_erasure_when_paint_white_is_zero() {
+    let pef = synthetic_pef_with_import(b"PaintOne");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let bounds_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(bounds_ptr, vec![0; 8]);
+    ppc_write_rect(&mut loaded.memory, bounds_ptr, 30, 40, 130, 240).unwrap();
+
+    let mut window_cpu = loaded.cpu.clone();
+    window_cpu.gpr[3] = 0;
+    window_cpu.gpr[4] = bounds_ptr;
+    window_cpu.gpr[6] = 1;
+    let window = ppc_new_cwindow(
+        &window_cpu,
+        None,
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+        &mut loaded.gworlds,
+        &mut loaded.window_list,
+    );
+    assert_ne!(window, 0);
+    let clobbered_rgn = ppc_new_rgn(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+    );
+    ppc_write_rgn_bbox(&mut loaded.memory, clobbered_rgn, 35, 45, 45, 55).unwrap();
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let black = Some(u16::from(ppc_rgb_color_to_8bpp_index(PPC_RGB_BLACK)));
+    ppc_quickdraw_write_pixel(&mut loaded.memory, front, (50, 40), PPC_RGB_BLACK);
+    loaded
+        .memory
+        .write_u16_be(crate::memory::globals::addr::PAINT_WHITE, 0)
+        .unwrap();
+    loaded.cpu.gpr[3] = window;
+    loaded.cpu.gpr[4] = clobbered_rgn;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (50, 40)), black);
+    let update_rgn = loaded
+        .memory
+        .read_u32_be(window + PPC_CWINDOW_UPDATE_RGN_OFFSET)
+        .unwrap();
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, update_rgn),
+        Some((35, 45, 45, 55))
+    );
+}
+
+#[test]
 fn paint_one_erases_exposed_content_and_updates_the_window_region() {
     let pef = synthetic_pef_with_import(b"PaintOne");
     let mut loaded = load_pef_application(&pef).unwrap();

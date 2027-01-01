@@ -4671,30 +4671,37 @@ pub(super) fn ppc_paint_one(
 
     // Macintosh Toolbox Essentials (1992), p. 4-118: PaintOne erases the
     // exposed content with the window's background before adding it to the
-    // update region. A color window uses its content entry in the WCTab.
-    // These Window Manager coordinates are global screen-buffer pixels.
-    let background = ppc_window_color_table_handle(memory, window_list, window)
-        .and_then(|handle| ppc_window_content_color(memory, handle))
-        .unwrap_or(PPC_RGB_WHITE);
-    let visible = memory
-        .read_u32_be(window.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET))
-        .and_then(|region| ppc_region_storage(memory, region));
-    let (port_top, port_left) = ppc_live_quickdraw_surface(memory, gworlds, window)
-        .map(|surface| (i32::from(surface.top), i32::from(surface.left)))
-        .unwrap_or((0, 0));
-    if let Some(front_buffer) = ppc_front_buffer_for_gworld(gworlds, PPC_MAIN_GWORLD) {
-        for v in i32::from(exposed.0)..i32::from(exposed.2) {
-            for h in i32::from(exposed.1)..i32::from(exposed.3) {
-                if visible.as_deref().is_some_and(|region| {
-                    !ppc_point_in_region_storage(
-                        region,
-                        (v + port_top) as i16,
-                        (h + port_left) as i16,
-                    )
-                }) {
-                    continue;
+    // update region when PaintWhite is non-zero. A color window uses its
+    // content entry in the WCTab. These Window Manager coordinates are global
+    // screen-buffer pixels.
+    let paint_white = memory
+        .read_u16_be(crate::memory::globals::addr::PAINT_WHITE)
+        .unwrap_or(1)
+        != 0;
+    if paint_white {
+        let background = ppc_window_color_table_handle(memory, window_list, window)
+            .and_then(|handle| ppc_window_content_color(memory, handle))
+            .unwrap_or(PPC_RGB_WHITE);
+        let visible = memory
+            .read_u32_be(window.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET))
+            .and_then(|region| ppc_region_storage(memory, region));
+        let (port_top, port_left) = ppc_live_quickdraw_surface(memory, gworlds, window)
+            .map(|surface| (i32::from(surface.top), i32::from(surface.left)))
+            .unwrap_or((0, 0));
+        if let Some(front_buffer) = ppc_front_buffer_for_gworld(gworlds, PPC_MAIN_GWORLD) {
+            for v in i32::from(exposed.0)..i32::from(exposed.2) {
+                for h in i32::from(exposed.1)..i32::from(exposed.3) {
+                    if visible.as_deref().is_some_and(|region| {
+                        !ppc_point_in_region_storage(
+                            region,
+                            (v + port_top) as i16,
+                            (h + port_left) as i16,
+                        )
+                    }) {
+                        continue;
+                    }
+                    let _ = ppc_quickdraw_write_pixel(memory, front_buffer, (h, v), background);
                 }
-                let _ = ppc_quickdraw_write_pixel(memory, front_buffer, (h, v), background);
             }
         }
     }
@@ -4809,88 +4816,147 @@ pub(super) fn ppc_paint_behind(
     let Some(clobbered) = ppc_read_rgn_bbox(memory, clobbered_rgn) else {
         return;
     };
-    let mut windows = gworlds
-        .iter()
-        .rev()
-        .filter(|record| {
-            !matches!(record.port, PPC_MAIN_GWORLD | PPC_DSP_BACK_GWORLD)
-                && ppc_window_is_visible(memory, record.port)
-        })
-        .collect::<Vec<_>>();
-    if start_window != 0 {
-        if let Some(index) = windows
+    let clobbered_storage = ppc_region_storage(memory, clobbered_rgn);
+    let mut front_to_back = window_list.windows();
+    if front_to_back.is_empty() {
+        front_to_back = gworlds
             .iter()
-            .position(|record| record.port == start_window)
-        {
-            windows.drain(0..index);
-        } else {
-            windows.clear();
-        }
-    } else {
-        windows.clear();
+            .rev()
+            .filter(|record| !matches!(record.port, PPC_MAIN_GWORLD | PPC_DSP_BACK_GWORLD))
+            .map(|record| record.port)
+            .collect();
     }
+    let start_index = if start_window != 0 {
+        front_to_back
+            .iter()
+            .position(|&window| window == start_window)
+    } else {
+        None
+    };
 
-    for record in windows {
-        let Some((port_top, port_left, port_bottom, port_right)) =
-            ppc_read_rect(memory, record.port.wrapping_add(16))
-        else {
-            continue;
-        };
-        let Some((pixel_top, pixel_left, _, _)) =
-            ppc_read_rect(memory, record.pixmap.wrapping_add(6))
-        else {
-            continue;
-        };
-        let content = (
-            port_top.saturating_sub(pixel_top),
-            port_left.saturating_sub(pixel_left),
-            port_bottom.saturating_sub(pixel_top),
-            port_right.saturating_sub(pixel_left),
-        );
-        let exposed = (
-            content.0.max(clobbered.0),
-            content.1.max(clobbered.1),
-            content.2.min(clobbered.2),
-            content.3.min(clobbered.3),
-        );
-        if exposed.0 >= exposed.2 || exposed.1 >= exposed.3 {
-            continue;
-        }
+    if let Some(start_index) = start_index {
+        let paint_white = memory
+            .read_u16_be(crate::memory::globals::addr::PAINT_WHITE)
+            .unwrap_or(1)
+            != 0;
+        let menu_bar = ppc_menu_bar_exclusion_region(memory);
+        let front_buffer = ppc_front_buffer_for_gworld(gworlds, PPC_MAIN_GWORLD);
 
-        let update_addr = record.port.wrapping_add(PPC_CWINDOW_UPDATE_RGN_OFFSET);
-        let mut update_rgn = memory.read_u32_be(update_addr).unwrap_or(0);
-        if ppc_rgn_ptr(memory, update_rgn).is_none() {
-            update_rgn = ppc_allocator_view_new_rgn(
-                allocator.as_deref_mut(),
-                memory,
-                heap_cursor,
-                heap_limit,
-                last_mem_error,
-                handles,
+        for (index, &window) in front_to_back.iter().enumerate().skip(start_index) {
+            if !ppc_window_is_visible(memory, window) {
+                continue;
+            }
+            let Some(record) = gworlds.iter().find(|record| record.port == window) else {
+                continue;
+            };
+            let Some((port_top, port_left, port_bottom, port_right)) =
+                ppc_read_rect(memory, record.port.wrapping_add(16))
+            else {
+                continue;
+            };
+            let Some((pixel_top, pixel_left, _, _)) =
+                ppc_read_rect(memory, record.pixmap.wrapping_add(6))
+            else {
+                continue;
+            };
+            let content = (
+                port_top.saturating_sub(pixel_top),
+                port_left.saturating_sub(pixel_left),
+                port_bottom.saturating_sub(pixel_top),
+                port_right.saturating_sub(pixel_left),
             );
-            if update_rgn == 0 || memory.write_u32_be(update_addr, update_rgn).is_none() {
-                *last_mem_error = PPC_MEM_FULL_ERR;
+            let exposed = (
+                content.0.max(clobbered.0),
+                content.1.max(clobbered.1),
+                content.2.min(clobbered.2),
+                content.3.min(clobbered.3),
+            );
+            if exposed.0 >= exposed.2 || exposed.1 >= exposed.3 {
+                continue;
+            }
+
+            // Inside Macintosh Volume I (1985), pp. I-296--I-297; Macintosh
+            // Toolbox Essentials (1992), pp. 4-118--4-119: PaintBehind calls
+            // PaintOne for startWindow and every window behind it, clipped to
+            // clobberedRgn. When PaintWhite is non-zero, erase the newly
+            // exposed visible content using the window's content color while
+            // preserving live front-window occlusion and the live menu bar.
+            if paint_white {
+                if let Some(front_buffer) = front_buffer {
+                    let background = ppc_window_color_table_handle(memory, window_list, window)
+                        .and_then(|handle| ppc_window_content_color(memory, handle))
+                        .unwrap_or(PPC_RGB_WHITE);
+                    let front_occluders = front_to_back[..index]
+                        .iter()
+                        .filter_map(|&front| {
+                            if !ppc_window_is_visible(memory, front) {
+                                return None;
+                            }
+                            ppc_window_global_structure_bounds(memory, window_list, gworlds, front)
+                        })
+                        .collect::<Vec<_>>();
+                    for v in i32::from(exposed.0)..i32::from(exposed.2) {
+                        for h in i32::from(exposed.1)..i32::from(exposed.3) {
+                            if clobbered_storage.as_deref().is_some_and(|region| {
+                                !ppc_point_in_region_storage(region, v as i16, h as i16)
+                            }) {
+                                continue;
+                            }
+                            if menu_bar.as_deref().is_some_and(|region| {
+                                ppc_point_in_region_storage(region, v as i16, h as i16)
+                            }) {
+                                continue;
+                            }
+                            if front_occluders.iter().any(|&(top, left, bottom, right)| {
+                                i32::from(top) <= v
+                                    && v < i32::from(bottom)
+                                    && i32::from(left) <= h
+                                    && h < i32::from(right)
+                            }) {
+                                continue;
+                            }
+                            let _ =
+                                ppc_quickdraw_write_pixel(memory, front_buffer, (h, v), background);
+                        }
+                    }
+                }
+            }
+
+            let update_addr = record.port.wrapping_add(PPC_CWINDOW_UPDATE_RGN_OFFSET);
+            let mut update_rgn = memory.read_u32_be(update_addr).unwrap_or(0);
+            if ppc_rgn_ptr(memory, update_rgn).is_none() {
+                update_rgn = ppc_allocator_view_new_rgn(
+                    allocator.as_deref_mut(),
+                    memory,
+                    heap_cursor,
+                    heap_limit,
+                    last_mem_error,
+                    handles,
+                );
+                if update_rgn == 0 || memory.write_u32_be(update_addr, update_rgn).is_none() {
+                    *last_mem_error = PPC_MEM_FULL_ERR;
+                    return;
+                }
+            }
+            let update = ppc_read_rgn_bbox(memory, update_rgn).unwrap_or((0, 0, 0, 0));
+            let combined = if update.0 >= update.2 || update.1 >= update.3 {
+                exposed
+            } else {
+                (
+                    update.0.min(exposed.0),
+                    update.1.min(exposed.1),
+                    update.2.max(exposed.2),
+                    update.3.max(exposed.3),
+                )
+            };
+            if ppc_write_rgn_bbox(
+                memory, update_rgn, combined.0, combined.1, combined.2, combined.3,
+            )
+            .is_none()
+            {
+                *last_mem_error = PPC_PARAM_ERR;
                 return;
             }
-        }
-        let update = ppc_read_rgn_bbox(memory, update_rgn).unwrap_or((0, 0, 0, 0));
-        let combined = if update.0 >= update.2 || update.1 >= update.3 {
-            exposed
-        } else {
-            (
-                update.0.min(exposed.0),
-                update.1.min(exposed.1),
-                update.2.max(exposed.2),
-                update.3.max(exposed.3),
-            )
-        };
-        if ppc_write_rgn_bbox(
-            memory, update_rgn, combined.0, combined.1, combined.2, combined.3,
-        )
-        .is_none()
-        {
-            *last_mem_error = PPC_PARAM_ERR;
-            return;
         }
     }
 
