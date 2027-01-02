@@ -1634,7 +1634,9 @@ pub(super) fn ppc_dispatch_apple_event_compatibility(
             };
             if let Some(value) = value {
                 if cpu.gpr[5] != PPC_TYPE_WILDCARD && cpu.gpr[5] != value.desc_type {
-                    let _ = ppc_write_ae_desc(memory, cpu.gpr[6], 0, 0);
+                    if cpu.gpr[6] != 0 {
+                        let _ = ppc_write_ae_desc(memory, cpu.gpr[6], PPC_TYPE_NULL, 0);
+                    }
                     PPC_ERR_AE_COERCION_FAIL
                 } else {
                     let result = ppc_create_process_owned_ae_desc(
@@ -1661,7 +1663,7 @@ pub(super) fn ppc_dispatch_apple_event_compatibility(
                 }
             } else {
                 if cpu.gpr[6] != 0 {
-                    let _ = ppc_write_ae_desc(memory, cpu.gpr[6], 0, 0);
+                    let _ = ppc_write_ae_desc(memory, cpu.gpr[6], PPC_TYPE_NULL, 0);
                 }
                 PPC_ERR_AE_DESC_NOT_FOUND
             }
@@ -1986,7 +1988,7 @@ pub(super) fn ppc_dispatch_apple_event_compatibility(
                 })
                 .flatten();
             if result_ptr != 0 {
-                let _ = ppc_write_ae_desc(memory, result_ptr, 0, 0);
+                let _ = ppc_write_ae_desc(memory, result_ptr, PPC_TYPE_NULL, 0);
             }
             match value {
                 None => PPC_ERR_AE_DESC_NOT_FOUND,
