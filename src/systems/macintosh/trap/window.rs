@@ -1586,19 +1586,38 @@ impl super::TrapDispatcher {
         previous_front: Option<u32>,
         stack_ptr: u32,
     ) -> bool {
+        let frames: Vec<(u32, WindowDefinitionEvent)> =
+            window_definition::frames_redrawn_bringing_forward(how, window, previous_front)
+                .into_iter()
+                .map(|redrawn| (redrawn, WindowDefinitionEvent::Redraw))
+                .collect();
+        self.arm_window_frame_redraws(cpu, bus, &frames, window, stack_ptr)
+    }
+
+    /// Invoke application WDEFs for each visible custom-WDEF window in
+    /// `frames`, each clipped through `ClipAbove` in the Window Manager port,
+    /// then return to the trap so `finish_frame_redraws` restores the caller's
+    /// port and releases the temporary stubs and clip regions.
+    fn arm_window_frame_redraws<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        frames: &[(u32, WindowDefinitionEvent)],
+        key_window: u32,
+        stack_ptr: u32,
+    ) -> bool {
         // A call through the routine's saved trap address runs the auto-pop
         // form of the trap, whose return address the dispatcher has already
         // popped. The trap runs again after the definitions, so that address
         // goes back into its slot above the parameters for it to pop then.
         let auto_pop_return = self.current_trap_caller;
-        let redrawn: Vec<u32> =
-            window_definition::frames_redrawn_bringing_forward(how, window, previous_front)
-                .into_iter()
-                .filter(|&redrawn| {
-                    self.window_visible(bus, redrawn)
-                        && self.window_uses_custom_def_proc(bus, redrawn)
-                })
-                .collect();
+        let redrawn: Vec<(u32, WindowDefinitionEvent)> = frames
+            .iter()
+            .copied()
+            .filter(|&(w, _)| {
+                w != 0 && self.window_visible(bus, w) && self.window_uses_custom_def_proc(bus, w)
+            })
+            .collect();
         if redrawn.is_empty() {
             return false;
         }
@@ -1629,7 +1648,7 @@ impl super::TrapDispatcher {
         let (mut stubs, mut clips, mut trampolines) = (Vec::new(), Vec::new(), Vec::new());
         // Arm the last draw first: each draw continues with the one armed
         // before it, and the first armed returns to the trap.
-        for &frame_window in redrawn.iter().rev() {
+        for &(frame_window, event) in redrawn.iter().rev() {
             let continuation = cpu.read_reg(Register::PC);
             let restores = self.frame_redraw_stubs(bus, &clip_fields, own_clip, continuation);
             cpu.write_reg(Register::PC, restores[0]);
@@ -1643,7 +1662,7 @@ impl super::TrapDispatcher {
                 bus,
                 frame_window,
                 proc_id,
-                window_definition::messages(WindowDefinitionEvent::Redraw),
+                window_definition::messages(event),
                 Some(trampoline),
             ) {
                 cpu.write_reg(Register::PC, continuation);
@@ -1673,7 +1692,7 @@ impl super::TrapDispatcher {
         }
         self.frame_redraws.push(super::dispatch::FrameRedraws {
             stack_ptr,
-            window_ptr: window,
+            window_ptr: key_window,
             stubs,
             trampolines,
             clips,
@@ -1714,6 +1733,37 @@ impl super::TrapDispatcher {
         self.window_def_hit_free
             .push(answer - Self::WDEF_HIT_ANSWER_OFFSET);
         bus.read_long(answer)
+    }
+
+    fn arm_window_defs_on_create<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        window_ptr: u32,
+        proc_id: i16,
+        visible: bool,
+        behind: u32,
+        old_front: u32,
+        stack_ptr: u32,
+    ) -> bool {
+        let deactivated_custom_front = visible
+            && behind == 0xFFFF_FFFF
+            && old_front != 0
+            && old_front != window_ptr
+            && self.window_visible(bus, old_front)
+            && self.window_uses_custom_def_proc(bus, old_front);
+        if deactivated_custom_front {
+            let mut frames = vec![(old_front, WindowDefinitionEvent::Redraw)];
+            if self.window_uses_custom_def_proc(bus, window_ptr) {
+                frames.push((
+                    window_ptr,
+                    WindowDefinitionEvent::Create { draws_frame: true },
+                ));
+            }
+            self.arm_window_frame_redraws(cpu, bus, &frames, window_ptr, stack_ptr)
+        } else {
+            self.arm_window_def_on_create(cpu, bus, window_ptr, proc_id, true, visible)
+        }
     }
 
     fn arm_window_def_on_create<C: CpuOps>(
@@ -4428,6 +4478,7 @@ impl super::TrapDispatcher {
         if old_front != 0 {
             bus.write_byte(old_front + Self::WINDOW_HILITED_OFFSET, 0x00);
             self.queue_window_activation_event(bus, old_front, false);
+            self.draw_single_window_chrome_inline(bus, old_front, false);
         }
         self.track_window_front(bus, the_window);
         self.front_window = the_window;
@@ -4466,6 +4517,7 @@ impl super::TrapDispatcher {
         if old_front != 0 {
             bus.write_byte(old_front + Self::WINDOW_HILITED_OFFSET, 0x00);
             self.queue_window_activation_event(bus, old_front, false);
+            self.draw_single_window_chrome_inline(bus, old_front, false);
         }
         self.front_window = window_ptr;
         self.sync_cached_front_window_render_state(bus);
@@ -5648,6 +5700,10 @@ impl super::TrapDispatcher {
             // NewWindow ($A913): Allocates full port structure with visRgn/clipRgn, reads procID/title/bounds, sets as front window
             (true, 0x113) => {
                 let sp = cpu.read_reg(Register::A7);
+                if self.finish_frame_redraws(cpu, bus, sp, bus.read_long(sp + 26)) {
+                    cpu.write_reg(Register::A7, sp + 26);
+                    return Some(Ok(()));
+                }
                 // Stack layout (26 bytes params + 4 bytes result):
                 //   SP+0:  refCon (4)
                 //   SP+4:  goAwayFlag (2)
@@ -5744,7 +5800,9 @@ impl super::TrapDispatcher {
                 let param_size = 26u32;
                 bus.write_long(sp + param_size, window_ptr);
                 cpu.write_reg(Register::A7, sp + param_size);
-                self.arm_window_def_on_create(cpu, bus, window_ptr, proc_id, true, visible);
+                self.arm_window_defs_on_create(
+                    cpu, bus, window_ptr, proc_id, visible, behind, old_front, sp,
+                );
                 Ok(())
             }
 
@@ -5757,6 +5815,10 @@ impl super::TrapDispatcher {
             // GetNewWindow ($A9BD): Reads WIND resource, creates window with procID-based chrome, queues updateEvt
             (true, 0x1BD) => {
                 let sp = cpu.read_reg(Register::A7);
+                if self.finish_frame_redraws(cpu, bus, sp, bus.read_long(sp + 10)) {
+                    cpu.write_reg(Register::A7, sp + 10);
+                    return Some(Ok(()));
+                }
                 let window_id = bus.read_word(sp + 8) as i16;
                 let Some((_, wind_ptr)) = self.find_or_load_resource_any(bus, *b"WIND", window_id)
                 else {
@@ -5850,13 +5912,15 @@ impl super::TrapDispatcher {
 
                 bus.write_long(sp + 10, window_ptr);
                 cpu.write_reg(Register::A7, sp + 10);
-                self.arm_window_def_on_create(
+                self.arm_window_defs_on_create(
                     cpu,
                     bus,
                     window_ptr,
                     template.proc_id,
-                    true,
                     template.visible,
+                    behind,
+                    old_front,
+                    sp,
                 );
                 Ok(())
             }
@@ -5869,6 +5933,10 @@ impl super::TrapDispatcher {
             // NewCWindow ($AA45): Creates CGrafPort with PixMap from explicit bounds/procID/title params (Inside Mac V, V-216)
             (true, 0x245) => {
                 let sp = cpu.read_reg(Register::A7);
+                if self.finish_frame_redraws(cpu, bus, sp, bus.read_long(sp + 26)) {
+                    cpu.write_reg(Register::A7, sp + 26);
+                    return Some(Ok(()));
+                }
                 // 68K Pascal stack (BOOLEAN = 2 bytes on A7):
                 //   SP+0: refCon(4) SP+4: goAwayFlag(2) SP+6: behind(4)
                 //   SP+10: procID(2) SP+12: visible(2)  SP+14: title(4)
@@ -5940,7 +6008,16 @@ impl super::TrapDispatcher {
                 let param_size = 26;
                 bus.write_long(sp + param_size, window_ptr);
                 cpu.write_reg(Register::A7, sp + param_size);
-                self.arm_window_def_on_create(cpu, bus, window_ptr, wind_proc_id, true, visible);
+                self.arm_window_defs_on_create(
+                    cpu,
+                    bus,
+                    window_ptr,
+                    wind_proc_id,
+                    visible,
+                    behind,
+                    old_front,
+                    sp,
+                );
                 Ok(())
             }
 
@@ -5951,6 +6028,10 @@ impl super::TrapDispatcher {
             // GetNewCWindow ($AA46): Creates CGrafPort from WIND resource template (Inside Mac V, V-207)
             (true, 0x246) => {
                 let sp = cpu.read_reg(Register::A7);
+                if self.finish_frame_redraws(cpu, bus, sp, bus.read_long(sp + 10)) {
+                    cpu.write_reg(Register::A7, sp + 10);
+                    return Some(Ok(()));
+                }
 
                 let window_id = bus.read_word(sp + 8) as i16;
                 let Some((_, wind_ptr)) = self.find_or_load_resource_any(bus, *b"WIND", window_id)
@@ -6039,13 +6120,15 @@ impl super::TrapDispatcher {
 
                 bus.write_long(sp + 10, window_ptr);
                 cpu.write_reg(Register::A7, sp + 10);
-                self.arm_window_def_on_create(
+                self.arm_window_defs_on_create(
                     cpu,
                     bus,
                     window_ptr,
                     template.proc_id,
-                    true,
                     template.visible,
+                    behind,
+                    old_front,
+                    sp,
                 );
                 Ok(())
             }
@@ -6055,6 +6138,10 @@ impl super::TrapDispatcher {
             (true, 0x12D | 0x114) => {
                 let sp = cpu.read_reg(Register::A7);
                 let the_window = bus.read_long(sp);
+                if self.finish_frame_redraws(cpu, bus, sp, the_window) {
+                    cpu.write_reg(Register::A7, sp + 4);
+                    return Some(Ok(()));
+                }
                 let was_front = self.front_window == the_window;
                 if the_window != 0 && self.window_visible(bus, the_window) {
                     let exposed_rect = self.window_structure_rect(bus, the_window);
@@ -6069,6 +6156,15 @@ impl super::TrapDispatcher {
                 self.untrack_window(bus, cpu, the_window);
                 self.apply_closewindow_front_promotion_side_effects(bus, the_window, was_front);
                 cpu.write_reg(Register::A7, sp + 4);
+                if was_front && self.window_visible(bus, self.front_window) {
+                    self.arm_window_frame_redraws(
+                        cpu,
+                        bus,
+                        &[(self.front_window, WindowDefinitionEvent::Redraw)],
+                        the_window,
+                        sp,
+                    );
+                }
                 Ok(())
             }
 
@@ -6130,6 +6226,10 @@ impl super::TrapDispatcher {
             (true, 0x115) => {
                 let sp = cpu.read_reg(Register::A7);
                 let requested_window = bus.read_long(sp);
+                if self.finish_frame_redraws(cpu, bus, sp, requested_window) {
+                    cpu.write_reg(Register::A7, sp + 4);
+                    return Some(Ok(()));
+                }
                 let mut resolved_user_item_proc = false;
                 // userItem item fields are ProcPtrs, not WindowPtrs
                 // (IM:I I-405/I-421). In the documented hidden-dialog
@@ -6189,6 +6289,7 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 }
                 let mut arm_custom_wdef_draw = false;
+                let mut deactivated_front = 0u32;
                 if the_window != 0 {
                     let was_visible = self.window_visible(bus, the_window);
                     let was_front = self.frontmost_tracked_window(bus) == the_window;
@@ -6220,6 +6321,9 @@ impl super::TrapDispatcher {
                             // Inside Macintosh Volume I, I-285: ShowWindow
                             // of an invisible frontmost window highlights it
                             // and generates an activate event.
+                            if old_front != 0 && old_front != the_window {
+                                deactivated_front = old_front;
+                            }
                             self.activate_shown_front_window(bus, the_window, old_front);
                         }
                         if let Some(content_rect) = self.window_content_global_rect(bus, the_window)
@@ -6255,7 +6359,16 @@ impl super::TrapDispatcher {
                     self.capture_gui_frame(bus, &format!("show_window_{:08X}", the_window));
                 }
                 cpu.write_reg(Register::A7, sp + 4);
-                if arm_custom_wdef_draw {
+                let deactivated_custom_front = deactivated_front != 0
+                    && self.window_visible(bus, deactivated_front)
+                    && self.window_uses_custom_def_proc(bus, deactivated_front);
+                if deactivated_custom_front {
+                    let mut frames = vec![(deactivated_front, WindowDefinitionEvent::Redraw)];
+                    if arm_custom_wdef_draw {
+                        frames.push((the_window, WindowDefinitionEvent::Reveal));
+                    }
+                    self.arm_window_frame_redraws(cpu, bus, &frames, requested_window, sp);
+                } else if arm_custom_wdef_draw {
                     self.arm_window_def_draw(cpu, bus, the_window);
                 }
                 Ok(())
@@ -6275,6 +6388,11 @@ impl super::TrapDispatcher {
             (true, 0x116) => {
                 let sp = cpu.read_reg(Register::A7);
                 let the_window = bus.read_long(sp);
+                if self.finish_frame_redraws(cpu, bus, sp, the_window) {
+                    cpu.write_reg(Register::A7, sp + 4);
+                    return Some(Ok(()));
+                }
+                let mut promoted_front = 0u32;
                 if std::env::var_os("SYSTEMLESS_TRACE_INVAL").is_some() {
                     eprintln!(
                         "[INVAL] HideWindow pc=${:08X} window=${:08X} front=${:08X} tick={}",
@@ -6390,6 +6508,7 @@ impl super::TrapDispatcher {
                         // bringing that window frontmost directly.
                         bus.write_byte(the_window + Self::WINDOW_HILITED_OFFSET, 0x00);
                         if new_front != 0 {
+                            promoted_front = new_front;
                             self.activate_as_front_window(bus, new_front);
                         } else {
                             self.front_window = 0;
@@ -6404,6 +6523,15 @@ impl super::TrapDispatcher {
                     self.capture_gui_frame(bus, &format!("hide_window_{:08X}", the_window));
                 }
                 cpu.write_reg(Register::A7, sp + 4);
+                if promoted_front != 0 {
+                    self.arm_window_frame_redraws(
+                        cpu,
+                        bus,
+                        &[(promoted_front, WindowDefinitionEvent::Redraw)],
+                        the_window,
+                        sp,
+                    );
+                }
                 Ok(())
             }
 
@@ -7655,7 +7783,14 @@ impl super::TrapDispatcher {
                 // byte and mis-hilite when it happened to be non-zero.
                 let f_hilite = bus.read_byte(sp) != 0;
                 let the_window = bus.read_long(sp + 2);
+                if self.finish_frame_redraws(cpu, bus, sp, the_window) {
+                    cpu.write_reg(Register::A7, sp + 6);
+                    return Some(Ok(()));
+                }
+                let mut hilite_changed = false;
                 if the_window != 0 {
+                    let was_hilited = bus.read_byte(the_window + Self::WINDOW_HILITED_OFFSET) != 0;
+                    hilite_changed = was_hilited != f_hilite;
                     bus.write_byte(
                         the_window + Self::WINDOW_HILITED_OFFSET,
                         if f_hilite { 0xFF } else { 0x00 },
@@ -7668,6 +7803,15 @@ impl super::TrapDispatcher {
                     self.draw_single_window_chrome_inline(bus, the_window, f_hilite);
                 }
                 cpu.write_reg(Register::A7, sp + 6);
+                if the_window != 0 && hilite_changed {
+                    self.arm_window_frame_redraws(
+                        cpu,
+                        bus,
+                        &[(the_window, WindowDefinitionEvent::Redraw)],
+                        the_window,
+                        sp,
+                    );
+                }
                 Ok(())
             }
 
@@ -7718,7 +7862,12 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let behind = bus.read_long(sp);
                 let the_window = bus.read_long(sp + 4);
+                if self.finish_frame_redraws(cpu, bus, sp, the_window) {
+                    cpu.write_reg(Register::A7, sp + 8);
+                    return Some(Ok(()));
+                }
                 cpu.write_reg(Register::A7, sp + 8);
+                let mut hilite_redraws = Vec::new();
                 if the_window != 0 && self.window_list.contains(&the_window) {
                     let mut old_visibility = Vec::new();
                     for window in self.window_list.windows() {
@@ -7741,11 +7890,15 @@ impl super::TrapDispatcher {
                         if new_active != the_window {
                             bus.write_byte(the_window + Self::WINDOW_HILITED_OFFSET, 0x00);
                             self.queue_window_activation_event(bus, the_window, false);
+                            self.draw_single_window_chrome_inline(bus, the_window, false);
+                            hilite_redraws.push((the_window, WindowDefinitionEvent::Redraw));
                             self.front_window = new_active;
                             self.sync_cached_front_window_render_state(bus);
                             if new_active != 0 {
                                 bus.write_byte(new_active + Self::WINDOW_HILITED_OFFSET, 0xFF);
                                 self.queue_window_activation_event(bus, new_active, true);
+                                self.draw_single_window_chrome_inline(bus, new_active, true);
+                                hilite_redraws.push((new_active, WindowDefinitionEvent::Redraw));
                                 self.activate_palette_for_window(bus, new_active);
                                 if let Some(content) = self.window_content_rect(bus, new_active) {
                                     self.invalidate_window_rect(bus, new_active, content);
@@ -7769,6 +7922,9 @@ impl super::TrapDispatcher {
                             self.invalidate_window_global_rect(bus, w, rect);
                         }
                     }
+                }
+                if !hilite_redraws.is_empty() {
+                    self.arm_window_frame_redraws(cpu, bus, &hilite_redraws, the_window, sp);
                 }
                 Ok(())
             }
