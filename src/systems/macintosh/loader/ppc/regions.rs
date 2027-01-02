@@ -1198,6 +1198,74 @@ pub(super) fn ppc_inset_rgn(
     ppc_write_region_storage(allocator, memory, heap_cursor, heap_limit, last_mem_error, handles, rgn_handle, &output)
 }
 
+pub(super) fn ppc_rect_region_storage(rect: (i16, i16, i16, i16)) -> Vec<u8> {
+    let (top, left, bottom, right) = rect;
+    if bottom <= top || right <= left {
+        return vec![0, 10, 0, 0, 0, 0, 0, 0, 0, 0];
+    }
+    let mut out = Vec::with_capacity(10);
+    out.extend_from_slice(&10u16.to_be_bytes());
+    out.extend_from_slice(&top.to_be_bytes());
+    out.extend_from_slice(&left.to_be_bytes());
+    out.extend_from_slice(&bottom.to_be_bytes());
+    out.extend_from_slice(&right.to_be_bytes());
+    out
+}
+
+pub(super) fn ppc_offset_region_storage(storage: &[u8], dh: i16, dv: i16) -> Option<Vec<u8>> {
+    if storage.len() < 10 {
+        return None;
+    }
+    let size = usize::from(u16::from_be_bytes([storage[0], storage[1]]));
+    if size < 10 || size > storage.len() {
+        return None;
+    }
+    let top = i16::from_be_bytes([storage[2], storage[3]]);
+    let left = i16::from_be_bytes([storage[4], storage[5]]);
+    let bottom = i16::from_be_bytes([storage[6], storage[7]]);
+    let right = i16::from_be_bytes([storage[8], storage[9]]);
+    if bottom <= top || right <= left {
+        return Some(vec![0, 10, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+    if size == 10
+        && (top, left, bottom, right) == (i16::MIN, i16::MIN, i16::MAX, i16::MAX)
+    {
+        return Some(storage[..10].to_vec());
+    }
+    let mut out = storage[..size].to_vec();
+    out[2..4].copy_from_slice(&top.wrapping_add(dv).to_be_bytes());
+    out[4..6].copy_from_slice(&left.wrapping_add(dh).to_be_bytes());
+    out[6..8].copy_from_slice(&bottom.wrapping_add(dv).to_be_bytes());
+    out[8..10].copy_from_slice(&right.wrapping_add(dh).to_be_bytes());
+    if size == 10 {
+        return Some(out);
+    }
+    let mut offset = 10usize;
+    while offset + 2 <= size {
+        let y = u16::from_be_bytes([out[offset], out[offset + 1]]);
+        if y == 0x7fff {
+            return Some(out);
+        }
+        out[offset..offset + 2]
+            .copy_from_slice(&(y as i16).wrapping_add(dv).to_be_bytes());
+        offset += 2;
+        loop {
+            if offset + 2 > size {
+                return None;
+            }
+            let x = u16::from_be_bytes([out[offset], out[offset + 1]]);
+            if x == 0x7fff {
+                offset += 2;
+                break;
+            }
+            out[offset..offset + 2]
+                .copy_from_slice(&(x as i16).wrapping_add(dh).to_be_bytes());
+            offset += 2;
+        }
+    }
+    None
+}
+
 pub(super) fn ppc_offset_rgn(memory: &mut PpcSectionMem, rgn_handle: u32, dh: i16, dv: i16) -> i16 {
     let Some(ptr) = ppc_rgn_ptr(memory, rgn_handle) else {
         return PPC_PARAM_ERR;
