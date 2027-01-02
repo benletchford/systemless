@@ -8522,6 +8522,99 @@ fn pack0_laddcolumn_inserts_columns_that_accept_cell_data() {
     assert_eq!(get_cell(&mut disp, &mut cpu, &mut bus, 0, 2), b"score");
 }
 
+#[test]
+fn pack0_laddrow_and_laddcolumn_append_when_index_precedes_data_bounds() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let sp = TEST_SP;
+    let view_rect_ptr = 0x351000u32;
+    let data_bounds_ptr = 0x351100u32;
+    let data_ptr = 0x351200u32;
+    let out_ptr = 0x351210u32;
+    let len_ptr = 0x351220u32;
+
+    bus.write_word(view_rect_ptr, 0);
+    bus.write_word(view_rect_ptr + 2, 0);
+    bus.write_word(view_rect_ptr + 4, 80);
+    bus.write_word(view_rect_ptr + 6, 120);
+    bus.write_word(data_bounds_ptr, 0);
+    bus.write_word(data_bounds_ptr + 2, 0);
+    bus.write_word(data_bounds_ptr + 4, 2);
+    bus.write_word(data_bounds_ptr + 6, 2);
+
+    bus.write_word(sp, 0x0044); // LNew
+    bus.write_word(sp + 2, 0);
+    bus.write_word(sp + 4, 0);
+    bus.write_word(sp + 6, 0);
+    bus.write_word(sp + 8, 0);
+    bus.write_long(sp + 10, 0x210000);
+    bus.write_word(sp + 14, 0);
+    bus.write_word(sp + 16, 16);
+    bus.write_word(sp + 18, 40);
+    bus.write_long(sp + 20, data_bounds_ptr);
+    bus.write_long(sp + 24, view_rect_ptr);
+    bus.write_long(sp + 28, 0);
+    disp.dispatch_toolbox(true, 0x1E7, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    let list_handle = bus.read_long(sp + 28);
+
+    bus.write_bytes(data_ptr, b"R0C0");
+    cpu.write_reg(Register::A7, sp);
+    bus.write_word(sp, 0x0058); // LSetCell
+    bus.write_long(sp + 2, list_handle);
+    bus.write_word(sp + 6, 0);
+    bus.write_word(sp + 8, 0);
+    bus.write_word(sp + 10, 4);
+    bus.write_long(sp + 12, data_ptr);
+    disp.dispatch_toolbox(true, 0x1E7, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+
+    // Negative rowNum appends after dataBounds.bottom (2) without shifting (0, 0).
+    cpu.write_reg(Register::A7, sp);
+    bus.write_word(sp, 0x0008); // LAddRow
+    bus.write_long(sp + 2, list_handle);
+    bus.write_word(sp + 6, (-1i16) as u16);
+    bus.write_word(sp + 8, 2);
+    bus.write_word(sp + 10, 0xBEEF);
+    disp.dispatch_toolbox(true, 0x1E7, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bus.read_word(sp + 10) as i16, 2);
+
+    // Negative colNum appends after dataBounds.right (2) without shifting (0, 0).
+    cpu.write_reg(Register::A7, sp);
+    bus.write_word(sp, 0x0004); // LAddColumn
+    bus.write_long(sp + 2, list_handle);
+    bus.write_word(sp + 6, (-1i16) as u16);
+    bus.write_word(sp + 8, 2);
+    bus.write_word(sp + 10, 0xBEEF);
+    disp.dispatch_toolbox(true, 0x1E7, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bus.read_word(sp + 10) as i16, 2);
+
+    let list_ptr = bus.read_long(list_handle);
+    assert_eq!(bus.read_word(list_ptr + 76) as i16, 4);
+    assert_eq!(bus.read_word(list_ptr + 78) as i16, 4);
+
+    bus.write_word(len_ptr, 8);
+    cpu.write_reg(Register::A7, sp);
+    bus.write_word(sp, 0x0038); // LGetCell
+    bus.write_long(sp + 2, list_handle);
+    bus.write_word(sp + 6, 0);
+    bus.write_word(sp + 8, 0);
+    bus.write_long(sp + 10, len_ptr);
+    bus.write_long(sp + 14, out_ptr);
+    disp.dispatch_toolbox(true, 0x1E7, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        bus.read_bytes(out_ptr, bus.read_word(len_ptr) as usize),
+        b"R0C0"
+    );
+}
+
 // Pack0 / List Manager ($A9E7) — LAddToCell selector $000C
 // IM:IV 1986 p. IV-272: append bytes into an existing cell; invalid cells are ignored.
 #[test]

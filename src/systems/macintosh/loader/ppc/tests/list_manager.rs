@@ -1527,3 +1527,93 @@ fn ppc_lget_cell_truncates_cell_data_to_buffer_capacity() {
         Some(vec![0x5A; 8])
     );
 }
+
+#[test]
+fn ppc_ladd_row_and_column_append_when_index_precedes_data_bounds() {
+    let pef = synthetic_pef_with_import(b"LNew");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let view_ptr = scratch;
+    let bounds_ptr = scratch + 8;
+    let src_ptr = scratch + 16;
+    let out_ptr = scratch + 32;
+    let len_ptr = scratch + 48;
+    loaded.memory.add_region(scratch, vec![0; 64]);
+    ppc_write_rect(&mut loaded.memory, view_ptr, 0, 0, 80, 120).unwrap();
+    ppc_write_rect(&mut loaded.memory, bounds_ptr, 0, 0, 2, 2).unwrap();
+    loaded.cpu.gpr[3..=10].copy_from_slice(&[
+        view_ptr,
+        bounds_ptr,
+        (16u32 << 16) | 40,
+        0,
+        PPC_MAIN_GWORLD,
+        0,
+        0,
+        0,
+    ]);
+    loaded.run_with_hle_imports(128);
+    let list = loaded.cpu.gpr[3];
+    assert_ne!(list, 0);
+
+    let set_cell = |loaded: &mut PpcLoadedApp, row: u32, col: u32, bytes: &[u8]| {
+        loaded.memory.write_bytes(src_ptr, bytes).unwrap();
+        loaded.cpu.gpr[3] = src_ptr;
+        loaded.cpu.gpr[4] = bytes.len() as u32;
+        loaded.cpu.gpr[5] = (row << 16) | col;
+        loaded.cpu.gpr[6] = list;
+        run_test_import(loaded, PpcImportDispatcherTarget::LSetCell);
+    };
+    let get_cell = |loaded: &mut PpcLoadedApp, row: u32, col: u32| -> Vec<u8> {
+        loaded.memory.write_u16_be(len_ptr, 8).unwrap();
+        loaded.cpu.gpr[3] = out_ptr;
+        loaded.cpu.gpr[4] = len_ptr;
+        loaded.cpu.gpr[5] = (row << 16) | col;
+        loaded.cpu.gpr[6] = list;
+        run_test_import(loaded, PpcImportDispatcherTarget::LGetCell);
+        let len = loaded.memory.read_u16_be(len_ptr).unwrap() as u32;
+        ppc_memory_read_bytes(&mut loaded.memory, out_ptr, len).unwrap()
+    };
+
+    set_cell(&mut loaded, 0, 0, b"R0C0");
+    set_cell(&mut loaded, 1, 1, b"R1C1");
+
+    // Inside Macintosh: More Macintosh Toolbox (1993), pp. 4-88--4-90:
+    // rowNum/colNum outside dataBounds appends after the last row/column.
+    loaded.cpu.gpr[3] = 2;
+    loaded.cpu.gpr[4] = (-1i16 as u16) as u32;
+    loaded.cpu.gpr[5] = list;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::LAddRow);
+    assert_eq!(loaded.cpu.gpr[3] as i16, 2);
+    let list_ptr = loaded.memory.read_u32_be(list).unwrap();
+    assert_eq!(
+        ppc_read_rect(&mut loaded.memory, list_ptr + PPC_LIST_DATA_BOUNDS_OFFSET),
+        Some((0, 0, 4, 2))
+    );
+    assert_eq!(get_cell(&mut loaded, 0, 0), b"R0C0");
+    assert_eq!(get_cell(&mut loaded, 1, 1), b"R1C1");
+
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = (-1i16 as u16) as u32;
+    loaded.cpu.gpr[5] = list;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::LAddRow);
+    assert_eq!(loaded.cpu.gpr[3] as i16, 4);
+
+    loaded.cpu.gpr[3] = 2;
+    loaded.cpu.gpr[4] = (-1i16 as u16) as u32;
+    loaded.cpu.gpr[5] = list;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::LAddColumn);
+    assert_eq!(loaded.cpu.gpr[3] as i16, 2);
+    let list_ptr = loaded.memory.read_u32_be(list).unwrap();
+    assert_eq!(
+        ppc_read_rect(&mut loaded.memory, list_ptr + PPC_LIST_DATA_BOUNDS_OFFSET),
+        Some((0, 0, 4, 4))
+    );
+    assert_eq!(get_cell(&mut loaded, 0, 0), b"R0C0");
+    assert_eq!(get_cell(&mut loaded, 1, 1), b"R1C1");
+
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = (-1i16 as u16) as u32;
+    loaded.cpu.gpr[5] = list;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::LAddColumn);
+    assert_eq!(loaded.cpu.gpr[3] as i16, 4);
+}

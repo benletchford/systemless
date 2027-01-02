@@ -197,7 +197,13 @@ pub(super) fn dispatch_list_import(context: PpcListDispatchContext<'_>) -> Optio
             let requested_row = cpu.gpr[4] as u16 as i16;
             let mut added_row = requested_row;
             list_manager.with_record_mut(cpu.gpr[5], |record| {
-                let row = requested_row.clamp(record.data_bounds.0, record.data_bounds.2);
+                // Inside Macintosh: More Macintosh Toolbox (1993), pp. 4-89--4-90:
+                // rowNum outside dataBounds appends after the last row.
+                let row = if (record.data_bounds.0..record.data_bounds.2).contains(&requested_row) {
+                    requested_row
+                } else {
+                    record.data_bounds.2
+                };
                 added_row = row;
                 if count > 0 {
                     record.cells = record
@@ -757,7 +763,14 @@ pub(super) fn dispatch_list_import(context: PpcListDispatchContext<'_>) -> Optio
             let requested_column = cpu.gpr[4] as u16 as i16;
             let mut added_column = requested_column;
             list_manager.with_record_mut(cpu.gpr[5], |record| {
-                let column = requested_column.clamp(record.data_bounds.1, record.data_bounds.3);
+                // Inside Macintosh: More Macintosh Toolbox (1993), pp. 4-88--4-89:
+                // colNum outside dataBounds appends after the last column.
+                let column =
+                    if (record.data_bounds.1..record.data_bounds.3).contains(&requested_column) {
+                        requested_column
+                    } else {
+                        record.data_bounds.3
+                    };
                 added_column = column;
                 if count > 0 {
                     let shift = |(row, cell_column): (i16, i16)| {
