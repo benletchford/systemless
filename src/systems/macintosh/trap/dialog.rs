@@ -12668,7 +12668,6 @@ impl super::TrapDispatcher {
                             let palette = self.copy_palette_resource(bus, params.dialog_id());
                             if palette != 0 {
                                 self.set_window_palette_association(dlg_ptr, palette, -0x2000);
-                                self.activate_palette_for_window(bus, dlg_ptr);
                             }
                         }
                         self.apply_behind_parameter(bus, dlg_ptr, params.behind());

@@ -4456,7 +4456,11 @@ impl super::TrapDispatcher {
         window_ptr: u32,
         old_front: u32,
     ) {
-        if window_ptr == 0 || window_ptr == old_front {
+        if window_ptr == 0 {
+            return;
+        }
+        if window_ptr == old_front {
+            self.activate_palette_for_window(bus, window_ptr);
             return;
         }
         if old_front != 0 {
@@ -4615,6 +4619,7 @@ impl super::TrapDispatcher {
             bus.write_byte(behind + Self::WINDOW_HILITED_OFFSET, 0x00);
             bus.write_byte(window_ptr + Self::WINDOW_HILITED_OFFSET, 0xFF);
             self.sync_cached_front_window_render_state(bus);
+            self.activate_palette_for_window(bus, window_ptr);
         } else {
             self.front_window = self.front_window_for_internal_state(bus);
         }
@@ -5826,7 +5831,6 @@ impl super::TrapDispatcher {
                 let palette = self.copy_palette_resource(bus, window_id);
                 if palette != 0 {
                     self.set_window_palette_association(window_ptr, palette, -0x2000);
-                    self.activate_palette_for_window(bus, window_ptr);
                 }
 
                 // GetNewWindow stack is SP+0: behind(4), SP+4: wStorage(4),
@@ -6017,7 +6021,6 @@ impl super::TrapDispatcher {
                 let palette = self.copy_palette_resource(bus, window_id);
                 if palette != 0 {
                     self.set_window_palette_association(window_ptr, palette, -0x2000);
-                    self.activate_palette_for_window(bus, window_ptr);
                 }
 
                 // Same `behind` stack slot as GetNewWindow.
