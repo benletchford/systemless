@@ -14006,6 +14006,79 @@
     }
 
     #[test]
+    fn openport_and_heap_initport_track_initial_pnpat_for_direct_port_writes() {
+        // World Builder applications (such as Fantasy Quest) open an offscreen
+        // classic GrafPort with OpenPort and write thePort^.pnPat directly in
+        // guest RAM before calling StdRect/PaintRect, without ever calling
+        // PenPat or PenNormal first. OpenPort and non-stack InitPort write
+        // black ([0xFF; 8]) into port+58, so they must record that baseline so
+        // subsequent direct writes to pnPat take effect immediately.
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        d.process_quickdraw_port_state_attached = true;
+        let screen_base = bus.read_long(0x0824);
+        let a5 = cpu.read_reg(Register::A5);
+        let global_ptr = bus.read_long(a5);
+        let screen_bits_addr = global_ptr.wrapping_sub(122);
+        bus.write_long(screen_bits_addr, screen_base);
+        bus.write_word(screen_bits_addr + 4, 64); // rowBytes (512 px / 8)
+        write_rect(&mut bus, screen_bits_addr + 6, 0, 0, 342, 512);
+
+        let port = bus.alloc(108);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, port);
+        d.dispatch_quickdraw(true, 0x06F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(*d.current_port, port);
+
+        // Pre-fill destination with black so painting white is observable.
+        let rect = bus.alloc(8);
+        write_rect(&mut bus, rect, 10, 16, 20, 48);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, rect);
+        d.dispatch_quickdraw(true, 0x0A2, &mut cpu, &mut bus) // PaintRect (black)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_byte(screen_base + 12 * 64 + 3), 0xFF);
+
+        // Directly store white in port^.pnPat without calling PenPat/PenNormal,
+        // then paint via StdRect ($A8A0, verb=1 paint).
+        bus.write_bytes(port + 58, &[0x00; 8]);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, rect);
+        bus.write_word(TEST_SP + 4, 0x0100); // GrafVerb::paint (1) in high byte
+        d.dispatch_quickdraw(true, 0x0A0, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bus.read_byte(screen_base + 12 * 64 + 3),
+            0x00,
+            "StdRect paint must honor direct pnPat write immediately after OpenPort"
+        );
+
+        // Non-stack InitPort resets pnPat to black in guest RAM and records it
+        // so a subsequent direct write to pnPat is also honored.
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, port);
+        d.dispatch_quickdraw(true, 0x06D, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.pn_pat, [0xFF; 8]);
+
+        bus.write_bytes(port + 58, &[0xAA; 8]);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, rect);
+        d.dispatch_quickdraw(true, 0x0A2, &mut cpu, &mut bus) // PaintRect
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bus.read_byte(screen_base + 12 * 64 + 3),
+            0xAA,
+            "PaintRect must honor direct pnPat write immediately after non-stack InitPort"
+        );
+    }
+
+    #[test]
     fn openrgn_keeps_its_save_handle_in_the_port_until_closergn() {
         // Imaging With QuickDraw (1994), p. 3-88: OpenRgn allocates temporary
         // space and saves a handle to it in the port's rgnSave field.

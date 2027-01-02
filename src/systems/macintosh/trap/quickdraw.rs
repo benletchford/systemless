@@ -858,7 +858,7 @@ impl super::TrapDispatcher {
 
                 self.port_draw_states
                     .insert(port_ptr, PortDrawState::default());
-                self.port_pen_patterns_written.remove(&port_ptr);
+                self.note_port_pen_pattern_written(bus, port_ptr);
                 self.set_current_port_state(bus, cpu, port_ptr, None);
                 eprintln!(
                     "[INITGRAF] qd.thePort=${:08X} (default screen port)",
@@ -946,9 +946,12 @@ impl super::TrapDispatcher {
                 // would route later drawing through garbage bottlenecks.
                 bus.write_bytes(port_ptr + 88, &[0; 20]);
 
+                if *self.current_port == port_ptr {
+                    self.current_port.with_mut(|current| *current = 0);
+                }
                 self.port_draw_states
                     .insert(port_ptr, PortDrawState::default());
-                self.port_pen_patterns_written.remove(&port_ptr);
+                self.note_port_pen_pattern_written(bus, port_ptr);
                 self.set_current_port_state(bus, cpu, port_ptr, None);
                 if trace_dialog_ports_enabled() {
                     eprintln!("[DIALOG-PORT] OpenPort port=${:08X}", port_ptr);
@@ -1022,9 +1025,16 @@ impl super::TrapDispatcher {
                         }
                     }
                 }
+                if *self.current_port == port_ptr {
+                    self.current_port.with_mut(|current| *current = 0);
+                }
                 self.port_draw_states
                     .insert(port_ptr, PortDrawState::default());
-                self.port_pen_patterns_written.remove(&port_ptr);
+                if is_stack_port {
+                    self.port_pen_patterns_written.remove(&port_ptr);
+                } else {
+                    self.note_port_pen_pattern_written(bus, port_ptr);
+                }
                 self.set_current_port_state(bus, cpu, port_ptr, None);
                 if trace_dialog_ports_enabled() {
                     eprintln!(
@@ -20560,7 +20570,7 @@ impl super::TrapDispatcher {
 
     /// Remember the pnPat bytes a classic GrafPort holds once its pen state
     /// has been written to guest memory (see `load_port_draw_state`).
-    fn note_port_pen_pattern_written(&mut self, bus: &MacMemoryBus, port: u32) {
+    pub(super) fn note_port_pen_pattern_written(&mut self, bus: &MacMemoryBus, port: u32) {
         if port == 0
             || !self.port_allows_draw_state_memory_sync(bus, port)
             || (bus.read_word(port + 6) & 0xC000) == 0xC000

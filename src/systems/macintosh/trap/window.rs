@@ -2035,7 +2035,7 @@ impl super::TrapDispatcher {
         bus.write_long(port_ptr + 104, 0); // grafProcs
         self.port_draw_states
             .insert(port_ptr, PortDrawState::default());
-        self.port_pen_patterns_written.remove(&port_ptr);
+        self.note_port_pen_pattern_written(bus, port_ptr);
 
         self.window_manager_port = port_ptr;
         bus.write_long(Self::LOWMEM_WMGR_PORT, port_ptr);
