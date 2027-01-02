@@ -12671,15 +12671,13 @@ impl super::TrapDispatcher {
                             }
                         }
                         self.apply_behind_parameter(bus, dlg_ptr, params.behind());
-                        if visible {
-                            self.activate_frontmost_created_window_if_needed(
-                                bus,
-                                dlg_ptr,
-                                true,
-                                params.behind(),
-                                old_front,
-                            );
-                        }
+                        self.activate_frontmost_created_window_if_needed(
+                            bus,
+                            dlg_ptr,
+                            visible,
+                            params.behind(),
+                            old_front,
+                        );
                     }
                     bus.write_long(sp + 10, dlg_ptr);
                 } else {
@@ -18073,15 +18071,13 @@ impl super::TrapDispatcher {
                 );
                 // Honor Pascal `behind` param at SP+10 per IM:I I-412.
                 self.apply_behind_parameter(bus, dlg_ptr, params.behind());
-                if params.is_visible() {
-                    self.activate_frontmost_created_window_if_needed(
-                        bus,
-                        dlg_ptr,
-                        true,
-                        params.behind(),
-                        old_front,
-                    );
-                }
+                self.activate_frontmost_created_window_if_needed(
+                    bus,
+                    dlg_ptr,
+                    params.is_visible(),
+                    params.behind(),
+                    old_front,
+                );
                 bus.write_long(sp + 30, dlg_ptr);
                 cpu.write_reg(Register::A7, sp + 30);
                 Ok(())
@@ -18612,15 +18608,13 @@ impl super::TrapDispatcher {
                             self.dialog_control_hierarchy.insert(dlg_ptr);
                         }
                         self.apply_behind_parameter(bus, dlg_ptr, params.behind());
-                        if params.is_visible() {
-                            self.activate_frontmost_created_window_if_needed(
-                                bus,
-                                dlg_ptr,
-                                true,
-                                params.behind(),
-                                old_front,
-                            );
-                        }
+                        self.activate_frontmost_created_window_if_needed(
+                            bus,
+                            dlg_ptr,
+                            params.is_visible(),
+                            params.behind(),
+                            old_front,
+                        );
                         bus.write_long(sp + param_bytes, dlg_ptr);
                         cpu.write_reg(Register::A7, sp + param_bytes);
                     }

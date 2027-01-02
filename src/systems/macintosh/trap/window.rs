@@ -5302,6 +5302,7 @@ impl super::TrapDispatcher {
         // movable modal), redraw its title bar as inactive (no close box, no
         // stripes). On a real Mac, only the front window shows active chrome.
         if self.front_window != 0
+            && self.window_visible(bus, self.front_window)
             && (Self::window_is_document_proc(self.window_proc_id) || self.window_proc_id == 5)
             && visible
         {
