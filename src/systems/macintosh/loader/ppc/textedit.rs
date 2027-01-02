@@ -819,6 +819,49 @@ fn ppc_te_literal_lf(memory: &mut PpcSectionMem, te_handle: u32, te_ptr: u32, te
         .is_some_and(|(top, _, bottom, _)| bottom.saturating_sub(top) < height.saturating_mul(2))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn ppc_te_resize_handle_preserving_state(
+    mut allocator: Option<&mut PpcProcessAllocatorView<'_>>,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    last_mem_error: &mut i16,
+    handles: &mut Vec<PpcHandleRecord>,
+    handle: u32,
+    required_size: u32,
+) -> i16 {
+    // Classic TextEdit (TextEdit.a, TECalText / CalLines) unlocks its internal
+    // handle around SetHandleSize when growing tables such as lineStarts and
+    // restores the handle's state afterwards; callers that HLock(hTE) before
+    // TEInsert/TECalText (such as Giza 2.1.7's welcome and story dialogs)
+    // otherwise hit memFullErr and leave nLines at zero.
+    let saved_state = allocator
+        .as_deref()
+        .and_then(|view| view.memory_manager.state_for_handle(handle));
+    if let Some(state) = saved_state.filter(|state| state & 0x80 != 0) {
+        if let Some(view) = allocator.as_deref_mut() {
+            view.memory_manager
+                .set_state_for_handle(handle, state & !0x80);
+        }
+    }
+    let result = ppc_allocator_view_resize_handle(
+        allocator.as_deref_mut(),
+        memory,
+        heap_cursor,
+        heap_limit,
+        last_mem_error,
+        handles,
+        handle,
+        required_size,
+    );
+    if let Some(state) = saved_state.filter(|state| state & 0x80 != 0) {
+        if let Some(view) = allocator.as_deref_mut() {
+            view.memory_manager.set_state_for_handle(handle, state);
+        }
+    }
+    result
+}
+
 pub(super) fn ppc_te_recalculate_layout(
     mut allocator: Option<&mut PpcProcessAllocatorView<'_>>,
     memory: &mut PpcSectionMem,
@@ -868,7 +911,7 @@ pub(super) fn ppc_te_recalculate_layout(
         PPC_TE_LINE_STARTS_OFFSET
             .saturating_add((starts.len() as u32).saturating_add(2).saturating_mul(2)),
     );
-    let result = ppc_allocator_view_resize_handle(
+    let result = ppc_te_resize_handle_preserving_state(
         allocator.as_deref_mut(),
         memory,
         heap_cursor,
@@ -931,7 +974,7 @@ pub(super) fn ppc_te_recalculate_layout(
             if lh_handle != 0 {
                 let required_lh_size = (lines.len().saturating_add(1) as u32)
                     .saturating_mul(PPC_TE_LH_ELEMENT_SIZE);
-                let result = ppc_allocator_view_resize_handle(
+                let result = ppc_te_resize_handle_preserving_state(
                     allocator.as_deref_mut(),
                     memory,
                     heap_cursor,
