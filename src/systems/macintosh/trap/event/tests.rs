@@ -1850,6 +1850,74 @@ fn stale_ordinary_update_does_not_precede_valid_recovered_update() {
 }
 
 #[test]
+fn window_update_event_carries_live_mouse_position_tick_and_modifiers() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let window = make_dirty_visible_window(&mut bus);
+    disp.window_list.replace(vec![window]);
+
+    disp.set_mouse_position(120, 240);
+    disp.queue_window_update_event(window);
+
+    // Move the mouse and advance the tick before EventAvail / GetNextEvent
+    // delivers the updateEvt; synthesized update events must report the live
+    // cursor position, tick, and modifier state rather than stale/zero values.
+    disp.set_mouse_position(333, 548);
+    disp.advance_tick();
+    let expected_tick = disp.current_tick();
+    let expected_mods = disp.current_event_modifiers();
+
+    let peeked = disp.peek_toolbox_event(&bus, u16::MAX).unwrap();
+    assert_eq!(peeked.what, 6);
+    assert_eq!(peeked.message, window);
+    assert_eq!(peeked.when, expected_tick);
+    assert_eq!((peeked.where_v, peeked.where_h), (333, 548));
+    assert_eq!(peeked.modifiers, expected_mods);
+
+    let (what, message, when, where_v, where_h, modifiers, has_event) =
+        disp.dequeue_toolbox_event(&mut cpu, &mut bus, u16::MAX);
+    assert!(has_event);
+    assert_eq!(what, 6);
+    assert_eq!(message, window);
+    assert_eq!(when, expected_tick);
+    assert_eq!((where_v, where_h), (333, 548));
+    assert_eq!(modifiers, expected_mods);
+}
+
+#[test]
+fn window_activate_event_carries_live_mouse_position_and_preserves_active_flag() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let window = make_dirty_visible_window(&mut bus);
+    disp.window_list.replace(vec![window]);
+
+    disp.set_mouse_position(10, 20);
+    disp.queue_window_activation_event(&mut bus, window, true);
+    disp.queue_window_activation_event(&mut bus, window, false);
+
+    disp.set_mouse_position(210, 420);
+    let expected_mods = disp.current_event_modifiers();
+
+    let peeked = disp.peek_toolbox_event(&bus, u16::MAX).unwrap();
+    assert_eq!(peeked.what, 8);
+    assert_eq!(peeked.message, window);
+    assert_eq!((peeked.where_v, peeked.where_h), (210, 420));
+    assert_eq!(peeked.modifiers, (expected_mods & !1) | 1);
+
+    let (what, message, _, where_v, where_h, modifiers, has_event) =
+        disp.dequeue_toolbox_event(&mut cpu, &mut bus, u16::MAX);
+    assert!(has_event);
+    assert_eq!((what, message), (8, window));
+    assert_eq!((where_v, where_h), (210, 420));
+    assert_eq!(modifiers, (expected_mods & !1) | 1);
+
+    let (what, message, _, where_v, where_h, modifiers, has_event) =
+        disp.dequeue_toolbox_event(&mut cpu, &mut bus, u16::MAX);
+    assert!(has_event);
+    assert_eq!((what, message), (8, window));
+    assert_eq!((where_v, where_h), (210, 420));
+    assert_eq!(modifiers, expected_mods & !1);
+}
+
+#[test]
 fn explicitly_posted_orphan_update_remains_deliverable() {
     let (mut disp, mut cpu, mut bus) = setup();
     disp.event_queue.push_back(QueuedEvent {
