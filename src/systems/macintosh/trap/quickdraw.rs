@@ -5328,7 +5328,6 @@ impl super::TrapDispatcher {
                 self.fg_color = (r, g, b);
                 self.pm_fg_color = None;
                 self.sync_current_port_draw_state(bus);
-                self.resolve_current_port_color_pixels(bus, true, false, true);
                 if let Some((_, _, _, _, _, commands)) = self.recording_picture.as_mut() {
                     Self::push_pict_word(commands, 0x001A); // RGBFgCol
                     for component in [r, g, b] {
@@ -5343,6 +5342,17 @@ impl super::TrapDispatcher {
                         r, g, b,
                         self.current_tick(),
                     );
+                }
+                let port = *self.current_port;
+                let entered_search = self.port_supports_color_search(bus, port)
+                    && self.enter_color_search_chain(
+                        cpu,
+                        bus,
+                        (r, g, b),
+                        ColorSearchTarget::PortForeground { port },
+                    );
+                if !entered_search {
+                    self.resolve_current_port_color_pixels(bus, true, false, true);
                 }
                 Ok(())
             }
@@ -5359,7 +5369,6 @@ impl super::TrapDispatcher {
                 self.bg_color = (r, g, b);
                 self.pm_bg_color = None;
                 self.sync_current_port_draw_state(bus);
-                self.resolve_current_port_color_pixels(bus, false, true, true);
                 if let Some((_, _, _, _, _, commands)) = self.recording_picture.as_mut() {
                     Self::push_pict_word(commands, 0x001B); // RGBBkCol
                     for component in [r, g, b] {
@@ -5371,6 +5380,17 @@ impl super::TrapDispatcher {
                         "[QD-COLOR] RGBBackColor port=${:08X} ptr=${:08X} rgb=({:04X},{:04X},{:04X}) tick={}",
                         *self.current_port, color_ptr, r, g, b, self.current_tick()
                     );
+                }
+                let port = *self.current_port;
+                let entered_search = self.port_supports_color_search(bus, port)
+                    && self.enter_color_search_chain(
+                        cpu,
+                        bus,
+                        (r, g, b),
+                        ColorSearchTarget::PortBackground { port },
+                    );
+                if !entered_search {
+                    self.resolve_current_port_color_pixels(bus, false, true, true);
                 }
                 Ok(())
             }
@@ -12529,53 +12549,20 @@ impl super::TrapDispatcher {
                 let want_r = bus.read_word(rgb_ptr);
                 let want_g = bus.read_word(rgb_ptr + 2);
                 let want_b = bus.read_word(rgb_ptr + 4);
+                let result_slot = sp + 4;
+                cpu.write_reg(Register::A7, result_slot);
 
-                let the_gdevice = bus.read_long(0x0CC8);
-                let gdh = if *self.current_gdevice != 0 {
-                    *self.current_gdevice
-                } else if the_gdevice != 0 {
-                    the_gdevice
-                } else {
-                    self.main_gdevice_handle
-                };
-                let ctab_handle = if gdh != 0 {
-                    Self::gdevice_ctab_handle(bus, gdh)
-                } else {
-                    0
-                };
-                let target_clut = if ctab_handle != 0 && gdh != self.main_gdevice_handle {
-                    self.read_port_clut(bus, ctab_handle)
-                } else {
-                    *self.device_clut
-                };
-
-                let wanted = [want_r, want_g, want_b];
-                let on_main_device = gdh == 0 || gdh == self.main_gdevice_handle;
-                let best_idx = if on_main_device && self.clut_reserved.iter().any(|&r| r) {
-                    let distance = |entry: &[u16; 3]| -> i64 {
-                        entry
-                            .iter()
-                            .zip(wanted)
-                            .map(|(&have, want)| (i64::from(have) - i64::from(want)).pow(2))
-                            .sum()
-                    };
-                    target_clut
-                        .iter()
-                        .enumerate()
-                        .filter(|(index, _)| !self.clut_reserved[*index])
-                        .min_by_key(|(_, entry)| distance(entry))
-                        .map_or(0, |(index, _)| index as u8)
-                } else {
-                    let entry_count = Self::gdevice_pixel_size(bus, gdh)
-                        .map_or(256, Self::indexed_ctab_entry_count);
-                    crate::quickdraw::color::inverse_table_index(
-                        &target_clut[..entry_count as usize],
-                        wanted,
-                    )
-                };
-
-                bus.write_long(sp + 4, u32::from(best_idx));
-                cpu.write_reg(Register::A7, sp + 4);
+                let gdh = self.active_color_gdevice_handle(bus);
+                if !self.enter_color_search_chain(
+                    cpu,
+                    bus,
+                    (want_r, want_g, want_b),
+                    ColorSearchTarget::Color2Index { result_slot },
+                ) {
+                    let best_idx =
+                        self.default_color2index(bus, gdh, [want_r, want_g, want_b]);
+                    bus.write_long(result_slot, best_idx);
+                }
                 Ok(())
             }
 
@@ -12680,27 +12667,14 @@ impl super::TrapDispatcher {
             // Inside Macintosh Volume V (1986), p. V-147
             // (Color Manager — Custom Search and Complement Procedures — AddSearch).
             //
-            // MPW Universal Headers Quickdraw.h:
-            //   EXTERN_API(void) AddSearch(ColorSearchUPP searchProc)
-            //       ONEWORDINLINE(0xAA3A);
-            //
-            // Per IM:V V-147 AddSearch allocates an SProcRec via NewHandle
-            // and links it onto the head of the active gDevice's gdSearchProc
-            // list. The supplied ProcPtr is later invoked when a Color2Index
-            // lookup walks the search chain. Systemless does not implement the
-            // chain (identity color matching is used on a 1bpp grafport host),
-            // so this is a documented no-op stub that pops the 4-byte ProcPtr
-            // arg and returns.
-            //
-            // Stack: SP+0: searchProc(4). Pop 4. No FUNCTION result slot.
-            //
-            // The shared behaviour is the Tool-bit Pascal PROCEDURE pop-4
-            // calling convention — A7 unchanged across the call regardless
-            // of the absolute search-chain mutation, which differs between
-            // engines.
+            // Allocates an 8-byte SProcRec handle ({ nxtSrch: Handle,
+            // srchProc: ProcPtr }) and links it onto the head of the active
+            // GDevice's gdSearchProc chain (gd + 12).
             (true, 0x23A) => {
                 let sp = cpu.read_reg(Register::A7);
+                let search_proc = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
+                self.add_color_search_proc(bus, search_proc);
                 Ok(())
             }
 
@@ -13020,11 +12994,11 @@ impl super::TrapDispatcher {
             // PROCEDURE DelSearch (searchProc: ProcPtr);
             // Inside Macintosh Volume V, V-147
             // Stack: SP+0: searchProc(4). Pop 4.
-            // No-op stub: Systemless uses identity color matching and does not
-            // maintain a per-device search-procedure chain. Pops 4 bytes.
             (true, 0x24C) => {
                 let sp = cpu.read_reg(Register::A7);
+                let search_proc = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
+                self.del_color_search_proc(bus, search_proc);
                 Ok(())
             }
 
@@ -26695,3 +26669,368 @@ pub(crate) fn qd_map_coordinate(value: i16, src0: i16, src1: i16, dst0: i16, dst
 
 /// Offset of the running-proc count within the bitsProc return glue.
 const BITS_PROC_GLUE_ACTIVE_OFFSET: u32 = 8;
+
+/// Internal return-gate A-line word for Color Manager `ColorSearchProc` callbacks.
+/// Matched before public trap routing using exact `(gate + 2, result_sp)`.
+const COLOR_SEARCH_RETURN_TRAP: u16 = 0xAA3A;
+const COLOR_SEARCH_MAX_CHAIN: usize = 64;
+const COLOR_SEARCH_MAX_DEPTH: usize = 16;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ColorSearchTarget {
+    Color2Index { result_slot: u32 },
+    PortForeground { port: u32 },
+    PortBackground { port: u32 },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ColorSearchFrame {
+    pub(crate) gate: u32,
+    pub(crate) result_sp: u32,
+    pub(crate) caller_pc: u32,
+    pub(crate) caller_sp: u32,
+    pub(crate) saved_d: [u32; 8],
+    pub(crate) saved_a: [u32; 7],
+    pub(crate) gdh: u32,
+    pub(crate) target: ColorSearchTarget,
+    pub(crate) remaining_procs: Vec<u32>,
+    pub(crate) next_index: usize,
+}
+
+impl super::dispatch::TrapDispatcher {
+    fn active_color_gdevice_handle(&self, bus: &MacMemoryBus) -> u32 {
+        let the_gdevice = bus.read_long(0x0CC8);
+        if *self.current_gdevice != 0 {
+            *self.current_gdevice
+        } else if the_gdevice != 0 {
+            the_gdevice
+        } else {
+            self.main_gdevice_handle
+        }
+    }
+
+    fn default_color2index(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        gdh: u32,
+        wanted: [u16; 3],
+    ) -> u32 {
+        let ctab_handle = if gdh != 0 {
+            Self::gdevice_ctab_handle(bus, gdh)
+        } else {
+            0
+        };
+        let target_clut = if ctab_handle != 0 && gdh != self.main_gdevice_handle {
+            self.read_port_clut(bus, ctab_handle)
+        } else {
+            *self.device_clut
+        };
+        let on_main_device = gdh == 0 || gdh == self.main_gdevice_handle;
+        let best_idx = if on_main_device && self.clut_reserved.iter().any(|&r| r) {
+            let distance = |entry: &[u16; 3]| -> i64 {
+                entry
+                    .iter()
+                    .zip(wanted)
+                    .map(|(&have, want)| (i64::from(have) - i64::from(want)).pow(2))
+                    .sum()
+            };
+            target_clut
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !self.clut_reserved[*index])
+                .min_by_key(|(_, entry)| distance(entry))
+                .map_or(0, |(index, _)| index as u8)
+        } else {
+            let entry_count = Self::gdevice_pixel_size(bus, gdh)
+                .map_or(256, Self::indexed_ctab_entry_count);
+            crate::quickdraw::color::inverse_table_index(
+                &target_clut[..entry_count as usize],
+                wanted,
+            )
+        };
+        u32::from(best_idx)
+    }
+
+    fn add_color_search_proc(&mut self, bus: &mut MacMemoryBus, search_proc: u32) {
+        if search_proc == 0 {
+            return;
+        }
+        let gdh = self.active_color_gdevice_handle(bus);
+        if gdh == 0 || !bus.is_guest_address_mapped(gdh, 4) {
+            return;
+        }
+        let gd = bus.read_long(gdh);
+        if gd == 0 || !bus.is_guest_address_mapped(gd, 16) {
+            return;
+        }
+        let record = bus.alloc(8);
+        let handle = bus.alloc_master_pointer();
+        if record == 0 || handle == 0 {
+            if record != 0 {
+                bus.free(record);
+            }
+            if handle != 0 {
+                bus.free(handle);
+            }
+            return;
+        }
+        let old_head = bus.read_long(gd + 12);
+        bus.write_long(record, old_head);
+        bus.write_long(record + 4, search_proc);
+        bus.write_long(handle, record);
+        bus.write_long(gd + 12, handle);
+    }
+
+    fn del_color_search_proc(&mut self, bus: &mut MacMemoryBus, search_proc: u32) {
+        if search_proc == 0 {
+            return;
+        }
+        let gdh = self.active_color_gdevice_handle(bus);
+        if gdh == 0 || !bus.is_guest_address_mapped(gdh, 4) {
+            return;
+        }
+        let gd = bus.read_long(gdh);
+        if gd == 0 || !bus.is_guest_address_mapped(gd, 16) {
+            return;
+        }
+        let mut prev_handle = 0u32;
+        let mut cur_handle = bus.read_long(gd + 12);
+        for _ in 0..COLOR_SEARCH_MAX_CHAIN {
+            if cur_handle == 0 || !bus.is_guest_address_mapped(cur_handle, 4) {
+                break;
+            }
+            let rec_ptr = bus.read_long(cur_handle);
+            if rec_ptr == 0 || !bus.is_guest_address_mapped(rec_ptr, 8) {
+                break;
+            }
+            let next_handle = bus.read_long(rec_ptr);
+            let proc_ptr = bus.read_long(rec_ptr + 4);
+            if proc_ptr == search_proc {
+                if prev_handle == 0 {
+                    bus.write_long(gd + 12, next_handle);
+                } else {
+                    let prev_ptr = bus.read_long(prev_handle);
+                    if prev_ptr != 0 && bus.is_guest_address_mapped(prev_ptr, 4) {
+                        bus.write_long(prev_ptr, next_handle);
+                    }
+                }
+                Self::free_handle_and_target(bus, cur_handle);
+                break;
+            }
+            prev_handle = cur_handle;
+            cur_handle = next_handle;
+        }
+    }
+
+    fn collect_color_search_procs(&self, bus: &MacMemoryBus, gdh: u32) -> Vec<u32> {
+        let mut procs = Vec::new();
+        if gdh == 0 || !bus.is_guest_address_mapped(gdh, 4) {
+            return procs;
+        }
+        let gd = bus.read_long(gdh);
+        if gd == 0 || !bus.is_guest_address_mapped(gd, 16) {
+            return procs;
+        }
+        let mut cur_handle = bus.read_long(gd + 12);
+        for _ in 0..COLOR_SEARCH_MAX_CHAIN {
+            if cur_handle == 0 || !bus.is_guest_address_mapped(cur_handle, 4) {
+                break;
+            }
+            let rec_ptr = bus.read_long(cur_handle);
+            if rec_ptr == 0 || !bus.is_guest_address_mapped(rec_ptr, 8) {
+                break;
+            }
+            let next_handle = bus.read_long(rec_ptr);
+            let proc_ptr = bus.read_long(rec_ptr + 4);
+            if proc_ptr != 0 {
+                procs.push(proc_ptr);
+            }
+            cur_handle = next_handle;
+        }
+        procs
+    }
+
+    fn port_supports_color_search(&self, bus: &MacMemoryBus, port: u32) -> bool {
+        port != 0
+            && self.port_allows_draw_state_memory_sync(bus, port)
+            && (bus.read_word(port + 6) & 0xC000) == 0xC000
+    }
+
+    fn push_color_search_invocation<C: CpuOps>(
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        gate: u32,
+        result_sp: u32,
+        proc_ptr: u32,
+    ) {
+        // FUNCTION MySearchProc(VAR rgb: RGBColor; VAR position: LONGINT): BOOLEAN;
+        // Inside Macintosh Volume V (1986), p. V-148.
+        bus.write_word(result_sp, 0);
+        bus.write_long(gate + 8, 0);
+        bus.write_long(result_sp - 4, gate + 2); // VAR rgb
+        bus.write_long(result_sp - 8, gate + 8); // VAR position
+        bus.write_long(result_sp - 12, gate); // return address -> COLOR_SEARCH_RETURN_TRAP
+        cpu.write_reg(Register::A7, result_sp - 12);
+        cpu.write_reg(Register::PC, proc_ptr);
+    }
+
+    fn enter_color_search_chain<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        rgb: (u16, u16, u16),
+        target: ColorSearchTarget,
+    ) -> bool {
+        if self.color_search_stack.len() >= COLOR_SEARCH_MAX_DEPTH {
+            return false;
+        }
+        let gdh = self.active_color_gdevice_handle(bus);
+        let procs = self.collect_color_search_procs(bus, gdh);
+        if procs.is_empty() {
+            return false;
+        }
+        let gate = bus.alloc(16);
+        if gate == 0 {
+            return false;
+        }
+        bus.write_word(gate, COLOR_SEARCH_RETURN_TRAP);
+        bus.write_word(gate + 2, rgb.0);
+        bus.write_word(gate + 4, rgb.1);
+        bus.write_word(gate + 6, rgb.2);
+        bus.write_long(gate + 8, 0);
+        bus.write_long(gate + 12, 0);
+
+        let caller_pc = cpu.read_reg(Register::PC);
+        let caller_sp = cpu.read_reg(Register::A7);
+        let result_sp = caller_sp.wrapping_sub(2);
+        let saved_d = [
+            cpu.read_reg(Register::D0),
+            cpu.read_reg(Register::D1),
+            cpu.read_reg(Register::D2),
+            cpu.read_reg(Register::D3),
+            cpu.read_reg(Register::D4),
+            cpu.read_reg(Register::D5),
+            cpu.read_reg(Register::D6),
+            cpu.read_reg(Register::D7),
+        ];
+        let saved_a = [
+            cpu.read_reg(Register::A0),
+            cpu.read_reg(Register::A1),
+            cpu.read_reg(Register::A2),
+            cpu.read_reg(Register::A3),
+            cpu.read_reg(Register::A4),
+            cpu.read_reg(Register::A5),
+            cpu.read_reg(Register::A6),
+        ];
+        let first_proc = procs[0];
+        self.color_search_stack.push(ColorSearchFrame {
+            gate,
+            result_sp,
+            caller_pc,
+            caller_sp,
+            saved_d,
+            saved_a,
+            gdh,
+            target,
+            remaining_procs: procs,
+            next_index: 1,
+        });
+        Self::push_color_search_invocation(cpu, bus, gate, result_sp, first_proc);
+        true
+    }
+
+    pub(crate) fn complete_color_search_return<C: CpuOps>(
+        &mut self,
+        trap: u16,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+    ) -> bool {
+        if trap != COLOR_SEARCH_RETURN_TRAP
+            || !self.color_search_stack.last().is_some_and(|frame| {
+                cpu.read_reg(Register::PC) == frame.gate + 2
+                    && cpu.read_reg(Register::A7) == frame.result_sp
+            })
+        {
+            return false;
+        }
+        let frame = self.color_search_stack.last_mut().unwrap();
+        let handled = bus.read_word(frame.result_sp) != 0;
+        if !handled && frame.next_index < frame.remaining_procs.len() {
+            let next_proc = frame.remaining_procs[frame.next_index];
+            frame.next_index += 1;
+            let gate = frame.gate;
+            let result_sp = frame.result_sp;
+            Self::push_color_search_invocation(cpu, bus, gate, result_sp, next_proc);
+            return true;
+        }
+
+        let frame = self.color_search_stack.pop().unwrap();
+        let rgb = (
+            bus.read_word(frame.gate + 2),
+            bus.read_word(frame.gate + 4),
+            bus.read_word(frame.gate + 6),
+        );
+        let position = bus.read_long(frame.gate + 8);
+        bus.free(frame.gate);
+
+        for (reg, val) in [
+            Register::D0,
+            Register::D1,
+            Register::D2,
+            Register::D3,
+            Register::D4,
+            Register::D5,
+            Register::D6,
+            Register::D7,
+        ]
+        .into_iter()
+        .zip(frame.saved_d)
+        {
+            cpu.write_reg(reg, val);
+        }
+        for (reg, val) in [
+            Register::A0,
+            Register::A1,
+            Register::A2,
+            Register::A3,
+            Register::A4,
+            Register::A5,
+            Register::A6,
+        ]
+        .into_iter()
+        .zip(frame.saved_a)
+        {
+            cpu.write_reg(reg, val);
+        }
+        cpu.write_reg(Register::PC, frame.caller_pc);
+        cpu.write_reg(Register::A7, frame.caller_sp);
+
+        match frame.target {
+            ColorSearchTarget::Color2Index { result_slot } => {
+                let pixel = if handled {
+                    position
+                } else {
+                    self.default_color2index(bus, frame.gdh, [rgb.0, rgb.1, rgb.2])
+                };
+                bus.write_long(result_slot, pixel);
+            }
+            ColorSearchTarget::PortForeground { port } => {
+                if handled {
+                    bus.write_long(port + 80, position);
+                    *self.resolved_port_color_fields.entry(port).or_default() |= 0x01;
+                } else {
+                    self.resolve_port_color_pixels(bus, port, rgb, self.bg_color, true, false, true);
+                }
+            }
+            ColorSearchTarget::PortBackground { port } => {
+                if handled {
+                    bus.write_long(port + 84, position);
+                    *self.resolved_port_color_fields.entry(port).or_default() |= 0x02;
+                } else {
+                    self.resolve_port_color_pixels(bus, port, self.fg_color, rgb, false, true, true);
+                }
+            }
+        }
+        true
+    }
+}
