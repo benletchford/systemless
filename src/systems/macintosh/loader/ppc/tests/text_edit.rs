@@ -2747,3 +2747,98 @@ fn classic_caret_inverts_both_ink_and_background_at_the_glyph_edge() {
     }
     assert!(touched_ink);
 }
+
+#[test]
+fn te_insert_grows_locked_te_handle_line_starts_and_preserves_lock_state() {
+    // Giza 2.1.7 locks its TEHandle before calling TEInsert with 4,634 bytes of
+    // multi-line text. Because lineStarts grows past the initial 128-byte TERec,
+    // recalculating layout must relocate the record despite the lock bit and
+    // restore the caller's lock state afterwards.
+    for styled in [false, true] {
+        let pef = synthetic_pef_with_import(if styled { b"TEStyleNew" } else { b"TENew" });
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let scratch = PPC_DATA_BASE + 0x1000;
+        let text_lines = (0..30)
+            .map(|index| format!("Line {index:02}: pyramid story text\r"))
+            .collect::<String>();
+        let text_bytes = text_lines.as_bytes();
+        loaded
+            .memory
+            .add_region(scratch, vec![0; 0x100 + text_bytes.len()]);
+        ppc_write_rect(&mut loaded.memory, scratch, 0, 0, 200, 300).unwrap();
+        loaded
+            .memory
+            .write_bytes(scratch + 0x40, text_bytes)
+            .unwrap();
+
+        loaded.cpu.gpr[3] = scratch;
+        loaded.cpu.gpr[4] = scratch;
+        run_test_import(
+            &mut loaded,
+            if styled {
+                PpcImportDispatcherTarget::TEStyleNew
+            } else {
+                PpcImportDispatcherTarget::TENew
+            },
+        );
+        let te_handle = loaded.cpu.gpr[3];
+        assert_ne!(te_handle, 0);
+
+        // Allocate another handle so te_handle cannot expand in place.
+        loaded.cpu.gpr[3] = 256;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::NewHandle { clear: true });
+        assert_ne!(loaded.cpu.gpr[3], 0);
+
+        // Lock te_handle before inserting enough lines to exceed PPC_TE_REC_MIN_SIZE.
+        loaded.cpu.gpr[3] = te_handle;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::HLock);
+        loaded.cpu.gpr[3] = te_handle;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::HGetState);
+        assert_ne!(loaded.cpu.gpr[3] & 0x80, 0, "te_handle should be locked");
+
+        loaded.cpu.gpr[3] = scratch + 0x40;
+        loaded.cpu.gpr[4] = text_bytes.len() as u32;
+        if styled {
+            loaded.cpu.gpr[5] = 0; // NIL StScrpHandle
+            loaded.cpu.gpr[6] = te_handle;
+        } else {
+            loaded.cpu.gpr[5] = te_handle;
+        }
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::TEInsert { styled });
+
+        assert_eq!(
+            loaded.last_mem_error(), PPC_NO_ERR,
+            "TEInsert must not fail with memFullErr on a locked TEHandle (styled={styled})"
+        );
+        let te_ptr = loaded.memory.read_u32_be(te_handle).unwrap();
+        let n_lines = loaded
+            .memory
+            .read_u16_be(te_ptr + PPC_TE_N_LINES_OFFSET)
+            .unwrap();
+        assert!(
+            n_lines >= 30,
+            "expected at least 30 wrapped lines after TEInsert, got {n_lines} (styled={styled})"
+        );
+        assert_eq!(
+            loaded
+                .memory
+                .read_u16_be(te_ptr + PPC_TE_LINE_STARTS_OFFSET),
+            Some(0)
+        );
+        assert!(
+            loaded
+                .memory
+                .read_u16_be(te_ptr + PPC_TE_LINE_STARTS_OFFSET + 29 * 2)
+                .unwrap()
+                > 0
+        );
+
+        loaded.cpu.gpr[3] = te_handle;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::HGetState);
+        assert_ne!(
+            loaded.cpu.gpr[3] & 0x80,
+            0,
+            "TEInsert must preserve the caller's lock state on te_handle (styled={styled})"
+        );
+    }
+}
