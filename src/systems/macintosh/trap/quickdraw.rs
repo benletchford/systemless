@@ -2013,11 +2013,25 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp);
                 let rgn_handle = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
-                let rgn_ptr = bus.read_long(rgn_handle);
-                for i in 0..8 {
-                    bus.write_byte(rgn_ptr + 2 + i, bus.read_byte(rect_ptr + i));
+                if rgn_handle != 0 {
+                    let rgn_ptr = bus.read_long(rgn_handle);
+                    if rgn_ptr != 0 {
+                        let top = bus.read_word(rect_ptr) as i16;
+                        let left = bus.read_word(rect_ptr + 2) as i16;
+                        let bottom = bus.read_word(rect_ptr + 4) as i16;
+                        let right = bus.read_word(rect_ptr + 6) as i16;
+                        let (top, left, bottom, right) = if right <= left || bottom <= top {
+                            (0, 0, 0, 0)
+                        } else {
+                            (top, left, bottom, right)
+                        };
+                        bus.write_word(rgn_ptr, 10);
+                        bus.write_word(rgn_ptr + 2, top as u16);
+                        bus.write_word(rgn_ptr + 4, left as u16);
+                        bus.write_word(rgn_ptr + 6, bottom as u16);
+                        bus.write_word(rgn_ptr + 8, right as u16);
+                    }
                 }
-                bus.write_word(rgn_ptr, 10);
                 Ok(())
             }
 
@@ -10819,6 +10833,11 @@ impl super::TrapDispatcher {
                 if rgn_handle != 0 {
                     let rgn_ptr = bus.read_long(rgn_handle);
                     if rgn_ptr != 0 {
+                        let (top, left, bottom, right) = if right <= left || bottom <= top {
+                            (0, 0, 0, 0)
+                        } else {
+                            (top, left, bottom, right)
+                        };
                         bus.write_word(rgn_ptr, 10);
                         bus.write_word(rgn_ptr + 2, top as u16);
                         bus.write_word(rgn_ptr + 4, left as u16);

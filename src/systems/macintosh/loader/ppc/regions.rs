@@ -1115,12 +1115,19 @@ pub(super) fn ppc_set_rect_rgn(
     right: i16,
     bottom: i16,
 ) -> Option<()> {
+    // Inside Macintosh: Imaging With QuickDraw (1994), pp. 3-86--3-87:
+    // empty rectangles (right <= left or bottom <= top) yield the empty region (0, 0, 0, 0).
+    let (top, left, bottom, right) = if right <= left || bottom <= top {
+        (0, 0, 0, 0)
+    } else {
+        (top, left, bottom, right)
+    };
     ppc_write_rgn_bbox(memory, rgn_handle, top, left, bottom, right)
 }
 
 pub(super) fn ppc_rect_rgn(memory: &mut PpcSectionMem, rgn_handle: u32, rect_ptr: u32) -> Option<()> {
     let (top, left, bottom, right) = ppc_read_rect(memory, rect_ptr)?;
-    ppc_write_rgn_bbox(memory, rgn_handle, top, left, bottom, right)
+    ppc_set_rect_rgn(memory, rgn_handle, left, top, right, bottom)
 }
 
 pub(super) fn ppc_inset_rgn(

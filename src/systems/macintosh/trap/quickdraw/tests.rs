@@ -5792,6 +5792,40 @@
     }
 
     #[test]
+    fn test_rect_rgn_and_set_rect_rgn_normalize_empty_rectangles() {
+        // Inside Macintosh: Imaging With QuickDraw (1994), pp. 3-86--3-87:
+        // empty rectangles (right <= left or bottom <= top) produce the empty
+        // region (0, 0, 0, 0).
+        let (mut d, mut cpu, mut bus) = setup();
+        let rect_ptr = 0x300000u32;
+        let rgn_data = 0x300100u32;
+        let rgn_handle = 0x300200u32;
+        make_rgn(&mut bus, rgn_data, rgn_handle, 10, 20, 100, 200);
+
+        // RectRgn ($A8DF) with bottom < top must normalize to (0, 0, 0, 0).
+        write_rect(&mut bus, rect_ptr, 80, 10, 40, 90);
+        bus.write_long(TEST_SP, rect_ptr);
+        bus.write_long(TEST_SP + 4, rgn_handle);
+        assert!(d.dispatch_quickdraw(true, 0x0DF, &mut cpu, &mut bus).unwrap().is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
+        assert_eq!(bus.read_word(rgn_data), 10);
+        assert_eq!(read_rgn_bbox(&bus, rgn_handle), (0, 0, 0, 0));
+
+        // SetRectRgn ($A8DE) with right <= left must normalize to (0, 0, 0, 0).
+        make_rgn(&mut bus, rgn_data, rgn_handle, 5, 10, 25, 35);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_word(TEST_SP, 60u16); // bottom
+        bus.write_word(TEST_SP + 2, 15u16); // right
+        bus.write_word(TEST_SP + 4, 10u16); // top
+        bus.write_word(TEST_SP + 6, 45u16); // left (> right)
+        bus.write_long(TEST_SP + 8, rgn_handle);
+        assert!(d.dispatch_quickdraw(true, 0x0DE, &mut cpu, &mut bus).unwrap().is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 12);
+        assert_eq!(bus.read_word(rgn_data), 10);
+        assert_eq!(read_rgn_bbox(&bus, rgn_handle), (0, 0, 0, 0));
+    }
+
+    #[test]
     fn test_dispose_rgn() {
         let (mut d, mut cpu, mut bus) = setup();
         bus.write_long(TEST_SP, 0x300000);
