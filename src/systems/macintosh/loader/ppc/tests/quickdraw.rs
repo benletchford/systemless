@@ -10474,3 +10474,54 @@ fn ppc_rect_rgn_and_set_rect_rgn_normalize_empty_rectangles() {
         Some((0, 0, 0, 0))
     );
 }
+
+#[test]
+fn ppc_show_pen_and_hide_pen_update_pn_vis_without_clamping() {
+    // Inside Macintosh Volume I (1985), p. I-168; Imaging With QuickDraw (1994),
+    // pp. 3-46--3-47: HidePen decrements pnVis by 1 and ShowPen increments pnVis
+    // by 1 (without clamping at 0, wrapping as a signed 16-bit INTEGER).
+    let pef = synthetic_pef_with_import(b"ShowPen");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let globals = PPC_DATA_BASE + 0x1800;
+    let port = PPC_DATA_BASE + 0x1900;
+    loaded.memory.add_region(globals - 126, vec![0; 130]);
+    loaded.memory.add_region(port, vec![0; 108]);
+    loaded.cpu.gpr[3] = globals;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::InitGraf);
+    loaded.cpu.gpr[3] = port;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::OpenPort);
+
+    let pn_vis_addr = port + PPC_CGRAF_PORT_PN_VIS_OFFSET;
+    assert_eq!(loaded.memory.read_u16_be(pn_vis_addr), Some(0));
+
+    // ShowPen from 0 must increment pnVis above 0 (not clamp at 0).
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ShowPen);
+    assert_eq!(loaded.memory.read_u16_be(pn_vis_addr), Some(1));
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ShowPen);
+    assert_eq!(loaded.memory.read_u16_be(pn_vis_addr), Some(2));
+
+    // HidePen balances positive pnVis down through 0 into negative values.
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HidePen);
+    assert_eq!(loaded.memory.read_u16_be(pn_vis_addr), Some(1));
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HidePen);
+    assert_eq!(loaded.memory.read_u16_be(pn_vis_addr), Some(0));
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HidePen);
+    assert_eq!(
+        loaded.memory.read_u16_be(pn_vis_addr).map(|v| v as i16),
+        Some(-1)
+    );
+
+    // 16-bit signed wrap-around at extremes.
+    loaded.memory.write_u16_be(pn_vis_addr, i16::MAX as u16).unwrap();
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ShowPen);
+    assert_eq!(
+        loaded.memory.read_u16_be(pn_vis_addr).map(|v| v as i16),
+        Some(i16::MIN)
+    );
+
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HidePen);
+    assert_eq!(
+        loaded.memory.read_u16_be(pn_vis_addr).map(|v| v as i16),
+        Some(i16::MAX)
+    );
+}

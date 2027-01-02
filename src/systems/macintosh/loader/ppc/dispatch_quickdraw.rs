@@ -1894,16 +1894,18 @@ pub(super) fn dispatch_quickdraw_import(
         }
         PpcImportDispatcherTarget::HidePen | PpcImportDispatcherTarget::ShowPen => {
             let address = current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_VIS_OFFSET);
-            let visibility = memory.read_u16_be(address).unwrap_or(0) as i16;
-            let visibility = if matches!(
-                binding.dispatcher_target,
-                PpcImportDispatcherTarget::HidePen
-            ) {
-                visibility.saturating_sub(1)
-            } else {
-                visibility.saturating_add(1).min(0)
-            };
-            let _ = memory.write_u16_be(address, visibility as u16);
+            if current_gworld != 0 && ppc_memory_can_write_bytes(memory, address, 2) {
+                let visibility = memory.read_u16_be(address).unwrap_or(0) as i16;
+                let visibility = if matches!(
+                    binding.dispatcher_target,
+                    PpcImportDispatcherTarget::HidePen
+                ) {
+                    visibility.wrapping_sub(1)
+                } else {
+                    visibility.wrapping_add(1)
+                };
+                let _ = memory.write_u16_be(address, visibility as u16);
+            }
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::PenSize => {
