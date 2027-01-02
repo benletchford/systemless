@@ -201,14 +201,13 @@ pub(super) fn dispatch_display_import(
         }
         PpcImportDispatcherTarget::DMSetDisplayMode => {
             let depth_mode = cpu.gpr[5];
-            let reserved = cpu.gpr[7];
-            // Display Manager 2.0 accepts an opaque display-state value in
-            // r6. The single-display HLE keeps the restorable state in its
-            // live GDevice records, so it need not dereference that value.
-            let result = if reserved != 0
-                || depth_mode == 0
-                || !ppc_memory_can_write_bytes(memory, depth_mode, 4)
-            {
+            // Universal Interfaces Displays.h:
+            //   DMSetDisplayMode(theDevice, mode, depthMode, switchInfo/reserved, displayState)
+            // r6 may be 0 or a Display Manager 2.0 VDSwitchInfoPtr; r7 is the
+            // opaque displayState Handle from DMBeginConfigureDisplays (or 0).
+            // The single-display HLE keeps the restorable state in its live
+            // GDevice records, so it need not dereference either value.
+            let result = if depth_mode == 0 || !ppc_memory_can_write_bytes(memory, depth_mode, 4) {
                 PPC_PARAM_ERR
             } else if ppc_main_gdevice_record_for_depth(memory, cpu.gpr[3]).is_none() {
                 PPC_PARAM_ERR
