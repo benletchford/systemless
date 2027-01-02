@@ -8228,6 +8228,7 @@ fn quicktime_pegasus_prime_time_base_and_picture_file_imports_are_bound() {
         "SetTimeBaseStopTime",
         "GetTimeBaseFlags",
         "SetTimeBaseMasterTimeBase",
+        "ConvertTime",
         "DrawPictureFile",
     ] {
         assert!(
@@ -8238,6 +8239,58 @@ fn quicktime_pegasus_prime_time_base_and_picture_file_imports_are_bound() {
             "{symbol}"
         );
     }
+}
+
+#[test]
+fn quicktime_set_time_base_time_and_convert_time_translate_across_clock_origins() {
+    let mut loaded = movie_toolbox_fixture();
+    let data = PPC_DATA_BASE + 0x4200;
+    loaded.set_tick_count(0);
+    loaded.callback_scheduling.set_current_subtick(0);
+
+    let source = call_movie_toolbox(&mut loaded, "NewTimeBase", &[]);
+    let target = call_movie_toolbox(&mut loaded, "NewTimeBase", &[]);
+    assert_ne!(source, 0);
+    assert_ne!(target, 0);
+    assert_ne!(source, target);
+
+    // Anchor the two stopped clocks at distinct origins: source = 1000, target = 200 (scale 600).
+    call_movie_toolbox(&mut loaded, "SetTimeBaseValue", &[source, 1000, 600]);
+    call_movie_toolbox(&mut loaded, "SetTimeBaseValue", &[target, 200, 600]);
+
+    // A TimeRecord anchored to `source` at 1150 (+150 ticks ahead of source's current time)
+    // must translate to 200 + 150 = 350 when converted to `target`.
+    loaded.memory.write_u64_be(data, 1150).unwrap();
+    loaded.memory.write_u32_be(data + 8, 600).unwrap();
+    loaded.memory.write_u32_be(data + 12, source).unwrap();
+    call_movie_toolbox(&mut loaded, "ConvertTime", &[data, target]);
+    assert_eq!(loaded.memory.read_u64_be(data), Some(350));
+    assert_eq!(loaded.memory.read_u32_be(data + 8), Some(600));
+    assert_eq!(loaded.memory.read_u32_be(data + 12), Some(target));
+
+    // Passing a source-anchored TimeRecord directly to SetTimeBaseTime on `target`
+    // converts across clock origins rather than copying the raw value 1150.
+    loaded.memory.write_u64_be(data + 32, 1150).unwrap();
+    loaded.memory.write_u32_be(data + 40, 600).unwrap();
+    loaded.memory.write_u32_be(data + 44, source).unwrap();
+    call_movie_toolbox(&mut loaded, "SetTimeBaseTime", &[target, data + 32]);
+    assert_eq!(
+        call_movie_toolbox(&mut loaded, "GetTimeBaseTime", &[target, 600, 0]),
+        350
+    );
+
+    // Passing a nil-base TimeRecord sets the raw value directly without origin shift.
+    loaded.memory.write_u64_be(data + 64, 900).unwrap();
+    loaded.memory.write_u32_be(data + 72, 600).unwrap();
+    loaded.memory.write_u32_be(data + 76, 0).unwrap();
+    call_movie_toolbox(&mut loaded, "SetTimeBaseTime", &[target, data + 64]);
+    assert_eq!(
+        call_movie_toolbox(&mut loaded, "GetTimeBaseTime", &[target, 600, 0]),
+        900
+    );
+
+    call_movie_toolbox(&mut loaded, "DisposeTimeBase", &[target]);
+    call_movie_toolbox(&mut loaded, "DisposeTimeBase", &[source]);
 }
 
 #[test]

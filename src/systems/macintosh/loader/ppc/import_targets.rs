@@ -7801,6 +7801,9 @@ pub(crate) fn dispatcher_target_for_import(
         ("QuickTimeLib", "GetTimeBaseMasterTimeBase") => PpcImportDispatcherTarget::QuickTimeCompatibility(
             PpcQuickTimeCompatibilityOperation::TimeBase(super::quicktime::time_base::Operation::GetTimeBaseMasterTimeBase),
         ),
+        ("QuickTimeLib", "ConvertTime") => PpcImportDispatcherTarget::QuickTimeCompatibility(
+            PpcQuickTimeCompatibilityOperation::TimeBase(super::quicktime::time_base::Operation::ConvertTime),
+        ),
         ("QuickTimeLib", "DrawPictureFile") => PpcImportDispatcherTarget::QuickTimeCompatibility(
             PpcQuickTimeCompatibilityOperation::DrawPictureFile,
         ),

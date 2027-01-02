@@ -32,6 +32,7 @@ pub enum Operation {
     GetTimeBaseFlags,
     SetTimeBaseMasterTimeBase,
     GetTimeBaseMasterTimeBase,
+    ConvertTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +200,42 @@ impl TimeBases {
         record.serviced = None;
     }
 
+    /// Converts a `TimeRecord` into `target_base`'s coordinate system at `now`.
+    /// When `record.base` is nil, matches `target_base`, or references an
+    /// unknown base, the time value is preserved with a nonzero scale.
+    fn convert_time_record(&self, record: TimeRecord, target_base: u32, now: u64) -> (i64, u32) {
+        let src_index = self.index(record.base);
+        let dst_index = self.index(target_base);
+        let scale = if record.scale != 0 {
+            record.scale
+        } else if let Some(src) = src_index {
+            self.records[src].scale
+        } else if let Some(dst) = dst_index {
+            self.records[dst].scale
+        } else {
+            DEFAULT_SCALE
+        };
+        let (Some(src), Some(dst)) = (src_index, dst_index) else {
+            return (record.value, scale);
+        };
+        if src == dst {
+            return (record.value, scale);
+        }
+        let src_now = rescale(self.time(src, now), self.records[src].scale, scale);
+        let dst_now = rescale(self.time(dst, now), self.records[dst].scale, scale);
+        let delta = i128::from(record.value) - src_now;
+        let src_rate = self.effective_rate(record.base);
+        let dst_rate = self.effective_rate(target_base);
+        let adjusted_delta = if src_rate != 0 && dst_rate != 0 && src_rate != dst_rate {
+            delta * i128::from(dst_rate) / i128::from(src_rate)
+        } else {
+            delta
+        };
+        let converted = (dst_now + adjusted_delta)
+            .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+        (converted, scale)
+    }
+
     /// Marks QTCallBacks on these time bases that became due since the last
     /// service: time triggers passed, and arrival at the start or stop time
     /// while running toward it (Inside Macintosh: QuickTime, CallMeWhen).
@@ -236,6 +273,13 @@ impl TimeBases {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TimeRecord {
+    value: i64,
+    scale: u32,
+    base: u32,
+}
+
 fn write_time_record(memory: &mut PpcSectionMem, record: u32, value: i64, scale: u32, base: u32) {
     if record != 0 {
         let _ = memory.write_u64_be(record, value as u64);
@@ -244,13 +288,14 @@ fn write_time_record(memory: &mut PpcSectionMem, record: u32, value: i64, scale:
     }
 }
 
-fn read_time_record(memory: &mut PpcSectionMem, record: u32) -> Option<(i64, u32)> {
+fn read_time_record(memory: &mut PpcSectionMem, record: u32) -> Option<TimeRecord> {
     if record == 0 {
         return None;
     }
     let value = memory.read_u64_be(record)? as i64;
     let scale = memory.read_u32_be(record + 8)?;
-    Some((value, scale))
+    let base = memory.read_u32_be(record + 12)?;
+    Some(TimeRecord { value, scale, base })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -325,6 +370,26 @@ fn dispatch_operation(
         }
         return PpcImportAction::Return(address);
     }
+    if operation == Operation::ConvertTime {
+        let record_ptr = cpu.gpr[3];
+        let new_base = cpu.gpr[4];
+        if let Some(record) = read_time_record(memory, record_ptr) {
+            let (value, scale) = if new_base == 0 {
+                let scale = if record.scale != 0 {
+                    record.scale
+                } else {
+                    bases
+                        .index(record.base)
+                        .map_or(DEFAULT_SCALE, |i| bases.records[i].scale)
+                };
+                (record.value, scale)
+            } else {
+                bases.convert_time_record(record, new_base, now)
+            };
+            write_time_record(memory, record_ptr, value, scale, new_base);
+        }
+        return PpcImportAction::ReturnPreserve;
+    }
     let Some(index) = bases.index(base) else {
         return match operation {
             Operation::DisposeTimeBase
@@ -338,7 +403,7 @@ fn dispatch_operation(
         };
     };
     match operation {
-        Operation::NewTimeBase => unreachable!(),
+        Operation::NewTimeBase | Operation::ConvertTime => unreachable!(),
         Operation::DisposeTimeBase => {
             bases.reanchor_all(now);
             bases.records.remove(index);
@@ -370,7 +435,8 @@ fn dispatch_operation(
             PpcImportAction::Return(clamp_i32(i128::from(time)))
         }
         Operation::SetTimeBaseTime => {
-            if let Some((value, scale)) = read_time_record(memory, cpu.gpr[4]) {
+            if let Some(record) = read_time_record(memory, cpu.gpr[4]) {
+                let (value, scale) = bases.convert_time_record(record, base, now);
                 bases.set_time(index, value, scale, now);
                 callbacks.mark_event(base, Event::Jump);
             }
@@ -410,13 +476,9 @@ fn dispatch_operation(
             PpcImportAction::Return(clamp_i32(i128::from(value)))
         }
         Operation::SetTimeBaseStartTime | Operation::SetTimeBaseStopTime => {
-            if let Some((value, scale)) = read_time_record(memory, cpu.gpr[4]) {
+            if let Some(record) = read_time_record(memory, cpu.gpr[4]) {
+                let (value, scale) = bases.convert_time_record(record, base, now);
                 bases.reanchor_all(now);
-                let scale = if scale == 0 {
-                    bases.records[index].scale
-                } else {
-                    scale
-                };
                 let record = &mut bases.records[index];
                 if operation == Operation::SetTimeBaseStartTime {
                     record.start = Some((value, scale));
@@ -437,7 +499,8 @@ fn dispatch_operation(
             // slaveZero: the master time that corresponds to this base's
             // zero. The slave's time becomes master time - slaveZero.
             if master != 0 {
-                if let Some((zero, zero_scale)) = read_time_record(memory, cpu.gpr[5]) {
+                if let Some(zero_record) = read_time_record(memory, cpu.gpr[5]) {
+                    let (zero, zero_scale) = bases.convert_time_record(zero_record, master, now);
                     let master_index = bases.index(master).unwrap();
                     let scale = bases.records[index].scale;
                     let master_time = bases.get_time(master_index, scale, now);
@@ -556,5 +619,61 @@ mod tests {
         assert_eq!(bases.get_time(1, 600, SECOND), 1200);
         bases.records[0].master = 0x2000;
         assert_eq!(bases.effective_rate(0x2000), 0, "cyclic masters stop");
+    }
+
+    #[test]
+    fn convert_time_record_translates_distinct_clock_origins_and_rates() {
+        let mut bases = TimeBases::default();
+        bases.create(0x1000, 0);
+        bases.create(0x2000, 0);
+        // Base A starts at 1000 (scale 600), running at 1x.
+        bases.set_time(0, 1000, 600, 0);
+        bases.records[0].rate = 0x1_0000;
+        // Base B starts at 200 (scale 600), running at 1x.
+        bases.set_time(1, 200, 600, 0);
+        bases.records[1].rate = 0x1_0000;
+
+        // +150 ticks ahead of A's current time (1000) maps to 200 + 150 = 350 on B.
+        assert_eq!(
+            bases.convert_time_record(
+                TimeRecord {
+                    value: 1150,
+                    scale: 600,
+                    base: 0x1000,
+                },
+                0x2000,
+                0,
+            ),
+            (350, 600)
+        );
+
+        // Nil base is a duration/unanchored value and is not shifted.
+        assert_eq!(
+            bases.convert_time_record(
+                TimeRecord {
+                    value: 1150,
+                    scale: 600,
+                    base: 0,
+                },
+                0x2000,
+                0,
+            ),
+            (1150, 600)
+        );
+
+        // Running B at 2x doubles the delta relative to A's 1x rate.
+        bases.records[1].rate = 0x2_0000;
+        assert_eq!(
+            bases.convert_time_record(
+                TimeRecord {
+                    value: 1150,
+                    scale: 600,
+                    base: 0x1000,
+                },
+                0x2000,
+                0,
+            ),
+            (500, 600)
+        );
     }
 }
