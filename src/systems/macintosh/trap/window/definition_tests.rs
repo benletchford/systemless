@@ -49,6 +49,7 @@ impl Fixture {
 
     #[track_caller]
     fn call(&mut self, trap: u16) {
+        self.bus.write_word(RETURN_PC - 2, trap);
         self.cpu.write_reg(Register::A7, SP);
         self.cpu.write_reg(Register::PC, RETURN_PC);
         self.dispatcher
@@ -587,6 +588,207 @@ fn select_window_through_its_trap_address_redraws_definition_frames() {
     assert!(contains(draws[1].2, 120, 120));
     assert_eq!(f.cpu.read_reg(Register::PC), RETURN_PC);
     assert_eq!(f.cpu.read_reg(Register::A7), SP + 4, "return address and window popped");
+    assert_eq!(f.bus.read_long(wmgr_port + 28), own_clip);
+    assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT);
+    assert!(f.dispatcher.frame_redraws.is_empty());
+}
+
+#[test]
+fn show_window_deactivates_custom_wdef_front_through_clip_above() {
+    // Revealing a hidden frontmost standard window (as SimCity does when
+    // showing City Map : Comprehensive in front of its WDEF 200 editor
+    // window) unhighlights the previous frontmost window and must invoke its
+    // custom WDEF with wDraw clipped by ClipAbove.
+    let mut f = Fixture::new();
+    f.install_logging_wdef();
+    let custom = f.new_window((40, 40, 200, 300));
+    assert_ne!(f.bus.read_byte(custom + 111), 0);
+
+    // Create a hidden standard document window in front of `custom`.
+    for (i, value) in [80i16, 100, 180, 260].into_iter().enumerate() {
+        f.bus.write_word(RECT + i as u32 * 2, value as u16);
+    }
+    f.bus.write_byte(TITLE, 0);
+    f.bus.write_long(SP, 0);
+    f.bus.write_word(SP + 4, 0x0100);
+    f.bus.write_long(SP + 6, u32::MAX); // behind: in front
+    f.bus.write_word(SP + 10, 0); // standard documentProc
+    f.bus.write_word(SP + 12, 0x0000); // hidden
+    f.bus.write_long(SP + 14, TITLE);
+    f.bus.write_long(SP + 18, RECT);
+    f.bus.write_long(SP + 22, 0);
+    f.call(0xA913); // NewWindow
+    let standard_front = f.bus.read_long(SP + 26);
+    assert_ne!(standard_front, 0);
+
+    f.bus.write_long(SP, CALLER_PORT);
+    f.call(0xA873); // SetPort
+    let wmgr_port = f.dispatcher.ensure_color_window_manager_port(&mut f.bus);
+    let own_clip = f.bus.read_long(wmgr_port + 28);
+
+    f.clear_draw_log();
+    f.bus.write_long(SP, standard_front);
+    f.call(0xA915); // ShowWindow
+
+    assert_eq!(f.bus.read_byte(custom + 111), 0, "old front is unhighlighted");
+    let draws = f.draw_log();
+    assert_eq!(
+        draws
+            .iter()
+            .map(|&(message, window, _)| (message, window))
+            .collect::<Vec<_>>(),
+        vec![(0, custom)],
+        "ShowWindow must redraw the deactivated custom WDEF frame"
+    );
+    let contains =
+        |clip: u32, v: i16, h: i16| TrapDispatcher::region_contains_point(&f.bus, clip, v, h);
+    assert!(!contains(draws[0].2, 120, 150), "covered by newly shown front window");
+    assert!(contains(draws[0].2, 50, 50), "exposed part of custom window");
+    assert_eq!(f.bus.read_long(wmgr_port + 28), own_clip);
+    assert_eq!(f.cpu.read_reg(Register::A7), SP + 4);
+    assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT);
+    assert!(f.dispatcher.frame_redraws.is_empty());
+
+    // Hiding the frontmost standard window promotes `custom` back to front
+    // and must redraw its custom WDEF frame as highlighted.
+    f.clear_draw_log();
+    f.bus.write_long(SP, standard_front);
+    f.call(0xA916); // HideWindow
+
+    assert_ne!(f.bus.read_byte(custom + 111), 0, "promoted window is highlighted");
+    let draws = f.draw_log();
+    assert_eq!(
+        draws
+            .iter()
+            .map(|&(message, window, _)| (message, window))
+            .collect::<Vec<_>>(),
+        vec![(0, custom)],
+        "HideWindow must redraw the newly promoted custom WDEF frame"
+    );
+    assert_eq!(f.bus.read_long(wmgr_port + 28), own_clip);
+    assert_eq!(f.cpu.read_reg(Register::A7), SP + 4);
+    assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT);
+    assert!(f.dispatcher.frame_redraws.is_empty());
+}
+
+#[test]
+fn new_window_and_close_window_redraw_custom_wdef_highlight_transitions() {
+    let mut f = Fixture::new();
+    f.install_logging_wdef();
+    let custom = f.new_window((40, 40, 200, 300));
+    f.bus.write_long(SP, CALLER_PORT);
+    f.call(0xA873); // SetPort
+    let wmgr_port = f.dispatcher.ensure_color_window_manager_port(&mut f.bus);
+    let own_clip = f.bus.read_long(wmgr_port + 28);
+
+    // Create a visible standard document window in front of `custom`.
+    for (i, value) in [80i16, 100, 180, 260].into_iter().enumerate() {
+        f.bus.write_word(RECT + i as u32 * 2, value as u16);
+    }
+    f.bus.write_byte(TITLE, 0);
+    f.bus.write_long(SP, 0);
+    f.bus.write_word(SP + 4, 0x0100);
+    f.bus.write_long(SP + 6, u32::MAX); // behind: in front
+    f.bus.write_word(SP + 10, 0); // standard documentProc
+    f.bus.write_word(SP + 12, 0x0100); // visible
+    f.bus.write_long(SP + 14, TITLE);
+    f.bus.write_long(SP + 18, RECT);
+    f.bus.write_long(SP + 22, 0);
+    f.clear_draw_log();
+    f.call(0xA913); // NewWindow
+    let standard_front = f.bus.read_long(SP + 26);
+    assert_ne!(standard_front, 0);
+    assert_eq!(f.cpu.read_reg(Register::A7), SP + 26);
+    assert_eq!(f.bus.read_byte(custom + 111), 0);
+    assert_eq!(
+        f.draw_log()
+            .iter()
+            .map(|&(message, window, _)| (message, window))
+            .collect::<Vec<_>>(),
+        vec![(0, custom)],
+        "NewWindow creating a visible front window must redraw the deactivated custom WDEF"
+    );
+    assert_eq!(f.bus.read_long(wmgr_port + 28), own_clip);
+    assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT);
+    assert!(f.dispatcher.frame_redraws.is_empty());
+
+    // Closing the frontmost standard window promotes `custom` and must redraw
+    // its custom WDEF frame as highlighted.
+    f.clear_draw_log();
+    f.bus.write_long(SP, standard_front);
+    f.call(0xA92D); // CloseWindow
+    assert_ne!(f.bus.read_byte(custom + 111), 0);
+    assert_eq!(
+        f.draw_log()
+            .iter()
+            .map(|&(message, window, _)| (message, window))
+            .collect::<Vec<_>>(),
+        vec![(0, custom)],
+        "CloseWindow must redraw the promoted custom WDEF"
+    );
+    assert_eq!(f.bus.read_long(wmgr_port + 28), own_clip);
+    assert_eq!(f.cpu.read_reg(Register::A7), SP + 4);
+    assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT);
+    assert!(f.dispatcher.frame_redraws.is_empty());
+}
+
+#[test]
+fn hilite_window_and_send_behind_redraw_custom_wdef_frames() {
+    let mut f = Fixture::new();
+    f.install_logging_wdef();
+    let back = f.new_window((40, 40, 140, 240));
+    let front = f.new_window((100, 100, 200, 300));
+    f.bus.write_long(SP, CALLER_PORT);
+    f.call(0xA873); // SetPort
+    let wmgr_port = f.dispatcher.ensure_color_window_manager_port(&mut f.bus);
+    let own_clip = f.bus.read_long(wmgr_port + 28);
+
+    // HiliteWindow(front, false) changes state and invokes wDraw.
+    f.clear_draw_log();
+    f.bus.write_word(SP, 0x0000); // fHilite = false
+    f.bus.write_long(SP + 2, front);
+    f.call(0xA91C); // HiliteWindow
+    assert_eq!(f.bus.read_byte(front + 111), 0);
+    assert_eq!(
+        f.draw_log()
+            .iter()
+            .map(|&(message, window, _)| (message, window))
+            .collect::<Vec<_>>(),
+        vec![(0, front)]
+    );
+    assert_eq!(f.cpu.read_reg(Register::A7), SP + 6);
+    assert_eq!(f.bus.read_long(wmgr_port + 28), own_clip);
+    assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT);
+    assert!(f.dispatcher.frame_redraws.is_empty());
+
+    // Calling HiliteWindow with the same state is a no-op (IM:I I-286).
+    f.clear_draw_log();
+    f.bus.write_word(SP, 0x0000);
+    f.bus.write_long(SP + 2, front);
+    f.call(0xA91C);
+    assert!(f.draw_log().is_empty());
+
+    // Restore highlight, then SendBehind(front, back) transfers activation
+    // and redraws both custom WDEF frames.
+    f.bus.write_word(SP, 0x0100);
+    f.bus.write_long(SP + 2, front);
+    f.call(0xA91C);
+
+    f.clear_draw_log();
+    f.bus.write_long(SP, back);
+    f.bus.write_long(SP + 4, front);
+    f.call(0xA921); // SendBehind
+    assert_eq!(f.bus.read_byte(front + 111), 0);
+    assert_ne!(f.bus.read_byte(back + 111), 0);
+    assert_eq!(
+        f.draw_log()
+            .iter()
+            .map(|&(message, window, _)| (message, window))
+            .collect::<Vec<_>>(),
+        vec![(0, front), (0, back)],
+        "SendBehind must redraw both deactivated and promoted custom WDEFs"
+    );
+    assert_eq!(f.cpu.read_reg(Register::A7), SP + 8);
     assert_eq!(f.bus.read_long(wmgr_port + 28), own_clip);
     assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT);
     assert!(f.dispatcher.frame_redraws.is_empty());
