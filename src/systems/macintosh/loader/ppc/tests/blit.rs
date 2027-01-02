@@ -5554,3 +5554,178 @@ fn masked_src_copy_skips_unmapped_pixels_and_transfers_readable_pixels() {
         assert_eq!(actual, [0x12, 0x34, 0xaa, 0xaa, 0xaa, 0xaa, 0x56, 0x78]);
     }
 }
+
+#[test]
+fn copy_bits_strips_pattern_mode_bit_for_boolean_transparent_and_dither_modes() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"CopyBits")).unwrap();
+    let base = PPC_HEAP_BASE + 0x18000;
+    loaded.memory.add_region(base, vec![0; 0x400]);
+    let src_pixels = base;
+    let dst_pixels = base + 0x40;
+    let src_pm = base + 0x100;
+    let dst_pm = base + 0x140;
+    let rect = base + 0x180;
+
+    // 4x1 8-bit indexed pixmaps: pixel 0 is background (white = 0), pixels 1..4 are colors.
+    loaded
+        .memory
+        .write_bytes(src_pixels, &[0x00, 0x05, 0x0A, 0xF0])
+        .unwrap();
+    ppc_write_pixmap(&mut loaded.memory, src_pm, src_pixels, 4, 0, 0, 1, 4, 8).unwrap();
+    ppc_write_pixmap(&mut loaded.memory, dst_pm, dst_pixels, 4, 0, 0, 1, 4, 8).unwrap();
+    ppc_write_rect(&mut loaded.memory, rect, 0, 0, 1, 4).unwrap();
+
+    let mut clut = [[0u16; 3]; 256];
+    clut[0] = [0xFFFF, 0xFFFF, 0xFFFF];
+    for (i, entry) in clut.iter_mut().enumerate().skip(1) {
+        let v = (i as u16) * 257;
+        *entry = [v, v, v];
+    }
+
+    let mut run = |mode: u32| -> [u8; 4] {
+        loaded
+            .memory
+            .write_bytes(dst_pixels, &[0x33, 0x03, 0x0F, 0x55])
+            .unwrap();
+        loaded.cpu.gpr[3..9].copy_from_slice(&[src_pm, dst_pm, rect, rect, mode, 0]);
+        assert!(
+            ppc_copy_bits(
+                &mut loaded.cpu,
+                &mut loaded.memory,
+                &[],
+                0,
+                0,
+                &loaded.toolbox_startup,
+                &clut,
+                PPC_RGB_BLACK,
+                None,
+                PPC_RGB_WHITE,
+                Some(0),
+                PPC_RGB_BLACK,
+            ),
+            "CopyBits failed for mode=0x{mode:02X}"
+        );
+        let mut out = [0u8; 4];
+        loaded.memory.read_bytes_into(dst_pixels, &mut out).unwrap();
+        out
+    };
+
+    // patCopy (0x08) and ditherCopy | patCopy (0x48) must match srcCopy (0x00).
+    let expected_copy = run(0x00);
+    assert_eq!(expected_copy, [0x00, 0x05, 0x0A, 0xF0]);
+    assert_eq!(run(0x08), expected_copy);
+    assert_eq!(run(0x48), expected_copy);
+
+    // patOr (0x09), patXor (0x0A), patBic (0x0B), notPatCopy (0x0C) must match src* equivalents.
+    for base_mode in 1u32..=7 {
+        let expected = run(base_mode);
+        assert_eq!(
+            run(base_mode | 0x08),
+            expected,
+            "mode 0x{:02X} should match 0x{:02X}",
+            base_mode | 0x08,
+            base_mode
+        );
+    }
+
+    // transparent | patCopy (0x2C = 44) and ditherCopy | transparent | patCopy (0x6C)
+    // must match transparent (0x24 = 36), skipping background pixel 0.
+    let expected_transparent = run(36);
+    assert_eq!(expected_transparent, [0x33, 0x05, 0x0A, 0xF0]);
+    assert_eq!(run(44), expected_transparent);
+    assert_eq!(run(44 | 0x40), expected_transparent);
+}
+
+#[test]
+fn copy_deep_mask_strips_pattern_mode_bit_for_boolean_modes() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"CopyDeepMask")).unwrap();
+    let base = PPC_HEAP_BASE + 0x18000;
+    loaded.memory.add_region(base, vec![0; 0x400]);
+    let src_pixels = base;
+    let mask_pixels = base + 0x20;
+    let dst_pixels = base + 0x40;
+    let src_pm = base + 0x100;
+    let mask_pm = base + 0x140;
+    let dst_pm = base + 0x180;
+    let rect = base + 0x1C0;
+
+    loaded.memory.write_bytes(src_pixels, &[0x0F, 0xAA]).unwrap();
+    // 1-bit mask with both pixels set (black = transfer).
+    loaded.memory.write_bytes(mask_pixels, &[0xC0, 0x00]).unwrap();
+    ppc_write_pixmap(&mut loaded.memory, src_pm, src_pixels, 2, 0, 0, 1, 2, 8).unwrap();
+    ppc_write_pixmap(&mut loaded.memory, mask_pm, mask_pixels, 2, 0, 0, 1, 2, 1).unwrap();
+    ppc_write_pixmap(&mut loaded.memory, dst_pm, dst_pixels, 2, 0, 0, 1, 2, 8).unwrap();
+    ppc_write_rect(&mut loaded.memory, rect, 0, 0, 1, 2).unwrap();
+
+    let clut = std::array::from_fn(|i| [(i as u16) * 257; 3]);
+
+    let mut run = |mode: u32| -> [u8; 2] {
+        loaded.memory.write_bytes(dst_pixels, &[0x33, 0x55]).unwrap();
+        loaded.cpu.gpr[3..11]
+            .copy_from_slice(&[src_pm, mask_pm, dst_pm, rect, rect, rect, mode, 0]);
+        assert!(ppc_copy_deep_mask(
+            &loaded.cpu,
+            &mut loaded.memory,
+            &[],
+            &clut
+        ));
+        let mut out = [0u8; 2];
+        loaded.memory.read_bytes_into(dst_pixels, &mut out).unwrap();
+        out
+    };
+
+    // patCopy..notPatBic (0x08..=0x0F) and ditherCopy combinations must match
+    // srcCopy..notSrcBic (0x00..=0x07), not fall back to srcCopy.
+    let expected_copy = run(0x00);
+    let expected_xor = run(0x02);
+    assert_ne!(expected_xor, expected_copy);
+    for base_mode in 0u32..=7 {
+        let expected = run(base_mode);
+        assert_eq!(
+            run(base_mode | 0x08),
+            expected,
+            "CopyDeepMask mode 0x{:02X} should match 0x{:02X}",
+            base_mode | 0x08,
+            base_mode
+        );
+        assert_eq!(
+            run(base_mode | 0x48),
+            expected,
+            "CopyDeepMask mode 0x{:02X} should match 0x{:02X}",
+            base_mode | 0x48,
+            base_mode
+        );
+    }
+}
+
+#[test]
+fn record_copy_bits_accepts_pat_copy_and_dither_pat_copy() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"CopyBits")).unwrap();
+    let base = PPC_HEAP_BASE + 0x18000;
+    loaded.memory.add_region(base, vec![0; 0x400]);
+    let src_pixels = base;
+    let src_pm = base + 0x100;
+    let rect = base + 0x180;
+    let ctable_handle = base + 0x1A0;
+    let ctable = base + 0x1B0;
+
+    loaded.memory.write_bytes(src_pixels, &[1, 2, 3, 4]).unwrap();
+    ppc_write_pixmap(&mut loaded.memory, src_pm, src_pixels, 4, 0, 0, 1, 4, 8).unwrap();
+    // Point pmTable (offset 42) at a minimal 1-entry ColorTable handle.
+    loaded.memory.write_u32_be(src_pm + 42, ctable_handle).unwrap();
+    loaded.memory.write_u32_be(ctable_handle, ctable).unwrap();
+    loaded.memory.write_u32_be(ctable, 1).unwrap(); // ctSeed
+    loaded.memory.write_u16_be(ctable + 4, 0).unwrap(); // ctFlags
+    loaded.memory.write_u16_be(ctable + 6, 0).unwrap(); // ctSize (1 entry)
+    ppc_write_rect(&mut loaded.memory, rect, 0, 0, 1, 4).unwrap();
+
+    for mode in [0x00u32, 0x08, 0x48] {
+        loaded.cpu.gpr[3..9].copy_from_slice(&[src_pm, src_pm, rect, rect, mode, 0]);
+        let mut commands = Vec::new();
+        assert!(
+            ppc_record_copy_bits(&loaded.cpu, &mut loaded.memory, &[], &mut commands),
+            "ppc_record_copy_bits should accept mode=0x{mode:02X}"
+        );
+        assert!(commands.starts_with(&0x0090u16.to_be_bytes()));
+    }
+}

@@ -7355,7 +7355,9 @@ pub(crate) fn ppc_record_copy_bits(
     gworlds: &[PpcGWorldRecord],
     commands: &mut Vec<u8>,
 ) -> bool {
-    if cpu.gpr[8] != 0 || cpu.gpr[7] as u16 & 0x3f != 0 {
+    // Strip ditherCopy (bit 6, $40) and the pattern-mode bit (bit 3, $08):
+    // CopyBits/StdBits ignore bit 3, so patCopy ($08) behaves as srcCopy ($00).
+    if cpu.gpr[8] != 0 || cpu.gpr[7] as u16 & 0x37 != 0 {
         return false;
     }
     let Some(src_rect) = ppc_read_rect(memory, cpu.gpr[5]) else {
@@ -7615,7 +7617,11 @@ pub(crate) fn ppc_copy_bits(
     let mut reason = "ok";
     let mut trace_details = None;
     let copied = (|| {
-        let mode = transfer_mode & 0x3f;
+        // Strip ditherCopy (bit 6, $40) and the pattern-mode bit (bit 3, $08).
+        // CopyBits/StdBits operate on a source bitmap/pixmap without a pattern,
+        // so classic Color QuickDraw ignores bit 3 (e.g. patCopy=$08 -> srcCopy=$00,
+        // transparent+patCopy=$2C (44) -> transparent=$24 (36)).
+        let mode = transfer_mode & 0x37;
         // 0 srcCopy, 1-7 Boolean modes, 32 blend, 33 addPin, 34 addOver,
         // 35 subPin, 36 transparent, 37 addMax, 38 subOver, 39 adMin.
         if !matches!(mode, 0..=7 | 32..=39) {
@@ -8768,7 +8774,9 @@ pub(crate) fn ppc_copy_deep_mask(
     gworlds: &[PpcGWorldRecord],
     color_manager_clut: &[[u16; 3]; 256],
 ) -> bool {
-    let mode = cpu.gpr[9] as u16 & 0x3f;
+    // Strip ditherCopy (bit 6, $40) and the pattern-mode bit (bit 3, $08),
+    // matching CopyBits/StdBits.
+    let mode = cpu.gpr[9] as u16 & 0x37;
     let mask_rgn = cpu.gpr[10];
     ppc_copy_deep_mask_with(cpu, memory, gworlds, color_manager_clut, mode, mask_rgn, "CopyDeepMask")
 }
