@@ -2036,7 +2036,7 @@ fn native_ppc_ae_duplicate_coerce_and_get_nth_desc_copy_descriptors() {
         ae(PpcAppleEventCompatibilityOperation::GetNthDesc),
     );
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_ERR_AE_DESC_NOT_FOUND));
-    assert_eq!(loaded.memory.read_u32_be(nth), Some(0));
+    assert_eq!(loaded.memory.read_u32_be(nth), Some(PPC_TYPE_NULL));
 }
 
 #[test]
@@ -2590,4 +2590,166 @@ fn apple_event_coerces_to_launch_application_parameters() {
         ae(PpcAppleEventCompatibilityOperation::CoerceDesc),
     );
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_ERR_AE_COERCION_FAIL));
+}
+
+#[test]
+fn ppc_ae_get_param_attribute_and_nth_desc_return_type_null_on_error() {
+    // Inside Macintosh: Interapplication Communication (1993), pp. 4-13,
+    // 4-76, 4-78, and 5-33: AEGetParamDesc, AEGetAttributeDesc, and
+    // AEGetNthDesc return a null descriptor record (typeNull / NIL handle)
+    // whenever they return a nonzero result code.
+    let mut loaded =
+        load_pef_application(&synthetic_pef_with_import(b"AECreateAppleEvent")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x4800;
+    loaded.memory.add_region(scratch, vec![0; 0x100]);
+    let (address, event, list, result, payload, keyword_out) = (
+        scratch,
+        scratch + 8,
+        scratch + 16,
+        scratch + 24,
+        scratch + 48,
+        scratch + 64,
+    );
+    let ae = PpcImportDispatcherTarget::AppleEventCompatibility;
+
+    // Create an Apple event with one parameter and one list with one item.
+    loaded.memory.write_bytes(payload, b"demo").unwrap();
+    loaded.cpu.gpr[3..7].copy_from_slice(&[u32::from_be_bytes(*b"sign"), payload, 4, address]);
+    run_test_import(
+        &mut loaded,
+        ae(PpcAppleEventCompatibilityOperation::CreateDesc),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+
+    loaded.cpu.gpr[3..9].copy_from_slice(&[
+        u32::from_be_bytes(*b"DEMO"),
+        u32::from_be_bytes(*b"PING"),
+        address,
+        0xffff,
+        0,
+        event,
+    ]);
+    run_test_import(
+        &mut loaded,
+        ae(PpcAppleEventCompatibilityOperation::CreateAppleEvent),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+
+    loaded.cpu.gpr[3..8].copy_from_slice(&[
+        event,
+        u32::from_be_bytes(*b"----"),
+        u32::from_be_bytes(*b"TEXT"),
+        payload,
+        4,
+    ]);
+    run_test_import(
+        &mut loaded,
+        ae(PpcAppleEventCompatibilityOperation::PutParamPtr),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+
+    loaded.cpu.gpr[3..7].copy_from_slice(&[0, 0, 0, list]);
+    run_test_import(
+        &mut loaded,
+        ae(PpcAppleEventCompatibilityOperation::CreateList),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+
+    loaded.cpu.gpr[3..8].copy_from_slice(&[list, 0, u32::from_be_bytes(*b"TEXT"), payload, 4]);
+    run_test_import(&mut loaded, ae(PpcAppleEventCompatibilityOperation::PutPtr));
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+
+    let seed_result = |app: &mut PpcLoadedApp| {
+        app.memory
+            .write_u32_be(result, u32::from_be_bytes(*b"SEED"))
+            .unwrap();
+        app.memory.write_u32_be(result + 4, 0x1234_5678).unwrap();
+    };
+    let assert_null_desc = |app: &mut PpcLoadedApp| {
+        assert_eq!(app.memory.read_u32_be(result), Some(PPC_TYPE_NULL));
+        assert_eq!(app.memory.read_u32_be(result + 4), Some(0));
+    };
+
+    // AEGetParamDesc: missing keyword (-1701) and type mismatch (-1700).
+    seed_result(&mut loaded);
+    loaded.cpu.gpr[3..7].copy_from_slice(&[
+        event,
+        u32::from_be_bytes(*b"NONE"),
+        PPC_TYPE_WILDCARD,
+        result,
+    ]);
+    run_test_import(
+        &mut loaded,
+        ae(PpcAppleEventCompatibilityOperation::GetParamDesc),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_ERR_AE_DESC_NOT_FOUND));
+    assert_null_desc(&mut loaded);
+
+    seed_result(&mut loaded);
+    loaded.cpu.gpr[3..7].copy_from_slice(&[
+        event,
+        u32::from_be_bytes(*b"----"),
+        u32::from_be_bytes(*b"long"),
+        result,
+    ]);
+    run_test_import(
+        &mut loaded,
+        ae(PpcAppleEventCompatibilityOperation::GetParamDesc),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_ERR_AE_COERCION_FAIL));
+    assert_null_desc(&mut loaded);
+
+    // AEGetAttributeDesc: missing attribute (-1701) and type mismatch (-1700).
+    seed_result(&mut loaded);
+    loaded.cpu.gpr[3..7].copy_from_slice(&[
+        event,
+        u32::from_be_bytes(*b"NONE"),
+        PPC_TYPE_WILDCARD,
+        result,
+    ]);
+    run_test_import(
+        &mut loaded,
+        ae(PpcAppleEventCompatibilityOperation::GetAttributeDesc),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_ERR_AE_DESC_NOT_FOUND));
+    assert_null_desc(&mut loaded);
+
+    seed_result(&mut loaded);
+    loaded.cpu.gpr[3..7].copy_from_slice(&[
+        event,
+        PPC_KEY_EVENT_CLASS_ATTR,
+        u32::from_be_bytes(*b"TEXT"),
+        result,
+    ]);
+    run_test_import(
+        &mut loaded,
+        ae(PpcAppleEventCompatibilityOperation::GetAttributeDesc),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_ERR_AE_COERCION_FAIL));
+    assert_null_desc(&mut loaded);
+
+    // AEGetNthDesc: out-of-range index (-1701) and type mismatch (-1700).
+    seed_result(&mut loaded);
+    loaded.cpu.gpr[3..8].copy_from_slice(&[list, 2, PPC_TYPE_WILDCARD, keyword_out, result]);
+    run_test_import(
+        &mut loaded,
+        ae(PpcAppleEventCompatibilityOperation::GetNthDesc),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_ERR_AE_DESC_NOT_FOUND));
+    assert_null_desc(&mut loaded);
+
+    seed_result(&mut loaded);
+    loaded.cpu.gpr[3..8].copy_from_slice(&[
+        list,
+        1,
+        u32::from_be_bytes(*b"long"),
+        keyword_out,
+        result,
+    ]);
+    run_test_import(
+        &mut loaded,
+        ae(PpcAppleEventCompatibilityOperation::GetNthDesc),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_ERR_AE_COERCION_FAIL));
+    assert_null_desc(&mut loaded);
 }
