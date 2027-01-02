@@ -10419,3 +10419,58 @@ fn ppc_get_pen_and_set_port_use_current_port_pn_loc() {
         loaded.memory.read_u16_be(state_out + 2)
     );
 }
+
+#[test]
+fn ppc_rect_rgn_and_set_rect_rgn_normalize_empty_rectangles() {
+    // Inside Macintosh: Imaging With QuickDraw (1994), pp. 3-86--3-87:
+    // if the specified rectangle is empty (right <= left or bottom <= top),
+    // SetRectRgn and RectRgn set the region to the empty region (0, 0, 0, 0).
+    let pef = synthetic_pef_with_import(b"NewRgn");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1800;
+    loaded.memory.add_region(scratch, vec![0; 0x100]);
+
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewRgn);
+    let rgn_handle = loaded.cpu.gpr[3];
+    assert_ne!(rgn_handle, 0);
+
+    // Seed with a non-empty rectangle first.
+    loaded.cpu.gpr[3..8].copy_from_slice(&[rgn_handle, 10, 20, 110, 220]);
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetRectRgn);
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, rgn_handle),
+        Some((20, 10, 220, 110))
+    );
+
+    // SetRectRgn with reversed horizontal coordinates (right < left) must yield (0, 0, 0, 0).
+    loaded.cpu.gpr[3..8].copy_from_slice(&[rgn_handle, 50, 15, 20, 80]);
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetRectRgn);
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, rgn_handle),
+        Some((0, 0, 0, 0))
+    );
+
+    // SetRectRgn with zero height (bottom == top) must yield (0, 0, 0, 0).
+    loaded.cpu.gpr[3..8].copy_from_slice(&[rgn_handle, 10, 40, 90, 40]);
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetRectRgn);
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, rgn_handle),
+        Some((0, 0, 0, 0))
+    );
+
+    // RectRgn with reversed vertical coordinates (bottom < top) must yield (0, 0, 0, 0).
+    loaded.cpu.gpr[3..8].copy_from_slice(&[rgn_handle, 5, 10, 25, 30]);
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetRectRgn);
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, rgn_handle),
+        Some((10, 5, 30, 25))
+    );
+    ppc_write_rect(&mut loaded.memory, scratch, 60, 10, 20, 80).unwrap();
+    loaded.cpu.gpr[3] = rgn_handle;
+    loaded.cpu.gpr[4] = scratch;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::RectRgn);
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, rgn_handle),
+        Some((0, 0, 0, 0))
+    );
+}
