@@ -533,6 +533,52 @@ fn display_manager_set_rejects_unknown_modes_and_accepts_opaque_display_state() 
 }
 
 #[test]
+fn display_manager_set_accepts_switch_info_and_nonzero_display_state_handle() {
+    let pef = synthetic_pef_with_library_import(b"DisplayLib", b"DMSetDisplayMode");
+    let mut loaded = load_pef_application_with_config(
+        &pef,
+        PpcLoadConfig {
+            screen_depth: 16,
+            ..PpcLoadConfig::default()
+        },
+    )
+    .unwrap();
+    let depth_mode_ptr = PPC_DATA_BASE + 0x1000;
+    let switch_info_ptr = PPC_DATA_BASE + 0x2000;
+    loaded.memory.add_region(depth_mode_ptr, vec![0; 4]);
+    loaded
+        .memory
+        .write_u32_be(
+            depth_mode_ptr,
+            u32::from(crate::display::classic_depth_mode(8).unwrap()),
+        )
+        .unwrap();
+    // Universal Interfaces Displays.h:
+    //   DMSetDisplayMode(theDevice, mode, depthMode, switchInfo/reserved, displayState)
+    // Callers like Mars Rising pass a VDSwitchInfoPtr in r6 and the Handle
+    // returned by DMBeginConfigureDisplays in r7.
+    loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+    loaded.cpu.gpr[4] = PPC_DM_640_480_MODE_ID;
+    loaded.cpu.gpr[5] = depth_mode_ptr;
+    loaded.cpu.gpr[6] = switch_info_ptr;
+    loaded.cpu.gpr[7] = PPC_MAIN_GDEVICE;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(loaded.memory.read_u16_be(PPC_MAIN_PIXMAP + 32), Some(8));
+    assert_eq!(
+        ppc_read_rect(&mut loaded.memory, PPC_MAIN_PIXMAP + 6),
+        Some((0, 0, 480, 640))
+    );
+    assert_eq!(
+        ppc_read_rect(&mut loaded.memory, PPC_MAIN_GDEVICE_RECORD + 34),
+        Some((0, 0, 480, 640))
+    );
+}
+
+#[test]
 fn display_manager_set_switches_to_an_advertised_depth() {
     let pef = synthetic_pef_with_import(b"DMSetDisplayMode");
     let mut loaded = load_pef_application_with_config(

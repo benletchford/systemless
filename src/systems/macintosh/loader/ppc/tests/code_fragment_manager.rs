@@ -1040,6 +1040,9 @@ fn bundled_gamesprockets_use_native_system_bindings() {
     for (library_name, symbol_name) in [
         ("DrawSprocketLib", "DSpStartup"),
         ("InputSprocketLib", "ISpGetVersion"),
+        ("DisplayLib", "DMGetDisplayIDByGDevice"),
+        ("DisplayLib", "DMGetGDeviceByDisplayID"),
+        ("DisplayLib", "DMSetDisplayMode"),
     ] {
         let application =
             synthetic_pef_with_library_import(library_name.as_bytes(), symbol_name.as_bytes());
@@ -1053,9 +1056,11 @@ fn bundled_gamesprockets_use_native_system_bindings() {
             }],
             None,
         )
-        .expect("native GameSprockets binding");
+        .expect("native system CFM library binding");
         assert!(loaded.imports.iter().any(|binding| {
-            binding.library_name == library_name && binding.symbol_name == symbol_name
+            binding.library_name == library_name
+                && binding.symbol_name == symbol_name
+                && binding.dispatcher_target != PpcImportDispatcherTarget::Unsupported
         }));
         assert!(!loaded
             .cfm

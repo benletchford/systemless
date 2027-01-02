@@ -231,10 +231,12 @@ fn ppc_plan_initial_cfm_libraries(
     initial_imports: Vec<PpcImportBinding>,
     heap_limit: u32,
 ) -> Result<PpcInitialCfmPlan, PpcLoadError> {
-    // GameSprockets are system libraries implemented by the native dispatcher.
-    // Installer copies can require on-disk CFM initialization metadata that is
-    // not present when the archive is expanded into the in-memory launch VFS.
-    fragments.retain(|fragment| !ppc_is_native_gamesprocket_library(&fragment.name));
+    // System libraries implemented by the native dispatcher (GameSprockets,
+    // DisplayLib) are bound natively instead of loading copies shipped beside
+    // the application. Installer copies can require on-disk CFM initialization
+    // metadata or bridge through 68K traps that do not manage the native PPC
+    // display state.
+    fragments.retain(|fragment| !ppc_is_native_system_cfm_library(&fragment.name));
     fragments.sort_by(|left, right| {
         left.name
             .to_ascii_lowercase()

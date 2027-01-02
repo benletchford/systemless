@@ -4006,11 +4006,13 @@ pub(crate) fn dispatcher_target_for_import(
         ("InterfaceLib", "SetDeviceAttribute") => PpcImportDispatcherTarget::SetDeviceAttribute,
         ("InterfaceLib", "HasDepth") => PpcImportDispatcherTarget::HasDepth,
         ("InterfaceLib", "SetDepth") => PpcImportDispatcherTarget::SetDepth,
-        ("InterfaceLib", "DMGetDisplayIDByGDevice") => {
+        ("InterfaceLib" | "DisplayLib", "DMGetDisplayIDByGDevice") => {
             PpcImportDispatcherTarget::DMGetDisplayIDByGDevice
         }
-        ("DisplayLib", "DMGetNameByAVID") => PpcImportDispatcherTarget::DMGetNameByAVID,
-        ("InterfaceLib", "DMGetGDeviceByDisplayID") => {
+        ("InterfaceLib" | "DisplayLib", "DMGetNameByAVID") => {
+            PpcImportDispatcherTarget::DMGetNameByAVID
+        }
+        ("InterfaceLib" | "DisplayLib", "DMGetGDeviceByDisplayID") => {
             PpcImportDispatcherTarget::DMGetGDeviceByDisplayID
         }
         ("InterfaceLib" | "DisplayLib", "DMGetFirstScreenDevice") => {
