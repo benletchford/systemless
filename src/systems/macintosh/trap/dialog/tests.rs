@@ -2357,8 +2357,12 @@
             .unwrap()
             .unwrap();
 
-        assert_ne!(bus.read_long(TEST_SP + 10), 0);
-        assert_eq!(disp.window_bounds, (160, 300, 260, 500));
+        let child_dlg = bus.read_long(TEST_SP + 10);
+        assert_ne!(child_dlg, 0);
+        assert_eq!(
+            disp.window_content_global_rect(&bus, child_dlg),
+            Some((160, 300, 260, 500))
+        );
     }
 
     #[test]
@@ -2394,8 +2398,12 @@
             .unwrap()
             .unwrap();
 
-        assert_ne!(bus.read_long(TEST_SP + 10), 0);
-        assert_eq!(disp.window_bounds, (88, 210, 269, 589));
+        let child_dlg = bus.read_long(TEST_SP + 10);
+        assert_ne!(child_dlg, 0);
+        assert_eq!(
+            disp.window_content_global_rect(&bus, child_dlg),
+            Some((88, 210, 269, 589))
+        );
     }
 
     #[test]
@@ -2417,8 +2425,12 @@
             .unwrap()
             .unwrap();
 
-        assert_ne!(bus.read_long(TEST_SP + 10), 0);
-        assert_eq!(disp.window_bounds, (66, 155, 336, 645));
+        let dlg_ptr = bus.read_long(TEST_SP + 10);
+        assert_ne!(dlg_ptr, 0);
+        assert_eq!(
+            disp.window_content_global_rect(&bus, dlg_ptr),
+            Some((66, 155, 336, 645))
+        );
     }
 
     #[test]
@@ -26952,6 +26964,120 @@
         assert_eq!(
             bus.read_byte(dlg_ptr + TrapDispatcher::WINDOW_HILITED_OFFSET),
             0x00
+        );
+        assert_eq!(
+            disp.front_window, main_win,
+            "creating a hidden dialog must not overwrite front_window"
+        );
+    }
+
+    #[test]
+    fn get_new_dialog_visible_after_hidden_unhighlights_previous_visible_without_phantom_chrome() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let screen_base = install_new_dialog_test_screen(&mut disp, &mut bus, 0x77);
+        let row_bytes = 640u32;
+
+        let ditl = build_test_ditl_item(4, (20, 20, 40, 80), b"OK");
+        disp.install_test_resource(&mut bus, *b"DITL", 1540, &ditl);
+
+        // 1. Visible front document dialog ("Information").
+        let mut info_dlog = build_test_dlog((50, 15, 108, 166), 1540, 0);
+        info_dlog[8..10].copy_from_slice(&4i16.to_be_bytes()); // noGrowDocProc
+        info_dlog[10] = 1; // visible = true
+        disp.install_test_resource(&mut bus, *b"DLOG", 1541, &info_dlog);
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0xFFFF_FFFF);
+        bus.write_long(TEST_SP + 4, 0);
+        bus.write_word(TEST_SP + 8, 1541);
+        disp.dispatch_dialog(true, 0x17C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let info_dlg = bus.read_long(TEST_SP + 10);
+        assert_ne!(info_dlg, 0);
+        assert_eq!(disp.front_window, info_dlg);
+        assert_eq!(
+            bus.read_byte(info_dlg + TrapDispatcher::WINDOW_HILITED_OFFSET),
+            0xFF
+        );
+
+        // 2. Hidden front document dialog at a separate location on screen.
+        let mut hidden_dlog = build_test_dlog((334, 182, 358, 453), 1540, 0);
+        hidden_dlog[8..10].copy_from_slice(&4i16.to_be_bytes()); // noGrowDocProc
+        hidden_dlog[10] = 0; // visible = false
+        disp.install_test_resource(&mut bus, *b"DLOG", 1542, &hidden_dlog);
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0xFFFF_FFFF);
+        bus.write_long(TEST_SP + 4, 0);
+        bus.write_word(TEST_SP + 8, 1542);
+        disp.dispatch_dialog(true, 0x17C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let hidden_dlg = bus.read_long(TEST_SP + 10);
+        assert_ne!(hidden_dlg, 0);
+        assert_eq!(
+            disp.front_window, info_dlg,
+            "hidden GetNewDialog must restore front_window to the previously active visible dialog"
+        );
+        assert_eq!(
+            bus.read_byte(info_dlg + TrapDispatcher::WINDOW_HILITED_OFFSET),
+            0xFF
+        );
+        assert_eq!(
+            bus.read_byte(hidden_dlg + TrapDispatcher::WINDOW_HILITED_OFFSET),
+            0x00
+        );
+
+        // 3. Another visible front document dialog ("Game List").
+        let mut list_dlog = build_test_dlog((148, 15, 373, 165), 1540, 0);
+        list_dlog[8..10].copy_from_slice(&4i16.to_be_bytes()); // noGrowDocProc
+        list_dlog[10] = 1; // visible = true
+        disp.install_test_resource(&mut bus, *b"DLOG", 1543, &list_dlog);
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0xFFFF_FFFF);
+        bus.write_long(TEST_SP + 4, 0);
+        bus.write_word(TEST_SP + 8, 1543);
+        disp.dispatch_dialog(true, 0x17C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let list_dlg = bus.read_long(TEST_SP + 10);
+        assert_ne!(list_dlg, 0);
+
+        assert_eq!(disp.front_window, list_dlg);
+        assert_eq!(
+            bus.read_byte(list_dlg + TrapDispatcher::WINDOW_HILITED_OFFSET),
+            0xFF,
+            "newest visible dialog must be hilited"
+        );
+        assert_eq!(
+            bus.read_byte(info_dlg + TrapDispatcher::WINDOW_HILITED_OFFSET),
+            0x00,
+            "previous visible dialog must be unhilited even after an intervening hidden dialog"
+        );
+        assert_eq!(
+            bus.read_byte(hidden_dlg + TrapDispatcher::WINDOW_HILITED_OFFSET),
+            0x00
+        );
+
+        // Information's title bar (y=31..49, x=20..160) must be inactive (no pinstripes).
+        assert_eq!(
+            bus.read_byte(screen_base + 35 * row_bytes + 30),
+            0x00,
+            "deactivated Information title bar must be plain white without active stripes"
+        );
+        // Game List's title bar (y=129..147, x=20..160) must have active pinstripes.
+        assert_eq!(
+            bus.read_byte(screen_base + 133 * row_bytes + 30),
+            0xFF,
+            "active Game List title bar must have active pinstripes"
+        );
+        // Hidden dialog's title bar area (y=315..333, x=182..453) must remain untouched sentinel.
+        assert_eq!(
+            bus.read_byte(screen_base + 320 * row_bytes + 250),
+            0x77,
+            "hidden dialog must never have phantom chrome drawn onto the framebuffer"
         );
     }
 
