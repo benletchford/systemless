@@ -20293,7 +20293,7 @@ fn copy_bits_converts_between_direct_color_depths() {
         d.dispatch_quickdraw(true, 0x073, &mut cpu, &mut bus)
             .unwrap().unwrap();
 
-        let artwork = make_test_cicn_resource(0xF0, 0x00, 0x55);
+        let artwork = make_test_cicn_resource(0xF0, 0x55, 0x00);
         d.install_test_resource(&mut bus, *b"cicn", 128, &artwork);
         cpu.write_reg(Register::A7, TEST_SP);
         bus.write_word(TEST_SP, 128);
@@ -20354,7 +20354,7 @@ fn copy_bits_converts_between_direct_color_depths() {
             .unwrap()
             .unwrap();
 
-        let icon_data = make_test_cicn_resource(0xF0, 0x00, 0x55);
+        let icon_data = make_test_cicn_resource(0xF0, 0x55, 0x00);
         d.install_test_resource(&mut bus, *b"cicn", 128, &icon_data);
         cpu.write_reg(Register::A7, TEST_SP);
         bus.write_word(TEST_SP, 128);
@@ -20418,7 +20418,7 @@ fn copy_bits_converts_between_direct_color_depths() {
         let globals_ptr = bus.read_long(a5);
         bus.write_long(globals_ptr, port_ptr);
 
-        let cicn_data = make_test_cicn_resource(0xF0, 0x00, 0x55);
+        let cicn_data = make_test_cicn_resource(0xF0, 0x55, 0x00);
         d.install_test_resource(&mut bus, *b"cicn", 128, &cicn_data);
 
         bus.write_word(TEST_SP, 128);
@@ -20468,7 +20468,7 @@ fn copy_bits_converts_between_direct_color_depths() {
             dialog,
             crate::trap::dispatch::PersistentDialogSnapshot { bounds, pixels },
         );
-        let cicn = make_test_cicn_resource(0xF0, 0x00, 0x55);
+        let cicn = make_test_cicn_resource(0xF0, 0x55, 0x00);
         d.install_test_resource(&mut bus, *b"cicn", 128, &cicn);
         bus.write_word(TEST_SP, 128);
         d.dispatch_quickdraw(true, 0x21E, &mut cpu, &mut bus)
@@ -20523,7 +20523,7 @@ fn copy_bits_converts_between_direct_color_depths() {
         let globals_ptr = bus.read_long(a5);
         bus.write_long(globals_ptr, port_ptr);
 
-        let cicn_data = make_test_cicn_resource(0xF0, 0x00, 0x55);
+        let cicn_data = make_test_cicn_resource(0xF0, 0x55, 0x00);
         d.install_test_resource(&mut bus, *b"cicn", 128, &cicn_data);
 
         bus.write_word(TEST_SP, 128);
@@ -20862,7 +20862,7 @@ fn copy_bits_converts_between_direct_color_depths() {
         let globals_ptr = bus.read_long(a5);
         bus.write_long(globals_ptr, port_ptr);
 
-        let cicn_data = make_test_cicn_resource(0xF0, 0x00, 0x55);
+        let cicn_data = make_test_cicn_resource(0xF0, 0x55, 0x00);
         d.install_test_resource(&mut bus, *b"cicn", 128, &cicn_data);
 
         bus.write_word(TEST_SP, 128);
@@ -20879,6 +20879,61 @@ fn copy_bits_converts_between_direct_color_depths() {
         assert!(plot.unwrap().is_ok());
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
         assert_eq!(bus.read_byte(dst_base), 0x0F);
+    }
+
+    #[test]
+    fn plotcicon_1bpp_destination_uses_iconbmap_instead_of_iconpmap() {
+        // Inside Macintosh Volume V (1986), p. V-76 and More Macintosh
+        // Toolbox (1993), p. 5-25: when drawing into a 1-bit destination,
+        // PlotCIcon draws iconBMap masked by iconMask rather than reading
+        // color pixels from iconPMap/iconData.
+        let (mut d, mut cpu, mut bus) = setup();
+        let dst_base = bus.alloc(8);
+        bus.fill_zeros(dst_base, 8);
+        bus.write_byte(dst_base, 0x03);
+
+        let port = bus.alloc(128);
+        bus.fill_zeros(port, 128);
+        bus.write_long(port + 2, dst_base);
+        bus.write_word(port + 6, 1);
+        write_rect(&mut bus, port + 8, 0, 0, 1, 8);
+        write_rect(&mut bus, port + 16, 0, 0, 1, 8);
+        let globals = bus.read_long(cpu.read_reg(Register::A5));
+        bus.write_long(globals, port);
+        bus.write_long(TEST_SP, port);
+        d.dispatch_quickdraw(true, 0x073, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        // iconMask = 0xFC (top 6 pixels opaque), iconBMap = 0xFC (all 6
+        // masked pixels set), iconPMap = 0x00 (all index 0 / white).
+        // Plotting to a 1-bit port must draw iconBMap (0xFC) rather than
+        // iconPMap (0x00), leaving unmasked low 2 bits (0x03) intact.
+        let cicn_data = make_test_cicn_resource(0xFC, 0xFC, 0x00);
+        d.install_test_resource(&mut bus, *b"cicn", 129, &cicn_data);
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_word(TEST_SP, 129);
+        d.dispatch_quickdraw(true, 0x21E, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let icon_handle = bus.read_long(TEST_SP + 2);
+        assert_ne!(icon_handle, 0);
+
+        let rect_ptr = bus.alloc(8);
+        write_rect(&mut bus, rect_ptr, 0, 0, 1, 8);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, icon_handle);
+        bus.write_long(TEST_SP + 4, rect_ptr);
+        d.dispatch_quickdraw(true, 0x21F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            bus.read_byte(dst_base),
+            0xFF,
+            "1-bit PlotCIcon must render iconBMap (0xFC) rather than iconPMap (0x00)"
+        );
     }
 
     // ==================== Color Port Stubs ====================

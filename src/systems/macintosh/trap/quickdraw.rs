@@ -10073,13 +10073,23 @@ impl super::TrapDispatcher {
                 let mask_left = bus.read_word(icon_ptr + 58) as i16;
                 let mask_bottom = bus.read_word(icon_ptr + 60) as i16;
                 let mask_right = bus.read_word(icon_ptr + 62) as i16;
-                // Read bmap BitMap rowBytes from iconBMap (offset 64+4)
+                // Read bmap BitMap fields from iconBMap (offset 64)
+                let bmap_base_field = bus.read_long(icon_ptr + 64);
                 let bmap_row_bytes = (bus.read_word(icon_ptr + 68) & 0x3FFF) as u32;
+                let bmap_top = bus.read_word(icon_ptr + 70) as i16;
+                let bmap_left = bus.read_word(icon_ptr + 72) as i16;
+                let bmap_bottom = bus.read_word(icon_ptr + 74) as i16;
+                let bmap_right = bus.read_word(icon_ptr + 76) as i16;
 
                 let icon_h_pre = (pm_bottom - pm_top) as i32;
 
                 // Mask data starts at offset 82 in the CIcon record
-                let mask_data_ptr = icon_ptr + 82;
+                let mask_base_field = bus.read_long(icon_ptr + 50);
+                let mask_data_ptr = if mask_base_field != 0 {
+                    mask_base_field
+                } else {
+                    icon_ptr + 82
+                };
 
                 // Icon pixel data: GetCIcon expands the on-disk cicn into a
                 // fresh CIcon copy and stores a Handle in iconData (offset
@@ -10093,7 +10103,12 @@ impl super::TrapDispatcher {
                 //   then (ctSize+1) entries × 8 bytes each.
                 let mask_data_size = mask_row_bytes * icon_h_pre as u32;
                 let bmap_data_size = bmap_row_bytes * icon_h_pre as u32;
-                let ctab_ptr_for_data = mask_data_ptr + mask_data_size + bmap_data_size;
+                let bmap_data_ptr = if bmap_base_field != 0 {
+                    bmap_base_field
+                } else {
+                    (icon_ptr + 82) + mask_data_size
+                };
+                let ctab_ptr_for_data = (icon_ptr + 82) + mask_data_size + bmap_data_size;
                 let ct_size_for_data = bus.read_word(ctab_ptr_for_data + 6) as u32;
                 let ctab_total_bytes = 8 + (ct_size_for_data + 1) * 8;
                 let inline_pixel_data_ptr = ctab_ptr_for_data + ctab_total_bytes;
@@ -10324,6 +10339,16 @@ impl super::TrapDispatcher {
                 } else {
                     *self.device_clut
                 };
+                // Inside Macintosh Volume V (1986), p. V-76; More Macintosh
+                // Toolbox (1993), p. 5-25: on 1-bit and 2-bit destinations
+                // PlotCIcon draws the 1-bit iconBMap (masked by iconMask)
+                // instead of iconPMap when iconBMap is present.
+                let use_bmap = dst_pixel_size <= 2
+                    && bmap_data_ptr != 0
+                    && bmap_row_bytes != 0
+                    && bmap_bottom > bmap_top
+                    && bmap_right > bmap_left;
+
                 // Resolve each source color once per draw. The mapping stays
                 // local so changes to either guest color table remain visible.
                 let mut mapped_indices = [None; 256];
@@ -10429,24 +10454,61 @@ impl super::TrapDispatcher {
                                 bus.write_byte(dst_base + dst_y * dst_row_bytes + dst_x, dst_index);
                             }
                             1 => {
-                                let Some(src_index) = Self::read_packed_bitmap_index(
-                                    bus,
-                                    icon_data_ptr,
-                                    pm_row_bytes,
-                                    pixel_size,
-                                    pm_top,
-                                    pm_left,
-                                    pm_bottom,
-                                    pm_right,
-                                    sy as i16,
-                                    sx as i16,
-                                ) else {
-                                    continue;
+                                let src_bit = if use_bmap {
+                                    let Some(by) = Self::scale_coord(
+                                        bmap_top,
+                                        bmap_bottom,
+                                        dst_top,
+                                        dst_bottom,
+                                        dst_y_local,
+                                    ) else {
+                                        continue;
+                                    };
+                                    let Some(bx) = Self::scale_coord(
+                                        bmap_left,
+                                        bmap_right,
+                                        dst_left,
+                                        dst_right,
+                                        dst_x_local,
+                                    ) else {
+                                        continue;
+                                    };
+                                    let Some(bmap_pixel) = Self::read_packed_bitmap_index(
+                                        bus,
+                                        bmap_data_ptr,
+                                        bmap_row_bytes,
+                                        1,
+                                        bmap_top,
+                                        bmap_left,
+                                        bmap_bottom,
+                                        bmap_right,
+                                        by as i16,
+                                        bx as i16,
+                                    ) else {
+                                        continue;
+                                    };
+                                    bmap_pixel != 0
+                                } else {
+                                    let Some(src_index) = Self::read_packed_bitmap_index(
+                                        bus,
+                                        icon_data_ptr,
+                                        pm_row_bytes,
+                                        pixel_size,
+                                        pm_top,
+                                        pm_left,
+                                        pm_bottom,
+                                        pm_right,
+                                        sy as i16,
+                                        sx as i16,
+                                    ) else {
+                                        continue;
+                                    };
+                                    src_index != 0
                                 };
                                 let dst_byte_off = dst_y * dst_row_bytes + dst_x / 8;
                                 let dst_bit = 7 - (dst_x % 8);
                                 let mut dst_byte = bus.read_byte(dst_base + dst_byte_off);
-                                if src_index != 0 {
+                                if src_bit {
                                     dst_byte |= 1 << dst_bit;
                                 } else {
                                     dst_byte &= !(1 << dst_bit);
