@@ -23562,7 +23562,13 @@ impl super::TrapDispatcher {
     }
 
     fn quantize_region_edge(edge: f64) -> i16 {
-        Self::clamp_region_coord((edge - 0.5).ceil() as i32)
+        // Classic QuickDraw's PutLine/RgnLine steps diagonal edges in 16.16
+        // fixed point with a +0.5 rounding bias (h_fixed = (h0 << 16) + 0x8000
+        // + slope/2) and truncates with arithmetic shift right (floor). On
+        // exact half-integer crossings (such as 45-degree diagonals sampled at
+        // scanline midpoints y + 0.5), floor(edge + 0.5) rounds .5 upward,
+        // matching QuickDraw's inversion points instead of shifting left by 1px.
+        Self::clamp_region_coord((edge + 0.5).floor() as i32)
     }
 
     fn recorded_outline_rows(

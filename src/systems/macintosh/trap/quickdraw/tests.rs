@@ -5691,6 +5691,74 @@
     }
 
     #[test]
+    fn closergn_rounds_diagonal_half_integer_crossings_up_like_quickdraw() {
+        // Classic QuickDraw PutLine steps diagonal edges in 16.16 fixed point
+        // with a +0.5 rounding bias and arithmetic right shift (floor). On a
+        // 45-degree diagonal sampled at scanline midpoints (y + 0.5), every
+        // crossing lands on n + 0.5 and must round upward to n + 1 rather than
+        // downward to n, avoiding 1-pixel diagonal mask leaks on beveled tiles.
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let dst_ptr = bus.alloc(10);
+        let dst = bus.alloc(4);
+        make_rgn(&mut bus, dst_ptr, dst, 0, 0, 0, 0);
+
+        d.dispatch_quickdraw(true, 0x0DA, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        // Beveled octagon with 45-degree corners on top-left (/), bottom-left (\),
+        // and bottom-right (/):
+        //   (0, 10) -> (0, 30) -> (20, 30) -> (30, 20) -> (30, 10) -> (20, 0) -> (10, 0) -> (0, 10)
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_word(TEST_SP, 0); // v
+        bus.write_word(TEST_SP + 2, 10); // h
+        d.dispatch_quickdraw(true, 0x093, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        for (v, h) in [
+            (0i16, 30i16),
+            (20, 30),
+            (30, 20),
+            (30, 10),
+            (20, 0),
+            (10, 0),
+            (0, 10),
+        ] {
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_word(TEST_SP, v as u16);
+            bus.write_word(TEST_SP + 2, h as u16);
+            d.dispatch_quickdraw(true, 0x091, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+        }
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, dst);
+        d.dispatch_quickdraw(true, 0x0DB, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        // Top-left '/' bevel from (10, 0) to (0, 10): at y=0 edge=9.5 -> left=10; at y=9 edge=0.5 -> left=1.
+        assert!(!TrapDispatcher::region_contains_point(&bus, dst, 0, 9));
+        assert!(TrapDispatcher::region_contains_point(&bus, dst, 0, 10));
+        assert!(!TrapDispatcher::region_contains_point(&bus, dst, 9, 0));
+        assert!(TrapDispatcher::region_contains_point(&bus, dst, 9, 1));
+
+        // Bottom-left '\' bevel from (20, 0) to (30, 10): at y=20 edge=0.5 -> left=1; at y=29 edge=9.5 -> left=10.
+        assert!(!TrapDispatcher::region_contains_point(&bus, dst, 20, 0));
+        assert!(TrapDispatcher::region_contains_point(&bus, dst, 20, 1));
+        assert!(!TrapDispatcher::region_contains_point(&bus, dst, 29, 9));
+        assert!(TrapDispatcher::region_contains_point(&bus, dst, 29, 10));
+
+        // Bottom-right '/' bevel from (20, 30) to (30, 20): at y=20 edge=29.5 -> right=30; at y=29 edge=20.5 -> right=21.
+        assert!(TrapDispatcher::region_contains_point(&bus, dst, 20, 29));
+        assert!(!TrapDispatcher::region_contains_point(&bus, dst, 20, 30));
+        assert!(TrapDispatcher::region_contains_point(&bus, dst, 29, 20));
+        assert!(!TrapDispatcher::region_contains_point(&bus, dst, 29, 21));
+    }
+
+    #[test]
     fn test_new_rgn() {
         let (mut d, mut cpu, mut bus) = setup();
         let result = d.dispatch_quickdraw(true, 0x0D8, &mut cpu, &mut bus);
