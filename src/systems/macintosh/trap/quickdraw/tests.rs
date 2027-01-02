@@ -32904,3 +32904,309 @@ fn copy_bits_converts_between_direct_color_depths() {
         assert_eq!(bus.read_long(port + 84), 0x00);
         assert_eq!(d.resolved_port_color_fields.get(&port).copied(), Some(0x03));
     }
+
+    /// Run a live `M68kCpu` until it returns to `stop_pc`, dispatching A-line
+    /// traps through `d` (including internal `ColorSearchProc` return gates).
+    fn run_m68k_until_pc(
+        d: &mut TrapDispatcher,
+        cpu: &mut crate::cpu::M68kCpu,
+        bus: &mut MacMemoryBus,
+        stop_pc: u32,
+        max_steps: usize,
+    ) {
+        use crate::cpu::StepResult;
+        for _ in 0..max_steps {
+            if cpu.read_reg(Register::PC) == stop_pc {
+                return;
+            }
+            match cpu.step(bus) {
+                StepResult::Ok => {}
+                StepResult::Aline(opcode) => {
+                    d.dispatch(opcode, cpu, bus).unwrap();
+                }
+                _ => panic!("unexpected M68k step result at pc=${:08X}", cpu.read_reg(Register::PC)),
+            }
+        }
+        panic!(
+            "M68k did not reach stop_pc=${stop_pc:08X} within {max_steps} steps (pc=${:08X})",
+            cpu.read_reg(Register::PC)
+        );
+    }
+
+    #[test]
+    fn addsearch_and_delsearch_link_and_unlink_gd_search_proc_chain() {
+        let (mut d, mut cpu, mut bus) = setup();
+        let gdh = d.ensure_main_gdevice(&mut bus);
+        assert_ne!(gdh, 0);
+        let gd = bus.read_long(gdh);
+        assert_eq!(bus.read_long(gd + 12), 0);
+
+        let proc_a = 0x0031_0100u32;
+        let proc_b = 0x0031_0200u32;
+
+        // AddSearch(proc_a)
+        let sp = cpu.read_reg(Register::A7);
+        bus.write_long(sp - 4, proc_a);
+        cpu.write_reg(Register::A7, sp - 4);
+        d.dispatch_quickdraw(true, 0x23A, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), sp);
+
+        let head1 = bus.read_long(gd + 12);
+        assert_ne!(head1, 0);
+        let rec1 = bus.read_long(head1);
+        assert_eq!(bus.read_long(rec1), 0);
+        assert_eq!(bus.read_long(rec1 + 4), proc_a);
+
+        // AddSearch(proc_b) prepends to head (LIFO order per IM:V V-147).
+        bus.write_long(sp - 4, proc_b);
+        cpu.write_reg(Register::A7, sp - 4);
+        d.dispatch_quickdraw(true, 0x23A, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), sp);
+
+        let head2 = bus.read_long(gd + 12);
+        assert_ne!(head2, head1);
+        let rec2 = bus.read_long(head2);
+        assert_eq!(bus.read_long(rec2), head1);
+        assert_eq!(bus.read_long(rec2 + 4), proc_b);
+
+        // DelSearch(proc_a) removes tail while keeping proc_b at head.
+        bus.write_long(sp - 4, proc_a);
+        cpu.write_reg(Register::A7, sp - 4);
+        d.dispatch_quickdraw(true, 0x24C, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), sp);
+        assert_eq!(bus.read_long(gd + 12), head2);
+        assert_eq!(bus.read_long(rec2), 0);
+
+        // DelSearch(proc_b) empties the chain.
+        bus.write_long(sp - 4, proc_b);
+        cpu.write_reg(Register::A7, sp - 4);
+        d.dispatch_quickdraw(true, 0x24C, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(bus.read_long(gd + 12), 0);
+    }
+
+    #[test]
+    fn color2index_invokes_custom_search_proc_and_respects_true_and_delsearch() {
+        let (mut d, mock, mut bus) = setup();
+        d.ensure_main_gdevice(&mut bus);
+        let mut cpu = crate::cpu::M68kCpu::new();
+        cpu.write_reg(Register::A5, mock.read_reg(Register::A5));
+        let caller_sp = TEST_SP;
+        let caller_pc = 0x0034_0002u32;
+        cpu.write_reg(Register::A7, caller_sp);
+        cpu.write_reg(Register::PC, caller_pc);
+        cpu.write_reg(Register::D3, 0x1122_3344);
+
+        // Solarian II-style ColorSearchProc:
+        //   FUNCTION MySearch(VAR rgb: RGBColor; VAR pos: LONGINT): BOOLEAN;
+        // Stack on entry:
+        //   0(SP): return addr
+        //   4(SP): pos ptr (4)
+        //   8(SP): rgb ptr (4)
+        //  12(SP): BOOLEAN result (2)
+        // If rgb.green == $1234 && rgb.blue == $369C, store zero-extended
+        // rgb.red into *pos and return TRUE (high byte = 1); else return FALSE.
+        let search_proc = 0x0035_0000u32;
+        let code: &[u16] = &[
+            0x206F, 0x0008, // MOVEA.L 8(SP),A0      ; rgb ptr
+            0x226F, 0x0004, // MOVEA.L 4(SP),A1      ; pos ptr
+            0x0C68, 0x1234, 0x0002, // CMPI.W #$1234,2(A0)
+            0x6600, 0x0018, // BNE.W .not_handled (+24 -> offset 38)
+            0x0C68, 0x369C, 0x0004, // CMPI.W #$369C,4(A0)
+            0x6600, 0x0010, // BNE.W .not_handled (+16 -> offset 38)
+            0x7000, // MOVEQ #0,D0
+            0x3010, // MOVE.W (A0),D0        ; rgb.red
+            0x2280, // MOVE.L D0,(A1)        ; *pos = rgb.red
+            0x1F7C, 0x0001, 0x000C, // MOVE.B #1,12(SP)      ; return TRUE
+            0x6000, 0x0006, // BRA.W .done (+6 -> offset 44)
+            // .not_handled (offset 38):
+            0x422F, 0x000C, // CLR.B 12(SP)          ; return FALSE
+            0x7001, // MOVEQ #1,D0           ; clobber D0 to verify preservation
+            // .done (offset 44):
+            0x205F, // MOVEA.L (SP)+,A0      ; pop return addr
+            0x508F, // ADDQ.L #8,SP          ; pop 8 bytes Pascal args
+            0x4ED0, // JMP (A0)
+        ];
+        for (i, &w) in code.iter().enumerate() {
+            bus.write_word(search_proc + (i as u32) * 2, w);
+        }
+
+        // Install via AddSearch ($AA3A).
+        bus.write_long(caller_sp - 4, search_proc);
+        cpu.write_reg(Register::A7, caller_sp - 4);
+        d.dispatch_quickdraw(true, 0x23A, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), caller_sp);
+
+        // Call Color2Index with magic sentinel (0x0000, 0x1234, 0x369C) -> expects index 0.
+        let rgb_ptr = bus.alloc(6);
+        bus.write_word(rgb_ptr, 0x0000);
+        bus.write_word(rgb_ptr + 2, 0x1234);
+        bus.write_word(rgb_ptr + 4, 0x369C);
+        bus.write_long(caller_sp - 4, 0xDEAD_BEEF); // result slot
+        bus.write_long(caller_sp - 8, rgb_ptr);
+        cpu.write_reg(Register::A7, caller_sp - 8);
+        cpu.write_reg(Register::PC, caller_pc);
+        d.dispatch_quickdraw(true, 0x233, &mut cpu, &mut bus).unwrap().unwrap();
+        run_m68k_until_pc(&mut d, &mut cpu, &mut bus, caller_pc, 100);
+        assert_eq!(cpu.read_reg(Register::A7), caller_sp - 4);
+        assert_eq!(bus.read_long(caller_sp - 4), 0x0000_0000);
+        assert_eq!(cpu.read_reg(Register::D3), 0x1122_3344);
+        assert!(d.color_search_stack.is_empty());
+
+        // Call Color2Index with magic sentinel (0x00FF, 0x1234, 0x369C) -> expects index 255.
+        bus.write_word(rgb_ptr, 0x00FF);
+        bus.write_long(caller_sp - 4, 0xDEAD_BEEF);
+        bus.write_long(caller_sp - 8, rgb_ptr);
+        cpu.write_reg(Register::A7, caller_sp - 8);
+        cpu.write_reg(Register::PC, caller_pc);
+        d.dispatch_quickdraw(true, 0x233, &mut cpu, &mut bus).unwrap().unwrap();
+        run_m68k_until_pc(&mut d, &mut cpu, &mut bus, caller_pc, 100);
+        assert_eq!(bus.read_long(caller_sp - 4), 0x0000_00FF);
+
+        // Non-matching RGB (0x0000, 0x0000, 0x0000) falls through to default (black = 255).
+        bus.write_word(rgb_ptr, 0x0000);
+        bus.write_word(rgb_ptr + 2, 0x0000);
+        bus.write_word(rgb_ptr + 4, 0x0000);
+        bus.write_long(caller_sp - 4, 0xDEAD_BEEF);
+        bus.write_long(caller_sp - 8, rgb_ptr);
+        cpu.write_reg(Register::A7, caller_sp - 8);
+        cpu.write_reg(Register::PC, caller_pc);
+        d.dispatch_quickdraw(true, 0x233, &mut cpu, &mut bus).unwrap().unwrap();
+        run_m68k_until_pc(&mut d, &mut cpu, &mut bus, caller_pc, 100);
+        assert_eq!(bus.read_long(caller_sp - 4), 255);
+
+        // Remove via DelSearch ($AA4C) and verify sentinel now uses normal Color2Index.
+        bus.write_long(caller_sp - 4, search_proc);
+        cpu.write_reg(Register::A7, caller_sp - 4);
+        d.dispatch_quickdraw(true, 0x24C, &mut cpu, &mut bus).unwrap().unwrap();
+        bus.write_word(rgb_ptr, 0x0000);
+        bus.write_word(rgb_ptr + 2, 0x1234);
+        bus.write_word(rgb_ptr + 4, 0x369C);
+        bus.write_long(caller_sp - 4, 0xDEAD_BEEF);
+        bus.write_long(caller_sp - 8, rgb_ptr);
+        cpu.write_reg(Register::A7, caller_sp - 8);
+        cpu.write_reg(Register::PC, caller_pc);
+        d.dispatch_quickdraw(true, 0x233, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(cpu.read_reg(Register::PC), caller_pc);
+        assert_ne!(bus.read_long(caller_sp - 4), 0);
+    }
+
+    #[test]
+    fn color2index_chains_search_procs_and_passes_modified_rgb() {
+        let (mut d, mock, mut bus) = setup();
+        d.ensure_main_gdevice(&mut bus);
+        let mut cpu = crate::cpu::M68kCpu::new();
+        cpu.write_reg(Register::A5, mock.read_reg(Register::A5));
+        let caller_sp = TEST_SP;
+        let caller_pc = 0x0034_0002u32;
+
+        // First-installed proc (runs second): returns TRUE with *pos = rgb.red.
+        let tail_proc = 0x0035_1000u32;
+        let tail_code: &[u16] = &[
+            0x206F, 0x0008, // MOVEA.L 8(SP),A0 ; rgb ptr
+            0x226F, 0x0004, // MOVEA.L 4(SP),A1 ; pos ptr
+            0x7000, // MOVEQ #0,D0
+            0x3010, // MOVE.W (A0),D0
+            0x2280, // MOVE.L D0,(A1)
+            0x1F7C, 0x0001, 0x000C, // MOVE.B #1,12(SP) ; TRUE
+            0x205F, // MOVEA.L (SP)+,A0
+            0x508F, // ADDQ.L #8,SP
+            0x4ED0, // JMP (A0)
+        ];
+        for (i, &w) in tail_code.iter().enumerate() {
+            bus.write_word(tail_proc + (i as u32) * 2, w);
+        }
+
+        // Second-installed proc (runs first): mutates rgb.red += 7 and returns FALSE.
+        let head_proc = 0x0035_1100u32;
+        let head_code: &[u16] = &[
+            0x206F, 0x0008, // MOVEA.L 8(SP),A0 ; rgb ptr
+            0x5E50, // ADDQ.W #7,(A0)
+            0x422F, 0x000C, // CLR.B 12(SP) ; FALSE
+            0x205F, // MOVEA.L (SP)+,A0
+            0x508F, // ADDQ.L #8,SP
+            0x4ED0, // JMP (A0)
+        ];
+        for (i, &w) in head_code.iter().enumerate() {
+            bus.write_word(head_proc + (i as u32) * 2, w);
+        }
+
+        for proc_ptr in [tail_proc, head_proc] {
+            bus.write_long(caller_sp - 4, proc_ptr);
+            cpu.write_reg(Register::A7, caller_sp - 4);
+            d.dispatch_quickdraw(true, 0x23A, &mut cpu, &mut bus).unwrap().unwrap();
+        }
+
+        let rgb_ptr = bus.alloc(6);
+        bus.write_word(rgb_ptr, 0x0020);
+        bus.write_word(rgb_ptr + 2, 0x0000);
+        bus.write_word(rgb_ptr + 4, 0x0000);
+        bus.write_long(caller_sp - 4, 0);
+        bus.write_long(caller_sp - 8, rgb_ptr);
+        cpu.write_reg(Register::A7, caller_sp - 8);
+        cpu.write_reg(Register::PC, caller_pc);
+        d.dispatch_quickdraw(true, 0x233, &mut cpu, &mut bus).unwrap().unwrap();
+        run_m68k_until_pc(&mut d, &mut cpu, &mut bus, caller_pc, 100);
+        // head_proc mutated red from 0x20 to 0x27 and returned FALSE; tail_proc returned 0x27.
+        assert_eq!(bus.read_long(caller_sp - 4), 0x0000_0027);
+        assert!(d.color_search_stack.is_empty());
+    }
+
+    #[test]
+    fn rgb_fore_and_back_color_resolve_port_pixels_via_custom_search_proc() {
+        let (mut d, mock, mut bus) = setup();
+        let mut cpu = crate::cpu::M68kCpu::new();
+        cpu.write_reg(Register::A5, mock.read_reg(Register::A5));
+        let caller_sp = TEST_SP;
+        let caller_pc = 0x0034_0002u32;
+
+        // Open a CGrafPort on the screen.
+        let port = bus.alloc(108);
+        bus.write_long(caller_sp - 4, port);
+        cpu.write_reg(Register::A7, caller_sp - 4);
+        d.dispatch_quickdraw(true, 0x200, &mut cpu, &mut bus).unwrap().unwrap(); // OpenCPort
+        assert_eq!(*d.current_port, port);
+
+        // Install custom search proc: returns rgb.red directly as pixel index.
+        let search_proc = 0x0035_2000u32;
+        let code: &[u16] = &[
+            0x206F, 0x0008, // MOVEA.L 8(SP),A0 ; rgb ptr
+            0x226F, 0x0004, // MOVEA.L 4(SP),A1 ; pos ptr
+            0x7000, // MOVEQ #0,D0
+            0x3010, // MOVE.W (A0),D0
+            0x2280, // MOVE.L D0,(A1)
+            0x1F7C, 0x0001, 0x000C, // MOVE.B #1,12(SP) ; TRUE
+            0x205F, // MOVEA.L (SP)+,A0
+            0x508F, // ADDQ.L #8,SP
+            0x4ED0, // JMP (A0)
+        ];
+        for (i, &w) in code.iter().enumerate() {
+            bus.write_word(search_proc + (i as u32) * 2, w);
+        }
+        bus.write_long(caller_sp - 4, search_proc);
+        cpu.write_reg(Register::A7, caller_sp - 4);
+        d.dispatch_quickdraw(true, 0x23A, &mut cpu, &mut bus).unwrap().unwrap();
+
+        // RGBForeColor((0x0000, 0x1234, 0x369C)) -> port fgColor (port + 80) = 0.
+        let rgb_ptr = bus.alloc(6);
+        bus.write_word(rgb_ptr, 0x0000);
+        bus.write_word(rgb_ptr + 2, 0x1234);
+        bus.write_word(rgb_ptr + 4, 0x369C);
+        bus.write_long(caller_sp - 4, rgb_ptr);
+        cpu.write_reg(Register::A7, caller_sp - 4);
+        cpu.write_reg(Register::PC, caller_pc);
+        d.dispatch_quickdraw(true, 0x214, &mut cpu, &mut bus).unwrap().unwrap();
+        run_m68k_until_pc(&mut d, &mut cpu, &mut bus, caller_pc, 100);
+        assert_eq!(bus.read_long(port + 80), 0);
+        assert_eq!(d.resolved_port_color_fields.get(&port).copied().unwrap_or(0) & 0x01, 0x01);
+
+        // RGBBackColor((0x00FF, 0x1234, 0x369C)) -> port bkColor (port + 84) = 255.
+        bus.write_word(rgb_ptr, 0x00FF);
+        bus.write_long(caller_sp - 4, rgb_ptr);
+        cpu.write_reg(Register::A7, caller_sp - 4);
+        cpu.write_reg(Register::PC, caller_pc);
+        d.dispatch_quickdraw(true, 0x215, &mut cpu, &mut bus).unwrap().unwrap();
+        run_m68k_until_pc(&mut d, &mut cpu, &mut bus, caller_pc, 100);
+        assert_eq!(bus.read_long(port + 84), 255);
+        assert_eq!(d.resolved_port_color_fields.get(&port).copied(), Some(0x03));
+        assert!(d.color_search_stack.is_empty());
+    }
