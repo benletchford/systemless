@@ -4606,13 +4606,14 @@ impl super::TrapDispatcher {
             window_ptr,
         );
         let tick = self.current_tick();
+        let (where_v, where_h) = self.input_state.mouse_position();
         self.event_queue.push_back(QueuedEvent {
             what: 8,
             message: window_ptr,
             when: tick,
-            where_v: 0,
-            where_h: 0,
-            modifiers: active_flag,
+            where_v,
+            where_h,
+            modifiers: (self.current_event_modifiers() & !1) | active_flag,
         });
     }
 
@@ -4960,13 +4961,14 @@ impl super::TrapDispatcher {
             );
         }
         let tick = self.current_tick();
+        let (where_v, where_h) = self.input_state.mouse_position();
         self.event_queue.push_back(QueuedEvent {
             what: 6,
             message: window_ptr,
             when: tick,
-            where_v: 0,
-            where_h: 0,
-            modifiers: 0,
+            where_v,
+            where_h,
+            modifiers: self.current_event_modifiers(),
         });
     }
 
@@ -5084,13 +5086,16 @@ impl super::TrapDispatcher {
                 self.window_visible(bus, window_ptr)
                     && self.window_update_rect(bus, window_ptr).is_some()
             })
-            .map(|window_ptr| QueuedEvent {
-                what: 6,
-                message: window_ptr,
-                when: self.current_tick(),
-                where_v: 0,
-                where_h: 0,
-                modifiers: 0,
+            .map(|window_ptr| {
+                let (where_v, where_h) = self.input_state.mouse_position();
+                QueuedEvent {
+                    what: 6,
+                    message: window_ptr,
+                    when: self.current_tick(),
+                    where_v,
+                    where_h,
+                    modifiers: self.current_event_modifiers(),
+                }
             })
     }
 
@@ -7725,26 +7730,43 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let event_ptr = bus.read_long(sp);
                 let next_window = self.service_window_picture_updates(cpu, bus, true);
+                let (where_v, where_h) = self.input_state.mouse_position();
+                let modifiers = self.current_event_modifiers();
                 let event = next_window
                     .and_then(|window| {
-                        self.event_queue
+                        let mut ev = self
+                            .event_queue
                             .iter()
                             .position(|event| event.what == 6 && event.message == window)
                             .and_then(|idx| self.event_queue.remove(idx))
-                            .or(Some(QueuedEvent {
+                            .unwrap_or(QueuedEvent {
                                 what: 6,
                                 message: window,
                                 when: self.current_tick(),
-                                where_v: 0,
-                                where_h: 0,
-                                modifiers: 0,
-                            }))
+                                where_v,
+                                where_h,
+                                modifiers,
+                            });
+                        ev.when = self.current_tick();
+                        ev.where_v = where_v;
+                        ev.where_h = where_h;
+                        ev.modifiers = modifiers;
+                        Some(ev)
                     })
                     .or_else(|| {
                         self.event_queue
                             .iter()
                             .position(|event| event.what == 6)
                             .and_then(|idx| self.event_queue.remove(idx))
+                            .map(|mut ev| {
+                                if self.window_list.contains(&ev.message) {
+                                    ev.when = self.current_tick();
+                                    ev.where_v = where_v;
+                                    ev.where_h = where_h;
+                                    ev.modifiers = modifiers;
+                                }
+                                ev
+                            })
                     })
                     .or_else(|| self.pending_update_event(bus, 1u16 << 6));
                 if let Some(ev) = event {

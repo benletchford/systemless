@@ -211,14 +211,14 @@ impl super::TrapDispatcher {
                 .iter()
                 .find(|event| event.what == 6 && event.message == window)
             {
-                return Some((event.clone(), false));
+                return Some((self.refresh_synthesized_window_event(event.clone()), false));
             }
             if let Some(event) = self
                 .flushed_update_events
                 .iter()
                 .find(|event| event.what == 6 && event.message == window)
             {
-                return Some((event.clone(), true));
+                return Some((self.refresh_synthesized_window_event(event.clone()), true));
             }
         }
 
@@ -232,12 +232,32 @@ impl super::TrapDispatcher {
             .map(|event| (event, false))
     }
 
+    fn refresh_synthesized_window_event(
+        &self,
+        mut event: super::dispatch::QueuedEvent,
+    ) -> super::dispatch::QueuedEvent {
+        // Synthesized Window Manager events (updateEvt and activateEvt) carry
+        // the current TickCount, global mouse location, and modifier key state
+        // when delivered by EventAvail/GetNextEvent/WaitNextEvent.
+        // Macintosh Toolbox Essentials (1992), pp. 2-82..2-83.
+        let (where_v, where_h) = self.input_state.mouse_position();
+        event.when = self.current_tick();
+        event.where_v = where_v;
+        event.where_h = where_h;
+        event.modifiers = match event.what {
+            8 => (self.current_event_modifiers() & !1) | (event.modifiers & 1),
+            _ => self.current_event_modifiers(),
+        };
+        event
+    }
+
     fn dequeue_preferred_marked_update_event(
         &mut self,
         bus: &MacMemoryBus,
         event_mask: u16,
     ) -> Option<super::dispatch::QueuedEvent> {
         let (event, recovered) = self.preferred_marked_update_event(bus, event_mask)?;
+        let is_known_window = recovered || self.window_list.contains(&event.message);
         let index = if recovered {
             self.flushed_update_events
                 .iter()
@@ -247,11 +267,18 @@ impl super::TrapDispatcher {
                 .iter()
                 .position(|candidate| candidate.what == 6 && candidate.message == event.message)?
         };
-        if recovered {
+        let removed = if recovered {
             self.flushed_update_events.remove(index)
         } else {
             self.event_queue.remove(index)
-        }
+        };
+        removed.map(|ev| {
+            if is_known_window {
+                self.refresh_synthesized_window_event(ev)
+            } else {
+                ev
+            }
+        })
     }
 
     pub(crate) fn mouse_moved_event_for_region(
@@ -819,9 +846,13 @@ impl super::TrapDispatcher {
             bus.read_word(crate::memory::globals::addr::KEY_REP_THRESH),
         );
         let pending_menu = self.peek_pending_native_menu_event(event_mask);
-        let queued = self
-            .matching_toolbox_event(event_mask)
-            .and_then(|(index, priority)| Some((self.event_queue.get(index)?, priority)));
+        let queued = self.matching_toolbox_event(event_mask).and_then(|(index, priority)| {
+            let mut event = self.event_queue.get(index)?;
+            if event.what == 8 && self.window_list.contains(&event.message) {
+                event = self.refresh_synthesized_window_event(event);
+            }
+            Some((event, priority))
+        });
         let update = self
             .preferred_marked_update_event(bus, event_mask)
             .map(|(event, _)| event);
@@ -971,12 +1002,15 @@ impl super::TrapDispatcher {
                     false,
                 );
             }
-            let event = self
+            let mut event = self
                 .event_queue
                 .with_mut(|queue| {
                     crate::event_queue::remove_event_and_retire_earlier_autokeys(queue, idx)
                 })
                 .unwrap();
+            if event.what == 8 && self.window_list.contains(&event.message) {
+                event = self.refresh_synthesized_window_event(event);
+            }
             self.last_dequeued_os_event = Some(event);
             self.acknowledge_window_activation_event(bus, &event);
             if event.what == Self::K_HIGH_LEVEL_EVENT
