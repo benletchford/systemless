@@ -13053,7 +13053,11 @@ impl super::TrapDispatcher {
 
                         let mut result_col = col;
                         self.list_states.with_record_mut(list_handle, |state| {
-                            let col = col.clamp(state.data_bounds.1, state.data_bounds.3);
+                            let col = if (state.data_bounds.1..state.data_bounds.3).contains(&col) {
+                                col
+                            } else {
+                                state.data_bounds.3
+                            };
                             result_col = col;
 
                             if count > 0 {
@@ -13107,7 +13111,11 @@ impl super::TrapDispatcher {
 
                         let mut result_row = row;
                         self.list_states.with_record_mut(list_handle, |state| {
-                            row = row.clamp(state.data_bounds.0, state.data_bounds.2);
+                            row = if (state.data_bounds.0..state.data_bounds.2).contains(&row) {
+                                row
+                            } else {
+                                state.data_bounds.2
+                            };
                             result_row = row;
 
                             if count > 0 {
